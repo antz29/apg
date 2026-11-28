@@ -414,6 +414,11 @@
       "kind": "requires",
       "target": "requirements.requirement.registry-write-treats-an-unreadable-row-as-absent",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.delegated-session-authorised-on-the-owners-project",
+      "properties": {}
     }
   ],
   "in": []
