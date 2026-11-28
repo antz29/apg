@@ -7,7 +7,7 @@
   "out": [
     {
       "kind": "details",
-      "target": "cpp.cpplib.find_modules_deep",
+      "target": "cpp.src/cpplib.find_modules_deep",
       "properties": {}
     }
   ],

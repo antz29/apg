@@ -7,7 +7,7 @@
   "out": [
     {
       "kind": "implemented-by",
-      "target": "cpp.cpplib.scan_root",
+      "target": "cpp.src/cpplib.scan_root",
       "properties": {}
     },
     {
