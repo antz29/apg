@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "init-survives-an-unreadable-registry-row",
-  "body": "`apg init` completes and writes a fresh built-in `main` row when the stored row cannot be decoded, so an index written by another binary version never aborts the upgrade.",
+  "body": "`apg init` completes and writes a fresh built-in `main` row when the stored row cannot be decoded, so an index written by another binary version upgrades without manual repair.",
   "properties": {
     "feature": "init-upgrade"
   },
