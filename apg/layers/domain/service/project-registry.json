@@ -59,6 +59,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.init-survives-an-unreadable-registry-row",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.registry-write-treats-an-unreadable-row-as-absent",
+      "properties": {}
     }
   ],
   "in": [
