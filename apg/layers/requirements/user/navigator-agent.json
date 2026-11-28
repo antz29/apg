@@ -409,6 +409,11 @@
       "kind": "requires",
       "target": "requirements.requirement.verify-gate-judges-planned-realization",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.registry-write-treats-an-unreadable-row-as-absent",
+      "properties": {}
     }
   ],
   "in": []
