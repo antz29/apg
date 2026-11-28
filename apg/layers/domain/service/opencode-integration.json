@@ -139,6 +139,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.suite-tool-descriptions-name-live-edge-kinds",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.init-advances-the-layout-version-last",
+      "properties": {}
     }
   ],
   "in": [
