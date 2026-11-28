@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "opencode-lib-context",
-  "body": "The shared plumbing's opencode-2.x context adaptation: it sources the session identity, the acting agent, the parent chain and the edit scope from the plugin context, and runs each command in the registered project's worktree.",
+  "body": "The shared plumbing adapts the opencode-2.x plugin context: it sources the session identity, the acting agent, the edit scope and the caller's parentID chain from the session graph, and runs each command in the registered project's worktree.",
   "properties": {},
   "out": [
     {
