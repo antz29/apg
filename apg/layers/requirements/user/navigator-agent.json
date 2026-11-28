@@ -419,6 +419,11 @@
       "kind": "requires",
       "target": "requirements.requirement.delegated-session-authorised-on-the-owners-project",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.delegated-authorisation-covered-end-to-end",
+      "properties": {}
     }
   ],
   "in": []
