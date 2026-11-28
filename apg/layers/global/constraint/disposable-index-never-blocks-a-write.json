@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "disposable-index-never-blocks-a-write",
+  "body": "The project registry is a disposable index whose damage never blocks the operation that can rewrite it: a write path repairs or replaces an unreadable row, and only a read path refuses.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
