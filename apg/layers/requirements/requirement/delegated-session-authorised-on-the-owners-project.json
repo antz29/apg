@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "delegated-session-authorised-on-the-owners-project",
+  "body": "A suite call from a session spawned by the project's owning navigator is authorised on that project, while a session outside the owner's parentID chain stays refused.",
+  "properties": {
+    "feature": "project-registry"
+  },
+  "out": [],
+  "in": []
+}
