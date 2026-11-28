@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "registry-write-treats-an-unreadable-row-as-absent",
+  "body": "A registry write completes even when another row in the store cannot be decoded, so a damaged sibling row never blocks `apg project start` or `apg init`.",
+  "properties": {
+    "feature": "project-registry"
+  },
+  "out": [],
+  "in": []
+}
