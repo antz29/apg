@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "reused-stream-reproduces-every-node",
-  "body": "A stream a scan reuses reproduces every node that stream produced — its Language root, its Module rows and its declarations — so every declaration in the assembled database carries its parent module and language root.",
+  "body": "A stream a scan reuses reproduces every node it produced — its Language root, its Module rows and its declarations — so every declaration keeps its module and language root, and a stream it cannot fully reproduce reruns its frontend.",
   "properties": {
     "feature": "splice-equivalence"
   },
