@@ -61,6 +61,11 @@
       "kind": "realises",
       "source": "solution.component.project-context-guard",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.worktree-boundary-tests",
+      "properties": {}
     }
   ]
 }
