@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "project-context-guard",
-  "body": "The project-context guard is the shared project check and refusal wording its dispatchers apply, the registry store with its validation and owner-authorisation seam, and the claim/reconstruct verbs over the project-aware database open.",
+  "body": "The project-context guard is the shared project check and refusal wording, the registry store with validation, owner authorisation, writes that heal an unreadable row and reads that refuse, and the claim, reconstruct and open paths.",
   "properties": {},
   "out": [
     {
