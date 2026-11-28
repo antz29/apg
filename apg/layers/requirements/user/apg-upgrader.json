@@ -19,6 +19,11 @@
       "kind": "requires",
       "target": "requirements.requirement.init-survives-an-unreadable-registry-row",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.init-advances-the-layout-version-last",
+      "properties": {}
     }
   ],
   "in": []
