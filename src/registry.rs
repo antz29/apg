@@ -10,13 +10,23 @@
 //! another name.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
+use redb::{
+    Database, DatabaseError, ReadOnlyDatabase, ReadableDatabase, ReadableTable, TableDefinition,
+    TableError,
+};
 
 /// The registry database file name inside the main checkout's `apg/.trans/`.
 pub const REGISTRY_FILE: &str = "projects.db";
+
+/// How many times a read open is attempted before a transient failure is
+/// surfaced.
+const READ_OPEN_ATTEMPTS: u32 = 5;
+
+/// The pause between read-open attempts.
+const READ_OPEN_RETRY_DELAY: Duration = Duration::from_millis(20);
 
 /// The one table: project name -> postcard-encoded [`RegistryEntry`].
 const PROJECTS: TableDefinition<&str, &[u8]> = TableDefinition::new("projects");
@@ -244,14 +254,59 @@ fn decode(name: &str, bytes: &[u8]) -> Result<RegistryEntry> {
     postcard::from_bytes(bytes).with_context(|| format!("decoding the registry row for `{name}`"))
 }
 
+/// Whether a failed read open may clear on a short retry: another invocation
+/// holds the store's write lock, is repairing it, or the open hit a transient
+/// filesystem condition.
+fn open_is_transient(err: &DatabaseError) -> bool {
+    match err {
+        DatabaseError::DatabaseAlreadyOpen | DatabaseError::RepairAborted => true,
+        DatabaseError::Storage(redb::StorageError::Io(io)) => matches!(
+            io.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        ),
+        _ => false,
+    }
+}
+
+/// The registry's open store: a read-write [`Database`], or a
+/// [`ReadOnlyDatabase`] that takes no exclusive write class.
+enum RegistryDb {
+    ReadWrite(Database),
+    ReadOnly(ReadOnlyDatabase),
+}
+
+impl RegistryDb {
+    fn begin_read(&self) -> Result<redb::ReadTransaction, redb::TransactionError> {
+        match self {
+            RegistryDb::ReadWrite(db) => db.begin_read(),
+            RegistryDb::ReadOnly(db) => db.begin_read(),
+        }
+    }
+
+    fn begin_write(&self) -> Result<redb::WriteTransaction> {
+        match self {
+            RegistryDb::ReadWrite(db) => Ok(db.begin_write()?),
+            RegistryDb::ReadOnly(_) => bail!("the project registry was opened for reading"),
+        }
+    }
+}
+
 /// The opened project registry. Every mutation is one write transaction, so a
 /// caller observes either the previous rows or the new ones.
 pub struct Registry {
-    db: Database,
+    db: RegistryDb,
     path: PathBuf,
 }
 
 impl Registry {
+    /// A registry record around an already-open store at `path`.
+    fn at(db: RegistryDb, path: &Path) -> Registry {
+        Registry {
+            db,
+            path: path.to_path_buf(),
+        }
+    }
+
     /// Opens (or creates) the registry at `path`, creating its parent
     /// directory. An existing store is opened in place; a missing one is
     /// created empty.
@@ -267,10 +322,30 @@ impl Registry {
             Database::create(path)
         }
         .with_context(|| format!("opening the project registry `{}`", path.display()))?;
-        Ok(Registry {
-            db,
-            path: path.to_path_buf(),
-        })
+        Ok(Registry::at(RegistryDb::ReadWrite(db), path))
+    }
+
+    /// Opens the registry at `path` for reading alone, never creating the
+    /// store or its parent directory. A read open takes no exclusive write
+    /// class, so concurrent reads share the store; a transient open failure is
+    /// retried a bounded number of times before it is surfaced.
+    pub fn open_read_only(path: &Path) -> Result<Registry> {
+        let mut attempt = 1;
+        let db = loop {
+            match ReadOnlyDatabase::open(path) {
+                Ok(db) => break db,
+                Err(err) if attempt < READ_OPEN_ATTEMPTS && open_is_transient(&err) => {
+                    attempt += 1;
+                    std::thread::sleep(READ_OPEN_RETRY_DELAY);
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("opening the project registry `{}`", path.display())
+                    });
+                }
+            }
+        };
+        Ok(Registry::at(RegistryDb::ReadOnly(db), path))
     }
 
     /// The registry database path.
