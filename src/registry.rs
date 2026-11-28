@@ -66,10 +66,10 @@ pub fn registry_path(main_root: &Path) -> PathBuf {
     main_root.join("apg").join(".trans").join(REGISTRY_FILE)
 }
 
-/// Opens the project registry of the main checkout at `main_root`, refusing a
-/// missing or unreadable store instead of creating one or falling back to any
-/// other checkout's rows. The caller supplies the main root, so this read path
-/// never consults the cwd.
+/// Opens the project registry of the main checkout at `main_root` for reading,
+/// refusing a missing or unreadable store instead of creating one or falling
+/// back to any other checkout's rows. The caller supplies the main root, so
+/// this read path never consults the cwd.
 pub fn require_registry(main_root: &Path) -> Result<Registry> {
     let path = registry_path(main_root);
     let exists = path
@@ -81,7 +81,7 @@ pub fn require_registry(main_root: &Path) -> Result<Registry> {
             path.display()
         );
     }
-    Registry::open(&path).with_context(|| {
+    Registry::open_read_only(&path).with_context(|| {
         format!(
             "the project registry `{}` is unusable; rebuild it with `apg project reconstruct`, or run `apg init` for a fresh layout",
             path.display()
@@ -254,6 +254,13 @@ fn decode(name: &str, bytes: &[u8]) -> Result<RegistryEntry> {
     postcard::from_bytes(bytes).with_context(|| format!("decoding the registry row for `{name}`"))
 }
 
+/// Postcard-decodes one row, or `None` when the stored bytes cannot be decoded
+/// — a row another binary version wrote. A read refuses such a row; a write
+/// treats it as absent.
+fn decode_optional(bytes: &[u8]) -> Option<RegistryEntry> {
+    postcard::from_bytes(bytes).ok()
+}
+
 /// Whether a failed read open may clear on a short retry: another invocation
 /// holds the store's write lock, is repairing it, or the open hit a transient
 /// filesystem condition.
@@ -353,7 +360,8 @@ impl Registry {
         &self.path
     }
 
-    /// The row registered for `name`, if any.
+    /// The row registered for `name`, if any. An undecodable row is refused
+    /// rather than treated as absent.
     pub fn get(&self, name: &str) -> Result<Option<RegistryEntry>> {
         let txn = self
             .db
@@ -369,12 +377,19 @@ impl Registry {
             }
         };
         match table.get(name)? {
-            Some(row) => Ok(Some(decode(name, row.value())?)),
+            Some(row) => match decode_optional(row.value()) {
+                Some(entry) => Ok(Some(entry)),
+                None => bail!(
+                    "refused: the project registry `{}` cannot decode the row for `{name}`; rebuild it with `apg project reconstruct`.",
+                    self.path.display()
+                ),
+            },
             None => Ok(None),
         }
     }
 
-    /// Every registered row, in name order.
+    /// Every registered row, in name order. Any undecodable row refuses the
+    /// whole read rather than hiding behind the rows that decode.
     pub fn entries(&self) -> Result<Vec<RegistryEntry>> {
         let txn = self
             .db
@@ -392,7 +407,14 @@ impl Registry {
         let mut entries = Vec::new();
         for row in table.iter()? {
             let (key, value) = row?;
-            entries.push(decode(key.value(), value.value())?);
+            let Some(entry) = decode_optional(value.value()) else {
+                bail!(
+                    "refused: the project registry `{}` cannot decode the row for `{}`; rebuild it with `apg project reconstruct`.",
+                    self.path.display(),
+                    key.value()
+                );
+            };
+            entries.push(entry);
         }
         Ok(entries)
     }
