@@ -5,5 +5,11 @@
   "body": "The identity of a language's scaffolding record: the facts format version and classification-config digest, the language, and its file set with their blob identities, so a changed, added or removed file addresses a different record.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.shared-fact-store",
+      "properties": {}
+    }
+  ]
 }

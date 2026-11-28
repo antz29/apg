@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "domain.value.fact-unit-key",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.scaffolding-record-key",
+      "properties": {}
     }
   ],
   "in": [
