@@ -24,6 +24,11 @@
       "kind": "requires",
       "target": "requirements.requirement.init-advances-the-layout-version-last",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.init-registry-recovery-covered-end-to-end",
+      "properties": {}
     }
   ],
   "in": []
