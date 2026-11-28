@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.project-owned-by-one-navigator-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.delegated-session-authorised-on-the-owners-project",
+      "properties": {}
     }
   ],
   "in": [
