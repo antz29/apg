@@ -64,6 +64,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.registry-write-treats-an-unreadable-row-as-absent",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.init-registry-recovery-covered-end-to-end",
+      "properties": {}
     }
   ],
   "in": [
