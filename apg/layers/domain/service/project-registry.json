@@ -54,6 +54,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.suite-resolves-worktree-through-the-binary",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.init-survives-an-unreadable-registry-row",
+      "properties": {}
     }
   ],
   "in": [
