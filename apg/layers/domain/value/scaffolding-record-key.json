@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "scaffolding-record-key",
-  "body": "The identity of a language's scaffolding record: the facts format version and config digest, the language, and its file set with their blob identities, so a changed, added or removed file addresses a different record.",
+  "body": "The identity of a language's scaffolding record: the facts format version, the JSONL schema version and projection version, the config digest, the language, and its blob-identified file set, so any changed input addresses a different record.",
   "properties": {},
   "out": [],
   "in": [
