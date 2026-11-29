@@ -180,6 +180,26 @@ fn db_contains_pairs(path: &Path, from: &str, to: &str) -> BTreeSet<Vec<String>>
     .collect()
 }
 
+/// Every `Language` root row of a DB file as `{fqn}` — the scaffolding rows a
+/// skipped language's replay must reproduce exactly.
+fn db_language_rows(path: &Path) -> BTreeSet<Vec<String>> {
+    db_rows(path, "MATCH (n:Language) RETURN n.fqn")
+        .into_iter()
+        .collect()
+}
+
+/// Every containment edge of a DB file as `(from label, from fqn, to label,
+/// to fqn)` — the WHOLE `Contains` set, so a replayed language root or module
+/// edge cannot go unnoticed.
+fn db_containment_rows(path: &Path) -> BTreeSet<Vec<String>> {
+    db_rows(
+        path,
+        "MATCH (a)-[:Contains]->(b) RETURN label(a), a.fqn, label(b), b.fqn",
+    )
+    .into_iter()
+    .collect()
+}
+
 /// Bulk-loads `graph` into a real on-disk `db.lbug` at `path`: the schema half
 /// is the process [`schema_db_at`] template copy (not a per-call
 /// `create_schema`), and the data half is the same `build_load_files +
@@ -4079,5 +4099,174 @@ mod e2e {
             BTreeSet::from(["csharp.P1/P1.csproj.Alpha", "csharp.P2/P2.csproj.Alpha"]),
             "two distinct collision-qualified Alphas"
         );
+    }
+
+    /// The shared fact store holds every worktree's scaffolding records side by
+    /// side, addressed only by the digest of the file set each writer observed.
+    /// An incremental scan of one tree must therefore assemble exactly the
+    /// nodes and containment a FORCED full scan of that same tree assembles —
+    /// even when the skipped language's record for another observed file set (a
+    /// second worktree's) is the most recently written one.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/two worktrees/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn incremental_scan_equals_a_forced_full_scan_across_a_shared_store() {
+        use apg::testutil::{ApgCommand, Repo};
+
+        let repo = Repo::new("p3-shared-store-parity");
+        let scratch = repo
+            .root
+            .parent()
+            .expect("the repo has a parent scratch dir");
+        let tag = format!(
+            "{}-{}",
+            repo.root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            std::process::id()
+        );
+        let home = scratch.join(format!("{tag}-home"));
+        std::fs::create_dir_all(&home).unwrap();
+
+        // Three structural languages: the edit targets `md`, so the incremental
+        // scan SKIPS `yaml` and must replay its scaffolding.
+        repo.write("docs/a.md", "# A\n\nfirst\n");
+        repo.write("scripts/run.sh", "#!/bin/sh\necho hi\n");
+        repo.write("conf/app.yaml", "app: one\n");
+        repo.commit_all("source");
+
+        let run = |dir: &Path, args: &[&str]| {
+            ApgCommand::new(args)
+                .cwd(dir)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+        let scan = |dir: &Path, args: &[&str]| -> String {
+            let out = run(dir, args);
+            let err = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(
+                out.status.success(),
+                "scan {args:?} in {}: {err}",
+                dir.display()
+            );
+            err
+        };
+        let db_of = |dir: &Path| {
+            dir.join(apg::specs::LAYOUT)
+                .join(apg::specs::TRANS)
+                .join("db.lbug")
+        };
+
+        // (1) The main checkout's cold scan records the yaml scaffolding under
+        // the file set it observed.
+        let cold = scan(&repo.root, &["scan", "."]);
+        assert!(
+            cold.contains("[load] writing parquet load files"),
+            "the cold scan must full-load: {cold}"
+        );
+
+        // (2) A second worktree of the SAME checkout observes a DIFFERENT yaml
+        // file set, so its scan writes a second yaml record — the most recent
+        // write — into the one shared store (`<git-common-dir>/apg`). Main is
+        // registered and live, so the collector keeps both records.
+        let wt = repo.start_project("other");
+        std::fs::create_dir_all(wt.join("other")).unwrap();
+        std::fs::write(wt.join("other/extra.yaml"), "app: two\n").unwrap();
+        let other = scan(&wt, &["scan", "."]);
+        assert!(
+            other.contains("[load] writing parquet load files"),
+            "the second worktree's cold scan must full-load: {other}"
+        );
+        assert!(
+            db_of(&wt).exists(),
+            "the second worktree must land its own database"
+        );
+
+        // (3) A localized md body edit in main: md re-emits and yaml is skipped,
+        // so its scaffolding is replayed from main's digest-addressed record.
+        repo.write("docs/a.md", "# A\n\nsecond\n");
+        let incremental = scan(&repo.root, &["scan", "."]);
+        assert!(
+            incremental.contains("[load] splice:"),
+            "the localized rescan must take the splice path: {incremental}"
+        );
+        assert!(
+            !incremental.contains("[load] writing parquet load files"),
+            "the splice path must skip the full load: {incremental}"
+        );
+        assert!(
+            incremental.contains("[scan] yaml: no changed targets"),
+            "yaml must be skipped, replaying its record for this file set: {incremental}"
+        );
+
+        let snapshot = scratch.join(format!("{tag}-snapshot"));
+        std::fs::create_dir_all(&snapshot).unwrap();
+        let incremental_db = snapshot.join("incremental.lbug");
+        std::fs::copy(db_of(&repo.root), &incremental_db).unwrap();
+
+        // (4) FORCE a full rebuild of the SAME tree without clearing the store,
+        // so the other worktree's records are still beside main's.
+        let forced = scan(&repo.root, &["scan", ".", "--force"]);
+        assert!(
+            forced.contains("[load] writing parquet load files"),
+            "the forced rebuild must full-load: {forced}"
+        );
+        assert!(
+            !forced.contains("[load] splice:"),
+            "the forced rebuild must not splice: {forced}"
+        );
+
+        // (5) The oracle: identical code-node rows (identity, location,
+        // code_type, status), identical Language roots and identical
+        // containment — with nothing leaked from the other worktree's yaml
+        // record.
+        let code = db_code_rows(&incremental_db);
+        for label in ["Module", "File", "Struct"] {
+            assert!(
+                !code[label].is_empty(),
+                "the code-table oracle must see {label} rows: {code:?}"
+            );
+        }
+        assert_eq!(
+            code,
+            db_code_rows(&db_of(&repo.root)),
+            "every Module/File/Struct/Function row must equal the forced full rebuild's"
+        );
+        let languages = db_language_rows(&incremental_db);
+        assert_eq!(
+            languages,
+            db_language_rows(&db_of(&repo.root)),
+            "every Language root must equal the forced full rebuild's"
+        );
+        for lang in ["md", "yaml", "sh"] {
+            assert!(
+                languages.contains(&vec![lang.to_string()]),
+                "the {lang} root must be present: {languages:?}"
+            );
+        }
+        let containment = db_containment_rows(&incremental_db);
+        assert!(
+            !containment.is_empty(),
+            "the containment oracle must see edges"
+        );
+        assert_eq!(
+            containment,
+            db_containment_rows(&db_of(&repo.root)),
+            "every containment edge must equal the forced full rebuild's"
+        );
+        assert!(
+            !code["Module"].iter().any(|r| r[0] == "yaml.other"),
+            "the other worktree's yaml scaffolding must not be replayed: {:?}",
+            code["Module"]
+        );
+        assert!(
+            !code["File"].iter().any(|r| r[0] == "other/extra.yaml"),
+            "the other worktree's yaml file must not be spliced: {:?}",
+            code["File"]
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&snapshot);
+        let _ = std::fs::remove_dir_all(&repo.root);
     }
 }
