@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-rm-leaves-a-clean-store",
+  "body": "`apg plan rm <project> --force` deletes every plan node and every feedback item reviewing one, leaving the store empty for a fresh `apg plan add`.",
+  "properties": {
+    "feature": "review-integrity"
+  },
+  "out": [],
+  "in": []
+}
