@@ -167,6 +167,62 @@ mod unit {
         assert_eq!(from_bytes::<ScaffoldingKey>(&encoded).expect("decode"), key);
     }
 
+    /// A JSONL-schema, projection or config-digest change moves both the unit
+    /// key and its language's scaffolding key, while identical inputs keep one.
+    #[test]
+    fn a_schema_projection_or_config_change_readdresses_a_unit_and_its_scaffolding() {
+        let unit = |jsonl_schema: &str, projection: &str, config_digest: &str| {
+            unit_key(&UnitKey {
+                format: FACTS_FORMAT_VERSION,
+                jsonl_schema: jsonl_schema.into(),
+                projection: projection.into(),
+                config_digest: config_digest.into(),
+                lang: "rust".into(),
+                rel: "src/lib.rs".into(),
+                oid: "deadbeef".into(),
+            })
+            .expect("encode the unit key")
+        };
+        let scaffolding = |jsonl_schema: &str, projection: &str, config_digest: &str| {
+            scaffolding_key(&ScaffoldingKey {
+                format: FACTS_FORMAT_VERSION,
+                jsonl_schema: jsonl_schema.into(),
+                projection: projection.into(),
+                config_digest: config_digest.into(),
+                lang: "rust".into(),
+                inputs_digest: "files-digest".into(),
+            })
+            .expect("encode the scaffolding key")
+        };
+        let base = ("jsonl-a", "projection-a", "cfg-a");
+
+        // Identical inputs address one record, not two.
+        assert_eq!(unit(base.0, base.1, base.2), unit(base.0, base.1, base.2));
+        assert_eq!(
+            scaffolding(base.0, base.1, base.2),
+            scaffolding(base.0, base.1, base.2)
+        );
+
+        // Any one of the three versions moving re-addresses the unit and its
+        // scaffolding row alike.
+        for (jsonl_schema, projection, config_digest) in [
+            ("jsonl-b", "projection-a", "cfg-a"),
+            ("jsonl-a", "projection-b", "cfg-a"),
+            ("jsonl-a", "projection-a", "cfg-b"),
+        ] {
+            assert_ne!(
+                unit(jsonl_schema, projection, config_digest),
+                unit(base.0, base.1, base.2),
+                "a unit must move when `{jsonl_schema}`/`{projection}`/`{config_digest}` does"
+            );
+            assert_ne!(
+                scaffolding(jsonl_schema, projection, config_digest),
+                scaffolding(base.0, base.1, base.2),
+                "a scaffolding row must move when `{jsonl_schema}`/`{projection}`/`{config_digest}` does"
+            );
+        }
+    }
+
     #[test]
     fn a_refs_key_is_the_worktree_prefix_then_the_path() {
         let mut worktree = [0u8; 16];
