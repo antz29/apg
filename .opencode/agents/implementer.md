@@ -484,13 +484,16 @@ reviewer:    apg_review_reject <f>                               → status = op
   grants are worktree-rooted (`apg/.worktrees/*/…`); main-checkout paths are
   denied. **Main is never a mutation place for you.**
 - The **durable spec tiers** are maintained by the **spec-writer**; durable
-  `node`/`edge` mutations are session acts driven by the spec-writer/
-  coordinator. You hold no `apg_node`/`apg_edge`/`apg_session` grant.
+  `node`/`edge` mutations are the spec-writer's, not yours — each durable write
+  takes the blocking worktree lock inside its one invocation (node file, one
+  commit, projection; no session to start, save or end). You hold no
+  `apg_node`/`apg_edge` grant.
 - The **plan** and all **feedback** live in transient, branch-local stores.
 - **Plan tasks carry a Task→Implementation verb** and target: `creates` (a
   planned node at the target FQN; a branch scan replaces it once your code
-  exists), `modifies` / `deletes` (the target must already resolve),
-  `renames` / `moves` (source target + destination FQN). Read tasks with
+  exists), `modifies` (existing code, or a planned node licensed at verify by
+  an earlier plan phase's `creates` of the same FQN) / `deletes` (existing
+  code only), `renames` / `moves` (source target + destination FQN). Read tasks with
   `apg_plan_tasks`. Make the code exist at exactly the FQN the task declares.
 
 ## Shell policy (deny-by-default, no chaining)

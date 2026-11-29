@@ -307,8 +307,10 @@ the read-only `apg_review`, make the fix or propose a wont-fix, and return an
 - A change-set is a **project** = branch + worktree; you operate with cwd inside
   the printed worktree (`<main>/apg/.worktrees/<name>`). Your path grants are
   worktree-rooted; main-checkout paths are denied.
-- Durable spec mutations are the spec-writer's session acts; you hold no
-  `apg_node`/`apg_edge`/`apg_session` grant. Plan and feedback are transient.
+- Durable spec mutations are the spec-writer's, not yours — each durable write
+  takes the blocking worktree lock inside its one invocation (node file, one
+  commit, projection; no session to start, save or end). You hold no
+  `apg_node`/`apg_edge` grant. Plan and feedback are transient.
 - Tasks carry a verb (`creates`/`modifies`/`deletes`/`renames`/`moves`) and
   target; read them with `apg_plan_tasks`.
 
