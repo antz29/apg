@@ -327,25 +327,6 @@ impl FactStore {
         Ok(())
     }
 
-    /// Writes every language's scaffolding from a [`ModuleScaffolding::extract`]
-    /// map, each under the observed-file-set digest `digests` holds for it. A
-    /// language with no digest was not observed by the writing scan, so it is
-    /// never written.
-    pub fn put_scaffolding_all(
-        &self,
-        by_lang: &BTreeMap<String, ModuleScaffolding>,
-        cache_key: &CacheKey,
-        digests: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        for (lang, scaffolding) in by_lang {
-            let Some(digest) = digests.get(lang) else {
-                continue;
-            };
-            self.put_scaffolding(lang, scaffolding, cache_key, digest)?;
-        }
-        Ok(())
-    }
-
     /// Reads a language's module scaffolding for exactly this observed file
     /// set, or `None` when no record is keyed on it (a different input set, a
     /// `1`-projection store, or a language never seen).
