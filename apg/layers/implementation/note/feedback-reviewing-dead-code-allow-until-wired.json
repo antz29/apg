@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "feedback-reviewing-dead-code-allow-until-wired",
+  "body": "feedback_reviewing carries a function-local #[allow(dead_code)] with a one-line reason because its two call sites — node_rm_change's reported count and cmd_node's mirror deletion — land in later phase-1 tasks; remove the allow once both consume the selector, and never widen it to a module-level or unrelated suppression.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
