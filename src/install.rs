@@ -680,7 +680,8 @@ fn write_migration_guide(apg_dir: &Path, old_version: Option<&str>) {
 /// item — so a scaffolded reviewer never inherits writer-action wording. Init
 /// is the layout's versioning/upgrade act (R9/R10): it re-runs idempotently
 /// and writes the binary version into `apg/config.json` (user code_type rules
-/// untouched) — `apg scan` and `apg project start` refuse to touch a layout
+/// untouched) only after the built-in `main` registry row and the suite install
+/// have landed — `apg scan` and `apg project start` refuse to touch a layout
 /// whose version is missing or does not share the binary's major.minor.
 pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     let dir = if args.is_empty() {
@@ -738,22 +739,22 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     if !cfg_path.exists() {
         std::fs::write(&cfg_path, DEFAULT_CONFIG_JSON)?;
     }
-    // The binary-managed version field (R9): init is the layout's upgrade
-    // act — write-through on every init, idempotent when already current.
-    // Capture the PREVIOUS version first (before the write overwrites it): it
-    // is the "from" bound of the migration guide written next.
+    // Capture the PREVIOUS version first: it is the "from" bound of the
+    // migration guide below. The binary-managed version field itself (R9) is
+    // written LAST, once the `main` registry row and the suite install have
+    // landed — writing it early would make a retry see a current version, skip
+    // the guide slice, and never finish the upgrade.
     let old_version = version_gate::config_version(&apg_dir);
     // The changelog-sliced migration guide (best-effort): the migration-agent
     // reads it from the repo's apg/ dir and works the tasks for the delta. It
     // is written ONLY when the layout version actually advances — a same-version
     // re-init is a no-op and must not clobber a still-pending guide. It is also
-    // written BEFORE the version bump below, so a failed guide write leaves the
+    // written BEFORE the version write below, so a failed guide write leaves the
     // layout on its old version and re-running `apg init` re-slices the same
     // (old, new] range.
     if old_version.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
         write_migration_guide(&apg_dir, old_version.as_deref());
     }
-    version_gate::ensure_config_version(&apg_dir, env!("CARGO_PKG_VERSION"))?;
 
     // Register the built-in `main` row in the main checkout's project registry
     // (`<main>/apg/.trans/projects.db`) on every init. Git is discovered
@@ -770,7 +771,10 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     let path = registry::registry_path(&main_root);
     let reg = registry::Registry::open(&path)
         .with_context(|| format!("opening the project registry at {}", path.display()))?;
-    let mut entry = match reg.get("main")? {
+    // The write-side lookup: a `main` row this binary cannot decode (written by
+    // another binary version) is treated as absent and a fresh row upserted, so
+    // init heals the index instead of aborting on it.
+    let mut entry = match reg.get_or_absent("main")? {
         Some(existing) => existing,
         None => registry::RegistryEntry::new("main", &main_root),
     };
@@ -781,6 +785,14 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
 
     let opencode_dir = user_opencode_dir()?;
     let (suite_files, agents, pruned) = install_suite(&opencode_dir)?;
+
+    // The binary-managed version field (R9) is the LAST mutation of the upgrade
+    // act: it names only a version whose built-in `main` registry row and suite
+    // install both landed. A registry or suite-install failure above returns
+    // before this line, so the previous version stays in place and re-running
+    // `apg init` resumes the upgrade instead of short-circuiting on a version
+    // that claims work it never did.
+    version_gate::ensure_config_version(&apg_dir, env!("CARGO_PKG_VERSION"))?;
 
     if !opencode_dir
         .join("node_modules")
