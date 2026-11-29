@@ -4223,19 +4223,18 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// `apg node rm` on a node reviewed by outstanding (open/actioned)
-    /// Feedback PROCEEDS — the writer decides — and the write-time warning
-    /// naming each unresolved item (`apg: warning: removing `<fqn>` — it is
-    /// reviewed by unresolved feedback: …`) reaches the CALLER's stderr while
-    /// the removal completes. The Feedback records are authoritative and
-    /// survive the target's removal; `apg review list` still reports both items
-    /// marked `(removed target)`. A node whose items are all `resolved`, and a
-    /// node with no items, remove cleanly with NO warning. Every add/rm is its
-    /// own durable invocation.
+    /// `apg node rm` on a node reviewed by Feedback DELETES those Feedback
+    /// records together with their `Reviews` edges and reports the removed
+    /// count on stdout (`Removed node <fqn> (deleted <n> feedback record(s))`).
+    /// The law deletes per `Reviews` target and never per status, so an open,
+    /// an actioned AND a resolved (closed) item reviewing the removed target
+    /// all go with it — afterwards none of them appear in `apg review list`.
+    /// A node with no items removes cleanly and reports zero. Every add/rm is
+    /// its own durable invocation.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn node_rm_warns_on_outstanding_feedback_and_keeps_the_record() {
-        let (wt_apg, repo, wt) = mutation_fixture("node-rm-warn");
+    fn node_rm_deletes_the_target_s_feedback_and_reports_the_count() {
+        let (wt_apg, repo, wt) = mutation_fixture("node-rm-delete");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -4253,7 +4252,7 @@ mod e2e {
             out
         };
 
-        // --- Outstanding feedback (one open, one actioned) → removal proceeds ---
+        // --- Open + actioned feedback are deleted with their target ---
         run(&[
             "node",
             "add",
@@ -4283,46 +4282,36 @@ mod e2e {
         ]);
         run(&["review", "action", "foo/feedback-2", "--fix"]);
 
-        // The warning names each unresolved item on the CLIENT's stderr, while
-        // the removal completes.
+        // The removal reports the deleted-feedback count on stdout and no
+        // longer warns about feedback on stderr.
         let rm = run(&["node", "rm", "requirements", "requirement", "gone"]);
+        let stdout = String::from_utf8_lossy(&rm.stdout);
+        assert_eq!(
+            stdout.trim_end(),
+            "Removed node requirements.requirement.gone (deleted 2 feedback record(s))",
+            "the removal must report both deleted-feedback records"
+        );
         let stderr = String::from_utf8_lossy(&rm.stderr);
         assert!(
-            stderr.contains("apg: warning: removing `requirements.requirement.gone`"),
-            "the warning must name the removed node on the client's stderr: {stderr}"
-        );
-        assert!(
-            stderr.contains("it is reviewed by unresolved feedback:"),
-            "the warning must announce the unresolved feedback: {stderr}"
-        );
-        assert!(
-            stderr.contains("foo/feedback-1 (open)"),
-            "the warning must name the open item: {stderr}"
-        );
-        assert!(
-            stderr.contains("foo/feedback-2 (actioned)"),
-            "the warning must name the actioned item: {stderr}"
+            !stderr.contains("apg: warning:"),
+            "a removal must not warn about feedback any more: {stderr}"
         );
         assert!(
             !layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "gone").exists(),
             "the removed node must not survive as a node file"
         );
 
-        // The records survive the target's removal and still list, marked.
+        // The items were deleted with their target — they no longer list.
         let listed = run(&["review", "list"]);
-        let out = String::from_utf8(listed.stdout).unwrap();
+        let out = String::from_utf8_lossy(&listed.stdout);
         assert!(
-            out.lines()
-                .any(|l| l == "foo/feedback-1,open,,requirements.requirement.gone (removed target)"),
-            "the open item must survive and list against its removed target: {out}"
-        );
-        assert!(
-            out.lines().any(|l| l
-                == "foo/feedback-2,actioned,fixed,requirements.requirement.gone (removed target)"),
-            "the actioned item must survive and list against its removed target: {out}"
+            !out.contains("foo/feedback-1") && !out.contains("foo/feedback-2"),
+            "both items must be deleted with their target, not listed: {out}"
         );
 
-        // --- All resolved → removal still succeeds ---
+        // --- A resolved (closed) item is deleted too: the law is per target ---
+        // The deleted items leave the store empty, so the next item takes
+        // `feedback-1` again.
         run(&[
             "node",
             "add",
@@ -4341,20 +4330,32 @@ mod e2e {
             "--project",
             "foo",
         ]);
-        run(&["review", "resolve", "foo/feedback-3"]);
-        // An all-resolved node removes without the outstanding-feedback warning.
+        run(&["review", "resolve", "foo/feedback-1"]);
+        // A status-closed item still follows its removed target.
         let rm = run(&["node", "rm", "requirements", "requirement", "calm"]);
+        let stdout = String::from_utf8_lossy(&rm.stdout);
+        assert_eq!(
+            stdout.trim_end(),
+            "Removed node requirements.requirement.calm (deleted 1 feedback record(s))",
+            "a resolved item is deleted with its target too, so the count is one"
+        );
         let stderr = String::from_utf8_lossy(&rm.stderr);
         assert!(
             !stderr.contains("apg: warning:"),
-            "an all-resolved node must remove without a warning: {stderr}"
+            "a resolved item's removal must not warn: {stderr}"
         );
         assert!(
             !layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "calm").exists(),
-            "the all-resolved node's removal must land"
+            "the resolved node's removal must land"
+        );
+        let listed = run(&["review", "list"]);
+        let out = String::from_utf8_lossy(&listed.stdout);
+        assert!(
+            !out.contains("foo/feedback-1"),
+            "the resolved item must be deleted with its target, not listed: {out}"
         );
 
-        // --- No feedback → removal still succeeds ---
+        // --- No feedback → removal succeeds and reports zero ---
         run(&[
             "node",
             "add",
@@ -4364,8 +4365,13 @@ mod e2e {
             "--body",
             "x",
         ]);
-        // An unreviewed node removes without a warning too.
         let rm = run(&["node", "rm", "requirements", "requirement", "bare"]);
+        let stdout = String::from_utf8_lossy(&rm.stdout);
+        assert_eq!(
+            stdout.trim_end(),
+            "Removed node requirements.requirement.bare (deleted 0 feedback record(s))",
+            "an unreviewed node must report zero deleted feedback records"
+        );
         let stderr = String::from_utf8_lossy(&rm.stderr);
         assert!(
             !stderr.contains("apg: warning:"),
