@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "restricted-scan-keeps-every-item",
+  "body": "A scan whose view a --module, --exclude-path, --blacklist, or apg/config.json scope narrowing restricts keeps every feedback item, because a target a partial view omits remains in the model.",
+  "properties": {
+    "feature": "review-integrity"
+  },
+  "out": [],
+  "in": []
+}
