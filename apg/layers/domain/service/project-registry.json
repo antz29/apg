@@ -69,6 +69,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.init-registry-recovery-covered-end-to-end",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.concurrent-registry-reads-share-the-store",
+      "properties": {}
     }
   ],
   "in": [
