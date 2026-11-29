@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "registry-write-fails-init",
-  "body": "`apg init` aborts with the registry path named when the project registry cannot be opened or written; an undecodable built-in `main` row is treated as absent and a fresh row is written, and init proceeds.",
+  "body": "`apg init` aborts with the registry path named when the project registry cannot be opened, and treats an undecodable row as absent so a fresh row is written and init proceeds; a failure inside a write transaction surfaces the store's own error, unnamed by the path.",
   "properties": {},
   "out": [
     {
