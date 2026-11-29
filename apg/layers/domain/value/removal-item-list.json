@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "removal-item-list",
+  "body": "The review items a removal deletes, each named with its identity in the removal report.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
