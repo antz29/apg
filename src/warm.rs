@@ -91,6 +91,7 @@ pub fn warm_prepared(
         targets_rel: BTreeSet::new(),
         changed_rel: BTreeSet::new(),
         removed_fqns: BTreeSet::new(),
+        departed_fqns: BTreeSet::new(),
         reuse_candidates,
         manifest,
         recorded_content_key: record.content_key.clone(),

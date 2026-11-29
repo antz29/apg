@@ -277,6 +277,12 @@ pub struct Prepared {
     /// FQNs that disappeared with the delta's removed/renamed-away files — the
     /// subtraction half of the full-universe seam.
     pub removed_fqns: BTreeSet<String>,
+    /// The whole-tree prune's complete departure set: every code FQN and
+    /// `File` FQN a whole-tree scan no longer carries (a deleted or renamed-away
+    /// source file). Populated on the delta path and on every full-scan return
+    /// that resolved a store; consumed only by the prune, never the shared
+    /// [`Self::removed_fqns`].
+    pub departed_fqns: BTreeSet<String>,
     /// The checkout-relative files that are byte-identical to the prior scan
     /// and outside the target set — the fact-reuse candidates.
     pub reuse_candidates: Vec<ReuseFile>,
@@ -389,16 +395,54 @@ pub struct PipelineInput {
     pub recorded_content_key: Option<String>,
 }
 
+/// True when the scan root IS the repository identity base
+/// ([`crate::git::repo_rel`]), so a scan-root-relative manifest path is also its
+/// repo-relative `File` FQN.
+fn scan_root_is_identity_base(scan_root: &Path) -> bool {
+    std::fs::canonicalize(scan_root).is_ok_and(|root| root == crate::git::repo_rel(scan_root))
+}
+
+/// The departure set a whole-tree prune consumes, derived from a recorded
+/// baseline: every FQN the recorded signature map attributes to a recorded path
+/// the current manifest no longer carries, plus that path as a `File` FQN when
+/// [`scan_root_is_identity_base`].
+fn departed_against(
+    recorded: Option<&Manifest>,
+    state: &State,
+    current: &Manifest,
+    scan_root: &Path,
+) -> BTreeSet<String> {
+    let Some(recorded) = recorded else {
+        return BTreeSet::new();
+    };
+    let file_fqn = scan_root_is_identity_base(scan_root);
+    let mut departed = BTreeSet::new();
+    for rel in recorded.entries.keys() {
+        if current.entries.contains_key(rel) {
+            continue;
+        }
+        if file_fqn {
+            departed.insert(rel.clone());
+        }
+        if let Some(sigs) = state.signatures.get(rel) {
+            departed.extend(sigs.iter().map(|s| s.fqn.clone()));
+        }
+    }
+    departed
+}
+
 /// Prepares the incremental scan: computes the delta + fallbacks, the changed
-/// set, the re-emission target set, the removed-FQN set, and the reusable-file
-/// list.
+/// set, the re-emission target set, the removed-FQN set, the prune's departure
+/// set, and the reusable-file list.
 ///
 /// `force` is the caller's from-scratch request (`apg scan --force`): it
-/// returns the full-scan [`Prepared`] with [`FullScanReason::Forced`] BEFORE
-/// the recorded scan, the delta and the stored manifest/state are read, so the
-/// shared fact store is never consulted for the reuse decision. The store root
-/// is still resolved (the completed rebuild records a fresh baseline there)
-/// and the current manifest is still built.
+/// returns the full-scan [`Prepared`] with [`FullScanReason::Forced`] and no
+/// reuse candidate, so the shared fact store is never consulted for the reuse
+/// decision (the recorded scan record and the delta are not read). The store
+/// root is still resolved (the completed rebuild records a fresh baseline
+/// there) and the current manifest is still built; the recorded manifest and
+/// signature map are read only to populate [`Prepared::departed_fqns`], the
+/// whole-tree prune's departure set — never a reuse decision.
 ///
 /// The signature early cutoff uses the persisted signature map: a changed file
 /// whose byte edit did not alter its exported signature does **not** pull its
@@ -418,6 +462,7 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
                 targets_rel: BTreeSet::new(),
                 changed_rel: BTreeSet::new(),
                 removed_fqns: BTreeSet::new(),
+                departed_fqns: BTreeSet::new(),
                 reuse_candidates: Vec::new(),
                 manifest: Manifest::build(scan_root),
                 recorded_content_key: None,
@@ -426,6 +471,10 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
         }
     };
     if force {
+        let manifest = Manifest::build(scan_root);
+        let recorded = Manifest::load(&store_root, scan_root);
+        let state = State::load(&store_root, scan_root);
+        let departed_fqns = departed_against(recorded.as_ref(), &state, &manifest, scan_root);
         return Prepared {
             store_root,
             cache_key,
@@ -433,8 +482,9 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
             targets_rel: BTreeSet::new(),
             changed_rel: BTreeSet::new(),
             removed_fqns: BTreeSet::new(),
+            departed_fqns,
             reuse_candidates: Vec::new(),
-            manifest: Manifest::build(scan_root),
+            manifest,
             recorded_content_key: None,
             previous: None,
         };
@@ -448,7 +498,12 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
     let manifest = Manifest::build(scan_root);
     if let Some(reason) = plan.full_scan {
         // A full scan still records its manifest/facts on completion (the cold
-        // baseline the next scan diffs against); only reuse is disabled.
+        // baseline the next scan diffs against); only reuse is disabled. The
+        // recorded manifest/signature map are read only for the prune's
+        // departure set.
+        let recorded = Manifest::load(&store_root, scan_root);
+        let state = State::load(&store_root, scan_root);
+        let departed_fqns = departed_against(recorded.as_ref(), &state, &manifest, scan_root);
         return Prepared {
             store_root,
             cache_key,
@@ -456,6 +511,7 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
             targets_rel: BTreeSet::new(),
             changed_rel: BTreeSet::new(),
             removed_fqns: BTreeSet::new(),
+            departed_fqns,
             reuse_candidates: Vec::new(),
             manifest,
             recorded_content_key: None,
@@ -620,6 +676,7 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
             targets_rel: BTreeSet::new(),
             changed_rel: BTreeSet::new(),
             removed_fqns: BTreeSet::new(),
+            departed_fqns: departed_against(recorded.as_ref(), &state, &manifest, scan_root),
             reuse_candidates: Vec::new(),
             manifest,
             recorded_content_key: None,
@@ -651,6 +708,15 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
         }
     }
 
+    // The prune's departure set: the removed FQNs plus, when the scan root IS
+    // the repository identity base, each departed path as its `File` FQN (the
+    // scan-root-relative path is then the repo-relative identity).
+    let mut departed_fqns = removed_fqns.clone();
+    if scan_root_is_identity_base(scan_root) {
+        departed_fqns.extend(deleted.iter().cloned());
+        departed_fqns.extend(git_delta.renamed.iter().map(|(old, _)| old.clone()));
+    }
+
     Prepared {
         store_root,
         cache_key,
@@ -658,6 +724,7 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
         targets_rel,
         changed_rel,
         removed_fqns,
+        departed_fqns,
         reuse_candidates,
         manifest,
         recorded_content_key,
