@@ -4,6 +4,12 @@
   "name": "persist-rm-deletion-verification-floor",
   "body": "persist_rm's pre-write plan-store diff, five-mirror sweep and summed deleted-count print carry no dedicated test of their own; their verification floor is the plan-rm e2e pins that delete feedback through the four arms (phase 1 tasks 8, 10 and 11), which key on the printed line \"Deleted {n} feedback record(s) reviewing removed plan nodes\" and on the branch-graph absence of the deleted items, so add a focused unit test over the diff and sweep if those arm pins stop exercising a changed path.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.authoring.persist_rm",
+      "properties": {}
+    }
+  ],
   "in": []
 }
