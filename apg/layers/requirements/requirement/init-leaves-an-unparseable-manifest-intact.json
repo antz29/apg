@@ -12,6 +12,11 @@
       "kind": "requires",
       "source": "requirements.stakeholder.agent-suite-maintainer",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.opencode-suite-install-v2",
+      "properties": {}
     }
   ]
 }
