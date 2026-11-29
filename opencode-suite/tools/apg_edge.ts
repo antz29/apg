@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { resolveProjectWorktree, runInProject, type ToolContext } from "../lib/apg.ts"
+import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 type ApgEdgeInput = {
   project: string
@@ -62,6 +62,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)

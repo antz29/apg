@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import path from "node:path"
-import { runCypher, lit, resolveProjectPath, resolveProjectWorktree, type ToolContext } from "../lib/apg.ts"
+import { runCypher, lit, resolveProjectPath, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 type ApgHunkInput = {
   project: string
@@ -47,6 +47,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)

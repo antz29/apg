@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { runCypher, resolveProjectWorktree, type ToolContext } from "../lib/apg.ts"
+import { runCypher, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 type ApgQueryInput = { project: string; query: string }
 
@@ -36,6 +36,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)

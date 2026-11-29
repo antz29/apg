@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { apgBinary, resolveProjectWorktree, type ToolContext } from "../lib/apg.ts"
+import { apgBinary, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 type ApgScanInput = {
   project: string
@@ -65,6 +65,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           merged.projectName = input.project
           const worktree = await resolveProjectWorktree(merged, input.project)

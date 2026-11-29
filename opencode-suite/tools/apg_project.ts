@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { mainCheckoutRoot, resolveProjectWorktree, runCli, runInProject, type ToolContext } from "../lib/apg.ts"
+import { mainCheckoutRoot, resolveProjectWorktree, runCli, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 type ApgProjectInput = { project: string; action: "start" | "verify" | "merge" | "claim" }
 
@@ -32,6 +32,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           const { action, project } = input
           if (!action || !project) return { content: "Error: action and project are required" }

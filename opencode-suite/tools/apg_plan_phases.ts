@@ -8,6 +8,7 @@ import {
   resolveProjectWorktree,
   REQUIREMENT_FQN_PREFIX,
   type RequirementScope,
+  sessionAncestors,
   type ToolContext,
 } from "../lib/apg.ts"
 
@@ -41,6 +42,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)

@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import fs from "node:fs"
 import path from "node:path"
-import { fsScopeDecision, resolveProjectWorktree, type ToolContext } from "../lib/apg.ts"
+import { fsScopeDecision, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 type ApgMvInput = { project: string; from: string; to: string }
 
@@ -41,6 +41,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           const { from, to } = input
           if (!from || !to) return { content: "Error: from and to are required" }

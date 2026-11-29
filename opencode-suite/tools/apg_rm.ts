@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import fs from "node:fs"
 import path from "node:path"
-import { fsScopeDecision, resolveProjectWorktree, type ToolContext } from "../lib/apg.ts"
+import { fsScopeDecision, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 type ApgRmInput = { project: string; paths: string[]; recursive?: boolean }
 
@@ -42,6 +42,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)

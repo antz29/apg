@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { runCypher, lit, csvToRows, resolveProjectWorktree, type ToolContext } from "../lib/apg.ts"
+import { runCypher, lit, csvToRows, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 /** The per-kind operation rel tables (SCHEMA.md task tier) with the kind and
  *  verb each one carries, in the projection's table order. */
@@ -56,6 +56,7 @@ export default Plugin.define({
             messageID: context.messageID,
             id: context.id,
             location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
           }
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)
