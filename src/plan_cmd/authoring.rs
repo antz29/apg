@@ -14,8 +14,10 @@ use super::{load_plan, plan_project, require_apg_root, spec_has_requirement, wri
 
 /// Core of the plan-record `add` arm (`apg plan add <project>` — no second
 /// positional): writes the Plan record into the transient plan store
-/// (`.trans/plans/<project>.jsonl`) and refuses when that store already
-/// exists. The plan is the tier-4 bridge for a project whose requirements
+/// (`.trans/plans/<project>.jsonl`) and refuses only when that store already
+/// holds a Plan record — a store carrying transient feedback items alone is
+/// not a plan, so the new Plan record is appended to it and those items
+/// survive. The plan is the tier-4 bridge for a project whose requirements
 /// live in the layers store (`apg/layers/requirements/`, SPEC §5). The legacy
 /// spec-exists gate (the old `apg/specs/<project>.jsonl` and `apg spec init`)
 /// is gone: a plan without any requirement node files yet is allowed, but the
@@ -31,7 +33,12 @@ pub fn plan_init_at(
     strategy: &str,
 ) -> anyhow::Result<bool> {
     let path = specs::plan_jsonl_path(apg_root, project);
-    if path.exists() {
+    let mut records = if path.exists() {
+        specs::read_jsonl(&path)?
+    } else {
+        Vec::new()
+    };
+    if records.iter().any(|r| matches!(r, Record::Plan { .. })) {
         anyhow::bail!(
             "plan for `{project}` already exists at {} — use `apg plan update {project}` to change it or `apg plan rm {project}` to remove it",
             path.display()
@@ -40,11 +47,11 @@ pub fn plan_init_at(
     let has_requirements = crate::layers::read_existing_nodes(apg_root)?
         .iter()
         .any(|n| n.layer == "requirements" && n.node_type == "requirement");
-    let records = vec![Record::Plan {
+    records.push(Record::Plan {
         fqn: format!("{project}/plan"),
         title: title.to_string(),
         strategy: strategy.to_string(),
-    }];
+    });
     write_through(apg_root, project, &records)?;
     Ok(has_requirements)
 }
