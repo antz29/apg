@@ -344,7 +344,7 @@ filter by `code_type` instead of excluding it.
 | Units a diff hunk touches | `apg_hunk {path, startLine, endLine}` |
 | What the scanner could not resolve | `apg_unresolved {fqn}` or `{path}` |
 | The authored spec, per layer | `apg_query "MATCH (n) WHERE n.fqn STARTS WITH 'requirements.' RETURN n.fqn, n.body"` |
-| Trace the spine to code | `MATCH (s:Service)-[:DrivenBy]->(r:Requirement)<-[:Realises]-(c:Component)-[:SpecImplementedBy]->(code)` |
+| Trace the spine to code | `MATCH (s:Service)-[:DrivenBy]->(r:Requirement), (c:Component)-[:Realises]->(s), (c)-[:SpecImplementedBy]->(code)` |
 | Plan overview; phases; tasks | `apg_plan`; `apg_plan_phases`; `apg_plan_tasks` |
 | Pre-merge coherence gate | `apg_plan_verify {project}` |
 | Review feedback | `apg_review {target?}` |
