@@ -41,6 +41,11 @@
       "kind": "contains",
       "target": "requirements.requirement.review-list-shows-orphaned-feedback",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-add-refuses-only-on-a-plan-record",
+      "properties": {}
     }
   ],
   "in": [
