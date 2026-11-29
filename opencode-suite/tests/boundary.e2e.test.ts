@@ -1276,3 +1276,132 @@ test.skipIf(!enabled)(
   },
   15000,
 )
+
+// DELEGATED AUTHORISATION. A project's registry row is owned by the session
+// that started it — the navigator. A tool call from a session the navigator
+// SPAWNED must be authorised on that project: the tool derives the caller's
+// session-id chain with `sessionAncestors` and exports it on the child env as
+// `APG_CALLER_ANCESTORS`, and the binary's `require_owner` admits the call when
+// the owner appears in that chain. A session OUTSIDE the chain is refused with
+// the binary's ownership refusal. Both scenarios run through `apg_query`'s
+// spawn — the real `callerEnv` → child path, never a hand-written env on the
+// binary — and only against a scratch /tmp repo
+// (`global.constraint.no-real-project-test`). The pair discriminates on the
+// chain alone: `child` is not the owner but reaches it, `stranger` has no
+// parentID, so only the admitted half can succeed.
+test.skipIf(!enabled || !binary)(
+  "e2e: a session delegated by the project's owning navigator is admitted, while a session outside its parentID chain is refused",
+  async () => {
+    const bin = binary as string
+    const previousBinary = process.env.APG_BINARY
+    const previousHome = process.env.HOME
+    const previousSession = process.env.APG_CALLER_SESSION
+    const previousAncestors = process.env.APG_CALLER_ANCESTORS
+    const previousProject = process.env.APG_PROJECT
+    process.env.APG_BINARY = bin
+    // The ONLY caller context is what each spawn sets: nothing ambient may
+    // admit either call (the owner is named explicitly on the start spawn).
+    delete process.env.APG_CALLER_SESSION
+    delete process.env.APG_CALLER_ANCESTORS
+    delete process.env.APG_PROJECT
+
+    const repo = scratchRepo()
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-delegation-home-"))
+    // Keep `apg init` hermetic: pre-create the plugin dir so it never shells
+    // out to `bun install`, and redirect HOME so no spawn reads a real
+    // `~/.config/opencode` (`global.constraint.no-real-project-test`).
+    fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+      recursive: true,
+    })
+    process.env.HOME = home
+    const env = { ...process.env, HOME: home }
+    const project = "suite-delegation"
+    const owner = "navigator"
+    try {
+      const run = (args: string[], extraEnv: Record<string, string> = {}) =>
+        Bun.spawnSync({
+          cmd: [bin, ...args],
+          cwd: repo,
+          env: { ...env, ...extraEnv },
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+      const git = (args: string[]) =>
+        Bun.spawnSync({ cmd: ["git", ...args], cwd: repo, env, stdout: "pipe", stderr: "pipe" })
+
+      expect(run(["init", "."]).exitCode).toBe(0)
+      // Commit the scaffold so the recorded scan matches the checkout state and
+      // `project start`'s clean-default gate passes.
+      git(["add", "-A"])
+      git(["commit", "-q", "-m", "apg init"])
+      const scan = run(["scan", "."])
+      if (scan.exitCode !== 0) throw new Error(`scan failed: ${scan.stderr.toString()}`)
+      // The row is owned by the session that starts the project: the navigator.
+      const started = run(["project", "start", project], { APG_CALLER_SESSION: owner })
+      if (started.exitCode !== 0) {
+        throw new Error(`project start failed: ${started.stderr.toString()}`)
+      }
+
+      // The faked opencode 2.x session graph behind `sessionAncestors`:
+      // `child` -> `mid` -> `navigator`, with `navigator` at the root (a lookup
+      // with no parentID ends the walk). `stranger` is absent, so its chain is
+      // itself alone.
+      const parents: Record<string, string> = { child: "mid", mid: owner }
+      type AddedTool = {
+        execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+      }
+      const added: AddedTool[] = []
+      const editor = { add: (tool: AddedTool) => added.push(tool) }
+      await apgQuery.setup({
+        location: { directory: repo },
+        permission: { assert: async () => {} },
+        session: {
+          get: async ({ sessionID }: { sessionID: string }) => {
+            const parentID = parents[sessionID]
+            return parentID ? { parentID } : {}
+          },
+        },
+        tool: { transform: async (fn: (e: typeof editor) => void) => void fn(editor) },
+      } as never)
+      expect(added).toHaveLength(1)
+      const tool = added[0]
+      const query = "MATCH (n) RETURN count(*)"
+
+      // ADMITTED: `child` is NOT the owner, but its parentID chain reaches
+      // `navigator`. The tool's spawn carries that chain as
+      // `APG_CALLER_ANCESTORS` (`callerEnv`), and the binary admits the
+      // project-bound query on it alone.
+      const admitted = await tool.execute!({ project, query }, v2Context(repo, { sessionID: "child" }))
+      expect(admitted.content.startsWith(QUERY_FAILED_PREFIX)).toBe(false)
+      const rows = admitted.content.split("\n").filter((line) => line.length > 0)
+      expect(rows.length).toBeGreaterThanOrEqual(2)
+      expect(Number(rows[1])).toBeGreaterThan(0)
+
+      // REFUSED: the SAME call from `stranger`, whose chain is itself alone,
+      // is the binary's ownership refusal — so the chain (not the bare session
+      // id) is what admits the delegated call.
+      const refused = await tool.execute!(
+        { project, query },
+        v2Context(repo, { sessionID: "stranger" }),
+      )
+      expect(refused.content.startsWith(QUERY_FAILED_PREFIX)).toBe(true)
+      expect(refused.content).toContain(`owned by session \`${owner}\``)
+      expect(refused.content).toContain("parentID chain may use it")
+      expect(refused.content).toContain(`apg project claim ${project}`)
+    } finally {
+      if (previousBinary === undefined) delete process.env.APG_BINARY
+      else process.env.APG_BINARY = previousBinary
+      if (previousHome === undefined) delete process.env.HOME
+      else process.env.HOME = previousHome
+      if (previousSession === undefined) delete process.env.APG_CALLER_SESSION
+      else process.env.APG_CALLER_SESSION = previousSession
+      if (previousAncestors === undefined) delete process.env.APG_CALLER_ANCESTORS
+      else process.env.APG_CALLER_ANCESTORS = previousAncestors
+      if (previousProject === undefined) delete process.env.APG_PROJECT
+      else process.env.APG_PROJECT = previousProject
+      fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  },
+  60000,
+)
