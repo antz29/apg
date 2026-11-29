@@ -613,15 +613,18 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
     // ps file in the manifest, so none is reused from cached facts.
     crate::ps::widen_targets(&mut targets_rel, &manifest);
 
-    // A language with no scaffolding record for exactly its observed input set
-    // cannot be reconstructed when its frontend is skipped: pass 2b would insert
-    // a `Language` root and modules nothing attests. Promote every one of its
-    // observed files into the target set so its frontend runs and records the
-    // scaffolding it emits — the prepare-side analog of `warm::warm_prepared`'s
-    // record-missing fallback. Only a partial scan (a non-empty target set) can
-    // skip a language — an empty target set runs every frontend unfiltered — so
-    // an empty set is left untouched, and the `inputs_digest` file-set spelling
-    // (language bucket, tool-owned layout pruned) matches pass 2b's read.
+    // A language whose scaffolding record cannot reconstruct exactly its
+    // observed input set cannot be replayed when its frontend is skipped: a
+    // missing record leaves pass 2b inserting a `Language` root and modules
+    // nothing attests, and a present record that omits a declaration its own
+    // reused units carry replays an incomplete language. Promote every one of
+    // its observed files into the target set so its frontend runs and re-emits
+    // (and re-records) that language — the prepare-side analog of
+    // `warm::warm_prepared`'s record-missing/record-incomplete fallback. Only a
+    // partial scan (a non-empty target set) can skip a language — an empty
+    // target set runs every frontend unfiltered — so an empty set is left
+    // untouched, and the `inputs_digest` file-set spelling (language bucket,
+    // tool-owned layout pruned) matches pass 2b's read.
     if !targets_rel.is_empty() {
         let store = FactStore::at(store_root.clone()).load();
         let configured: BTreeSet<&str> = config
@@ -641,7 +644,23 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
                 continue;
             }
             let digest = crate::cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-            if store.scaffolding(lang, &cache_key, &digest).is_none() {
+            let reproducible = store
+                .scaffolding(lang, &cache_key, &digest)
+                .is_some_and(|record| {
+                    let files: Vec<(String, String, String)> = reuse_candidates
+                        .iter()
+                        .filter(|f| f.lang == lang)
+                        .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
+                        .collect();
+                    crate::warm::record_reproduces_language_modules(
+                        lang,
+                        &record.modules,
+                        &files,
+                        &store,
+                        &cache_key,
+                    )
+                });
+            if !reproducible {
                 targets_rel.extend(
                     manifest
                         .entries
