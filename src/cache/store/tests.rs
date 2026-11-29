@@ -124,7 +124,7 @@ mod unit {
     }
 
     #[test]
-    fn the_five_part_unit_key_carries_no_inputs_or_root() {
+    fn the_seven_part_unit_key_carries_no_inputs_or_root() {
         let key = UnitKey {
             format: FACTS_FORMAT_VERSION,
             jsonl_schema: "jsonl-schema".into(),
