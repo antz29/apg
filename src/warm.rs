@@ -25,9 +25,10 @@ use crate::{cache, delta, git, graph, incremental};
 /// is then judged without a source walk: every entry of that manifest
 /// outside the tool-owned top-level `apg/` layout must have a stored fact unit
 /// under the current key (the layout itself is never scanned as code, so it is
-/// ignored), and every such language must have stored module scaffolding. A
-/// single missing unit/scaffold is a miss (the caller falls back), so the warm
-/// path can never assemble an incomplete graph.
+/// ignored), and every such language's stored module scaffolding must reproduce
+/// every declaration its own reused units carry. A single missing
+/// unit/scaffold, or a scaffold that omits a declaration, is a miss (the caller
+/// falls back), so the warm path can never assemble an incomplete graph.
 pub fn warm_prepared(
     project_dir: &Path,
     apg_root: &Path,
@@ -80,7 +81,18 @@ pub fn warm_prepared(
         // runs the ordinary prepare, whose missing-record promotion runs the
         // frontend).
         let digest = cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-        store.scaffolding(lang, &cache_key, &digest)?;
+        let record = store.scaffolding(lang, &cache_key, &digest)?;
+        // A record that cannot reproduce every declaration its own reused units
+        // carry would replay an incomplete language — fall back, so the
+        // ordinary prepare reruns that language's frontend.
+        let files: Vec<(String, String, String)> = reuse_candidates
+            .iter()
+            .filter(|f| f.lang == *lang)
+            .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
+            .collect();
+        if !record_reproduces_language_modules(lang, &record.modules, &files, &store, &cache_key) {
+            return None;
+        }
     }
     // The row's refs describe this tree; `manifest.root` is already the reading
     // checkout, so the re-recorded baseline stays coherent.
