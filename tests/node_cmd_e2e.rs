@@ -3446,11 +3446,12 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// A `node rm`'s warning is SCOPED to the current project's `.trans`
-    /// mirror, matching the direct builder's
-    /// `specs::project_transient_files(project)` scope: a second project's
-    /// Feedback reviewing the same node is never named, and the CLI warning
-    /// matches the builder's byte-for-byte.
+    /// A `node rm`'s deleted-feedback sweep is SCOPED to the current project's
+    /// `.trans` mirror, matching `specs::project_transient_files(project)`:
+    /// the removal deletes the current project's Feedback reviewing the node
+    /// (with its `Reviews` edge) and reports that count, while a second
+    /// project's Feedback reviewing the SAME node — and its `Reviews` edge —
+    /// survive in that project's own mirror, never deleted by this removal.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn rm_feedback_warning_is_scoped_to_the_project() {
@@ -3507,28 +3508,23 @@ mod e2e {
         // matches the tree the write's staleness gate compares against.
         testutil::scan_checkout(&wt).unwrap();
 
-        // The direct-path builder over the intact `.trans` yields exactly one
-        // warning, scoped to `foo` by `project_transient_files(apg_root, "foo")`.
+        // The direct builder over the intact `.trans` counts only the current
+        // project's review (foo), never the other project's, and produces no
+        // warning: the count rides the removal message.
         let args = av(&["rm", "requirements", "requirement", "reviewed"]);
         let direct = build_change(&wt_apg, "node", &args).unwrap();
-        assert_eq!(
-            direct.warnings.len(),
-            1,
-            "the builder must yield exactly one warning: {:?}",
+        assert!(
+            direct.warnings.is_empty(),
+            "the removal must not warn: {:?}",
             direct.warnings
         );
-        let direct_warning = direct.warnings[0].as_str();
-        assert!(
-            direct_warning.contains("foo/feedback-1 (open)"),
-            "the builder's warning must name the project's feedback: {direct_warning}"
-        );
-        assert!(
-            !direct_warning.contains("other"),
-            "the builder must not name another project's feedback: {direct_warning}"
+        assert_eq!(
+            direct.message,
+            "Removed node requirements.requirement.reviewed (deleted 1 feedback record(s))",
+            "the builder must count only the current project's feedback"
         );
 
-        // The CLI rm admits with the same warning, and the other project's
-        // feedback is never named.
+        // The CLI rm succeeds, reports the deleted count, and never warns.
         let out =
             testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "reviewed"])
                 .cwd(&wt)
@@ -3541,20 +3537,48 @@ mod e2e {
         );
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),
-            "Removed node requirements.requirement.reviewed"
+            "Removed node requirements.requirement.reviewed (deleted 1 feedback record(s))"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            !stderr.contains("other/feedback-1"),
-            "the warning must not name another project's feedback: {stderr}"
+            !stderr.contains("apg: warning:"),
+            "the rm must not warn about feedback: {stderr}"
         );
-        let printable = stderr
-            .lines()
-            .find(|l| l.starts_with("apg: warning:"))
-            .expect("the rm must print its outstanding-feedback warning");
-        assert_eq!(
-            printable, direct_warning,
-            "the CLI warning must match the builder's byte-for-byte"
+        assert!(
+            !stderr.contains("other/feedback-1"),
+            "the rm must not name another project's feedback: {stderr}"
+        );
+
+        // The current project's feedback and its `Reviews` edge are deleted.
+        let foo_records = specs::read_jsonl(&foo_mirror).unwrap_or_default();
+        assert!(
+            !foo_records
+                .iter()
+                .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-1")),
+            "the current project's feedback must be deleted: {foo_records:?}"
+        );
+        assert!(
+            !foo_records.iter().any(|r| matches!(
+                r,
+                Record::Reviews { from, to } if from == "foo/feedback-1" && to == REVIEWED
+            )),
+            "the deleted feedback's Reviews edge must go with it: {foo_records:?}"
+        );
+
+        // The other project's feedback and its `Reviews` edge survive untouched.
+        let other_records = specs::read_jsonl(&other_mirror).unwrap();
+        assert!(
+            other_records
+                .iter()
+                .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "other/feedback-1")),
+            "another project's feedback must survive: {other_records:?}"
+        );
+        assert!(
+            other_records.iter().any(|r| matches!(
+                r,
+                Record::Reviews { from, to } if from == "other/feedback-1" && to == REVIEWED
+            )),
+            "another project's Reviews edge must survive: {other_records:?}"
         );
 
         testutil::remove(&repo);
