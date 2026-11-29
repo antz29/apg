@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::artifacts::{ParsedArgs, parse_args};
+use crate::artifacts::{self, ParsedArgs, parse_args};
 use crate::layers::{self, InEdge, Layer, NodeFile, OutEdge, fqn};
 use crate::schema::Record;
 use crate::session;
@@ -101,6 +101,19 @@ pub fn cmd_node(args: &[String]) -> anyhow::Result<()> {
     // `node rm` refuse as a context error — never as a missing-database or
     // absent-node error.
     crate::git::require_project_context(&apg_root)?;
+    // `node rm`'s post-write feedback sweep deletes by the FQN the removal takes
+    // out, derived from the same args the change builder parses. A short arg
+    // list or unknown layer is left to the builder's own refusal.
+    let mut removed: Option<String> = None;
+    if args.first().map(String::as_str) == Some("rm") {
+        let p = parse_args(&args[1..]);
+        let pos = &p.positional;
+        if pos.len() >= 3
+            && let Ok(layer) = resolve_layer(&pos[0])
+        {
+            removed = Some(fqn(layer, &pos[1], &pos[2]));
+        }
+    }
     // A durable mutation runs through one per-invocation session: take the
     // blocking worktree lock FIRST and open the worktree database write-capable
     // under it (waiting behind a concurrent writer, never `EAGAIN`, so no
@@ -124,11 +137,49 @@ pub fn cmd_node(args: &[String]) -> anyhow::Result<()> {
     drop(session);
     drop(guard);
     let change = applied?;
+    // Feedback follows its target: the removal has landed and its write handle
+    // is closed, so delete every `Feedback` whose `Reviews` edge targets the
+    // removed node — the same [`feedback_reviewing`] selection `node_rm_change`
+    // counted, so the counted and deleted sets cannot diverge. Only a mirror
+    // that lost records is rewritten, and only through the re-ingest funnel
+    // (never the bare `specs::write_jsonl`, which would leave the branch graph
+    // stale); no `ArtifactDb` stays live across that funnel. The removal's
+    // projection already left the target absent, so no feedback can be added
+    // for it between the count and this deletion.
+    if let Some(removed) = removed {
+        let _lock = artifacts::acquire_spec_lock(&apg_root)?;
+        if let Ok(identity) = crate::git::repo_identity(&apg_root)
+            && let Some(project) = identity.branch.as_deref()
+        {
+            for mirror in specs::project_transient_files(&apg_root, project) {
+                if !mirror.exists() {
+                    continue;
+                }
+                let stored = specs::read_jsonl(&mirror)?;
+                let doomed: BTreeSet<String> =
+                    feedback_reviewing(&stored, &removed).into_iter().collect();
+                if doomed.is_empty() {
+                    continue;
+                }
+                let kept: Vec<Record> = stored
+                    .into_iter()
+                    .filter(|r| match r {
+                        Record::Feedback { fqn, .. } => !doomed.contains(fqn),
+                        Record::Reviews { to, .. } => to != &removed,
+                        _ => true,
+                    })
+                    .collect();
+                artifacts::write_jsonl_and_reingest(&apg_root, &mirror, project, &kept)?;
+            }
+        }
+    }
     println!("{}", change.message);
-    // Write-time advisories (the node-add/update wording advisory and the
-    // node-rm outstanding-feedback notice) print on the caller's stderr after
-    // the output — one per line, verbatim, already beginning `apg: warning: …`.
-    // They are advisory only and never block or alter the write's result.
+    // Write-time advisories — the node-add/update wording advisory alone — print
+    // on the caller's stderr after the output: one per line, verbatim, already
+    // beginning `apg: warning: …`. They are advisory only and never block or
+    // alter the write's result. A `node rm` no longer warns about feedback: it
+    // reports the deleted-feedback count in its message and deletes the
+    // reviewing Feedback together with its `Reviews` edge (the sweep above).
     for warning in &change.warnings {
         eprintln!("{warning}");
     }
