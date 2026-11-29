@@ -237,10 +237,13 @@ pub fn cmd_edge(args: &[String]) -> anyhow::Result<()> {
 pub struct Change {
     pub writes: Vec<NodeFile>,
     pub deletes: Vec<PathBuf>,
-    /// Write-time advisories built beside the write (e.g. the node-add/update
-    /// wording advisory and the node-rm outstanding-feedback notice). They ride
-    /// in the change so the command that built it prints them on its own stderr
-    /// at the mutation — they never block the write.
+    /// Write-time advisories built beside the write — the node-add/update
+    /// wording advisory alone. They ride in the change so the command that built
+    /// it prints them on its own stderr after the result line — they never block
+    /// the write. A `node rm` no longer warns about feedback: it reports the
+    /// deleted-feedback count in its message (the [`feedback_reviewing`]
+    /// selection) and deletes the reviewing Feedback together with its `Reviews`
+    /// edge.
     pub warnings: Vec<String>,
     pub message: String,
 }
