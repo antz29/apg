@@ -485,9 +485,11 @@ fn plan_fields(apg_root: &Path) -> (String, String) {
 
 /// No `Feedback`/`Note` record is orphaned (each still has its
 /// `Reviews`/`Details` edge) and no plan-family edge points at a record
-/// that no longer exists — except a retained `Feedback`'s `Reviews` target,
-/// which `cascade_remove` keeps by design even when the reviewed plan-family
-/// record is removed (a deliberately reviewed-target reference).
+/// that no longer exists. Under `feedback-follows-its-target` a removed
+/// target's `Feedback` is deleted together with its `Reviews` edge, so no
+/// `Feedback` is retained when its target goes; a retained item is only a
+/// transient leftover — an out-of-band target removal, a restricted scan's
+/// config-scope view, or the crash window — which the law does not police.
 fn assert_no_orphans(records: &[Record]) {
     let node_fqns: BTreeSet<&str> = records.iter().filter_map(artifacts::node_fqn).collect();
     for r in records {
@@ -508,9 +510,11 @@ fn assert_no_orphans(records: &[Record]) {
             );
         }
         if let Some((from, to)) = artifacts::edge_endpoints(r) {
-            // A retained Feedback keeps its Reviews edge, so a Reviews target
-            // may name a removed plan-family record; every other endpoint
-            // must still resolve.
+            // A removed target's Feedback and its Reviews edge are deleted
+            // together, so a Reviews target may name a removed plan-family
+            // record only as a transient leftover (an out-of-band removal, a
+            // restricted scan's view, or the crash window); every other
+            // endpoint must still resolve.
             let reviewed_target_may_dangle = matches!(r, Record::Reviews { .. });
             for (endpoint, may_dangle) in [(from, false), (to, reviewed_target_may_dangle)] {
                 if may_dangle {
