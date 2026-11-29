@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "incremental-parity-oracle-limits",
+  "body": "The parity oracle exercises the structural streams (md/yaml/sh) only, keeping the test frontend-toolchain-free; add a per-language code-frontend arm when a code-language scaffolding replay path changes. Its discriminating power also depends on setup ordering: the foreign record must be written after the main cold scan, or a digest-blind scaffolding lookup is no longer modelled — preserve that ordering if the fixture changes.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
