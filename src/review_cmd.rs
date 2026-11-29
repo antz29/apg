@@ -445,26 +445,32 @@ pub fn prune_feedback_for_departed_targets(
 
 /// `apg review list [<target-fqn>]` — list every Feedback in the current
 /// project's **authoritative transient record set**, by status (global
-/// constraint `feedback-persists-until-reviewed`).
+/// constraint `feedback-follows-its-target`).
+///
+/// A Feedback dies with its target: an explicit removal deletes the item and
+/// its `Reviews` edge in the same operation, a whole-tree scan deletes it when
+/// a source deletion or rename takes its target out, and a restricted scan
+/// deletes none. This list therefore reports the **surviving** transient
+/// records — including one retained for a reason the law does not police (an
+/// out-of-band target removal, a restricted scan's config-scope view, or the
+/// crash window) — each with its status and disposition.
 ///
 /// The record set — `.trans/plans/<project>.jsonl` (the plan store) plus the
 /// five `.trans/<tier>/<project>.jsonl` tier mirrors ([`specs::
-/// project_transient_files`]) — carries every Feedback item and its
-/// reviewed-target reference, and holds them until a reviewer closes the item.
-/// A project's review state is branch-local, so the current worktree's branch
-/// is the project whose set this reads. With `APG_PROJECT` present the read
-/// lists the registered worktree's review state (its store root, its project
-/// key and its database); with the binding absent it is the cwd-resolved
-/// checkout, unchanged.
+/// project_transient_files`]) — carries every surviving Feedback item and its
+/// reviewed-target reference. A project's review state is branch-local, so the
+/// current worktree's branch is the project whose set this reads. With
+/// `APG_PROJECT` present the read lists the registered worktree's review state
+/// (its store root, its project key and its database); with the binding absent
+/// it is the cwd-resolved checkout, unchanged.
 ///
 /// The branch DB's `Feedback`/`Reviews` projection is only a derived
 /// read-model: it keeps a Reviews edge while the reviewed target resolves and
-/// drops it once the target is gone, so a graph query would lose an orphaned
-/// item. Reading the records keeps it visible; a target absent from the layer
-/// store and the code graph (absent from the DB projection) is marked
-/// `(removed target)` in the reviewed-target column, and an item carrying no
-/// `Reviews` reference at all is marked `(no target)` — every record is
-/// reported, never skipped.
+/// drops it once the target is gone. Reading the records keeps a retained item
+/// visible; a target absent from the layer store and the code graph (absent
+/// from the DB projection) is marked `(removed target)` in the reviewed-target
+/// column, and an item carrying no `Reviews` reference at all is marked
+/// `(no target)` — every surviving record is reported, never skipped.
 ///
 /// The reviewed-target read-model is read through the **read-only** database
 /// class ([`artifacts::ArtifactDb::open_read_only`]), so listing feedback takes
@@ -516,10 +522,9 @@ fn review_list(args: &[String]) -> anyhow::Result<()> {
         };
         // Both halves of the relationship live in the record set: the Feedback
         // record and the `Reviews` edge carrying its reviewed target. A record
-        // with no `Reviews` edge is still reported — the transient set is
-        // authoritative (global constraint
-        // `feedback-persists-until-reviewed`) — with `(no target)` in the
-        // target column so the four-column CSV shape is preserved.
+        // with no `Reviews` edge is still reported as `(no target)`, and an
+        // item whose target the projection cannot resolve is `(removed
+        // target)` — so the four-column CSV shape is preserved.
         let target = records.iter().find_map(|e| match e {
             Record::Reviews { from, to } if from == fqn => Some(to.as_str()),
             _ => None,
