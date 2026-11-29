@@ -27,6 +27,11 @@
       "kind": "driven-by",
       "source": "domain.service.splice-eligibility",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-rebuild-control",
+      "properties": {}
     }
   ]
 }
