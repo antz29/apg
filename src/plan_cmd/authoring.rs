@@ -515,30 +515,28 @@ pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// Shared remove cascade: drop every node record at `fqns` plus every incident
-/// edge ([`artifacts::remove_node`]), then garbage-collect any `Note` record
-/// left with no remaining `Details` edge. `Feedback` is the deliberate
-/// exception: its record — and the `Reviews` edge naming what it reviewed —
-/// outlives the removed target, because a review item is closed by a reviewer,
-/// never dropped by the removal of the node it reviews
-/// (feedback-persists-across-target-loss). Pure: the caller rewrites the store
-/// exactly once ([`persist_rm`]), so all the cascade work is in memory and any
-/// failure before that single write leaves the on-disk plan untouched
-/// (plan-rm-atomic).
+/// edge ([`artifacts::remove_node`]), delete every `Feedback` record whose
+/// `Reviews` edge names a removed FQN together with that edge — a Feedback dies
+/// with its target (feedback-follows-its-target) — then garbage-collect any
+/// `Note` record left with no remaining `Details` edge. Pure: the caller
+/// rewrites the store exactly once ([`persist_rm`]), so all the cascade work is
+/// in memory and any failure before that single write leaves the on-disk plan
+/// untouched (plan-rm-atomic).
 pub(crate) fn cascade_remove(records: &mut Vec<Record>, fqns: &[String]) {
-    // `artifacts::remove_node` strips EVERY edge incident to a removed node —
-    // including the `Reviews` edge whose `to` is that node. Capture those
-    // references first and re-install them after the strip, so an orphaned
-    // Feedback still names the target it reviews.
+    // Capture the reviewing Feedback FQNs before the strip removes the
+    // `Reviews` edges that name their targets, then strip each one — its record
+    // and every incident edge — in the same pass as its target.
     let removed: BTreeSet<&str> = fqns.iter().map(String::as_str).collect();
-    let retained_reviews: Vec<Record> = records
+    let orphaned: BTreeSet<String> = records
         .iter()
-        .filter(|r| matches!(r, Record::Reviews { to, .. } if removed.contains(to.as_str())))
-        .cloned()
+        .filter_map(|r| match r {
+            Record::Reviews { from, to } if removed.contains(to.as_str()) => Some(from.clone()),
+            _ => None,
+        })
         .collect();
-    for fqn in fqns {
+    for fqn in fqns.iter().chain(orphaned.iter()) {
         artifacts::remove_node(records, fqn);
     }
-    records.extend(retained_reviews);
     // A Note whose only attachment was a removed node is an orphan: its
     // Details edge is gone, so the record must go too.
     let detailed: BTreeSet<String> = records
