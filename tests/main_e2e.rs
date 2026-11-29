@@ -2486,6 +2486,93 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A re-run of `apg init` against an isolated HOME that already holds a
+    /// `~/.config/opencode/package.json` merges the binary's embedded
+    /// `@opencode/plugin` pin into it: the previous pin is bumped to the
+    /// embedded version and every other dependency and top-level key survives
+    /// untouched. The seeded manifest's installed plugin version differs from
+    /// the pin, so init spawns `bun install`; the stub `bun` on the child PATH
+    /// keeps the test off the network.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    #[cfg(unix)]
+    fn suite_install_refresh_bumps_the_plugin_pin_and_preserves_other_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base =
+            std::env::temp_dir().join(format!("apg-plugin-pin-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        // A pre-existing user manifest pinning an older plugin version beside
+        // its own dependency and top-level keys.
+        let opencode_dir = home.join(".config/opencode");
+        std::fs::create_dir_all(&opencode_dir).unwrap();
+        std::fs::write(
+            opencode_dir.join("package.json"),
+            r#"{"name":"keep-me","private":true,"scripts":{"check":"keep"},"dependencies":{"@opencode/plugin":"2.0.29","left-pad":"1.0.0"}}"#,
+        )
+        .unwrap();
+
+        // A stub `bun` ahead of the real PATH: the manifest's pin differs from
+        // the (absent) installed plugin, so init spawns `bun install`, which
+        // must exit cleanly without the network.
+        let stub_bin = base.join("bin");
+        std::fs::create_dir_all(&stub_bin).unwrap();
+        let bun = stub_bin.join("bun");
+        std::fs::write(&bun, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            stub_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .env("PATH", &path)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg init failed in {}: {}{}",
+            repo_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let manifest =
+            std::fs::read_to_string(opencode_dir.join("package.json")).expect("the manifest");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&manifest).expect("the installed package.json is valid JSON");
+        assert_eq!(
+            parsed["dependencies"]["@opencode/plugin"], "2.4.3",
+            "the refresh bumps the plugin pin to the embedded version: {manifest}"
+        );
+        assert_eq!(
+            parsed["dependencies"]["left-pad"], "1.0.0",
+            "an unrelated dependency must be preserved: {manifest}"
+        );
+        assert_eq!(
+            parsed["name"], "keep-me",
+            "top-level keys must be preserved: {manifest}"
+        );
+        assert_eq!(
+            parsed["private"], true,
+            "top-level keys must be preserved: {manifest}"
+        );
+        assert_eq!(
+            parsed["scripts"]["check"], "keep",
+            "nested top-level keys must be preserved: {manifest}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The init success line reports each population's count against its OWN
     /// total: the suite files and the agents are counted separately, never
     /// folded into one counter, so a fresh `apg init` never prints a folded
