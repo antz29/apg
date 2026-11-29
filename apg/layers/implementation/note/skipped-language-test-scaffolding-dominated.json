@@ -7,11 +7,6 @@
   "out": [
     {
       "kind": "details",
-      "target": "rust.ingest_e2e.e2e.skipped_language_scaffolding_is_replayed_into_the_assembly",
-      "properties": {}
-    },
-    {
-      "kind": "details",
       "target": "rust.ingest_e2e.e2e.reused_stream_without_its_record_runs_that_frontend",
       "properties": {}
     }
