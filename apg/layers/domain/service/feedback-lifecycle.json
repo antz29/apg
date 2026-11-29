@@ -131,6 +131,11 @@
       "kind": "realises",
       "source": "solution.component.verify-feedback-stage",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.review-record-lifecycle",
+      "properties": {}
     }
   ]
 }

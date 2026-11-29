@@ -4,6 +4,12 @@
   "name": "review-record-lifecycle",
   "body": "The review record lifecycle: a status update rewrites a feedback item in place, an explicit removal deletes the items reviewing its target, and a whole-tree scan deletes the items whose target the delta reports gone.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ],
   "in": []
 }
