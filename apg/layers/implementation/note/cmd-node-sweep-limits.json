@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "cmd-node-sweep-limits",
+  "body": "cmd_node's post-write sweep carries two limits: it has no asserting test until the node-rm e2e pins land (phase-1 tasks 7, 9, 10 and 12), so the smoke run is its only validation before then; and it drops a deleted Feedback's Reviews edge only where that edge targets the removed FQN, relying on the Feedback model's single Reviews edge per item, so a multi-target Feedback would leave its other Reviews edges behind.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
