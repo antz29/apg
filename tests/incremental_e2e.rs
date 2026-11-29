@@ -1194,4 +1194,157 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// An ordinary (non-`--force`) reuse scan must not trust a
+    /// present-but-incomplete module scaffolding record: the warm probe's
+    /// completeness predicate misses, the language's frontend reruns, and the
+    /// published database carries the modules the record omitted — with no
+    /// `spec drift` abort.
+    ///
+    /// A scratch `/tmp` Go repo (`go.mod` module `scratch`, packages `a` and
+    /// `b`) extracts a pure-intermediate `go.scratch` Module — no `File` child,
+    /// so only the scaffolding record can carry it. One cold scan records the
+    /// complete scaffolding; the test then rewrites that record under the exact
+    /// inputs digest the next scan computes, dropping the pure-intermediate
+    /// module and one file-anchored package module (so a declaration the reused
+    /// units carry loses its last recorded prefix) and every edge naming them.
+    /// `db.lbug` is discarded (the fact store kept) so the scan passes the
+    /// freshness fast path and reaches the warm probe. The probe must miss —
+    /// no `warm cache` line, the Go frontend runs — and the scan must publish
+    /// the dropped Modules without a `spec drift` abort. The poisoned record is
+    /// asserted module-less before the scan (the negative control): a trusted
+    /// record would have published without them.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store/db.lbug); run via cargo test-e2e"]
+    fn incomplete_record_is_not_trusted_by_a_reuse_scan() {
+        use apg::cache::{Manifest, ModuleScaffolding};
+        use apg::testutil::{ApgCommand, Repo};
+
+        let repo = Repo::new("incomplete-record-reuse");
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write("a/a.go", "package a\n\nfunc A() int { return 1 }\n");
+        repo.write("b/b.go", "package b\n\nfunc B() int { return 2 }\n");
+        repo.write("README.md", "# scratch\n");
+        repo.commit_all("fixture");
+        let home =
+            std::env::temp_dir().join(format!("apg-incomplete-record-home-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+        let scan = || {
+            ApgCommand::new(&["scan", "."])
+                .cwd(&repo.root)
+                .env("HOME", &home_s)
+                .output()
+        };
+
+        // The cold full scan records the complete scaffolding, the baseline
+        // poisoned below.
+        let cold = scan();
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+
+        let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared fact store");
+        let record: ScanRecord = postcard::from_bytes(
+            &store
+                .scan(worktree_id(&repo.root))
+                .expect("the cold scan records this worktree's scan row"),
+        )
+        .expect("decode the scan record");
+        let manifest = Manifest::build(&repo.root);
+        let digest = ModuleScaffolding::inputs_digest("go", &manifest.entries);
+        let correct = store
+            .scaffolding("go", &record.cache_key, &digest)
+            .expect("the cold scan records the go scaffolding under the observed inputs");
+        // A pure-intermediate module has no `File` child, so only the
+        // scaffolding record can carry it.
+        let intermediate = correct
+            .modules
+            .iter()
+            .find(|m| !correct.files.contains_key(*m))
+            .expect("the Go fixture carries a pure-intermediate module")
+            .clone();
+        // A file-anchored package module: dropping it together with the
+        // intermediate leaves its reused unit's declaration with no recorded
+        // module prefix, which is what makes the record detectably incomplete.
+        let leaf = correct
+            .files
+            .keys()
+            .find(|m| **m != intermediate)
+            .expect("the Go fixture carries a file-anchored package module")
+            .clone();
+
+        // The poisoned record: the same inputs digest, both modules and every
+        // edge naming them dropped.
+        let mut poisoned = correct.clone();
+        poisoned
+            .modules
+            .retain(|m| m != &intermediate && m != &leaf);
+        poisoned
+            .language_edges
+            .retain(|(_, m)| m != &intermediate && m != &leaf);
+        poisoned
+            .edges
+            .retain(|(a, b)| a != &intermediate && a != &leaf && b != &intermediate && b != &leaf);
+        poisoned.files.remove(&intermediate);
+        poisoned.files.remove(&leaf);
+        assert_ne!(poisoned, correct, "the poison must genuinely omit modules");
+        // The negative control: the seeded record lacks the modules before the
+        // scan, so a kept (trusted) record would have published without them.
+        assert!(!poisoned.modules.contains(&intermediate));
+        assert!(!poisoned.modules.contains(&leaf));
+        store
+            .put_scaffolding("go", &poisoned, &record.cache_key, &digest)
+            .unwrap();
+        store.save_index().unwrap();
+        assert_eq!(
+            store
+                .scaffolding("go", &record.cache_key, &digest)
+                .expect("the poisoned record is present"),
+            poisoned,
+            "the fixture must seed the poisoned record before the scan"
+        );
+        // Release the store's lock before the child opens it.
+        drop(store);
+
+        // Discard only the derived index, keeping the fact store: an unchanged
+        // tree with a fresh `db.lbug` returns on the freshness fast path before
+        // the warm probe ever sees the record.
+        for suffix in ["", ".wal", ".shm"] {
+            let _ = std::fs::remove_file(repo.root.join(format!("apg/.trans/db.lbug{suffix}")));
+        }
+
+        let out = scan();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "reuse scan failed: {err}");
+        assert!(
+            !err.contains("[scan] warm cache"),
+            "an incomplete record must not be trusted as a warm cache: {err}"
+        );
+        assert!(
+            err.contains("[scan] incremental:"),
+            "the warm probe must miss into the ordinary incremental prepare, not a full-scan fallback: {err}"
+        );
+        assert!(
+            err.contains("[scan] running go frontend"),
+            "the record's incompleteness must rerun the Go frontend: {err}"
+        );
+        assert!(
+            !err.contains("spec drift"),
+            "the reuse scan must not abort with spec drift: {err}"
+        );
+
+        let published = code_identities(&repo.root);
+        for m in [&intermediate, &leaf] {
+            assert!(
+                published.contains(m),
+                "the reuse scan must publish the module the record omitted ({m}): {published:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
