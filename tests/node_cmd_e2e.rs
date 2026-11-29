@@ -3208,16 +3208,16 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// A `node rm`'s outstanding-feedback warning is sourced from the
+    /// A `node rm`'s deleted-feedback selection is sourced from the
     /// worktree's `.trans/<project>` mirrors — the same source the direct-path
-    /// builder reads — so it names each open/actioned item reviewing the node
-    /// while the removal completes.
+    /// builder reads — so the removal deletes each Feedback that reviews the
+    /// node (with its `Reviews` edge) and reports the deleted count on stdout.
     ///
     /// A CORRUPT project mirror fails that read closed: the rm refuses BEFORE
     /// any durable change (node file, commit and DB untouched, the corrupt file
-    /// byte-identical). With the mirror absent the rm proceeds and warns on
-    /// nothing. The Feedback records themselves are authoritative and survive
-    /// the target's removal in the branch DB.
+    /// byte-identical). With the mirror absent the rm proceeds and reports no
+    /// deletion. A Feedback whose `Reviews` target survives stays projected in
+    /// the branch DB.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn rm_warning_is_sourced_from_trans_and_a_corrupt_mirror_fails_closed() {
@@ -3226,7 +3226,13 @@ mod e2e {
         const COUNT_B: &str = "MATCH (n:Requirement {fqn: 'requirements.requirement.reviewed-b'}) \
              RETURN count(n)";
         const FEEDBACK_A: &str = "MATCH (f:Feedback {fqn: 'foo/feedback-1'}) \
-             RETURN f.fqn, f.body, f.status";
+             RETURN count(f)";
+        const FEEDBACK_B: &str = "MATCH (f:Feedback {fqn: 'foo/feedback-2'}) \
+             RETURN count(f)";
+        const REVIEWS_A: &str = "MATCH (f:Feedback {fqn: 'foo/feedback-1'})-[:Reviews]->(n) \
+             RETURN count(n)";
+        const REVIEWS_B: &str = "MATCH (f:Feedback {fqn: 'foo/feedback-2'})-[:Reviews]->(n) \
+             RETURN count(n)";
         const FEEDBACK_COUNT: &str = "MATCH (f:Feedback) RETURN count(*)";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("rm-warning-trans");
@@ -3323,7 +3329,8 @@ mod e2e {
             "a refused rm must leave the branch DB row present"
         );
 
-        // (b) A valid mirror makes the rm proceed, warning on the open item.
+        // (b) A valid mirror makes the rm proceed, deleting the item that
+        // reviews the removed target and reporting the deleted count.
         specs::write_jsonl(
             &mirror,
             &[
@@ -3360,30 +3367,49 @@ mod e2e {
             "the rm with an intact mirror must admit: {}",
             String::from_utf8_lossy(&rm_a.stderr)
         );
+        let stdout_a = String::from_utf8_lossy(&rm_a.stdout);
+        assert_eq!(
+            stdout_a.trim_end(),
+            "Removed node requirements.requirement.reviewed-a (deleted 1 feedback record(s))",
+            "the removal must report its one deleted Feedback record"
+        );
         let stderr_a = String::from_utf8_lossy(&rm_a.stderr);
         assert!(
-            stderr_a.contains("apg: warning: removing `requirements.requirement.reviewed-a`"),
-            "the warning must reach the client's stderr: {stderr_a}"
-        );
-        assert!(
-            stderr_a.contains("foo/feedback-1 (open)"),
-            "the warning must name reviewed-a's outstanding feedback: {stderr_a}"
+            !stderr_a.contains("apg: warning:"),
+            "a removal must not warn about feedback any more: {stderr_a}"
         );
         assert_eq!(
             read(COUNT_A).lines().last().map(str::trim),
             Some("0"),
             "the rm must be projected into the branch DB"
         );
-        // The Feedback records are authoritative `.trans` state, so they
-        // survive the target's removal; the write's projection re-merged them.
-        assert!(
-            read(FEEDBACK_A).contains("foo/feedback-1"),
-            "the Feedback record must survive the target's removal"
+        // Feedback follows its target: feedback-1 and its Reviews edge go with
+        // reviewed-a, while feedback-2 keeps reviewing the surviving reviewed-b
+        // — so the reported count is 1, not 2.
+        assert_eq!(
+            read(FEEDBACK_A).lines().last().map(str::trim),
+            Some("0"),
+            "feedback-1 must be deleted with reviewed-a"
+        );
+        assert_eq!(
+            read(REVIEWS_A).lines().last().map(str::trim),
+            Some("0"),
+            "feedback-1's Reviews edge must be deleted with reviewed-a"
+        );
+        assert_eq!(
+            read(FEEDBACK_B).lines().last().map(str::trim),
+            Some("1"),
+            "feedback-2 must survive the removal of reviewed-a"
+        );
+        assert_eq!(
+            read(REVIEWS_B).lines().last().map(str::trim),
+            Some("1"),
+            "feedback-2's Reviews edge to the surviving reviewed-b must stay projected"
         );
         assert_eq!(
             read(FEEDBACK_COUNT).lines().last().map(str::trim),
-            Some("2"),
-            "both authoritative Feedback records must survive the removal"
+            Some("1"),
+            "only the surviving Feedback record may remain after the removal"
         );
 
         // (c) With the mirror ABSENT the rm of the fresh reviewed-b proceeds
