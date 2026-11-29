@@ -833,7 +833,7 @@ mod e2e {
         // A change to any ps file re-targets EVERY manifest ps file (the ps
         // stream is whole-tree, `apg::ps::widen_targets`), so none is reused;
         // a non-ps change pulls in no ps file.
-        use apg::cache::{CacheKey, Manifest, ScanConfigKey};
+        use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
         use apg::impact::OverloadIndex;
 
         let config = ScanConfigKey {
@@ -908,6 +908,55 @@ mod e2e {
                 };
                 facts.put(&frag, &repo_dir.to_string_lossy(), &key).unwrap();
             }
+            // Each language's scaffolding record, addressed by its own observed
+            // file set: `prepare` promotes a language with no record for exactly
+            // its inputs, so without one a non-ps change would pull that
+            // language's files (x.go/README.md) into the target set.
+            let mut scaffold = Graph::default();
+            for (lang, module, files) in [
+                ("ps", "ps.", &["a.ps1", "b.ps1"][..]),
+                ("ps", "ps.sub", &["sub/Util.PSM1", "sub/Mod.psd1"][..]),
+                ("md", "md.", &["README.md"][..]),
+                ("go", "go.", &["x.go"][..]),
+            ] {
+                scaffold.nodes.insert(
+                    lang.into(),
+                    Node {
+                        kind: NodeKind::Language,
+                        ..Node::default()
+                    },
+                );
+                scaffold.nodes.insert(
+                    module.into(),
+                    Node {
+                        kind: NodeKind::Module,
+                        ..Node::default()
+                    },
+                );
+                scaffold
+                    .contains
+                    .insert((lang.to_string(), module.to_string()));
+                for rel in files {
+                    let abs = repo_dir.join(rel).to_string_lossy().into_owned();
+                    scaffold
+                        .nodes
+                        .insert(abs.clone(), located(NodeKind::File, &abs));
+                    scaffold.contains.insert((module.to_string(), abs));
+                }
+            }
+            let scaffolding = ModuleScaffolding::extract(&scaffold, &repo_dir);
+            let digests = scaffolding
+                .keys()
+                .map(|lang| {
+                    (
+                        lang.clone(),
+                        ModuleScaffolding::inputs_digest(lang, &manifest.entries),
+                    )
+                })
+                .collect();
+            facts
+                .put_scaffolding_all(&scaffolding, &key, &digests)
+                .unwrap();
             facts.save_index().unwrap();
             ScanRecord {
                 sha,
