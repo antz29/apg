@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.rename-prunes-feedback-on-the-old-fqn",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.target-removal-deletes-its-feedback",
+      "properties": {}
     }
   ],
   "in": [
