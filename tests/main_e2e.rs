@@ -13316,4 +13316,199 @@ mod e2e {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// The whole-tree scan prune of `global.constraint.feedback-follows-its-target`:
+    /// a Feedback dies with its target, but only a scan that saw the WHOLE tree
+    /// can call a target departed. A scratch git repo's Go source declares a
+    /// Struct in `a.go` and one in `b.go`; four review items cover a code FQN
+    /// and a File FQN on each side. `a.go` is deleted and the rescan deletes
+    /// exactly the departed pair (item + `Reviews` edge), keeps both survivors,
+    /// and reports the removed count.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn whole_tree_scan_prunes_feedback_for_a_deleted_target() {
+        let (base, repo_dir) = winb_scratch(
+            "prune-feedback",
+            &[
+                ("a.go", "package main\n\ntype Alpha struct{}\n"),
+                (
+                    "b.go",
+                    "package main\n\nfunc main() {}\n\ntype Beta struct{}\n",
+                ),
+            ],
+        );
+        let home = base.join("home");
+        let init = winb_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            init.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        // A project context, so `apg review add` (a project-bound mutation)
+        // runs in a worktree on its branch. `project start` seeds the branch's
+        // `.trans` scan AND its fact-store rows, so the rescan below is a real
+        // whole-tree delta against the recorded baseline.
+        let start = winb_run(&repo_dir, &home, &["project", "start", "prune"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join("apg").join(".worktrees").join("prune");
+
+        // Discover the real rendered identities from the scanned graph rather
+        // than hardcoding the FQN rendering.
+        let query_one = |q: &str| -> String {
+            let out = testutil::spawn_apg(&["query", q], &wt);
+            assert!(
+                out.status.success(),
+                "{q}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .nth(1)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let a_code = query_one("MATCH (s:Struct) WHERE s.path = 'a.go' RETURN s.fqn");
+        let b_code = query_one("MATCH (s:Struct) WHERE s.path = 'b.go' RETURN s.fqn");
+        let a_file = query_one("MATCH (f:File) WHERE f.fqn = 'a.go' RETURN f.fqn");
+        let b_file = query_one("MATCH (f:File) WHERE f.fqn = 'b.go' RETURN f.fqn");
+        assert_eq!(a_code, "go.scratch.Alpha", "a.go's Struct FQN");
+        assert_eq!(b_code, "go.scratch.Beta", "b.go's Struct FQN");
+        assert_eq!(a_file, "a.go", "a.go's File FQN");
+        assert_eq!(b_file, "b.go", "b.go's File FQN");
+
+        // Seed the four items: a code-FQN and a File-FQN target on each side.
+        // The Feedback FQNs are the ones `review add` actually attached.
+        let mut attached = Vec::new();
+        for target in [&a_code, &a_file, &b_code, &b_file] {
+            let out = testutil::spawn_apg(
+                &[
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    "prune probe",
+                    "--project",
+                    "prune",
+                ],
+                &wt,
+            );
+            assert!(
+                out.status.success(),
+                "review add {target}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            attached.push(
+                stdout
+                    .trim()
+                    .strip_prefix("Attached ")
+                    .and_then(|rest| rest.split(' ').next())
+                    .expect("review add names the attached feedback")
+                    .to_string(),
+            );
+        }
+        assert_eq!(attached.len(), 4, "four review items seeded");
+        let (a_code_fb, a_file_fb) = (&attached[0], &attached[1]);
+        let (b_code_fb, b_file_fb) = (&attached[2], &attached[3]);
+
+        // Delete `a.go` and commit: a source deletion the whole-tree rescan
+        // sees as a departure, leaving `b.go` a valid `main` package.
+        std::fs::remove_file(wt.join("a.go")).unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[],
+            &[wt.join("a.go").as_path()],
+            "delete a.go",
+        )
+        .unwrap();
+
+        // A whole-tree scan with no restricting flag prunes the departed
+        // targets and reports the count on its own log (`Log::ln` mirrors to
+        // stderr and `apg/.trans/apg-frontend.log`).
+        let rescan = winb_run(&wt, &home, &["scan", "."]);
+        let stderr = String::from_utf8_lossy(&rescan.stderr).into_owned();
+        assert!(rescan.status.success(), "whole-tree rescan: {stderr}");
+        assert!(
+            stderr.contains("[scan] pruned 2 feedback record(s) whose target departed the scan"),
+            "the whole-tree scan must report the two removed records: {stderr}"
+        );
+
+        // The derived branch graph, read through `apg query`.
+        let query_rows = |q: &str| -> Vec<String> {
+            let out = testutil::spawn_apg(&["query", q], &wt);
+            assert!(
+                out.status.success(),
+                "{q}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .skip(1)
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        // The departure really happened: both departed identities are gone
+        // from the code graph.
+        assert_eq!(
+            query_rows("MATCH (s:Struct {fqn: 'go.scratch.Alpha'}) RETURN s.fqn"),
+            Vec::<String>::new(),
+            "a.go's Struct must depart the graph"
+        );
+        assert_eq!(
+            query_rows("MATCH (f:File {fqn: 'a.go'}) RETURN f.fqn"),
+            Vec::<String>::new(),
+            "a.go's File node must depart the graph"
+        );
+        // Both departed items and their Reviews edges are gone.
+        for fqn in [a_code_fb, a_file_fb] {
+            assert_eq!(
+                query_rows(&format!("MATCH (f:Feedback {{fqn: '{fqn}'}}) RETURN f.fqn")),
+                Vec::<String>::new(),
+                "the departed target's feedback {fqn} must be deleted"
+            );
+            assert_eq!(
+                query_rows(&format!(
+                    "MATCH (f:Feedback {{fqn: '{fqn}'}})-[:Reviews]->(n) RETURN n.fqn"
+                )),
+                Vec::<String>::new(),
+                "the departed target's Reviews edge ({fqn}) must be deleted"
+            );
+        }
+        // Both survivors keep their item and its edge to the live target.
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (f:Feedback {{fqn: '{b_code_fb}'}})-[:Reviews]->(n) RETURN n.fqn"
+            )),
+            vec![b_code.clone()],
+            "the still-present code target's review must survive"
+        );
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (f:Feedback {{fqn: '{b_file_fb}'}})-[:Reviews]->(n) RETURN n.fqn"
+            )),
+            vec![b_file.clone()],
+            "the still-present file target's review must survive"
+        );
+        // Exactly the two survivors remain in the branch graph.
+        let mut remaining = query_rows("MATCH (f:Feedback) RETURN f.fqn");
+        remaining.sort();
+        let mut expected = vec![b_code_fb.clone(), b_file_fb.clone()];
+        expected.sort();
+        assert_eq!(remaining, expected, "only the two surviving items remain");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
