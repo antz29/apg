@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "feedback-follows-its-target",
+  "body": "A feedback item dies with the target it reviews, deleted by the removal that deletes the target or by the whole-tree scan that stops emitting it.",
+  "properties": {
+    "feature": "review-integrity"
+  },
+  "out": [],
+  "in": []
+}
