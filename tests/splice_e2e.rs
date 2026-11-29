@@ -8930,4 +8930,377 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// A non-warm full scan REPLACES a present-but-poisoned module
+    /// scaffolding record instead of keeping it.
+    ///
+    /// The store's full-scan `record` guard (`is_none()`) exists to protect a
+    /// warm replay, not a present record from a genuine full rebuild; the
+    /// non-warm full-scan gate (`warm == false`, empty target set) therefore
+    /// calls `replace_scaffolding` immediately before `record`, whose guard then
+    /// keeps the fresh row. This test seeds a deliberately poisoned record under
+    /// exactly the digest the scan will compute, runs the candidate binary's real
+    /// `apg scan . --force`, and asserts the record now holds the complete
+    /// module set again — then replays it through the warm/reuse assembly.
+    ///
+    /// Arm 1 (CLI, real binary): a scratch `/tmp` Go repo (`go.mod` module
+    /// `scratch`, packages `a` and `b`) whose extraction carries the
+    /// pure-intermediate module `go.scratch` — a module with no `File` child,
+    /// expressible only by the scaffolding record. The cold scan records the
+    /// complete record; the test drops `go.scratch` from it through the
+    /// `FactStore` API and commits. `apg scan . --force` must heal it: the
+    /// record equals the cold scan's complete record again, and a replay of the
+    /// healed record publishes `go.scratch` (the module and its `Language`
+    /// edge), so the warm universe an `implemented-by` validation reads no
+    /// longer omits it.
+    ///
+    /// Arm 2 (seam, no C# frontend spawn): an in-memory graph carrying the
+    /// file-less C# namespace chain (`csharp.Apg` →
+    /// `csharp.Apg.CsharpFrontend` → `csharp.Apg.CsharpFrontend.Tests`) gets a
+    /// chain-less `csharp` record; the chain-less record's replay publishes no
+    /// `csharp.Apg`, the production `replace_scaffolding` (the non-warm
+    /// full-scan replacement path) restores the record, and the next replay
+    /// publishes every namespace `Module`, its `Language` edge and the
+    /// `Module -> Module` hierarchy.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/db.lbug/git); run via cargo test-e2e"]
+    fn forced_scan_heals_a_poisoned_scaffolding_record() {
+        use apg::cache::{CacheKey, FactStore, Manifest, ModuleScaffolding, ScanConfigKey};
+        use apg::delta::ScanRecord;
+        use apg::ingest::{IngestOptions, Reuse, ingest_with_reuse};
+        use apg::schema::Record;
+        use apg::testutil::Repo;
+
+        // ---- Arm 1: the candidate binary's real `apg scan . --force` --------
+        let repo = Repo::new("poisoned-scaffolding");
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write("a/a.go", "package a\n\nfunc A() int { return 1 }\n");
+        repo.write("b/b.go", "package b\n\nfunc B() int { return 2 }\n");
+        repo.write("README.md", "# scratch\n");
+        repo.commit_all("fixture");
+        let home = sibling_home(&repo, "poisoned-scaffolding");
+        let home_s = home.to_str().unwrap().to_string();
+
+        // The cold full scan records the complete scaffolding (a full scan's
+        // graph is complete), the baseline this fixture poisons.
+        let _ = apg_ok(&repo.root, &home_s, &["scan", "."]);
+
+        let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared fact store");
+        let store_root = store.root.clone();
+        let record: ScanRecord = postcard::from_bytes(
+            &store
+                .scan(apg::cache::worktree_id(&repo.root))
+                .expect("the cold scan records this worktree's scan row"),
+        )
+        .expect("decode the scan record");
+        let manifest = Manifest::build(&repo.root);
+        let digest = ModuleScaffolding::inputs_digest("go", &manifest.entries);
+        let correct = store
+            .scaffolding("go", &record.cache_key, &digest)
+            .expect("the cold scan records the go scaffolding under the observed inputs");
+        assert!(
+            correct.modules.len() >= 3,
+            "the Go fixture must carry the module and its two package modules: {:?}",
+            correct.modules
+        );
+        // A pure-intermediate module has no direct `File` child, so only the
+        // scaffolding record can carry it.
+        let intermediate = correct
+            .modules
+            .iter()
+            .find(|m| !correct.files.contains_key(*m))
+            .expect("the Go fixture carries a pure-intermediate module")
+            .clone();
+
+        // The poisoned record: the same inputs digest, missing the
+        // pure-intermediate module (and every edge naming it).
+        let mut poisoned = correct.clone();
+        poisoned
+            .modules
+            .retain(|m| m.as_str() != intermediate.as_str());
+        poisoned
+            .language_edges
+            .retain(|(_, m)| m.as_str() != intermediate.as_str());
+        poisoned.edges.retain(|(a, b)| {
+            a.as_str() != intermediate.as_str() && b.as_str() != intermediate.as_str()
+        });
+        poisoned.files.remove(&intermediate);
+        assert_ne!(poisoned, correct, "the poison must genuinely omit a module");
+        assert!(!poisoned.modules.contains(&intermediate));
+
+        store
+            .put_scaffolding("go", &poisoned, &record.cache_key, &digest)
+            .unwrap();
+        store.save_index().unwrap();
+        assert_eq!(
+            store
+                .scaffolding("go", &record.cache_key, &digest)
+                .expect("the poisoned record is present"),
+            poisoned,
+            "the fixture must seed the poisoned record before the scan"
+        );
+        // Release the store's lock before the child opens it.
+        drop(store);
+
+        let force_log =
+            String::from_utf8_lossy(&apg_ok(&repo.root, &home_s, &["scan", ".", "--force"]).stderr)
+                .into_owned();
+        assert!(
+            force_log.contains("[load] writing parquet load files")
+                && !force_log.contains("full load skipped"),
+            "--force must be a from-scratch full rebuild: {force_log}"
+        );
+        assert!(
+            !force_log.contains("scaffolding replacement skipped"),
+            "the replacement must commit: {force_log}"
+        );
+
+        // (a) The record was REPLACED, not kept: it equals the complete cold
+        // scan's record, so the omission is healed.
+        let healed = FactStore::at(store_root.clone())
+            .load()
+            .scaffolding("go", &record.cache_key, &digest)
+            .expect("the forced scan rewrites the record under the same inputs digest");
+        assert_eq!(
+            healed, correct,
+            "the non-warm full scan must replace the poisoned record with the complete extraction"
+        );
+        assert!(
+            healed.modules.contains(&intermediate),
+            "the healed record must carry the pure-intermediate module: {:?}",
+            healed.modules
+        );
+
+        // (b) The healed record's warm/reuse replay publishes the module, so
+        // the universe an `implemented-by` validation reads no longer omits it.
+        let go_langs: BTreeSet<String> = ["go".to_string()].into_iter().collect();
+        let universe =
+            apg::warm::warm_universe(&store_root, &record.cache_key, &manifest, &go_langs);
+        assert!(
+            universe.contains(&intermediate),
+            "the warm universe must carry the healed module (no false spec drift): {universe:?}"
+        );
+        let go_files: Vec<(String, String, String)> = manifest
+            .entries
+            .iter()
+            .filter(|(rel, _)| apg::incremental::language_of(rel.as_str()) == "go")
+            .map(|(rel, oid)| (rel.clone(), "go".to_string(), oid.clone()))
+            .collect();
+        let replay_store = FactStore::at(store_root.clone()).load();
+        let reuse = Reuse {
+            store: &replay_store,
+            cache_key: &record.cache_key,
+            files: go_files,
+            reader_root: repo.root.to_string_lossy().into_owned(),
+            skipped_langs: ["go".to_string()].into_iter().collect(),
+        };
+        let records = vec![Record::ScanMeta {
+            git_sha: Some("force-sha".into()),
+            git_clean: Some(true),
+            content_key: Some("force-key".into()),
+            modules: String::new(),
+            scanned_at: "2026-01-02T00:00:00Z".into(),
+        }];
+        let (assembled, _) = ingest_with_reuse(
+            records,
+            &IngestOptions {
+                blacklist: &[],
+                language: "go",
+                config: None,
+                base: None,
+            },
+            Some(&reuse),
+            None,
+        );
+        assert_eq!(
+            assembled.nodes.get(&intermediate).map(|n| n.kind),
+            Some(NodeKind::Module),
+            "the replay must publish the healed pure-intermediate module: {:?}",
+            assembled.nodes.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            assembled
+                .contains
+                .contains(&("go".to_string(), intermediate.clone())),
+            "the replay must publish the module's Language edge"
+        );
+        for (a, b) in &correct.edges {
+            assert!(
+                assembled.contains.contains(&(a.clone(), b.clone())),
+                "the replay must publish the healed hierarchy edge {a} -> {b}"
+            );
+        }
+        drop(replay_store);
+
+        // ---- Arm 2: the seam-level C# namespace chain -----------------------
+        let dir = scratch("poisoned-csharp");
+        let changed = "/x/go/changed.go".to_string();
+        let skipped = "/x/csharp/Tests.cs".to_string();
+        let graph = multi_lang_previous(&changed, &skipped);
+        let manifest = Manifest {
+            root: "/x".to_string(),
+            entries: [
+                ("go/changed.go".to_string(), "oid-changed".to_string()),
+                ("csharp/Tests.cs".to_string(), "oid-skipped".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let key = CacheKey::compute(&ScanConfigKey {
+            languages: vec!["go".into(), "csharp".into()],
+            ..Default::default()
+        });
+        let digest = ModuleScaffolding::inputs_digest("csharp", &manifest.entries);
+        let extracted = ModuleScaffolding::extract(&graph, Path::new("/x"));
+        let correct = extracted
+            .get("csharp")
+            .expect("the graph carries the csharp namespace chain")
+            .clone();
+        for m in ["csharp.Apg", "csharp.Apg.CsharpFrontend"] {
+            assert!(
+                correct.modules.contains(&m.to_string()),
+                "the extraction must carry the file-less namespace module {m}: {:?}",
+                correct.modules
+            );
+        }
+        // The chain-less record: only the file-anchored leaf module survives.
+        let leaf = "csharp.Apg.CsharpFrontend.Tests";
+        let mut poisoned = correct.clone();
+        poisoned.modules.retain(|m| m.as_str() == leaf);
+        poisoned.language_edges.retain(|(_, m)| m.as_str() == leaf);
+        poisoned.edges.clear();
+        poisoned.files.retain(|m, _| m.as_str() == leaf);
+        assert_ne!(poisoned, correct);
+        assert!(!poisoned.modules.contains(&"csharp.Apg".to_string()));
+
+        let store_root = dir.join("facts");
+        {
+            let store = FactStore::at(store_root.clone()).load();
+            store
+                .put_scaffolding("csharp", &poisoned, &key, &digest)
+                .unwrap();
+            store.save_index().unwrap();
+            assert_eq!(
+                store.scaffolding("csharp", &key, &digest).unwrap(),
+                poisoned,
+                "the fixture must seed the chain-less csharp record"
+            );
+        }
+        let records = || {
+            vec![Record::ScanMeta {
+                git_sha: Some("newsha".into()),
+                git_clean: Some(true),
+                content_key: Some("newkey".into()),
+                modules: String::new(),
+                scanned_at: "2026-01-02T00:00:00Z".into(),
+            }]
+        };
+        let opts = IngestOptions {
+            blacklist: &[],
+            language: "csharp",
+            config: None,
+            base: None,
+        };
+        // The chain-less record cannot publish the namespace chain.
+        {
+            let store = FactStore::at(store_root.clone()).load();
+            let (before, _) = ingest_with_reuse(
+                records(),
+                &opts,
+                Some(&Reuse {
+                    store: &store,
+                    cache_key: &key,
+                    files: vec![(
+                        "csharp/Tests.cs".to_string(),
+                        "csharp".to_string(),
+                        "oid-skipped".to_string(),
+                    )],
+                    reader_root: "/x".to_string(),
+                    skipped_langs: ["csharp".to_string()].into_iter().collect(),
+                }),
+                None,
+            );
+            assert!(
+                !before.nodes.contains_key("csharp.Apg"),
+                "a chain-less record must not publish the file-less namespace module: {:?}",
+                before.nodes.keys().collect::<Vec<_>>()
+            );
+            assert!(!before.contains.contains(&(
+                "csharp.Apg".to_string(),
+                "csharp.Apg.CsharpFrontend".to_string()
+            )));
+        }
+
+        // The production non-warm full-scan replacement path (empty target set,
+        // `warm = false`): it overwrites every language's record.
+        apg::incremental::replace_scaffolding(
+            &store_root,
+            &key,
+            Path::new("/x"),
+            &graph,
+            &manifest,
+        )
+        .unwrap();
+        {
+            let store = FactStore::at(store_root.clone()).load();
+            let healed = store
+                .scaffolding("csharp", &key, &digest)
+                .expect("the replacement writes the csharp record");
+            assert_eq!(
+                healed, correct,
+                "the replacement must overwrite the chain-less record with the full extraction"
+            );
+        }
+
+        // The next warm replay publishes every namespace Module with no drift
+        // abort, and the warm universe (what `implemented-by` validation reads)
+        // carries the chain.
+        let csharp_langs: BTreeSet<String> = ["csharp".to_string()].into_iter().collect();
+        let universe = apg::warm::warm_universe(&store_root, &key, &manifest, &csharp_langs);
+        assert!(
+            universe.contains("csharp.Apg"),
+            "the warm universe must carry the healed namespace chain: {universe:?}"
+        );
+        {
+            let store = FactStore::at(store_root.clone()).load();
+            let (after, _) = ingest_with_reuse(
+                records(),
+                &opts,
+                Some(&Reuse {
+                    store: &store,
+                    cache_key: &key,
+                    files: vec![(
+                        "csharp/Tests.cs".to_string(),
+                        "csharp".to_string(),
+                        "oid-skipped".to_string(),
+                    )],
+                    reader_root: "/x".to_string(),
+                    skipped_langs: ["csharp".to_string()].into_iter().collect(),
+                }),
+                None,
+            );
+            for m in &correct.modules {
+                assert_eq!(
+                    after.nodes.get(m).map(|n| n.kind),
+                    Some(NodeKind::Module),
+                    "the replay must publish the namespace module {m}: {:?}",
+                    after.nodes.keys().collect::<Vec<_>>()
+                );
+                assert!(
+                    after.contains.contains(&("csharp".to_string(), m.clone())),
+                    "the replay must publish the Language edge for {m}"
+                );
+            }
+            for (a, b) in &correct.edges {
+                assert!(
+                    after.contains.contains(&(a.clone(), b.clone())),
+                    "the replay must publish the namespace hierarchy edge {a} -> {b}"
+                );
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
