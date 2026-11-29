@@ -1347,4 +1347,199 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// requirements.requirement.reused-stream-reproduces-every-node: the
+    /// record-completeness verdict drives the incremental prepare's promotion,
+    /// not merely the warm probe. A partial scan skips a language whose
+    /// scaffolding record reproduces its observed modules; a present-but-
+    /// incomplete record must instead promote that language's files into the
+    /// target set, so its frontend re-emits (and re-records) it, and a promoted
+    /// file is never left in the reuse plan.
+    ///
+    /// A scratch `/tmp` Go repo (`go.mod` module `scratch`, packages `a` and
+    /// `b`, plus a `README.md`) lets one cold scan record every language's
+    /// complete scaffolding. The test then edits `README.md` only — the `md`
+    /// stream is the scan's sole changed language, so `go` has no targeted file
+    /// and is exactly the language the promotion block decides on — and poisons
+    /// the `go` record under the inputs digest the next `prepare` computes,
+    /// dropping the pure-intermediate module together with one file-anchored
+    /// package module and every edge naming them. With `db.lbug` still present,
+    /// `prepare` is a partial incremental scan, so both arms run on the same
+    /// tree state and differ only in the record: the poisoned arm promotes both
+    /// Go files into the target set (and out of the reuse candidates), the
+    /// control arm — the complete record restored — keeps them reuse
+    /// candidates, so the promotion is attributable to the record's
+    /// incompleteness, never to the edit.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store); run via cargo test-e2e"]
+    fn incomplete_record_promotes_its_language_into_the_target_set() {
+        use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
+        use apg::testutil::{ApgCommand, Repo};
+
+        let repo = Repo::new("incomplete-record-promote");
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write("a/a.go", "package a\n\nfunc A() int { return 1 }\n");
+        repo.write("b/b.go", "package b\n\nfunc B() int { return 2 }\n");
+        repo.write("README.md", "# scratch\n");
+        repo.commit_all("fixture");
+        let home = std::env::temp_dir().join(format!(
+            "apg-incomplete-record-promote-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+
+        // The cold full scan records the complete scaffolding, the baseline
+        // poisoned below, and reports the exact language selection it ran with
+        // — the scan config the prepare's cache key derives from.
+        let cold = ApgCommand::new(&["scan", "."])
+            .cwd(&repo.root)
+            .env("HOME", &home_s)
+            .output();
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        let cold_err = String::from_utf8_lossy(&cold.stderr).into_owned();
+        let languages: Vec<String> = cold_err
+            .lines()
+            .find_map(|line| line.strip_prefix("Languages: "))
+            .expect("the scan reports its language selection")
+            .split(", ")
+            .map(str::to_string)
+            .collect();
+
+        let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared fact store");
+        let store_root = store.root.clone();
+        let record: ScanRecord = postcard::from_bytes(
+            &store
+                .scan(worktree_id(&repo.root))
+                .expect("the cold scan records this worktree's scan row"),
+        )
+        .expect("decode the scan record");
+        let config = ScanConfigKey {
+            languages,
+            classification: apg::cache::classification_digest(
+                apg::classify::ApgConfig::load(&repo.root).as_ref(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            CacheKey::compute(&config),
+            record.cache_key,
+            "the fixture must rebuild the cold scan's cache key"
+        );
+
+        // The md edit is the scan's only stage-1 target: `go` keeps a
+        // non-empty observed set with no targeted file of its own, which is the
+        // state the promotion block decides on.
+        repo.write("README.md", "# scratch\n\nsecond\n");
+        repo.commit_all("md edit");
+        let manifest = Manifest::build(&repo.root);
+        let digest = ModuleScaffolding::inputs_digest("go", &manifest.entries);
+        let correct = store
+            .scaffolding("go", &record.cache_key, &digest)
+            .expect("the cold scan records the go scaffolding under its observed inputs");
+        // A pure-intermediate module has no `File` child, so only the
+        // scaffolding record can carry it; a leaf module is the one whose
+        // omission leaves a reused unit's declarations uncovered.
+        let intermediate = correct
+            .modules
+            .iter()
+            .find(|m| !correct.files.contains_key(*m))
+            .expect("the Go fixture carries a pure-intermediate module")
+            .clone();
+        let leaf = correct
+            .files
+            .keys()
+            .find(|m| **m != intermediate)
+            .expect("the Go fixture carries a file-anchored package module")
+            .clone();
+
+        // The poisoned record: the same inputs digest, both modules and every
+        // edge naming them dropped.
+        let mut poisoned = correct.clone();
+        poisoned
+            .modules
+            .retain(|m| m != &intermediate && m != &leaf);
+        poisoned
+            .language_edges
+            .retain(|(_, m)| m != &intermediate && m != &leaf);
+        poisoned
+            .edges
+            .retain(|(a, b)| a != &intermediate && a != &leaf && b != &intermediate && b != &leaf);
+        poisoned.files.remove(&intermediate);
+        poisoned.files.remove(&leaf);
+        assert_ne!(poisoned, correct, "the poison must genuinely omit modules");
+        store
+            .put_scaffolding("go", &poisoned, &record.cache_key, &digest)
+            .unwrap();
+        store.save_index().unwrap();
+        assert_eq!(
+            store
+                .scaffolding("go", &record.cache_key, &digest)
+                .expect("the poisoned record is present"),
+            poisoned,
+            "the fixture must seed the poisoned record before the prepare"
+        );
+        drop(store);
+
+        // The poisoned arm: the record cannot reproduce its language, so every
+        // Go file is promoted into the target set and none stays reusable.
+        let prepared = apg::incremental::prepare(&repo.root, &repo.apg_root(), &config, false);
+        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+        let reused: BTreeSet<String> = prepared
+            .reuse_candidates
+            .iter()
+            .map(|f| f.rel.clone())
+            .collect();
+        assert!(
+            prepared.targets_rel.contains("README.md"),
+            "the edited md file is the stage-1 target: {:?}",
+            prepared.targets_rel
+        );
+        for file in ["a/a.go", "b/b.go"] {
+            assert!(
+                prepared.targets_rel.contains(file),
+                "an incomplete record must promote its language's file ({file}): {:?}",
+                prepared.targets_rel
+            );
+            assert!(
+                !reused.contains(file),
+                "a promoted file is re-emitted, never spliced ({file}): {reused:?}"
+            );
+        }
+
+        // The control arm: the same tree state with the complete record
+        // restored keeps the language skipped — the promotion is the record's
+        // incompleteness, never the edit.
+        let store = FactStore::at(store_root).load();
+        store
+            .put_scaffolding("go", &correct, &record.cache_key, &digest)
+            .unwrap();
+        store.save_index().unwrap();
+        drop(store);
+        let prepared = apg::incremental::prepare(&repo.root, &repo.apg_root(), &config, false);
+        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+        let reused: BTreeSet<String> = prepared
+            .reuse_candidates
+            .iter()
+            .map(|f| f.rel.clone())
+            .collect();
+        for file in ["a/a.go", "b/b.go"] {
+            assert!(
+                !prepared.targets_rel.contains(file),
+                "a complete record keeps the stream skipped ({file}): {:?}",
+                prepared.targets_rel
+            );
+            assert!(
+                reused.contains(file),
+                "the recorded stream stays a reuse candidate ({file}): {reused:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
