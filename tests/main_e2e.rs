@@ -13512,6 +13512,190 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `global.constraint.feedback-follows-its-target` on the FORCED full-scan
+    /// path: `apg scan --force` bypasses the delta and the warm cache, so the
+    /// departure set can only come from the recorded baseline the forced full
+    /// scan derives (the recorded manifest and signature map minus the current
+    /// manifest — never the delta). A scratch git repo's `a.go` declares
+    /// `Alpha` and `b.go` declares `Beta`; one open Feedback reviews each code
+    /// FQN, and the baseline is recorded by a scan before `a.go` is deleted.
+    /// The forced whole-tree scan deletes exactly the departed item and its
+    /// `Reviews` edge, keeps the survivor's, and reports the removed count.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn whole_tree_forced_scan_prunes_feedback_for_a_deleted_target() {
+        let (base, repo_dir) = winb_scratch(
+            "forced-prune-feedback",
+            &[
+                ("a.go", "package main\n\ntype Alpha struct{}\n"),
+                (
+                    "b.go",
+                    "package main\n\nfunc main() {}\n\ntype Beta struct{}\n",
+                ),
+            ],
+        );
+        let home = base.join("home");
+        let init = winb_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            init.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+        // The baseline scan the forced rebuild derives its departure set from.
+        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        // A project context: `apg review add` is project-bound, and `project
+        // start` seeds the worktree's fact-store rows, so the worktree carries
+        // the recorded manifest and signature map the forced scan diffs.
+        let start = winb_run(&repo_dir, &home, &["project", "start", "forced-prune"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join("apg").join(".worktrees").join("forced-prune");
+
+        // Every graph read goes through `apg query` against the branch graph.
+        let query = |q: &str| -> Vec<String> {
+            let out = testutil::spawn_apg(&["query", q], &wt);
+            assert!(
+                out.status.success(),
+                "{q}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .skip(1)
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        // Discover the rendered identities from the scanned graph rather than
+        // hardcoding the FQN rendering.
+        let a_code = query("MATCH (s:Struct) WHERE s.path = 'a.go' RETURN s.fqn")
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        let b_code = query("MATCH (s:Struct) WHERE s.path = 'b.go' RETURN s.fqn")
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(a_code, "go.scratch.Alpha", "a.go's Struct FQN");
+        assert_eq!(b_code, "go.scratch.Beta", "b.go's Struct FQN");
+
+        // One open item per target; the Feedback FQNs are the ones `review add`
+        // actually attached.
+        let mut attached = Vec::new();
+        for target in [&a_code, &b_code] {
+            let out = testutil::spawn_apg(
+                &[
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    "forced prune probe",
+                    "--project",
+                    "forced-prune",
+                ],
+                &wt,
+            );
+            assert!(
+                out.status.success(),
+                "review add {target}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            attached.push(
+                stdout
+                    .trim()
+                    .strip_prefix("Attached ")
+                    .and_then(|rest| rest.split(' ').next())
+                    .expect("review add names the attached feedback")
+                    .to_string(),
+            );
+        }
+        let (a_fb, b_fb) = (&attached[0], &attached[1]);
+        let mut seeded = query("MATCH (f:Feedback) RETURN f.fqn");
+        seeded.sort();
+        let mut expected = vec![a_fb.clone(), b_fb.clone()];
+        expected.sort();
+        assert_eq!(seeded, expected, "one item reviews each target");
+
+        // Delete `a.go` and commit; `b.go` stays a valid `main` package.
+        std::fs::remove_file(wt.join("a.go")).unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[],
+            &[wt.join("a.go").as_path()],
+            "delete a.go",
+        )
+        .unwrap();
+
+        // A whole-tree FORCED scan: the delta and the warm cache are bypassed,
+        // so the departure set is the forced full scan's recorded-baseline
+        // derivation alone.
+        let forced = winb_run(&wt, &home, &["scan", ".", "--force"]);
+        let stderr = String::from_utf8_lossy(&forced.stderr).into_owned();
+        assert!(forced.status.success(), "forced rescan: {stderr}");
+        assert!(
+            stderr.contains("[scan] forced rebuild (--force) — full scan"),
+            "the rescan must take the forced full path: {stderr}"
+        );
+        assert!(
+            stderr.contains("[scan] pruned 1 feedback record(s) whose target departed the scan"),
+            "the forced scan must report the one removed record: {stderr}"
+        );
+
+        // The departure really happened: both identities are gone from the
+        // code graph.
+        assert_eq!(
+            query("MATCH (s:Struct {fqn: 'go.scratch.Alpha'}) RETURN s.fqn"),
+            Vec::<String>::new(),
+            "a.go's Struct must depart the graph"
+        );
+        assert_eq!(
+            query("MATCH (f:File {fqn: 'a.go'}) RETURN f.fqn"),
+            Vec::<String>::new(),
+            "a.go's File node must depart the graph"
+        );
+        // The departed target's item and its Reviews edge are gone.
+        assert_eq!(
+            query(&format!(
+                "MATCH (f:Feedback {{fqn: '{a_fb}'}}) RETURN f.fqn"
+            )),
+            Vec::<String>::new(),
+            "the departed target's feedback must be deleted"
+        );
+        assert_eq!(
+            query(&format!(
+                "MATCH (f:Feedback {{fqn: '{a_fb}'}})-[:Reviews]->(n) RETURN n.fqn"
+            )),
+            Vec::<String>::new(),
+            "the departed target's Reviews edge must be deleted"
+        );
+        // The survivor keeps its item and its edge to the live target.
+        assert_eq!(
+            query(&format!(
+                "MATCH (f:Feedback {{fqn: '{b_fb}'}})-[:Reviews]->(n) RETURN n.fqn"
+            )),
+            vec![b_code.clone()],
+            "the still-present target's review must survive"
+        );
+        // Exactly the survivor remains in the branch graph.
+        assert_eq!(
+            query("MATCH (f:Feedback) RETURN f.fqn"),
+            vec![b_fb.clone()],
+            "only the surviving item remains"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// `global.constraint.feedback-follows-its-target`, the restricted half: a
     /// scan that did not see the whole tree cannot call any target departed, so
     /// it prunes nothing. A scratch git repo's Go source declares `Alpha` in
