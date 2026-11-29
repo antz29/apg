@@ -114,11 +114,6 @@
     },
     {
       "kind": "realises",
-      "source": "solution.component.review-record-retention",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
       "source": "solution.component.verify-feedback-stage",
       "properties": {}
     },

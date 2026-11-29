@@ -210,11 +210,6 @@
     },
     {
       "kind": "is-role",
-      "source": "solution.component.review-record-retention",
-      "properties": {}
-    },
-    {
-      "kind": "is-role",
       "source": "solution.component.scan-driver",
       "properties": {}
     },
