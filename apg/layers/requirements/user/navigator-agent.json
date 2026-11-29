@@ -424,6 +424,11 @@
       "kind": "requires",
       "target": "requirements.requirement.delegated-authorisation-covered-end-to-end",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.concurrent-registry-reads-share-the-store",
+      "properties": {}
     }
   ],
   "in": []
