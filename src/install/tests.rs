@@ -745,4 +745,32 @@ Patch only.
             "nested top-level keys must be preserved"
         );
     }
+
+    /// `merge_plugin_pin` adds the plugin dependency a manifest lacks: the
+    /// embedded pin is inserted under `@opencode/plugin` and the manifest's own
+    /// dependencies survive. Both sides are compared as parsed JSON because the
+    /// function re-serializes.
+    #[test]
+    fn merge_plugin_pin_adds_the_dependency_when_the_manifest_lacks_it() {
+        let existing = r#"{"dependencies":{"left-pad":"1.0.0"}}"#;
+        let merged = merge_plugin_pin(existing, OPENCODE_PACKAGE_JSON)
+            .expect("a parseable manifest and an embedded pin yield a merge");
+        let merged: serde_json::Value =
+            serde_json::from_str(&merged).expect("the merged manifest is valid JSON");
+        let expected_pin = serde_json::from_str::<serde_json::Value>(OPENCODE_PACKAGE_JSON)
+            .expect("the embedded manifest is valid JSON")
+            .get("dependencies")
+            .and_then(|d| d.get("@opencode/plugin"))
+            .cloned()
+            .expect("the embedded manifest pins @opencode/plugin");
+
+        assert_eq!(
+            merged["dependencies"]["@opencode/plugin"], expected_pin,
+            "the absent dependency must be added at the binary's embedded pin"
+        );
+        assert_eq!(
+            merged["dependencies"]["left-pad"], "1.0.0",
+            "an existing unrelated dependency must be preserved"
+        );
+    }
 }
