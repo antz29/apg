@@ -144,6 +144,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.init-advances-the-layout-version-last",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.init-merges-the-plugin-dependency",
+      "properties": {}
     }
   ],
   "in": [
