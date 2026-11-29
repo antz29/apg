@@ -9,11 +9,6 @@
   "out": [
     {
       "kind": "contains",
-      "target": "requirements.requirement.feedback-persists-across-target-loss",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "requirements.requirement.review-list-shows-orphaned-feedback",
       "properties": {}
     },

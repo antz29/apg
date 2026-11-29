@@ -12,11 +12,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.feedback-persists-across-target-loss",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.feedback-survives-target-removal",
       "properties": {}
     },
