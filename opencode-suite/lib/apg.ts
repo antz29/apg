@@ -60,9 +60,11 @@ export interface ToolContext {
    *  `projectName` — the working directory every project-bound spawn runs in,
    *  and the base stored repo-relative identities rebase against. */
   worktree?: string
-  /** The caller's session-id ancestor chain, outermost→innermost, when the
-   *  context carries one (the binary's `APG_CALLER_ANCESTORS`). The current
-   *  opencode 2.x executor context does not, so the variable is omitted. */
+  /** The caller's session-id ancestor chain, outermost→innermost, exported to
+   *  the binary as `APG_CALLER_ANCESTORS`. Sourced from the plugin's session
+   *  graph: the tools derive it with `sessionAncestors` from the plugin
+   *  context's `session.get`, walking `parentID`. The opencode 2.x
+   *  tool-executor context itself still supplies none. */
   ancestors?: readonly string[]
 }
 
@@ -492,6 +494,51 @@ export const MISSING_WORKTREE_ERROR =
  *  discriminant and any producer cannot silently drift apart. */
 export const NO_DB_ERROR =
   "Error: no apg/.trans/db.lbug found. Run `apg scan` in the project root first."
+
+/** The narrow slice of opencode 2.x's session API the ancestor walk reads: one
+ *  `get({ sessionID })` lookup returning that session's optional `parentID`.
+ *  Typed structurally so this module never imports `@opencode/plugin` at
+ *  runtime, and the unit tier can inject a fake. */
+export interface SessionLookup {
+  get(input: { sessionID: string }): Promise<{ parentID?: string } | undefined | null>
+}
+
+/** The most session ids `sessionAncestors` will walk — the current session
+ *  plus its ancestors. Bounds the walk against a malformed or adversarial
+ *  session graph. */
+export const SESSION_ANCESTOR_MAX_DEPTH = 16
+
+/**
+ * The caller's session-id chain, outermost→innermost (the current session
+ * last), derived from the plugin's session graph: starting at `sessionID`,
+ * follow each session's `parentID` through `session.get`, then reverse — the
+ * order the binary's `APG_CALLER_ANCESTORS` expects.
+ *
+ * Bounded to `SESSION_ANCESTOR_MAX_DEPTH` ids and cycle-safe: an id already in
+ * the chain ends the walk, so a `parentID` cycle can never loop. Tolerant of a
+ * failed or absent lookup — a throwing accessor, an omitted one, or a session
+ * with no `parentID` keeps what was safely derived instead of throwing, and a
+ * blank `sessionID` yields `[]`.
+ */
+export async function sessionAncestors(
+  session: SessionLookup | undefined,
+  sessionID: string,
+): Promise<string[]> {
+  const chain: string[] = []
+  const seen = new Set<string>()
+  let current = sessionID.trim()
+  while (current.length > 0 && chain.length < SESSION_ANCESTOR_MAX_DEPTH && !seen.has(current)) {
+    seen.add(current)
+    chain.push(current)
+    if (!session) break
+    try {
+      current = ((await session.get({ sessionID: current }))?.parentID ?? "").trim()
+    } catch {
+      break
+    }
+  }
+  return chain.reverse()
+}
 
 /** The caller's project environment for one child process: `APG_PROJECT` (the
  *  required `context.projectName`), `APG_CALLER_SESSION` (`context.sessionID`)
