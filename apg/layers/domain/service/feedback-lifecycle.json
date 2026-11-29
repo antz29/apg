@@ -84,6 +84,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.plan-rm-leaves-a-clean-store",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.restricted-scan-keeps-every-item",
+      "properties": {}
     }
   ],
   "in": [
