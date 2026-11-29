@@ -2259,9 +2259,11 @@ mod e2e {
                 )
             })
             .collect();
-        store
-            .put_scaffolding_all(&scaffolding, &cache_key, &digests)
-            .unwrap();
+        for (lang, record) in &scaffolding {
+            store
+                .put_scaffolding(lang, record, &cache_key, &digests[lang])
+                .unwrap();
+        }
         // Commit the write round: the facade's reads see committed state only.
         store.save_index().unwrap();
 
