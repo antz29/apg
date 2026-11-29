@@ -44,6 +44,11 @@
       "kind": "realises",
       "target": "domain.service.fact-store-persistence",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.gc.scaffolding_live",
+      "properties": {}
     }
   ],
   "in": [
