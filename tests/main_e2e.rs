@@ -2648,6 +2648,104 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `apg init` re-runs `bun install` only when the installed
+    /// `@opencode/plugin` version differs from the pin this binary embeds: a
+    /// matching `node_modules/@opencode/plugin/package.json` needs no network
+    /// work, while a stale installed version triggers the install. The stub
+    /// `bun` on the child PATH only records its invocation under the isolated
+    /// HOME, so the test observes the decision without reaching the network.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    #[cfg(unix)]
+    fn cmd_init_reruns_bun_install_when_the_installed_plugin_version_differs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("apg-init-bun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        // A stub `bun` ahead of the real PATH: it records each invocation in
+        // the (per-run, isolated) HOME instead of touching the network.
+        let stub_bin = base.join("bin");
+        std::fs::create_dir_all(&stub_bin).unwrap();
+        let bun = stub_bin.join("bun");
+        std::fs::write(
+            &bun,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$HOME/bun-calls.log\"\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            stub_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        // An isolated HOME whose installed `@opencode/plugin` is at
+        // `installed`, beside a manifest pinning the embedded version.
+        let seed_home = |tag: &str, installed: &str| {
+            let home = base.join(tag);
+            let opencode_dir = home.join(".config/opencode");
+            std::fs::create_dir_all(opencode_dir.join("node_modules/@opencode/plugin")).unwrap();
+            std::fs::write(
+                opencode_dir.join("package.json"),
+                r#"{"dependencies":{"@opencode/plugin":"2.4.3"}}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                opencode_dir.join("node_modules/@opencode/plugin/package.json"),
+                format!(r#"{{"name":"@opencode/plugin","version":"{installed}"}}"#),
+            )
+            .unwrap();
+            home
+        };
+        let run_init = |home: &Path| {
+            let out = testutil::ApgCommand::new(&["init", "."])
+                .cwd(&repo_dir)
+                .env("HOME", home.to_str().unwrap())
+                .env("PATH", &path)
+                .output();
+            assert!(
+                out.status.success(),
+                "apg init failed in {}: {}{}",
+                repo_dir.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        // Differing installed version: init must re-run `bun install`.
+        let stale_home = seed_home("stale", "2.0.29");
+        let log = stale_home.join("bun-calls.log");
+        run_init(&stale_home);
+        let calls = std::fs::read_to_string(&log).unwrap_or_else(|e| {
+            panic!(
+                "a differing installed plugin version must re-run `bun install` ({e}); log {}",
+                log.display()
+            )
+        });
+        assert!(
+            calls.contains("install"),
+            "the stub `bun` must be invoked with `install`, got: {calls}"
+        );
+
+        // Equal installed version: nothing to reinstall, so init must not
+        // spawn `bun` at all.
+        let current_home = seed_home("current", "2.4.3");
+        let log = current_home.join("bun-calls.log");
+        run_init(&current_home);
+        assert!(
+            !log.exists(),
+            "a matching installed plugin version needs no `bun install`; calls: {}",
+            std::fs::read_to_string(&log).unwrap_or_default()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The init success line reports each population's count against its OWN
     /// total: the suite files and the agents are counted separately, never
     /// folded into one counter, so a fresh `apg init` never prints a folded
