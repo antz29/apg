@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "requirements.requirement.init-reports-suite-file-count",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.init-merges-the-plugin-dependency",
+      "properties": {}
     }
   ],
   "in": [
