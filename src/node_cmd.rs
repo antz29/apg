@@ -292,10 +292,12 @@ pub fn build_change(apg_root: &Path, kind: &str, args: &[String]) -> anyhow::Res
 /// resolve against that base directly rather than re-reading `apg/layers/**` on
 /// disk.
 ///
-/// The caller-supplied `feedback` record set is threaded only to the `node rm`
-/// arm (its outstanding-feedback warning); every other arm ignores it. The
-/// builder itself performs no `.trans` read — [`build_change`] supplies the
-/// `.trans` records.
+/// The caller-supplied `feedback` record set is threaded to the `node rm` arm
+/// as the input to the removal's deleted-feedback count and deletion (through
+/// [`feedback_reviewing`]): the removal reports that count and deletes the
+/// reviewing Feedback together with its `Reviews` edge, and produces no
+/// warning. Every other arm ignores it. The builder itself performs no `.trans`
+/// read — [`build_change`] supplies the records.
 pub fn build_change_over(
     base: &[NodeFile],
     feedback: &[Record],
