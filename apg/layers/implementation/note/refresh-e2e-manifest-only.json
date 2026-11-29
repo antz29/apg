@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "refresh-e2e-manifest-only",
+  "body": "The refresh e2e test asserts only the merged manifest; the `bun install` re-run trigger is covered by the sibling `cmd_init` version-difference test — revisit if init's install gating changes.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
