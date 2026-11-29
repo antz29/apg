@@ -253,16 +253,19 @@ pub struct Change {
 /// its base ([`layers::read_existing_nodes`]), preserving the existence checks
 /// and read-modify-write over `apg/layers/**`.
 ///
-/// The `node rm` outstanding-feedback warning sources its records from the
-/// worktree's `.trans` feedback mirrors (the git branch names the
-/// project); every other subcommand passes an empty set, so `.trans` is read
-/// only for `node rm`. A malformed `.trans` record still
-/// fails loudly through [`specs::read_jsonl`].
+/// The `node rm` feedback selection sources its records from the worktree's
+/// `.trans` feedback mirrors (the git branch names the project): the removal's
+/// deleted-feedback count and its deletion of the reviewing Feedback
+/// ([`feedback_reviewing`]) both read this set — it produces no warning. Every
+/// other subcommand passes an empty set, so `.trans` is read only for
+/// `node rm`. A malformed `.trans` record still fails loudly through
+/// [`specs::read_jsonl`].
 pub fn build_change(apg_root: &Path, kind: &str, args: &[String]) -> anyhow::Result<Change> {
     let base = layers::read_existing_nodes(apg_root)?;
-    // The command's own `.trans` source for the node-rm outstanding-feedback
-    // warning (moved out of `node_rm_change`). Read ONLY for `node rm`; the
-    // loud-on-malformed `read_jsonl` error still propagates.
+    // The command's own `.trans` source for the node-rm deleted-feedback count
+    // and deletion (selected through `feedback_reviewing`; moved out of
+    // `node_rm_change`). Read ONLY for `node rm`; the loud-on-malformed
+    // `read_jsonl` error still propagates.
     let feedback: Vec<Record> = if kind == "node" && args.first().map(String::as_str) == Some("rm")
     {
         let mut records: Vec<Record> = Vec::new();
