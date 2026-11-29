@@ -437,7 +437,6 @@ fn node_update_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Chan
 /// de-duplicated: the one selection an explicit removal reports and deletes by,
 /// so the counted and deleted sets cannot diverge. Pure list logic over the
 /// caller-supplied transient records.
-#[allow(dead_code)] // consumed by the removal message and mirror deletion in this phase
 fn feedback_reviewing(feedback: &[Record], target: &str) -> Vec<String> {
     let mut items: BTreeSet<String> = BTreeSet::new();
     for r in feedback {
@@ -465,10 +464,11 @@ fn feedback_reviewing(feedback: &[Record], target: &str) -> Vec<String> {
 /// reads `apg/layers/**` and never probes `node_file_path`, so it cannot observe
 /// a node file the caller's base does not carry.
 ///
-/// The outstanding-feedback warning sources its records from the caller-supplied
-/// `feedback` set — [`build_change`] supplies the `.trans` records — so this
-/// builder performs no disk/git I/O. `apg_root` is still needed to compute the
-/// deleted file's path.
+/// The message reports how many `Feedback` records review the removed node,
+/// selected through [`feedback_reviewing`] over the caller-supplied `feedback`
+/// set — the same selection the removal deletes by, so the reported count and
+/// the deleted set cannot diverge. The builder performs no disk/git I/O;
+/// `apg_root` is still needed to compute the deleted file's path.
 fn node_rm_change(
     base: &[NodeFile],
     feedback: &[Record],
@@ -483,43 +483,12 @@ fn node_rm_change(
     let layer = resolve_layer(&pos[0])?;
     let f = fqn(layer, &pos[1], &pos[2]);
 
-    // Carry a warning about each open/actioned Feedback that reviews the node in
-    // the returned [`Change`] (rather than printing it here), then PROCEED: a
-    // removed node's Feedback records and their Reviews edges survive in the
-    // project's transient record set, so the writer's claim and the reviewer's
-    // resolve-or-reject still proceed. The selection runs over the
-    // caller-supplied effective `feedback` record set (the `Record::Feedback` /
-    // `Record::Reviews` shape [`build_change`] reads from the project's `.trans`
-    // mirrors); an empty set carries no warning. Best-effort: the write's own
-    // project-context guard still governs. Carrying it (rather than printing
-    // here) keeps the warning in the returned [`Change`], which the caller
-    // (`cmd_node`) prints on its own stderr while the removal completes.
-    let mut warnings = Vec::new();
-    let mut items: Vec<String> = Vec::new();
-    for r in feedback {
-        let Record::Feedback {
-            fqn: item, status, ..
-        } = r
-        else {
-            continue;
-        };
-        if status != "open" && status != "actioned" {
-            continue;
-        }
-        if feedback
-            .iter()
-            .any(|e| matches!(e, Record::Reviews { from, to } if from == item && to == &f))
-        {
-            items.push(format!("{item} ({status})"));
-        }
-    }
-    items.sort();
-    if !items.is_empty() {
-        warnings.push(format!(
-            "apg: warning: removing `{f}` — it is reviewed by unresolved feedback: {}",
-            items.join(", ")
-        ));
-    }
+    // Count the feedback that follows the removed node through the one shared
+    // selector: the count the removal reports and the set it deletes are the
+    // same selection, so they cannot diverge. The records come from the
+    // caller-supplied effective `feedback` set ([`build_change`] supplies the
+    // project's `.trans` records); an empty set reports zero.
+    let feedback_deleted = feedback_reviewing(feedback, &f).len();
 
     // Refuse an absent identity against the caller-supplied base alone,
     // mirroring `node_update_change`: the identity is present exactly when the
@@ -558,8 +527,8 @@ fn node_rm_change(
     Ok(Change {
         writes,
         deletes,
-        warnings,
-        message: format!("Removed node {f}"),
+        warnings: Vec::new(),
+        message: format!("Removed node {f} (deleted {feedback_deleted} feedback record(s))"),
     })
 }
 
