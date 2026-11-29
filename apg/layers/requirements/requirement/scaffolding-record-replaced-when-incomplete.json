@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "scaffolding-record-replaced-when-incomplete",
+  "body": "A language's module-scaffolding record is a cache a scan verifies and replaces: a record that cannot reproduce the graph it is replayed into is rewritten, so a forced rebuild heals the shared store and the next ordinary scan stays complete.",
+  "properties": {
+    "feature": "splice-equivalence"
+  },
+  "out": [],
+  "in": []
+}
