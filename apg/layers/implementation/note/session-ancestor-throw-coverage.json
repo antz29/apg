@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-ancestor-throw-coverage",
+  "body": "The throwing-lookup unit case fails on a middle hop, so a walk that ever gains behaviour after the failing hop would be unpinned; add a first-hop throw case when that behaviour appears.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
