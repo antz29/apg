@@ -64,6 +64,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.scan-prunes-only-a-departed-target",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.feedback-follows-its-target",
+      "properties": {}
     }
   ],
   "in": [
