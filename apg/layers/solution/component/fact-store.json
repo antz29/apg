@@ -49,6 +49,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.cache.gc.scaffolding_live",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.fragment.ModuleScaffolding.inputs_digest",
+      "properties": {}
     }
   ],
   "in": [
