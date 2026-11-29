@@ -144,6 +144,11 @@
       "kind": "realises",
       "target": "domain.service.splice-eligibility",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.warm.warm_prepared",
+      "properties": {}
     }
   ],
   "in": [
