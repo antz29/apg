@@ -16,6 +16,7 @@
 //! implementation/global). Review state dies with the branch; the reviewed
 //! nodes persist.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::artifacts::{self, ParsedArgs, node_fqn, parse_args};
@@ -393,6 +394,53 @@ pub fn set_feedback_at(
         disposition.map(|d| format!(" ({d})")).unwrap_or_default()
     );
     Ok(())
+}
+
+/// The whole-tree prune of `global.constraint.feedback-follows-its-target`:
+/// a Feedback dies with its target. With `whole_tree` false nothing is
+/// deleted — a restricted scan prunes no review state, however much of the
+/// tree it skipped. With `whole_tree` true every Feedback whose `Reviews`
+/// edge targets a member of `departed` is removed together with that edge,
+/// and every other record is kept (a Feedback reviewing a still-present
+/// target keeps its item and its edge). Pure list logic over the
+/// caller-supplied records; returns the kept records and the deleted
+/// Feedback count.
+pub fn prune_feedback_for_departed_targets(
+    records: &[Record],
+    departed: &BTreeSet<String>,
+    whole_tree: bool,
+) -> (Vec<Record>, usize) {
+    if !whole_tree {
+        return (records.to_vec(), 0);
+    }
+    let feedback: BTreeSet<&str> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Feedback { fqn, .. } => Some(fqn.as_str()),
+            _ => None,
+        })
+        .collect();
+    let doomed: BTreeSet<&str> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Reviews { from, to }
+                if departed.contains(to) && feedback.contains(from.as_str()) =>
+            {
+                Some(from.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let kept = records
+        .iter()
+        .filter(|r| match r {
+            Record::Feedback { fqn, .. } => !doomed.contains(fqn.as_str()),
+            Record::Reviews { from, .. } => !doomed.contains(from.as_str()),
+            _ => true,
+        })
+        .cloned()
+        .collect();
+    (kept, doomed.len())
 }
 
 /// `apg review list [<target-fqn>]` — list every Feedback in the current
