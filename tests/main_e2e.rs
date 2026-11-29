@@ -2426,6 +2426,66 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A fresh `apg init` writes `~/.config/opencode/package.json` (the suite's
+    /// manifest beside the installed tools) with the binary's embedded
+    /// `@opencode/plugin` pin, so the installed plugin files' import resolves.
+    /// The isolated HOME starts with no manifest at all; the `bun install` the
+    /// fresh manifest triggers runs against a stub `bun` on the child PATH, so
+    /// the test never reaches the network.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    #[cfg(unix)]
+    fn suite_install_writes_the_embedded_plugin_pin_into_a_fresh_manifest() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("apg-plugin-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        // No `~/.config/opencode/package.json` anywhere in HOME: the manifest
+        // this test asserts is the one `apg init` writes from scratch.
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        // A stub `bun` ahead of the real PATH: the fresh manifest makes init
+        // spawn `bun install`, which must exit cleanly without the network.
+        let stub_bin = base.join("bin");
+        std::fs::create_dir_all(&stub_bin).unwrap();
+        let bun = stub_bin.join("bun");
+        std::fs::write(&bun, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            stub_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .env("PATH", &path)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg init failed in {}: {}{}",
+            repo_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let manifest = std::fs::read_to_string(home.join(".config/opencode/package.json"))
+            .expect("a fresh `apg init` writes ~/.config/opencode/package.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&manifest).expect("the installed package.json is valid JSON");
+        assert_eq!(
+            parsed["dependencies"]["@opencode/plugin"], "2.4.3",
+            "the fresh manifest pins the embedded @opencode/plugin version: {manifest}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The init success line reports each population's count against its OWN
     /// total: the suite files and the agents are counted separately, never
     /// folded into one counter, so a fresh `apg init` never prints a folded
