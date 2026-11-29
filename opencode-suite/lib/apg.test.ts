@@ -7,6 +7,7 @@ import { test, expect } from "bun:test"
 
 import {
   type ToolContext,
+  type SessionLookup,
   lit,
   csvToRows,
   projectOf,
@@ -19,6 +20,8 @@ import {
   findSymbolRebaseColumns,
   scopeProjectRequirements,
   fsScopeDecision,
+  sessionAncestors,
+  SESSION_ANCESTOR_MAX_DEPTH,
   REQUIREMENT_FQN_PREFIX,
   NO_DB_ERROR,
   QUERY_FAILED_PREFIX,
@@ -814,6 +817,85 @@ test("mainAnchoredResource takes no canonicaliser argument", () => {
   // Canonicalisation is fsScopeDecision's injected seam, never this mapping's:
   // the helper is exactly `(path, root)` and stays pure.
   expect(mainAnchoredResource.length).toBe(2)
+})
+
+// SESSION ANCESTOR WALK — the pure unit tier. `sessionAncestors` reads one
+// injected `SessionLookup` (the narrow `session.get({ sessionID })` seam the
+// tools fill from the plugin context) and produces the id chain the binary's
+// `APG_CALLER_ANCESTORS` expects, outermost→innermost. No plugin import and no
+// real session graph here: the fake is an in-memory parent map, so this is one
+// unit under test with everything else faked.
+
+/** An injected `SessionLookup` over a fixed parent map — no plugin, no I/O. */
+function parentLookup(parents: Readonly<Record<string, string | undefined>>): SessionLookup {
+  return { get: async ({ sessionID }) => ({ parentID: parents[sessionID] }) }
+}
+
+test("sessionAncestors walks parentID outermost→innermost with the current session last", async () => {
+  const chain = await sessionAncestors(parentLookup({ s3: "s2", s2: "s1" }), "s3")
+  expect(chain).toEqual(["s1", "s2", "s3"])
+  // The current session is last — the order `APG_CALLER_ANCESTORS` expects.
+  expect(chain.at(-1)).toBe("s3")
+})
+
+test("sessionAncestors bounds the walk to SESSION_ANCESTOR_MAX_DEPTH ids", async () => {
+  const start = `s${SESSION_ANCESTOR_MAX_DEPTH + 4}`
+  const asked: string[] = []
+  const chain = await sessionAncestors(
+    {
+      get: async ({ sessionID }) => {
+        asked.push(sessionID)
+        const n = Number(sessionID.slice(1))
+        return { parentID: n > 0 ? `s${n - 1}` : undefined }
+      },
+    },
+    start,
+  )
+  // A chain longer than the bound is truncated safely, never exceeded.
+  expect(chain).toHaveLength(SESSION_ANCESTOR_MAX_DEPTH)
+  expect(asked.length).toBeLessThanOrEqual(SESSION_ANCESTOR_MAX_DEPTH)
+  expect(new Set(chain).size).toBe(chain.length)
+  // The current session survives at the innermost end, and the outermost end is
+  // exactly the bound's worth of hops away — not the true root.
+  expect(chain.at(-1)).toBe(start)
+  expect(chain[0]).toBe(`s${Number(start.slice(1)) - (SESSION_ANCESTOR_MAX_DEPTH - 1)}`)
+})
+
+test("sessionAncestors stops at a parentID cycle with no duplicate ids", async () => {
+  const chain = await sessionAncestors(parentLookup({ s1: "s2", s2: "s1" }), "s1")
+  expect(chain).toEqual(["s2", "s1"])
+  expect(new Set(chain).size).toBe(chain.length)
+})
+
+test("sessionAncestors ends the chain at a session with no parentID", async () => {
+  // An undefined lookup result and a missing `parentID` field both end the walk.
+  expect(await sessionAncestors(parentLookup({ s1: undefined }), "s1")).toEqual(["s1"])
+  expect(await sessionAncestors({ get: async () => ({}) }, "s1")).toEqual(["s1"])
+  expect(await sessionAncestors({ get: async () => undefined }, "s1")).toEqual(["s1"])
+})
+
+test("sessionAncestors keeps the chain derived so far when a lookup throws", async () => {
+  const asked: string[] = []
+  const chain = await sessionAncestors(
+    {
+      get: async ({ sessionID }) => {
+        asked.push(sessionID)
+        if (sessionID === "s2") throw new Error("session lookup failed")
+        return { parentID: "s2" }
+      },
+    },
+    "s3",
+  )
+  // Never throws; the two hops before the failure are kept, outermost first.
+  expect(chain).toEqual(["s2", "s3"])
+  expect(asked).toEqual(["s3", "s2"])
+})
+
+test("sessionAncestors returns [] for a blank session and the lone id with no accessor", async () => {
+  expect(await sessionAncestors(parentLookup({}), "")).toEqual([])
+  expect(await sessionAncestors(parentLookup({}), "   ")).toEqual([])
+  // An omitted accessor still yields the current session and never throws.
+  expect(await sessionAncestors(undefined, "s1")).toEqual(["s1"])
 })
 
 // Every registered suite tool names a REQUIRED registered `project` and has no
