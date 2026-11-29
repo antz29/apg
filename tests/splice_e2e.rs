@@ -9303,4 +9303,220 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The fallback and warm reuse paths publish the same five code tables —
+    /// every `Language`, `Module`, `File`, `Struct` and `Function` row — a
+    /// `--force` rebuild of the same scratch tree publishes.
+    ///
+    /// A `/tmp` Go + Markdown tree gives the reused streams both module shapes:
+    /// Go's pure-intermediate `go.scratch` Module (no `File` child, expressible
+    /// only by the scaffolding record) and Markdown's file-anchored root
+    /// Module. After one cold full load:
+    ///
+    /// 1. the non-warm full-load fallback: the shared store's unchanged-file
+    ///    units are reclaimed, a durable spec row the seed never saw is written
+    ///    and one Go file is edited — the seed is refused
+    ///    `UnrepresentedAuthored` and the fallback re-assembles the full graph
+    ///    (the Go frontend still runs for the edited target);
+    /// 2. the warm replay: the seed `db.lbug` is dropped with the tree
+    ///    unchanged, so the scan re-assembles from the shared fact store with no
+    ///    frontend run at all;
+    /// 3. the reference: `apg scan . --force`.
+    ///
+    /// Each reuse path's five tables must equal the reference's row for row (a
+    /// diff names the arm, the table and the missing/extra FQN), so a reuse path
+    /// that drops a `Language`, a file-less namespace `Module` or any located
+    /// row cannot pass on counts alone.
+    ///
+    /// Scratch `/tmp` repo + candidate binary + spawned Go/Markdown frontends:
+    /// real I/O, so this is `#[ignore]`d e2e.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go+md frontends/db.lbug/git); run via cargo test-e2e"]
+    fn reuse_paths_match_a_force_rebuild_on_every_code_table() {
+        use apg::testutil::{Repo, node, out_edge};
+
+        /// The five code tables the reuse paths must reproduce.
+        const TABLES: [&str; 5] = ["Language", "Module", "File", "Struct", "Function"];
+        /// The real Function the late spec row names (`go.mod` module
+        /// `scratch`, package `b`).
+        const TARGET: &str = "go.scratch/b.Foo";
+
+        let repo = Repo::new("reuse-code-tables");
+        let home = sibling_home(&repo, "reuse-code-tables");
+        let home_s = home.to_str().unwrap();
+        let apg_root = repo.apg_root();
+        let db = apg_root.join(".trans").join("db.lbug");
+
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write(
+            "a/a.go",
+            "package a\n\n// Leaf is the edited leaf.\nfunc Leaf() int { return 1 }\n",
+        );
+        repo.write(
+            "b/b.go",
+            "package b\n\n// Foo is the untouched seed-only target.\nfunc Foo() int { return 2 }\n\n\
+             // Item is the untouched located Struct.\ntype Item struct{ N int }\n",
+        );
+        repo.write(
+            "README.md",
+            "# scratch\n\nThe Markdown structural stream.\n",
+        );
+        repo.commit_all("fixture: multi-language source");
+
+        let scan = |extra: &[&str]| -> String {
+            let mut args = vec!["scan", "."];
+            args.extend_from_slice(extra);
+            String::from_utf8_lossy(&apg_ok(&repo.root, home_s, &args).stderr).into_owned()
+        };
+        // Every row of the five code tables of the published DB (per table the
+        // FQN and, for the located tables, its line span).
+        let code_tables = |arm: &str| -> BTreeMap<&'static str, BTreeSet<String>> {
+            let published = Database::new(&db, fixture_db_config().read_only(true))
+                .unwrap_or_else(|e| panic!("{arm}: open {}: {e}", db.display()));
+            let conn = Connection::new(&published).unwrap();
+            let mut out: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+            for table in TABLES {
+                let columns = if table == "Language" || table == "Module" {
+                    "n.fqn".to_string()
+                } else {
+                    "n.fqn, n.start_line, n.end_line".to_string()
+                };
+                let (_, rows) =
+                    query_rows(&conn, &format!("MATCH (n:{table}) RETURN {columns}")).unwrap();
+                out.insert(table, rows.iter().map(|row| row.join("|")).collect());
+            }
+            out
+        };
+
+        // The cold scan full-loads: the seed every later path starts from.
+        let cold_log = scan(&[]);
+        assert!(
+            cold_log.contains("[load] writing parquet load files")
+                && !cold_log.contains("full load skipped"),
+            "the cold scan must full-load: {cold_log}"
+        );
+        let cold = code_tables("cold");
+        // The fixture must genuinely carry both languages and both module
+        // shapes, or an equality over empty sets would pass vacuously.
+        for language in ["go", "md"] {
+            assert!(
+                cold["Language"].contains(language),
+                "the fixture must carry the {language} Language row: {:?}",
+                cold["Language"]
+            );
+        }
+        for module in ["go.scratch", "go.scratch/a", "go.scratch/b"] {
+            assert!(
+                cold["Module"].contains(module),
+                "the Go extraction must carry the Module {module}: {:?}",
+                cold["Module"]
+            );
+        }
+        assert!(
+            cold["File"].iter().any(|f| f.starts_with("README.md|")),
+            "the Markdown stream must anchor a File row: {:?}",
+            cold["File"]
+        );
+        assert!(
+            cold["Struct"]
+                .iter()
+                .any(|s| s.starts_with("go.scratch/b.Item|")),
+            "the fixture must carry a located Struct row: {:?}",
+            cold["Struct"]
+        );
+
+        // ---- (1) The non-warm full-load fallback ---------------------------
+        // A durable spec row the last scan never saw plus a source edit: the
+        // seed DB cannot represent the tree's authored rows, and the reclaimed
+        // units make the unchanged files re-emission targets of the fallback.
+        let mut late = node("solution", "component", "late-cmp");
+        late.body = "the component the last scan never saw".to_string();
+        late.out = vec![out_edge("implemented-by", TARGET)];
+        apg::layers::write_node(&apg_root, &late).unwrap();
+        repo.write(
+            "a/a.go",
+            "package a\n\n// Leaf is the edited leaf.\nfunc Leaf() int { return 11 }\n",
+        );
+        repo.commit_all("fallback: late spec row, source edit");
+        assert!(
+            reclaim_cached_units(&apg_root, &repo.root) > 0,
+            "the fixture must reclaim the store's units for the unchanged files"
+        );
+        let fallback_log = scan(&[]);
+        assert!(
+            fallback_log
+                .contains("does not represent the assembled graph's authored/transient rows"),
+            "the seed must be refused as UnrepresentedAuthored: {fallback_log}"
+        );
+        assert!(
+            fallback_log.contains("[load] full-load fallback: re-assembling the full graph"),
+            "the refusal must re-assemble the full graph: {fallback_log}"
+        );
+        assert!(
+            !fallback_log.contains("full load skipped"),
+            "the delta graph must never be published: {fallback_log}"
+        );
+        assert!(
+            fallback_log.contains("[scan] running go frontend"),
+            "the fallback arm must be non-warm (the edited target reruns): {fallback_log}"
+        );
+        let fallback = code_tables("fallback");
+
+        // ---- (2) The warm replay: same tree, no seed, zero frontends --------
+        std::fs::remove_file(&db).unwrap();
+        let warm_log = scan(&[]);
+        assert!(
+            warm_log.contains("[scan] warm cache:")
+                || warm_log.contains("[scan] incremental: 0 target file(s)"),
+            "the unchanged tree must assemble from the warm fact store: {warm_log}"
+        );
+        assert!(
+            warm_log.contains("[load] splice: no previous db.lbug to seed from — full load"),
+            "the dropped seed must force the full load: {warm_log}"
+        );
+        for frontend in ["go", "md"] {
+            assert!(
+                !warm_log.contains(&format!("running {frontend} frontend")),
+                "the warm replay must run no frontend: {warm_log}"
+            );
+        }
+        let warm = code_tables("warm");
+
+        // ---- (3) The reference: a --force rebuild of the same tree ----------
+        let force_log = scan(&["--force"]);
+        assert!(
+            force_log.contains("[load] writing parquet load files")
+                && !force_log.contains("full load skipped"),
+            "the reference must be a from-scratch full rebuild: {force_log}"
+        );
+        let force = code_tables("--force");
+        assert!(
+            force["Module"].contains("go.scratch"),
+            "the reference must carry the file-less module: {:?}",
+            force["Module"]
+        );
+
+        // Per arm, per table: identical row sets, reported per table so the
+        // failure names the arm, the table and the missing/extra FQN.
+        for (arm, rows) in [("fallback", &fallback), ("warm", &warm)] {
+            let mut diffs = Vec::new();
+            for table in TABLES {
+                diffs.extend(row_diff(
+                    &rows[table],
+                    &force[table],
+                    &format!("{arm} {table}"),
+                    &format!("--force {table}"),
+                ));
+            }
+            assert!(
+                diffs.is_empty(),
+                "the {arm} reuse path must publish every code table row a --force rebuild \
+                 publishes\n{}",
+                diffs.join("\n")
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
