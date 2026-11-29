@@ -296,7 +296,7 @@ durable targets need `--project <p>`, routing into the branch's transient mirror
 Useful `apg_query` patterns:
 ```cypher
 MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) RETURN pp.fqn, r.fqn, r.body;
-MATCH (s:Service)-[:DrivenBy]->(r:Requirement)<-[:Realises]-(c:Component)-[:SpecImplementedBy]->(code) RETURN s.fqn, r.fqn, c.fqn, code.fqn;
+MATCH (s:Service)-[:DrivenBy]->(r:Requirement), (c:Component)-[:Realises]->(s), (c)-[:SpecImplementedBy]->(code) RETURN s.fqn, r.fqn, c.fqn, code.fqn;
 MATCH (c:Constraint) WHERE c.fqn STARTS WITH 'requirements.constraint.' RETURN c.fqn, c.body;
 MATCH (n:Note)-[:Details]->(x) WHERE x.fqn = '<fqn>' RETURN n.fqn, n.body;
 MATCH (f:Feedback)-[:Reviews]->(n) WHERE n.fqn = '<target-fqn>' RETURN f.fqn, f.status, f.disposition;
