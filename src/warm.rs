@@ -205,6 +205,99 @@ pub fn reuse_universe(
     out
 }
 
+/// True when `modules` — one language's replayed [`cache::ModuleScaffolding`] —
+/// reproduces every declaration (Struct/Function/Agent) the language's
+/// **reused** per-file units produce: the record is a complete cache of that
+/// language, not a partial one whose modules omit a whole chain (e.g. the C#
+/// file-less namespace modules). A declaration closes over the record when
+///
+/// - it sits directly under the language root — `root.<segment>`
+///   (`agent.implementer`, a global-namespace `csharp.<Type>`), or
+/// - a recorded module `M` covers it with a separator boundary: `M` ends in
+///   `.`/`/`, or the next character is `.`/`/` — so `rust.apg` covers
+///   `rust.apg.X` but never `rust.apgfoo.X`, and `md.` covers
+///   `md.AGENTS.md.…`, or
+/// - its enclosing Struct is itself a declaration that closes over the record,
+///   joined by that unit's own `Struct -> Function` / `Struct -> Struct`
+///   `Contains` edge — never by an FQN-prefix match (`java.JsonlWriter.jstr`
+///   hangs under `java.(default).JsonlWriter`, not under `java.JsonlWriter`).
+///
+/// Reads the fact store, never `db.lbug`; a missing unit is a miss. Pure with
+/// respect to the graph: it only inspects what the units carry.
+pub fn record_reproduces_language_modules(
+    root: &str,
+    modules: &[String],
+    files: &[(String, String, String)],
+    store: &cache::FactStore,
+    cache_key: &cache::CacheKey,
+) -> bool {
+    let mut declared: BTreeSet<String> = BTreeSet::new();
+    let mut structs: BTreeSet<String> = BTreeSet::new();
+    let mut contains: Vec<(String, String)> = Vec::new();
+    for (rel, lang, oid) in files {
+        if lang != root || tool_owned_layout(rel) {
+            continue;
+        }
+        // A unit that cannot be read leaves a declaration unaccounted for.
+        let Some((frag, stored_root)) = store.candidate(lang, rel, oid, cache_key) else {
+            return false;
+        };
+        let (_, nodes, edges) = frag.project(&stored_root, "");
+        for (fqn, node) in nodes {
+            if node.status.is_some() {
+                continue;
+            }
+            match node.kind {
+                graph::NodeKind::Struct => {
+                    structs.insert(fqn.clone());
+                    declared.insert(fqn);
+                }
+                graph::NodeKind::Function | graph::NodeKind::Agent => {
+                    declared.insert(fqn);
+                }
+                _ => {}
+            }
+        }
+        contains.extend(
+            edges
+                .into_iter()
+                .filter(|e| e.kind == "contains")
+                .map(|e| (e.from, e.to)),
+        );
+    }
+    // Exactly one segment under the language root.
+    let under_root = |fqn: &str| {
+        fqn.strip_prefix(root)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|segment| !segment.is_empty() && !segment.contains(['.', '/']))
+    };
+    // Covered by a recorded module with a separator boundary.
+    let covered = |fqn: &str| {
+        modules.iter().any(|m| {
+            fqn.strip_prefix(m.as_str())
+                .is_some_and(|rest| m.ends_with(['.', '/']) || rest.starts_with(['.', '/']))
+        })
+    };
+    let mut passes: BTreeSet<String> = declared
+        .iter()
+        .filter(|fqn| under_root(fqn) || covered(fqn))
+        .cloned()
+        .collect();
+    // Containment, to a fixpoint over the units' own Contains edges.
+    loop {
+        let before = passes.len();
+        for (from, to) in &contains {
+            if structs.contains(from) && declared.contains(to) && passes.contains(from) {
+                passes.insert(to.clone());
+            }
+        }
+        if passes.len() == before {
+            break;
+        }
+    }
+    declared.iter().all(|fqn| passes.contains(fqn))
+}
+
 /// True when a checkout-relative path is the tool-owned top-level `apg/` layout
 /// itself or anything below it — config, layers and transient state, never
 /// authored source. The structural scanner prunes that directory at the scan
