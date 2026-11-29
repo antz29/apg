@@ -276,6 +276,11 @@
       "kind": "is-role",
       "target": "solution.role.scanner-container",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.review-record-lifecycle",
+      "properties": {}
     }
   ],
   "in": [
