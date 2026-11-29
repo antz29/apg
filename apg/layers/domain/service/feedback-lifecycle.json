@@ -79,6 +79,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.plan-add-refuses-only-on-a-plan-record",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-rm-leaves-a-clean-store",
+      "properties": {}
     }
   ],
   "in": [
