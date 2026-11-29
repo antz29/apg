@@ -2785,7 +2785,7 @@ mod e2e {
         );
         run(
             &["node", "rm", "requirements", "requirement", "ephemeral"],
-            "Removed node requirements.requirement.ephemeral",
+            "Removed node requirements.requirement.ephemeral (deleted 0 feedback record(s))",
         );
 
         // Two invocations, two commits, and the net store has no file.
@@ -2832,7 +2832,7 @@ mod e2e {
         assert!(reborn_path.exists());
         run(
             &["node", "rm", "global", "constraint", "reborn"],
-            "Removed node global.constraint.reborn",
+            "Removed node global.constraint.reborn (deleted 0 feedback record(s))",
         );
         assert!(!reborn_path.exists(), "the remove must delete the file");
         run(
