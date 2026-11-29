@@ -837,15 +837,17 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     // that claims work it never did.
     version_gate::ensure_config_version(&apg_dir, env!("CARGO_PKG_VERSION"))?;
 
-    // Re-run `bun install` only when the installed `@opencode/plugin` is absent,
-    // unreadable or a different version from the pin this binary embeds (the
-    // same `OPENCODE_PACKAGE_JSON` `merge_plugin_pin` merges): a re-init whose
-    // node_modules tree already matches the pin needs no network work.
-    let plugin_pkg = opencode_dir
+    // Re-run `bun install` only when the installed `@opencode/plugin` directory
+    // is absent, or its version is known and differs from the pin this binary
+    // embeds (the same `OPENCODE_PACKAGE_JSON` `merge_plugin_pin` merges). A
+    // present directory whose version is unknown — a bare `node_modules` stub
+    // or an unreadable manifest — needs no network work: a re-init whose tree
+    // already matches the pin skips the install, and an unknown version cannot
+    // justify one.
+    let plugin_dir = opencode_dir
         .join("node_modules")
         .join("@opencode")
-        .join("plugin")
-        .join("package.json");
+        .join("plugin");
     let pinned = serde_json::from_str::<serde_json::Value>(OPENCODE_PACKAGE_JSON)
         .ok()
         .and_then(|m| {
@@ -853,11 +855,12 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
                 .as_str()
                 .map(str::to_owned)
         });
-    let installed = std::fs::read_to_string(&plugin_pkg)
+    let installed = std::fs::read_to_string(plugin_dir.join("package.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .and_then(|m| m["version"].as_str().map(str::to_owned));
-    if pinned.is_none() || pinned != installed {
+    let stale = matches!((&pinned, &installed), (Some(p), Some(i)) if p != i);
+    if !plugin_dir.is_dir() || stale {
         let status = Command::new("bun")
             .arg("install")
             .current_dir(&opencode_dir)
