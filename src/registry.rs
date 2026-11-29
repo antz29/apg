@@ -249,11 +249,6 @@ fn encode(entry: &RegistryEntry) -> Result<Vec<u8>> {
         .with_context(|| format!("encoding the registry row for `{}`", entry.name))
 }
 
-/// Postcard-decodes one row, naming the row on failure.
-fn decode(name: &str, bytes: &[u8]) -> Result<RegistryEntry> {
-    postcard::from_bytes(bytes).with_context(|| format!("decoding the registry row for `{name}`"))
-}
-
 /// Postcard-decodes one row, or `None` when the stored bytes cannot be decoded
 /// — a row another binary version wrote. A read refuses such a row; a write
 /// treats it as absent.
@@ -388,6 +383,28 @@ impl Registry {
         }
     }
 
+    /// The row registered for `name`, or `None` when the row is absent or
+    /// cannot be decoded. The write-side lookup: a write treats an unreadable
+    /// row as absent and replaces only the row it names.
+    pub fn get_or_absent(&self, name: &str) -> Result<Option<RegistryEntry>> {
+        let txn = self
+            .db
+            .begin_read()
+            .with_context(|| format!("reading the project registry `{}`", self.path.display()))?;
+        let table = match txn.open_table(PROJECTS) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(err) => {
+                return Err(anyhow::Error::from(err)).with_context(|| {
+                    format!("opening the project registry `{}`", self.path.display())
+                });
+            }
+        };
+        Ok(table
+            .get(name)?
+            .and_then(|row| decode_optional(row.value())))
+    }
+
     /// Every registered row, in name order. Any undecodable row refuses the
     /// whole read rather than hiding behind the rows that decode.
     pub fn entries(&self) -> Result<Vec<RegistryEntry>> {
@@ -431,11 +448,15 @@ impl Registry {
             let mut table = txn.open_table(PROJECTS)?;
             let mut conflict = None;
             for row in table.iter()? {
-                let (key, value) = row?;
+                let (key, _) = row?;
                 if key.value() == entry.name.as_str() {
                     continue;
                 }
-                let other = decode(key.value(), value.value())?;
+                // A sibling that cannot be decoded is treated as absent; only
+                // the row named by `entry` is replaced.
+                let Some(other) = self.get_or_absent(key.value())? else {
+                    continue;
+                };
                 if other.worktree == entry.worktree {
                     conflict = Some(other.name);
                     break;
