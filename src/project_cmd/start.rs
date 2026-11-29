@@ -112,10 +112,16 @@ pub fn project_start_at_with(
 
     // Registry: a name that already maps to a worktree is a duplicate start,
     // refused before any side effect on git — the row names the worktree to
-    // use instead. Opening the registry creates it under main's gitignored
-    // `apg/.trans/`; the handle drops with this statement.
+    // use instead. The pre-check opens the store for reading alone; a missing
+    // store holds no row to collide with and is created by the registration
+    // write below, so the disposable index never blocks the write that
+    // rewrites it.
     let registry_path = crate::registry::registry_path(&identity.main_root);
-    let existing = crate::registry::Registry::open(&registry_path)?.get(name)?;
+    let existing = if registry_path.exists() {
+        crate::registry::Registry::open_read_only(&registry_path)?.get(name)?
+    } else {
+        None
+    };
     if let Some(row) = existing {
         anyhow::bail!(
             "refused: project `{name}` already has a registry row in the project registry `{reg}` pointing at worktree {wt} — one project name resolves to one worktree. Fix: work in that worktree, or rebuild stale rows with `apg project reconstruct`, then re-run `apg project start {name}`.",
