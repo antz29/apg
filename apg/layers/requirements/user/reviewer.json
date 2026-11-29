@@ -29,6 +29,11 @@
       "kind": "requires",
       "target": "requirements.requirement.review-mutations-guard-before-target-resolution",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.feedback-follows-its-target",
+      "properties": {}
     }
   ],
   "in": []
