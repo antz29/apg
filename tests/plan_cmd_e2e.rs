@@ -5382,6 +5382,19 @@ mod e2e {
         artifacts::write_jsonl_and_reingest(&apg_root, &plan_path, "foo", &records).unwrap();
         let before = std::fs::read_to_string(&plan_path).unwrap();
 
+        // The two forced cascades drive the real CLI so the printed
+        // deleted-feedback count is captured (`persist_rm` prints to stdout;
+        // the in-process `plan_rm_*_at` helpers only return `Result<()>`).
+        let cascade = |args: &[&str]| -> std::process::Output {
+            let out = testutil::ApgCommand::new(args).cwd(&wt).output();
+            assert!(
+                out.status.success(),
+                "apg {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        };
+
         // One cwd hold for the whole surface: `cmd_plan` resolves `apg/` by
         // walking up from cwd, so the DB-free path fits every command under
         // a single `CWD_LOCK` acquisition instead of one per command.
@@ -5455,21 +5468,28 @@ mod e2e {
             );
             assert_no_orphans(&recs);
 
-            // The forced task cascade removes the task; its Feedback record
-            // and its Reviews reference survive deliberately (a review item is
-            // closed by a reviewer, never dropped by target removal).
-            cmd_plan(&av(&["rm", "foo", "task", "1", "1", "--force"])).unwrap();
+            // The forced task cascade removes the task AND the feedback
+            // reviewing it, together with that Reviews edge — the removal
+            // reports the one deleted item.
+            let out = cascade(&["plan", "rm", "foo", "task", "1", "1", "--force"]);
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim_end(),
+                "Deleted 1 feedback record(s) reviewing removed plan nodes",
+                "the task cascade must report its one deleted feedback item"
+            );
             let recs = specs::read_jsonl(&plan_path).unwrap();
             assert!(!recs.iter().any(|r| matches!(r, Record::Task { .. })));
             assert!(
-                recs.iter()
+                !recs
+                    .iter()
                     .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-1")),
-                "the task's feedback survives its target's removal"
+                "the feedback reviewing the removed task is deleted, not retained"
             );
             assert!(
-                recs.iter().any(|r| matches!(r, Record::Reviews { from, to }
-                    if from == "foo/feedback-1" && to == "foo/plan.phase-01.task-1")),
-                "the retained feedback keeps its Reviews reference"
+                !recs
+                    .iter()
+                    .any(|r| matches!(r, Record::Reviews { from, .. } if from == "foo/feedback-1")),
+                "the deleted feedback's Reviews edge goes with it"
             );
             assert_no_orphans(&recs);
 
@@ -5482,26 +5502,34 @@ mod e2e {
                     .any(|r| matches!(r, Record::PlanPhase { .. }))
             );
 
-            // `rm foo --force` cascades every plan-family record but leaves the
-            // store in place while the retained Feedback survives — a store
-            // with surviving feedback must not be deleted.
-            cmd_plan(&av(&["rm", "foo", "--force"])).unwrap();
-            assert!(
-                plan_path.exists(),
-                "a store with surviving feedback must not be deleted"
+            // Seed a plan-level item reviewing the plan so the final cascade
+            // has one feedback to delete with the plan it reviews.
+            let mut recs = specs::read_jsonl(&plan_path).unwrap();
+            recs.push(Record::Feedback {
+                fqn: "foo/feedback-plan".into(),
+                body: "b".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            });
+            recs.push(Record::Reviews {
+                from: "foo/feedback-plan".into(),
+                to: "foo/plan".into(),
+            });
+            artifacts::write_jsonl_and_reingest(&apg_root, &plan_path, "foo", &recs).unwrap();
+
+            // `rm foo --force` cascades every plan-family record and deletes
+            // the feedback reviewing the plan with it; the emptied store is
+            // then deleted, so it is gone — never re-read.
+            let out = cascade(&["plan", "rm", "foo", "--force"]);
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim_end(),
+                "Deleted 1 feedback record(s) reviewing removed plan nodes",
+                "the plan cascade must report its one deleted feedback item"
             );
-            let recs = specs::read_jsonl(&plan_path).unwrap();
             assert!(
-                recs.iter()
-                    .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-1")),
-                "the task's feedback survives the plan cascade"
+                !plan_path.exists(),
+                "an emptied store is deleted, never left behind"
             );
-            assert!(
-                recs.iter().any(|r| matches!(r, Record::Reviews { from, to }
-                    if from == "foo/feedback-1" && to == "foo/plan.phase-01.task-1")),
-                "the retained feedback keeps its Reviews reference"
-            );
-            assert_no_orphans(&recs);
         });
 
         testutil::remove(&repo);
