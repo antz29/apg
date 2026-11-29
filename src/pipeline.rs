@@ -225,22 +225,50 @@ pub(crate) fn run_pipeline_with(
     if let Some(input) = input
         && let Some(store_root) = &input.store_root
     {
-        match incremental::record(
-            store_root,
-            &input.cache_key,
-            &input.scan_root,
-            &graph,
-            &input.manifest,
-            &input.sha,
-            // The SAME re-emission target set that drove the frontend
-            // hand-off and the splice, threaded through — never re-derived.
-            // Empty on the full-scan fallback, so `record` keeps its full-scan
-            // behaviour.
-            &input.targets_rel,
-        ) {
-            Ok(()) => log.ln("[scan] content-addressed facts recorded"),
-            Err(err) if crate::cache::store::is_contention(&err) => return Err(err),
-            Err(e) => log.ln(&format!("[scan] fact recording skipped: {e:#}")),
+        // A scan that ran every frontend (`warm == false`, no target set) holds
+        // the complete scaffolding, so it REPLACES each language's record
+        // immediately before `record` observes it — `record`'s full-scan
+        // `is_none()` guard then keeps the fresh row. The warm path ran no
+        // frontend and must not persist its replay, and the delta path's graph
+        // is target-only, so neither replaces.
+        if !warm
+            && input.targets_rel.is_empty()
+            && let Err(e) = incremental::replace_scaffolding(
+                store_root,
+                &input.cache_key,
+                &input.scan_root,
+                &graph,
+                &input.manifest,
+            )
+        {
+            // A failed replacement never commits, so recording on top of it
+            // would hand the next scan a poisoned baseline: skip the whole
+            // recording (contention still propagates), falling the next scan
+            // back to a full scan.
+            if crate::cache::store::is_contention(&e) {
+                return Err(e);
+            }
+            log.ln(&format!(
+                "[scan] scaffolding replacement skipped: {e:#} — facts not recorded"
+            ));
+        } else {
+            match incremental::record(
+                store_root,
+                &input.cache_key,
+                &input.scan_root,
+                &graph,
+                &input.manifest,
+                &input.sha,
+                // The SAME re-emission target set that drove the frontend
+                // hand-off and the splice, threaded through — never re-derived.
+                // Empty on the full-scan fallback, so `record` keeps its full-scan
+                // behaviour.
+                &input.targets_rel,
+            ) {
+                Ok(()) => log.ln("[scan] content-addressed facts recorded"),
+                Err(err) if crate::cache::store::is_contention(&err) => return Err(err),
+                Err(e) => log.ln(&format!("[scan] fact recording skipped: {e:#}")),
+            }
         }
     }
 

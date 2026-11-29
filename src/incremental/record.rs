@@ -183,6 +183,37 @@ pub fn record(
     Ok(())
 }
 
+/// Replaces every language's stored module scaffolding with the extraction of
+/// the just-completed **non-warm full scan**, under the digest of the file set
+/// that scan observed, in its own store transaction.
+///
+/// A full scan's graph is complete (spawned languages emit their full
+/// scaffolding), so a record already present for exactly these inputs is
+/// written over rather than kept — the [`record`] full-scan `is_none()` guard
+/// exists to protect the warm replay, not a present record from a genuine
+/// full rebuild. The caller invokes this immediately before [`record`], which
+/// then observes the fresh row and keeps it.
+///
+/// The whole replacement is one commit: a failure leaves the store's committed
+/// state untouched (the held transaction never commits), so the caller skips
+/// [`record`] and the next scan takes the full-scan fallback instead of
+/// reusing a partially replaced baseline.
+pub fn replace_scaffolding(
+    store_root: &Path,
+    cache_key: &CacheKey,
+    scan_root: &Path,
+    graph: &Graph,
+    manifest: &Manifest,
+) -> anyhow::Result<()> {
+    let store = FactStore::at(store_root.to_path_buf()).load();
+    for (lang, extracted) in &ModuleScaffolding::extract(graph, scan_root) {
+        let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+        store.put_scaffolding(lang, extracted, cache_key, &digest)?;
+    }
+    store.save_index()?;
+    Ok(())
+}
+
 /// Merges one language's delta extraction into its stored scaffolding.
 ///
 /// A stored module is **retired** only when its recorded `files` list is
