@@ -70,8 +70,13 @@ fn unit(rel: &str, oid: &str, body: u8, writer_root: &str) -> (UnitKey, UnitRow)
     )
 }
 
-/// One language's stored module-scaffolding row.
-fn scaffolding(lang: &str, body: u8) -> (ScaffoldingKey, BodyId) {
+/// One language's stored module-scaffolding row, addressed by the digest of the
+/// live worktree manifest `entries` observes for that language.
+fn scaffolding(
+    lang: &str,
+    entries: &BTreeMap<String, String>,
+    body: u8,
+) -> (ScaffoldingKey, BodyId) {
     (
         ScaffoldingKey {
             format: FACTS_FORMAT_VERSION,
@@ -79,7 +84,7 @@ fn scaffolding(lang: &str, body: u8) -> (ScaffoldingKey, BodyId) {
             projection: PROJECTION_RULES_VERSION.into(),
             config_digest: "cfg".into(),
             lang: lang.into(),
-            inputs_digest: "files-digest".into(),
+            inputs_digest: ModuleScaffolding::inputs_digest(lang, entries),
         },
         body_id(body),
     )
@@ -918,16 +923,17 @@ mod unit {
         );
     }
 
-    /// Live module scaffolding is global, so
-    /// the body it references is a root with no manifest or intent at all — and
-    /// no scaffolding row is ever collected while it is stored.
+    /// Live module scaffolding is global, not per worktree: a row some live
+    /// worktree's observed file set addresses roots the body it references, so no
+    /// scaffolding row is collected while it is still advertised.
     #[test]
     fn scaffolding_roots_its_body_and_no_scaffolding_row_is_collected() {
+        let files = manifest("src/live.go", "oid-live");
         let view = View {
             bodies: vec![body_id(1), body_id(2)],
             units: vec![],
-            scaffolding: vec![scaffolding("go", 1)],
-            manifests: vec![],
+            scaffolding: vec![scaffolding("go", &files, 1)],
+            manifests: vec![files],
             intent_roots: BTreeSet::new(),
         };
         assert_eq!(
@@ -946,11 +952,12 @@ mod unit {
     #[test]
     fn unreached_unit_is_collected_even_when_its_body_survives() {
         let (key, row) = unit("src/a.go", "oid-a", 1, "/wt");
+        let files = manifest("src/other.go", "oid-other");
         let view = View {
             bodies: vec![body_id(1)],
             units: vec![(key.clone(), row)],
-            scaffolding: vec![scaffolding("go", 1)],
-            manifests: vec![],
+            scaffolding: vec![scaffolding("go", &files, 1)],
+            manifests: vec![files],
             intent_roots: BTreeSet::new(),
         };
         let collection = collectable(&view);
@@ -992,11 +999,12 @@ mod unit {
         assert_eq!(empty, Collection::default());
 
         let (key, row) = unit("src/a.go", "oid-a", 1, "/wt");
+        let files = manifest("src/a.go", "oid-a");
         let all_reached = View {
             bodies: vec![body_id(1)],
             units: vec![(key, row)],
-            scaffolding: vec![scaffolding("go", 1)],
-            manifests: vec![manifest("src/a.go", "oid-a")],
+            scaffolding: vec![scaffolding("go", &files, 1)],
+            manifests: vec![files],
             intent_roots: BTreeSet::new(),
         };
         let collection = collectable(&all_reached);

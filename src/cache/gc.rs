@@ -14,9 +14,11 @@
 //!    language and the config digest never have to be re-derived to decide
 //!    reachability.
 //! 2. **The live scaffolding.** Module scaffolding is global, not per worktree,
-//!    so every stored scaffolding row reaches the body it references. A
-//!    superseded scaffolding body (one whose row was replaced) reaches nothing
-//!    and is collected.
+//!    so a stored scaffolding row reaches its body only while some live
+//!    worktree's observed file set for that row's language still hashes to the
+//!    row's input digest — the digest of that worktree's current manifest for
+//!    the language, as its writer recorded it. A row no live worktree addresses
+//!    (a superseded file set) is collected with the body it referenced.
 //! 3. **Every unexpired scan intent.** A scan records an intent row before its
 //!    read/reuse phase and clears it after the record commit, so a concurrently
 //!    running collector must not reap the bodies that scan has written but not
@@ -51,6 +53,7 @@ use anyhow::Result;
 
 use crate::cache::body::BodyId;
 use crate::cache::factstore::FACTS_DB;
+use crate::cache::fragment::ModuleScaffolding;
 use crate::cache::store::{ScaffoldingKey, Store, UnitKey, UnitRow, WorktreeId};
 
 /// How long a scan intent is honoured, in unix seconds. An intent younger than
@@ -75,6 +78,16 @@ pub fn unix_now() -> u64 {
 /// unexpired.
 pub fn intent_live(at: u64, now: u64, grace: u64) -> bool {
     now.saturating_sub(at) <= grace
+}
+
+/// True while some live worktree's observed file set for `key`'s language still
+/// hashes to the row's recorded input digest — the digest a writer records for
+/// exactly that file set (see [`ModuleScaffolding::inputs_digest`]). A row no
+/// live worktree addresses records a superseded file set and is collectable.
+pub fn scaffolding_live(key: &ScaffoldingKey, manifests: &[BTreeMap<String, String>]) -> bool {
+    manifests
+        .iter()
+        .any(|manifest| ModuleScaffolding::inputs_digest(&key.lang, manifest) == key.inputs_digest)
 }
 
 /// The collected row sets the reachability marking set is computed over — plain
@@ -104,7 +117,8 @@ pub struct Collection {
     /// The unit rows no live manifest reaches (and every one a collected body
     /// would dangle from).
     pub units: Vec<UnitKey>,
-    /// The scaffolding rows a collected body would dangle from.
+    /// The scaffolding rows no live worktree's observed file set addresses (and
+    /// every one a collected body would dangle from).
     pub scaffolding: Vec<ScaffoldingKey>,
 }
 
@@ -116,13 +130,26 @@ impl Collection {
     }
 }
 
-/// The reachability marking set: every body that no live manifest, live
-/// scaffolding row or unexpired intent reaches, plus every row that would
-/// dangle from one of them. Pure — no I/O, no clock.
+/// The reachability marking set: every body that no live scaffolding row, live
+/// manifest or unexpired intent reaches, plus every unit row that would dangle
+/// from one of them. Pure — no I/O, no clock.
 pub fn collectable(view: &View) -> Collection {
-    // A body is a root when the live scaffolding references it, or when a unit
-    // that a live manifest (or an unexpired intent) reaches references it.
-    let mut live: BTreeSet<BodyId> = view.scaffolding.iter().map(|(_, body)| *body).collect();
+    // A body is a root when a live scaffolding row references it, or when a unit
+    // that a live manifest (or an unexpired intent) reaches references it. A
+    // scaffolding row is live only while a live worktree's observed file set
+    // still addresses its input digest.
+    let mut live: BTreeSet<BodyId> = BTreeSet::new();
+    let mut scaffolding = Vec::new();
+    for (key, body) in &view.scaffolding {
+        if scaffolding_live(key, &view.manifests) {
+            live.insert(*body);
+        } else {
+            // A row no live worktree addresses is superseded: its file set is
+            // gone, so it is collected even when its body survives under some
+            // other row — this row can never be read again.
+            scaffolding.push(key.clone());
+        }
+    }
     let mut units = Vec::new();
     for (key, row) in &view.units {
         let reached = view
@@ -147,15 +174,8 @@ pub fn collectable(view: &View) -> Collection {
         .collect();
     // Every unit row a collected body would dangle from is already in `units`
     // above: a reached unit's body enters `live`, so it can never be collected.
-    // Only a scaffolding row could reference a collected body — and every
-    // scaffolding body is a root — so the guard is explicit here rather than
-    // implied, keeping the "no dangling row" invariant visible in one place.
-    let scaffolding = view
-        .scaffolding
-        .iter()
-        .filter(|(_, body)| !live.contains(body))
-        .map(|(key, _)| key.clone())
-        .collect();
+    // Every collected scaffolding row is in `scaffolding`, so no row outlives a
+    // collected body either.
     Collection {
         bodies,
         units,
