@@ -6,7 +6,13 @@
   "properties": {
     "feature": "review-integrity"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.rename-prunes-feedback-on-the-old-fqn",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "driven-by",

@@ -12,6 +12,11 @@
       "kind": "driven-by",
       "source": "domain.service.feedback-lifecycle",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.feedback-follows-its-target",
+      "properties": {}
     }
   ]
 }
