@@ -824,6 +824,42 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         universe
     };
 
+    // The whole-tree prune of `global.constraint.feedback-follows-its-target`:
+    // a Feedback dies with its target, but only a scan that saw the WHOLE tree
+    // can call a target departed. The gate is whole-tree alone — `full_scan` is
+    // deliberately not consulted, so a delta, a `--force` scan and every
+    // full-scan fallback prune alike from `incremental.departed_fqns` (never the
+    // shared `removed_fqns`), while any `--module`/`--exclude-path`/blacklist
+    // restriction prunes nothing. The scan root must also BE the identity base
+    // (the git toplevel, or the scan root outside a repo), so a departed FQN is
+    // a real departure and not a path-identity mismatch.
+    let whole_tree = module_dirs.is_empty()
+        && path_excludes.is_empty()
+        && blacklist.is_empty()
+        && std::fs::canonicalize(&project_dir)
+            .is_ok_and(|root| root == crate::git::repo_rel(&project_dir));
+    let mut pruned_feedback = 0usize;
+    for file in specs::plan_files(&apg_root)
+        .into_iter()
+        .chain(specs::trans_mirror_files(&apg_root))
+    {
+        let records = specs::read_jsonl(&file).unwrap_or_else(|e| panic!("{e:#}"));
+        let (kept, removed) = crate::review_cmd::prune_feedback_for_departed_targets(
+            &records,
+            &incremental.departed_fqns,
+            whole_tree,
+        );
+        if removed > 0 {
+            specs::write_jsonl(&file, &kept)?;
+            pruned_feedback += removed;
+        }
+    }
+    if pruned_feedback > 0 {
+        log.ln(&format!(
+            "[scan] pruned {pruned_feedback} feedback record(s) whose target departed the scan"
+        ));
+    }
+
     // Read the transient legs (`.trans/plans/*.jsonl` — the per-branch plan
     // store — plus the five `.trans/<tier>/*.jsonl` feedback mirrors, SPEC
     // §5: feedback sits in the tier dir of its attached node, both halves of
