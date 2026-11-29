@@ -3075,13 +3075,15 @@ mod e2e {
 
     /// A write's projection re-merges the worktree's `.trans` records, so an
     /// update preserves a transient `Feedback -[:Reviews]-> durable-node`
-    /// pairing sourced from `.trans`; a subsequent remove of that node drops
-    /// the now-dangling Reviews edge while the Feedback record itself survives.
+    /// pairing sourced from `.trans`; a subsequent remove of that node deletes
+    /// the Feedback and its `Reviews` edge together with it.
     ///
     /// Both are separate per-invocation writes: the update commits its body
     /// change, and the remove commits the node file's deletion. The Feedback
-    /// records are authoritative `.trans` state, so removing their target does
-    /// not delete them.
+    /// records are transient `.trans` state that follows its target, so
+    /// removing the target deletes them; this test destroys the plan store and
+    /// the tier mirrors before the rm, so the removal exercises the empty case
+    /// and no `Reviews` row is projected afterwards.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn a_write_projection_preserves_transient_reviews_and_a_remove_drops_the_dangling_edge() {
