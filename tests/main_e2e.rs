@@ -13511,4 +13511,189 @@ mod e2e {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// `global.constraint.feedback-follows-its-target`, the restricted half: a
+    /// scan that did not see the whole tree cannot call any target departed, so
+    /// it prunes nothing. A scratch git repo's Go source declares `Alpha` in
+    /// `a/a.go`; one open Feedback reviews it. `a/a.go` is deleted and three
+    /// restricted scans run — `--module a` (a restricted full-scan fallback), a
+    /// blacklist token (the explicit restricted gate) and `--force --module a`
+    /// (a forced restricted scan, which must not widen the gate). Each leaves
+    /// the transient record set's item intact: `apg review list` still lists it
+    /// and the branch graph still carries its `Feedback` row. The `Reviews` edge
+    /// is projection-bound — it cannot exist once the scan's view no longer
+    /// carries the target node.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn restricted_scan_keeps_every_feedback_item() {
+        let (base, repo_dir) = winb_scratch(
+            "restricted-feedback",
+            &[
+                ("a/a.go", "package a\n\ntype Alpha struct{}\n"),
+                ("a/keep.go", "package a\n\ntype Keep struct{}\n"),
+                ("b/b.go", "package b\n\ntype Beta struct{}\n"),
+            ],
+        );
+        let home = base.join("home");
+        let init = winb_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            init.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        // A project context: `apg review add` is a project-bound mutation and
+        // the restricted scans run against the branch graph `project start`
+        // seeds.
+        let start = winb_run(&repo_dir, &home, &["project", "start", "restricted"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join("apg").join(".worktrees").join("restricted");
+
+        // Discover the real rendered identity from the scanned graph rather
+        // than hardcoding the FQN rendering.
+        let query_rows = |q: &str| -> Vec<String> {
+            let out = testutil::spawn_apg(&["query", q], &wt);
+            assert!(
+                out.status.success(),
+                "{q}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .skip(1)
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        let discovered = query_rows("MATCH (s:Struct) WHERE s.path = 'a/a.go' RETURN s.fqn");
+        assert_eq!(
+            discovered,
+            vec!["go.scratch/a.Alpha".to_string()],
+            "a/a.go's Struct FQN"
+        );
+        let target = discovered[0].clone();
+
+        // One open Feedback reviewing the code target.
+        let attached = testutil::spawn_apg(
+            &[
+                "review",
+                "add",
+                &target,
+                "--body",
+                "restricted probe",
+                "--project",
+                "restricted",
+            ],
+            &wt,
+        );
+        assert!(
+            attached.status.success(),
+            "review add {target}: {}",
+            String::from_utf8_lossy(&attached.stderr)
+        );
+        let feedback = String::from_utf8_lossy(&attached.stdout)
+            .trim()
+            .strip_prefix("Attached ")
+            .and_then(|rest| rest.split(' ').next())
+            .expect("review add names the attached feedback")
+            .to_string();
+
+        // Delete `a/a.go` and commit: the reviewed target's source departs;
+        // `a/keep.go` keeps the selected subtree a real package.
+        std::fs::remove_file(wt.join("a/a.go")).unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[],
+            &[wt.join("a/a.go").as_path()],
+            "delete a/a.go",
+        )
+        .unwrap();
+
+        // Every restricted scan: the whole-tree prune never runs — it would
+        // delete the record, so `review list` would stop naming it. The
+        // transient record still lists the open item (its target now absent),
+        // and the branch graph still projects the Feedback row.
+        let assert_kept = |label: &str, stderr: &str, subtree_only: bool| {
+            assert!(
+                !stderr.contains("pruned"),
+                "{label}: a restricted scan must not report a prune: {stderr}"
+            );
+            let list = testutil::spawn_apg(&["review", "list"], &wt);
+            assert!(
+                list.status.success(),
+                "{label}: review list: {}",
+                String::from_utf8_lossy(&list.stderr)
+            );
+            let listing = String::from_utf8_lossy(&list.stdout).into_owned();
+            assert!(
+                listing
+                    .lines()
+                    .any(|l| l == format!("{feedback},open,,{target} (removed target)")),
+                "{label}: the transient record set must still list {feedback}: {listing}"
+            );
+            assert_eq!(
+                query_rows(&format!(
+                    "MATCH (f:Feedback {{fqn: '{feedback}'}}) RETURN f.fqn"
+                )),
+                vec![feedback.clone()],
+                "{label}: the branch graph must still project {feedback}"
+            );
+            // The selection really was applied: `--module a` sees only a's
+            // subtree, the blacklist scan the whole tree.
+            assert_eq!(
+                query_rows("MATCH (f:File {fqn: 'b/b.go'}) RETURN f.fqn").is_empty(),
+                subtree_only,
+                "{label}: b/b.go visibility must match the scan's selection"
+            );
+            let target_rows = query_rows(&format!(
+                "MATCH (s:Struct {{fqn: '{target}'}}) RETURN s.fqn"
+            ));
+            let edge_rows = query_rows(&format!(
+                "MATCH (f:Feedback {{fqn: '{feedback}'}})-[:Reviews]->(n) RETURN n.fqn"
+            ));
+            if target_rows.is_empty() {
+                assert!(
+                    edge_rows.is_empty(),
+                    "{label}: a departed target cannot carry a Reviews edge: {edge_rows:?}"
+                );
+            } else {
+                assert_eq!(
+                    edge_rows,
+                    vec![target.clone()],
+                    "{label}: a live target keeps its Reviews edge"
+                );
+            }
+        };
+
+        // (1) A restricted full-scan fallback: `--module a`.
+        let scan = winb_run(&wt, &home, &["scan", "--module", "a", "."]);
+        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
+        assert!(scan.status.success(), "--module a scan: {stderr}");
+        assert_kept("--module a", &stderr, true);
+
+        // (2) The explicit restricted gate: a blacklist token absent from this
+        // Go-only fixture, so it deletes no reviewed code of its own.
+        let scan = winb_run(&wt, &home, &["scan", ".", "rust"]);
+        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
+        assert!(scan.status.success(), "blacklist scan: {stderr}");
+        assert_kept("blacklist", &stderr, false);
+
+        // (3) A forced restricted scan: `--force` must not widen the gate.
+        let scan = winb_run(&wt, &home, &["scan", "--force", "--module", "a", "."]);
+        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
+        assert!(scan.status.success(), "--force --module a scan: {stderr}");
+        assert_kept("--force --module a", &stderr, true);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
