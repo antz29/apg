@@ -433,6 +433,27 @@ fn node_update_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Chan
     })
 }
 
+/// The `Feedback` FQNs whose `Reviews` edge targets `target`, sorted and
+/// de-duplicated: the one selection an explicit removal reports and deletes by,
+/// so the counted and deleted sets cannot diverge. Pure list logic over the
+/// caller-supplied transient records.
+#[allow(dead_code)] // consumed by the removal message and mirror deletion in this phase
+fn feedback_reviewing(feedback: &[Record], target: &str) -> Vec<String> {
+    let mut items: BTreeSet<String> = BTreeSet::new();
+    for r in feedback {
+        let Record::Feedback { fqn: item, .. } = r else {
+            continue;
+        };
+        if feedback
+            .iter()
+            .any(|e| matches!(e, Record::Reviews { from, to } if from == item && to == target))
+        {
+            items.insert(item.clone());
+        }
+    }
+    items.into_iter().collect()
+}
+
 /// `apg node rm <layer> <type> <name>` — remove the node file and rewrite every
 /// file that references it (drop the incident edges), one atomic mutation.
 ///
