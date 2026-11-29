@@ -4090,6 +4090,100 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// E2e (real plan store/git/process): `apg plan add <project>` refuses only
+    /// on an existing Plan record — a store left holding feedback alone (the
+    /// shape a target removal leaves behind) accepts the new Plan and keeps
+    /// every transient item, while a store already holding a Plan still refuses
+    /// naming update/rm and leaves the store byte-identical.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/git/process); run via cargo test-e2e"]
+    fn plan_add_refuses_only_on_a_plan_record_and_preserves_feedback() {
+        let (apg_root, repo, wt) = plan_store_fixture("add-plan-record");
+        let path = specs::plan_jsonl_path(&apg_root, "foo");
+
+        // Arm 1 — a feedback-only store is not a plan: one open Feedback plus
+        // its Reviews edge to a plan-family FQN the store does not hold.
+        specs::write_jsonl(
+            &path,
+            &[
+                Record::Feedback {
+                    fqn: "foo/feedback-1".into(),
+                    body: "retained".into(),
+                    status: "open".into(),
+                    disposition: String::new(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let added = testutil::spawn_apg(
+            &["plan", "add", "foo", "--title", "P", "--strategy", "S"],
+            &wt,
+        );
+        assert!(
+            added.status.success(),
+            "a feedback-only store must accept plan add: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+
+        let records = specs::read_jsonl(&path).unwrap();
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::Plan { fqn, title, strategy }
+                    if fqn == "foo/plan" && title == "P" && strategy == "S"
+            )),
+            "the new Plan record must land in the store: {records:?}"
+        );
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::Feedback { fqn, body, status, disposition }
+                    if fqn == "foo/feedback-1"
+                        && body == "retained"
+                        && status == "open"
+                        && disposition.is_empty()
+            )),
+            "the seeded Feedback must survive the add: {records:?}"
+        );
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::Reviews { from, to }
+                    if from == "foo/feedback-1" && to == "foo/plan.phase-01.task-1"
+            )),
+            "the seeded Reviews edge must survive the store write: {records:?}"
+        );
+
+        // Arm 2 — the store now holds a Plan, so a second add refuses, naming
+        // the existing plan with its update/rm fixes, and touches nothing.
+        let before = std::fs::read(&path).unwrap();
+        let refused = testutil::spawn_apg(
+            &["plan", "add", "foo", "--title", "P2", "--strategy", "S2"],
+            &wt,
+        );
+        assert!(
+            !refused.status.success(),
+            "a store already holding a Plan must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("already exists"), "{stderr}");
+        assert!(stderr.contains("apg plan update foo"), "{stderr}");
+        assert!(stderr.contains("apg plan rm foo"), "{stderr}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "a refused add must leave the plan store byte-identical"
+        );
+
+        testutil::remove(&repo);
+    }
+
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_mutations_never_commit() {
