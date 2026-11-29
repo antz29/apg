@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "unparseable-test-existing-argument-only",
+  "body": "The unparseable-JSON unit test exercises only the `existing` argument, not an unparseable `embedded` manifest; add that case if the embedded pin ever becomes non-constant.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
