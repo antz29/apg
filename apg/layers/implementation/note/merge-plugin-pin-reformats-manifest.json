@@ -4,6 +4,12 @@
   "name": "merge-plugin-pin-reformats-manifest",
   "body": "`merge_plugin_pin` re-serializes an existing manifest through `serde_json` (pretty, alphabetical keys) the first time it writes, so a user's hand formatting is not preserved; upgrade to a targeted string edit only if byte-level formatting preservation becomes a requirement.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.merge_plugin_pin",
+      "properties": {}
+    }
+  ],
   "in": []
 }
