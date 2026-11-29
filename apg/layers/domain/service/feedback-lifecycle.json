@@ -59,6 +59,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.unresolved-feedback-blocks-verify",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-prunes-only-a-departed-target",
+      "properties": {}
     }
   ],
   "in": [
