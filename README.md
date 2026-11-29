@@ -232,8 +232,10 @@ Sets up the project:
   missing, other lines untouched),
 - installs the **apg tool suite** into `~/.config/opencode/plugins/` (query tools +
   `apg_scan` + the spec/plan/review suite, shared plumbing in
-  `~/.config/opencode/lib/`) and writes `~/.config/opencode/package.json` naming
-  the `@opencode/plugin` dependency + runs `bun install` if needed,
+  `~/.config/opencode/lib/`) and installs `~/.config/opencode/package.json`
+  naming the `@opencode/plugin` dependency — an existing manifest is merged to
+  this binary's embedded plugin version (other entries preserved) — and re-runs
+  `bun install` when the installed plugin version differs,
 - installs the **nine distributed agents** into `~/.config/opencode/agents/` —
   the `codebase-navigator` plus eight, each with a one-line purpose:
   - `codebase-navigator` — navigates the graph and dispatches the other agents.
