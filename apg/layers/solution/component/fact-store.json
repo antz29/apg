@@ -59,6 +59,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.cache.factstore.FactStore.scaffolding",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factstore.FactStore.put_scaffolding",
+      "properties": {}
     }
   ],
   "in": [
