@@ -9,6 +9,47 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.32.0
+
+Minor release: feedback follows its target (a breaking change to the plan and
+review feedback cycle), complete reuse scans that no longer replay a partial
+graph, and an `apg init` that refreshes an existing opencode plugin install.
+
+**Feedback follows its target (headline, breaking).** Feedback is no longer
+retained past the artifact it reviews. An explicit removal — `apg node rm`,
+`apg plan rm phase|task|planned`, or `apg plan rm --force` — deletes every
+Feedback whose `Reviews` edge points at a removed FQN together with its
+`Reviews` edges, and reports how many it removed. A whole-tree scan prunes the
+Feedback of only those targets the previous whole-tree scan emitted and the new
+one no longer does — a real deletion prunes, an `apg/config.json` scope
+exclusion does not — while a restricted `--module` scan reports and never
+prunes. The retained `global.constraint.feedback-persists-until-reviewed` law
+and the requirements that encoded it are retired, and `apg plan add` no longer
+raises the misleading refusal when the surviving store holds no `Plan` record.
+
+**Complete reuse scans.** A full scan no longer reuses a fact-store record that
+cannot reproduce every node its language's stream emits, which could leave a
+partial graph (a main rebuild dropping C# modules, e.g. 11 → 4). A reuse scan
+now rejects a warm record that cannot reproduce its language's module
+components, a non-warm full scan replaces its scaffolding record before
+recording, and the files of a non-reproducing record are re-emitted rather than
+promoted unchanged. Module scaffolding now records a file-less module component
+— the C# namespace/solution/project chain, which carries no `File` of its own —
+under its language root. An e2e pins each reuse path's five code tables —
+`Language`, `Module`, `File`, `Struct` and `Function` — row for row against a
+`--force` rebuild of the same tree.
+
+**`apg init` refreshes the opencode plugin.** `apg init` now updates an existing
+`~/.config/opencode/package.json` instead of writing it only when absent: it
+read-merge-writes the embedded `@opencode/plugin` pin into `dependencies` and
+preserves every other key and dependency; an unparseable or unreadable manifest
+is left intact with a warning. It re-runs `bun install` only when the installed
+plugin directory is absent or its known version differs from the embedded pin
+(an unknown version skips the install), and a failed install warns rather than
+failing `init`. The suite's `opencode-suite/package.json`,
+`opencode-suite/bun.lock` and the embedded manifest move `@opencode/plugin` from
+2.0.29 to 2.4.3.
+
 ## v0.31.1
 
 Patch release: a registry read/write split with delegated session authorisation,
