@@ -667,12 +667,28 @@ mod e2e {
             .iter()
             .map(|s| s.to_string())
             .collect();
+        // A content-only edit to `src/a.go` moves its blob OID (the observed
+        // file set is unchanged), so the delta record must re-address the
+        // touched language's scaffolding under the POST-delta input digest
+        // while reading the stored record under the pre-delta one. `java`'s
+        // file set did not move, so its digest is unchanged.
+        let mut post_manifest = manifest.clone();
+        post_manifest
+            .entries
+            .insert("src/a.go".into(), "oid-a-edited".into());
+        let post_digest =
+            |lang: &str| ModuleScaffolding::inputs_digest(lang, &post_manifest.entries);
+        assert_ne!(
+            post_digest("go"),
+            digest("go"),
+            "a content-only edit moves the go input digest"
+        );
         record(
             &store_root,
             &cache_key,
             &scan_root,
             &delta,
-            &manifest,
+            &post_manifest,
             "sha-delta",
             &targets,
         )
@@ -770,8 +786,8 @@ mod e2e {
         // module is dropped.
         let store = FactStore::at(store_root.clone()).load();
         let go = store
-            .scaffolding("go", &cache_key, &digest("go"))
-            .expect("the touched language has a record");
+            .scaffolding("go", &cache_key, &post_digest("go"))
+            .expect("the touched language has a record under the post-delta digest");
         assert!(go.modules.contains(&"go.svc".to_string()), "{go:?}");
         assert!(go.modules.contains(&"go.mixed".to_string()), "{go:?}");
         assert!(
@@ -812,6 +828,18 @@ mod e2e {
             !go.language_edges
                 .contains(&("go".to_string(), "go.retired".to_string())),
             "a language edge to a retired module is dropped: {go:?}"
+        );
+
+        // The merge is keyed on the post-delta digest: the pre-delta address
+        // still holds the unmerged baseline (retired module included), so a
+        // regression writing it back under the old digest would leave
+        // `go.retired` at the address the next scan reads.
+        let pre = store
+            .scaffolding("go", &cache_key, &digest("go"))
+            .expect("the pre-delta row survives until collection");
+        assert!(
+            pre.modules.contains(&"go.retired".to_string()),
+            "the merged record was re-addressed, not written under the pre-delta digest: {pre:?}"
         );
 
         // The skipped language's stored scaffolding is unchanged.
