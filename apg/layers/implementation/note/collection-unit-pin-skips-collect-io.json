@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "collection-unit-pin-skips-collect-io",
+  "body": "The unit pin calls `collectable` directly (the pure policy), so it does not exercise `collect()`'s store I/O, its live-worktree `Path::is_dir` filter, or the view-then-write-transaction window; those remain covered only where the e2e tier reaches store-level collection. Upgrade with a hermetic e2e over a real store if store-level collection needs its own pin.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
