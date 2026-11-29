@@ -1629,9 +1629,11 @@ mod e2e {
                 )
             })
             .collect();
-        store
-            .put_scaffolding_all(&scaffolding, &cache_key, &digests)
-            .unwrap();
+        for (lang, scaffolding) in &scaffolding {
+            store
+                .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
+                .unwrap();
+        }
         store.save_index().unwrap();
 
         let reuse = Reuse {
@@ -2032,9 +2034,11 @@ mod e2e {
                 )
             })
             .collect();
-        store
-            .put_scaffolding_all(&cached_scaffolding, &cache_key, &digests)
-            .unwrap();
+        for (lang, scaffolding) in &cached_scaffolding {
+            store
+                .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
+                .unwrap();
+        }
         store.save_index().unwrap();
 
         // The freshly re-emitted spool: `Shared` is declared again (the kept
@@ -3048,9 +3052,11 @@ mod e2e {
                 )
             })
             .collect();
-        store
-            .put_scaffolding_all(&scaffolding, &cache_key, &digests)
-            .unwrap();
+        for (lang, scaffolding) in &scaffolding {
+            store
+                .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
+                .unwrap();
+        }
         store.save_index().unwrap();
         let reuse = Reuse {
             store: &store,
@@ -3234,9 +3240,11 @@ mod e2e {
                     )
                 })
                 .collect();
-            store
-                .put_scaffolding_all(&scaffolding, &cache_key, &digests)
-                .unwrap();
+            for (lang, scaffolding) in &scaffolding {
+                store
+                    .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
+                    .unwrap();
+            }
             store.save_index().unwrap();
             let reuse = Reuse {
                 store: &store,
