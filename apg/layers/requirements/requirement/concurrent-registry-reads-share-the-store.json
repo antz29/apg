@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "concurrent-registry-reads-share-the-store",
-  "body": "Simultaneous read-only opens of the project registry share the store, and a transient open failure is retried a bounded number of times before it is surfaced, so parallel suite calls each resolve without an exclusive-open failure.",
+  "body": "Concurrent read-only opens of the project registry share the store, and a transient open failure is retried a bounded number of times and surfaced as a named failure, so parallel suite calls each resolve without an exclusive-open failure.",
   "properties": {
     "feature": "project-registry"
   },
