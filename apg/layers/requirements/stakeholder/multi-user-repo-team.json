@@ -104,6 +104,11 @@
       "kind": "requires",
       "target": "requirements.requirement.toolchain-cache-is-per-worktree",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scaffolding-record-replaced-when-incomplete",
+      "properties": {}
     }
   ],
   "in": []
