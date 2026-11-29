@@ -946,6 +946,35 @@ mod unit {
         );
     }
 
+    /// A superseded scaffolding row — one no live worktree's observed file set
+    /// addresses — is collected even when the body it references survives under
+    /// a live row: the live worktree's record is kept, and the shared body is
+    /// not collected.
+    #[test]
+    fn superseded_scaffolding_row_is_collected_while_a_live_record_is_kept() {
+        let live_files = manifest("src/live.go", "oid-live");
+        let stale_files = manifest("src/stale.go", "oid-stale");
+        let (live_key, live_body) = scaffolding("go", &live_files, 1);
+        let (stale_key, stale_body) = scaffolding("go", &stale_files, 1);
+        let view = View {
+            bodies: vec![body_id(1)],
+            units: vec![],
+            // Both rows reference the same body, so collecting the stale row
+            // must not collect the body the live row still reaches.
+            scaffolding: vec![(live_key, live_body), (stale_key.clone(), stale_body)],
+            manifests: vec![live_files],
+            intent_roots: BTreeSet::new(),
+        };
+        assert_eq!(
+            collectable(&view),
+            Collection {
+                bodies: vec![],
+                units: vec![],
+                scaffolding: vec![stale_key],
+            }
+        );
+    }
+
     /// A body shared on content can survive
     /// under another root while the unit row that recorded it is collected —
     /// that row still cannot be reused, so it is deleted with no dangling body.
