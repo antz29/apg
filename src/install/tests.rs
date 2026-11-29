@@ -697,4 +697,52 @@ Patch only.
             "apg_edge.ts must list its edge kinds in the `kind` input description"
         );
     }
+
+    /// `merge_plugin_pin` rewrites only the `@opencode/plugin` dependency: it
+    /// takes the embedded pin into an existing manifest and leaves every other
+    /// dependency and top-level key alone. Both sides are compared as parsed
+    /// JSON because the function re-serializes (pretty, alphabetical), so raw
+    /// text is not preserved.
+    #[test]
+    fn merge_plugin_pin_sets_the_plugin_version_and_preserves_other_entries() {
+        let existing = r#"{
+  "name": "user-suite",
+  "private": true,
+  "dependencies": {
+    "@opencode/plugin": "2.0.29",
+    "left-pad": "^1.3.0"
+  },
+  "scripts": {
+    "check": "tsc --noEmit"
+  }
+}"#;
+        let merged = merge_plugin_pin(existing, OPENCODE_PACKAGE_JSON)
+            .expect("a parseable manifest and an embedded pin yield a merge");
+        let merged: serde_json::Value =
+            serde_json::from_str(&merged).expect("the merged manifest is valid JSON");
+        let expected_pin = serde_json::from_str::<serde_json::Value>(OPENCODE_PACKAGE_JSON)
+            .expect("the embedded manifest is valid JSON")
+            .get("dependencies")
+            .and_then(|d| d.get("@opencode/plugin"))
+            .cloned()
+            .expect("the embedded manifest pins @opencode/plugin");
+
+        assert_eq!(
+            merged["dependencies"]["@opencode/plugin"], expected_pin,
+            "the merged dependency must carry the binary's embedded pin"
+        );
+        assert_eq!(
+            merged["dependencies"]["left-pad"], "^1.3.0",
+            "an unrelated dependency must be preserved"
+        );
+        assert_eq!(
+            merged["name"], "user-suite",
+            "top-level keys must be preserved"
+        );
+        assert_eq!(merged["private"], true, "top-level keys must be preserved");
+        assert_eq!(
+            merged["scripts"]["check"], "tsc --noEmit",
+            "nested top-level keys must be preserved"
+        );
+    }
 }
