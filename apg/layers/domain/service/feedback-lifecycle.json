@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "feedback-lifecycle",
-  "body": "The lifecycle carrying one review item from attachment through the writer's claim and the coordinator's action to the reviewer's terminal decision, reached even when the reviewed target is absent.",
+  "body": "The lifecycle carrying one review item from attachment through the writer's claim and the coordinator's action to the reviewer's terminal decision, and ending it when its reviewed target leaves the model.",
   "properties": {},
   "out": [
     {
