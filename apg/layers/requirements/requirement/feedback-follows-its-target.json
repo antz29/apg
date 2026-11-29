@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.restricted-scan-keeps-every-item",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.plan-rm-leaves-a-clean-store",
+      "properties": {}
     }
   ],
   "in": [
