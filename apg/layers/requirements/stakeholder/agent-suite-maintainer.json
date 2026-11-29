@@ -159,6 +159,11 @@
       "kind": "requires",
       "target": "requirements.requirement.init-merges-the-plugin-dependency",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.init-leaves-an-unparseable-manifest-intact",
+      "properties": {}
     }
   ],
   "in": []
