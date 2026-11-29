@@ -14,11 +14,6 @@
     },
     {
       "kind": "contains",
-      "target": "requirements.requirement.node-rm-warns-on-outstanding-feedback",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "requirements.requirement.review-list-shows-orphaned-feedback",
       "properties": {}
     },

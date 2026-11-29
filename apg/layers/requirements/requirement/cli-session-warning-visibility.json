@@ -11,11 +11,6 @@
       "kind": "contains",
       "target": "requirements.requirement.deterministic-spec-lint",
       "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "requirements.requirement.node-rm-warns-on-outstanding-feedback",
-      "properties": {}
     }
   ],
   "in": [

@@ -22,11 +22,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.node-rm-warns-on-outstanding-feedback",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.read-only-verdicts-open-the-database-read-only",
       "properties": {}
     },
