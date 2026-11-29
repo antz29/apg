@@ -2938,6 +2938,177 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// An `apg init` over a registry whose stored `main` row cannot be decoded
+    /// completes: the write-side lookup treats the row as absent, upserts a
+    /// fresh one, and the run reaches its suite install. The plant is the
+    /// realistic one — a row another binary version wrote — written straight
+    /// into the redb store as non-postcard bytes.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/redb store/fs writes); run via cargo test-e2e"]
+    fn init_heals_an_undecodable_main_registry_row_and_completes_the_suite_install() {
+        let base = std::env::temp_dir().join(format!("apg-init-heal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        // Isolated HOME with the suite dependency dir pre-created so `apg init`
+        // never shells out to `bun install`.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+        let run_init = || {
+            testutil::ApgCommand::new(&["init", "."])
+                .cwd(&repo_dir)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+
+        let out = run_init();
+        assert!(
+            out.status.success(),
+            "the first init exits 0: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let main_root = repo_dir.canonicalize().unwrap();
+        let reg_path = registry::registry_path(&main_root);
+
+        // Plant the undecodable row: bytes that are not a postcard-encoded
+        // `RegistryEntry`, as another binary version would have left them.
+        {
+            let db = redb::Database::open(&reg_path).unwrap();
+            let txn = db.begin_write().unwrap();
+            {
+                let mut table = txn
+                    .open_table(redb::TableDefinition::<&str, &[u8]>::new("projects"))
+                    .unwrap();
+                table
+                    .insert("main", &b"\xa5\xa5\xa5 not a postcard row"[..])
+                    .unwrap();
+            }
+            txn.commit().unwrap();
+        }
+        // The raw read refuses the planted row, so the plant is real.
+        {
+            let reg = registry::Registry::open(&reg_path).unwrap();
+            let err = reg
+                .get("main")
+                .expect_err("the planted row must not decode")
+                .to_string();
+            assert!(
+                err.contains("cannot decode"),
+                "the read names the undecodable row; got:\n{err}"
+            );
+        }
+
+        let out = run_init();
+        assert!(
+            out.status.success(),
+            "init over an undecodable `main` row must succeed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // A decodable fresh row: the garbage was replaced, not merely hidden.
+        let reg = registry::Registry::open(&reg_path).unwrap();
+        let main = reg
+            .get("main")
+            .unwrap()
+            .expect("init heals the `main` row rather than dropping it");
+        assert_eq!(main.name, "main");
+        assert_eq!(
+            main.worktree, main_root,
+            "the fresh row names the canonical main root"
+        );
+        assert_eq!(main.branch.as_deref(), Some("main"));
+        assert_eq!(main.owner, None, "main has no owning session");
+        assert!(main.created_at > 0, "the fresh row carries a creation time");
+        drop(reg);
+
+        // The run reached its suite install: the expected files landed in the
+        // isolated HOME.
+        for rel in [
+            "plugins/apg_query.ts",
+            "lib/apg.ts",
+            "agents/codebase-navigator.md",
+            "package.json",
+        ] {
+            assert!(
+                home.join(".config/opencode").join(rel).is_file(),
+                "the suite install wrote `{rel}`"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An `apg init` that fails before its `main` registry row — the store is
+    /// present but unopenable — fails, and leaves the layout version
+    /// byte-identical to the version it started from: the version write is the
+    /// last mutation of the upgrade act, so a re-run resumes the upgrade
+    /// instead of short-circuiting on a version that claims work it never did.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    fn init_failing_before_its_registry_row_leaves_the_layout_version_unchanged() {
+        let base = std::env::temp_dir().join(format!("apg-init-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        // Isolated HOME with the suite dependency dir pre-created so `apg init`
+        // never shells out to `bun install`.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        // A layout written by an older apg, whose project registry cannot be
+        // opened at all (bytes that are not a redb database).
+        let apg_dir = repo_dir.join(specs::LAYOUT);
+        std::fs::create_dir_all(apg_dir.join(specs::TRANS)).unwrap();
+        let config = apg_dir.join("config.json");
+        std::fs::write(
+            &config,
+            "{\n  \"default\": \"src\",\n  \"types\": [],\n  \"version\": \"0.0.0\"\n}\n",
+        )
+        .unwrap();
+        let config_before = std::fs::read(&config).unwrap();
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+        std::fs::write(&reg_path, vec![0xA5u8; 4096]).unwrap();
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .output();
+        assert!(
+            !out.status.success(),
+            "init over an unopenable registry must fail; stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("project registry") && stderr.contains(&reg_path.display().to_string()),
+            "the failure names the registry {}; got:\n{stderr}",
+            reg_path.display()
+        );
+
+        // The version names only a completed upgrade: the failure before the
+        // registry row leaves the previous version and its exact bytes.
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            config_before,
+            "the failed init leaves apg/config.json byte-identical"
+        );
+        assert_eq!(
+            apg::version_gate::config_version(&apg_dir).as_deref(),
+            Some("0.0.0"),
+            "the layout version stays on the previous version"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The read-guard prose holds for exactly the six prompts:
     /// the four distributed agents (spec-review/spec-writer/plan-writer/
     /// plan-review), the distributed
