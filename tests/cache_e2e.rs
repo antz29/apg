@@ -503,9 +503,11 @@ mod e2e {
             .map(|lang| (lang.clone(), digest(lang)))
             .collect();
 
-        store
-            .put_scaffolding_all(&by_lang, &cache_key, &digests)
-            .unwrap();
+        for (lang, scaffolding) in &by_lang {
+            store
+                .put_scaffolding(lang, scaffolding, &cache_key, &digests[lang])
+                .unwrap();
+        }
         store.save_index().unwrap();
         assert_eq!(
             store
