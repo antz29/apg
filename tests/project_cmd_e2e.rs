@@ -5224,6 +5224,87 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// A damaged *sibling* row does not block `apg project start`: `Registry::put`
+    /// treats a row it cannot decode under another name as absent, so `beta`
+    /// registers with a decodable row naming its worktree and branch while the
+    /// undecodable `alpha` bytes stay exactly as planted.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/worktree/registry); run via cargo test-e2e"]
+    fn registry_start_ignores_an_undecodable_sibling_row() {
+        use redb::{ReadableDatabase, ReadableTable};
+
+        let repo = Repo::new("registry-damaged-sibling");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        start_scan(&repo.root).unwrap();
+
+        let reg_path = registry_path_of(&repo);
+        let planted: &[u8] = b"\xa5\xa5\xa5 not a postcard row";
+        // Create the store, then plant bytes that are not a postcard-encoded
+        // `RegistryEntry` under `alpha` — the sibling a `beta` write must
+        // tolerate rather than refuse.
+        drop(registry::Registry::open(&reg_path).unwrap());
+        {
+            let db = redb::Database::open(&reg_path).unwrap();
+            let txn = db.begin_write().unwrap();
+            {
+                let mut table = txn
+                    .open_table(redb::TableDefinition::<&str, &[u8]>::new("projects"))
+                    .unwrap();
+                table.insert("alpha", planted).unwrap();
+            }
+            txn.commit().unwrap();
+        }
+        // The plant is real: the bytes are not a postcard-encoded row, so only
+        // the write path's tolerant sibling lookup can let `beta` through.
+        assert!(
+            postcard::from_bytes::<registry::RegistryEntry>(planted).is_err(),
+            "the planted bytes must not decode as a registry row"
+        );
+
+        let out = testutil::ApgCommand::new(&["project", "start", "beta"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "a damaged sibling row must not block start: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        {
+            let reg = registry::Registry::open(&reg_path).unwrap();
+            let row = reg
+                .get("beta")
+                .unwrap()
+                .expect("start must register the project");
+            assert_eq!(row.branch.as_deref(), Some("beta"));
+            assert_eq!(
+                row.worktree,
+                repo.project_worktree_dir("beta").canonicalize().unwrap()
+            );
+        }
+
+        // The undecodable bytes are untouched — `Registry::get("alpha")` refuses
+        // them by design, so read the raw value back out of the store.
+        {
+            let db = redb::Database::open(&reg_path).unwrap();
+            let txn = db.begin_read().unwrap();
+            let table = txn
+                .open_table(redb::TableDefinition::<&str, &[u8]>::new("projects"))
+                .unwrap();
+            let raw = table
+                .get("alpha")
+                .unwrap()
+                .expect("alpha bytes must survive");
+            assert_eq!(raw.value(), planted, "the undecodable sibling bytes stay");
+        }
+
+        testutil::remove(&repo);
+    }
+
     /// A merged project's registry row is removed on the successful merge path,
     /// after the merge and self-cleanup; the built-in `main` row stays.
     #[test]
