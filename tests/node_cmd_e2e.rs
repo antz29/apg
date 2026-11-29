@@ -3971,7 +3971,7 @@ mod e2e {
         );
         run(
             &["node", "rm", "global", "constraint", "retire"],
-            "Removed node global.constraint.retire",
+            "Removed node global.constraint.retire (deleted 0 feedback record(s))",
         );
 
         // Seven invocations, seven commits.
