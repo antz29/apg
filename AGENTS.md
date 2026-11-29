@@ -210,10 +210,12 @@ The project builds a single `apg` binary (package `apg`):
   binary-managed `version` field + gitignored `apg/.trans/`, `apg/.worktrees/`
   and `apg/.scratch/`), scaffold the repo `.gitignore` for `apg/.trans/`,
   `apg/.worktrees/` and `apg/.scratch/` (added if missing, other lines
-  untouched), and install (or update, where contents differ) the opencode apg
-  tool suite into `~/.config/opencode/plugins/` +
-  `~/.config/opencode/lib/` (with the plugin's `package.json` beside them)
-  plus the **nine distributed agents** — `codebase-navigator` (explore code
+  untouched), and install/update the opencode apg tool suite files into
+  `~/.config/opencode/plugins/` + `~/.config/opencode/lib/`, merge
+  `~/.config/opencode/package.json`'s `@opencode/plugin` dependency to this
+  binary's embedded version (other entries preserved), and re-run
+  `bun install` when the installed plugin version differs, plus the **nine
+  distributed agents** — `codebase-navigator` (explore code
   structure through the graph and delegate spec/plan/agent work), `spec-writer`
   (author the durable spec through `apg_node`/`apg_edge`), `plan-writer` (author
   the phased plan through the `apg_plan_*` tools), `spec-review` (review the
