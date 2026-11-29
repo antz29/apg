@@ -22,6 +22,11 @@
       "kind": "driven-by",
       "source": "domain.service.graph-materialization",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.splice-eligibility",
+      "properties": {}
     }
   ]
 }

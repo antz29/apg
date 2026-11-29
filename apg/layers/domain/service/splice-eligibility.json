@@ -114,6 +114,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.transient-database-unreadability-is-retried-then-named-contention",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scaffolding-record-replaced-when-incomplete",
+      "properties": {}
     }
   ],
   "in": [
