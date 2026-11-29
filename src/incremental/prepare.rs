@@ -557,6 +557,48 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
     // ps file in the manifest, so none is reused from cached facts.
     crate::ps::widen_targets(&mut targets_rel, &manifest);
 
+    // A language with no scaffolding record for exactly its observed input set
+    // cannot be reconstructed when its frontend is skipped: pass 2b would insert
+    // a `Language` root and modules nothing attests. Promote every one of its
+    // observed files into the target set so its frontend runs and records the
+    // scaffolding it emits — the prepare-side analog of `warm::warm_prepared`'s
+    // record-missing fallback. Only a partial scan (a non-empty target set) can
+    // skip a language — an empty target set runs every frontend unfiltered — so
+    // an empty set is left untouched, and the `inputs_digest` file-set spelling
+    // (language bucket, tool-owned layout pruned) matches pass 2b's read.
+    if !targets_rel.is_empty() {
+        let store = FactStore::at(store_root.clone()).load();
+        let configured: BTreeSet<&str> = config
+            .languages
+            .iter()
+            .map(|l| crate::frontends::language_bucket(l))
+            .collect();
+        let with_targets: BTreeSet<&str> = targets_rel.iter().map(|rel| language_of(rel)).collect();
+        let observed: BTreeSet<&str> = manifest
+            .entries
+            .keys()
+            .filter(|rel| *rel != "apg" && !rel.starts_with("apg/"))
+            .map(|rel| language_of(rel))
+            .collect();
+        for lang in observed {
+            if !configured.contains(lang) || with_targets.contains(lang) {
+                continue;
+            }
+            let digest = crate::cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+            if store.scaffolding(lang, &cache_key, &digest).is_none() {
+                targets_rel.extend(
+                    manifest
+                        .entries
+                        .keys()
+                        .filter(|rel| {
+                            *rel != "apg" && !rel.starts_with("apg/") && language_of(rel) == lang
+                        })
+                        .cloned(),
+                );
+            }
+        }
+    }
+
     // FULL-UNIVERSE SEAM: the incremental path derives the full
     // code-FQN universe from the PREVIOUS database. With a non-empty target set
     // the frontends emission-filter, so the target-only spool would shrink the
