@@ -554,13 +554,95 @@ pub(crate) fn cascade_remove(records: &mut Vec<Record>, fqns: &[String]) {
 /// left as an empty file — an empty `<project>.jsonl` would make the next
 /// `apg plan add <project>` refuse as already-existing. The empty set is still
 /// re-ingested first so the branch DB drops the removed `<project>/…` nodes.
+///
+/// Feedback dies with its target (`feedback-follows-its-target`): before that
+/// write, the still-on-disk pre-cascade plan store is diffed against `records`
+/// to derive the removed plan-family FQNs, and every `Feedback` whose `Reviews`
+/// edge targets one of them is dropped — with that edge — from each tier
+/// mirror, rewriting through [`artifacts::write_jsonl_and_reingest`] only a
+/// mirror that lost records. The count removed (plan store + mirrors) is
+/// reported here, the one point all four `rm` arms share.
 fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
-    write_through(apg_root, project, records)?;
-    if records.is_empty() {
-        let path = specs::plan_jsonl_path(apg_root, project);
-        if path.exists() {
-            std::fs::remove_file(&path)?;
+    let plan_path = specs::plan_jsonl_path(apg_root, project);
+    fn plan_family(r: &Record) -> Option<&str> {
+        match r {
+            Record::Plan { fqn, .. }
+            | Record::PlanPhase { fqn, .. }
+            | Record::Task { fqn, .. }
+            | Record::PlannedNode { fqn, .. } => Some(fqn.as_str()),
+            _ => None,
         }
+    }
+    fn feedback_fqn(r: &Record) -> Option<&str> {
+        match r {
+            Record::Feedback { fqn, .. } => Some(fqn.as_str()),
+            _ => None,
+        }
+    }
+
+    // Every caller holds the spec lock and the cascade is in memory only, so
+    // the file still holds the pre-cascade store: the exact baseline the
+    // write-through below replaces. Derive its removed plan-family FQNs and the
+    // plan-store feedback the cascade deleted.
+    let before = if plan_path.exists() {
+        specs::read_jsonl(&plan_path)?
+    } else {
+        Vec::new()
+    };
+    let surviving_plan: BTreeSet<&str> = records.iter().filter_map(plan_family).collect();
+    let removed: BTreeSet<&str> = before
+        .iter()
+        .filter_map(plan_family)
+        .filter(|fqn| !surviving_plan.contains(fqn))
+        .collect();
+    let surviving_feedback: BTreeSet<&str> = records.iter().filter_map(feedback_fqn).collect();
+    let mut deleted = before
+        .iter()
+        .filter_map(feedback_fqn)
+        .filter(|fqn| !surviving_feedback.contains(fqn))
+        .count();
+
+    // Sweep the five tier mirrors (`project_transient_files` also lists the
+    // plan store, which the write-through below owns): a Feedback whose Reviews
+    // target was removed dies with it, together with that edge. Only a mirror
+    // that lost records is rewritten, and only through the re-ingest funnel so
+    // the branch graph drops them too.
+    for mirror in specs::project_transient_files(apg_root, project) {
+        if mirror == plan_path || !mirror.exists() {
+            continue;
+        }
+        let stored = specs::read_jsonl(&mirror)?;
+        let orphaned: BTreeSet<String> = stored
+            .iter()
+            .filter_map(|r| match r {
+                Record::Reviews { from, to } if removed.contains(to.as_str()) => Some(from.clone()),
+                _ => None,
+            })
+            .collect();
+        if orphaned.is_empty() {
+            continue;
+        }
+        let lost = stored
+            .iter()
+            .filter(|r| matches!(r, Record::Feedback { fqn, .. } if orphaned.contains(fqn)))
+            .count();
+        let kept: Vec<Record> = stored
+            .into_iter()
+            .filter(|r| match r {
+                Record::Feedback { fqn, .. } => !orphaned.contains(fqn),
+                Record::Reviews { to, .. } => !removed.contains(to.as_str()),
+                _ => true,
+            })
+            .collect();
+        deleted += lost;
+        artifacts::write_jsonl_and_reingest(apg_root, &mirror, project, &kept)?;
+    }
+
+    println!("Deleted {deleted} feedback record(s) reviewing removed plan nodes");
+
+    write_through(apg_root, project, records)?;
+    if records.is_empty() && plan_path.exists() {
+        std::fs::remove_file(&plan_path)?;
     }
     Ok(())
 }
