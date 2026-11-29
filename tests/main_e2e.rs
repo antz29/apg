@@ -13696,4 +13696,209 @@ mod e2e {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// `requirements.requirement.rename-prunes-feedback-on-the-old-fqn`:
+    /// a rename takes the old identities out and brings new ones in, and the
+    /// whole-tree prune deletes only the old ones' feedback
+    /// (`global.constraint.feedback-follows-its-target`). A scratch git repo's
+    /// Go package `a` declares `Alpha`; a second package `b` imports it. Two
+    /// open Feedback items review `a/a.go`'s Struct FQN and its File FQN. The
+    /// file moves to package `c` (`a/a.go` → `c/c.go`, with `b`'s import
+    /// updated) inside ONE commit, so the recorded delta sees a rename: the old
+    /// code and File identities depart and the new ones appear. The whole-tree
+    /// rescan deletes exactly the two departed items with their `Reviews`
+    /// edges, reports the removed count, and the new identities' review set
+    /// begins empty.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn rename_prunes_feedback_on_the_old_fqn_only() {
+        let (base, repo_dir) = winb_scratch(
+            "rename-feedback",
+            &[
+                ("a/a.go", "package a\n\ntype Alpha struct{}\n"),
+                (
+                    "b/b.go",
+                    "package b\n\nimport \"scratch/a\"\n\nfunc Use() a.Alpha { return a.Alpha{} }\n",
+                ),
+            ],
+        );
+        let home = base.join("home");
+        let init = winb_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            init.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        // A project context, so `apg review add` (a project-bound mutation)
+        // runs in a worktree on its branch and the rescan runs against the
+        // branch graph `project start` seeds.
+        let start = winb_run(&repo_dir, &home, &["project", "start", "rename"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join("apg").join(".worktrees").join("rename");
+
+        let query_rows = |q: &str| -> Vec<String> {
+            let out = testutil::spawn_apg(&["query", q], &wt);
+            assert!(
+                out.status.success(),
+                "{q}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .skip(1)
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        // Discover the real rendered identities from the scanned graph rather
+        // than hardcoding the FQN rendering.
+        let old_code = query_rows("MATCH (s:Struct) WHERE s.path = 'a/a.go' RETURN s.fqn");
+        assert_eq!(
+            old_code,
+            vec!["go.scratch/a.Alpha".to_string()],
+            "a/a.go's Struct FQN"
+        );
+        let old_code = old_code[0].clone();
+        let old_file = query_rows("MATCH (f:File) WHERE f.fqn = 'a/a.go' RETURN f.fqn");
+        assert_eq!(old_file, vec!["a/a.go".to_string()], "a/a.go's File FQN");
+        let old_file = old_file[0].clone();
+
+        // Two open items: the code FQN and the old File FQN. The Feedback FQNs
+        // are the ones `review add` actually attached.
+        let mut attached = Vec::new();
+        for target in [&old_code, &old_file] {
+            let out = testutil::spawn_apg(
+                &[
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    "rename probe",
+                    "--project",
+                    "rename",
+                ],
+                &wt,
+            );
+            assert!(
+                out.status.success(),
+                "review add {target}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            attached.push(
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .strip_prefix("Attached ")
+                    .and_then(|rest| rest.split(' ').next())
+                    .expect("review add names the attached feedback")
+                    .to_string(),
+            );
+        }
+        assert_eq!(attached.len(), 2, "two review items seeded");
+
+        // Move package `a` to package `c` in ONE commit: the file's addition
+        // and deletion are staged together with `b`'s updated import, so the
+        // recorded delta classifies the old identities as departed rather than
+        // as an unrelated add/delete pair.
+        std::fs::create_dir_all(wt.join("c")).unwrap();
+        std::fs::write(wt.join("c/c.go"), "package c\n\ntype Alpha struct{}\n").unwrap();
+        std::fs::write(
+            wt.join("b/b.go"),
+            "package b\n\nimport \"scratch/c\"\n\nfunc Use() c.Alpha { return c.Alpha{} }\n",
+        )
+        .unwrap();
+        std::fs::remove_file(wt.join("a/a.go")).unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[wt.join("c/c.go").as_path(), wt.join("b/b.go").as_path()],
+            &[wt.join("a/a.go").as_path()],
+            "rename a/a.go to c/c.go",
+        )
+        .unwrap();
+
+        // The whole-tree scan with no restricting flag sees the rename: the old
+        // code and File FQNs depart and the new ones appear, so the prune
+        // removes exactly the two items reviewing the old identities.
+        let rescan = winb_run(&wt, &home, &["scan", "."]);
+        let stderr = String::from_utf8_lossy(&rescan.stderr).into_owned();
+        assert!(rescan.status.success(), "whole-tree rescan: {stderr}");
+        assert!(
+            stderr.contains("[scan] pruned 2 feedback record(s) whose target departed the scan"),
+            "the whole-tree scan must report the two removed records: {stderr}"
+        );
+
+        // The rename really happened: both old identities are gone from the
+        // code graph and both new ones exist.
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (s:Struct {{fqn: '{old_code}'}}) RETURN s.fqn"
+            )),
+            Vec::<String>::new(),
+            "a/a.go's Struct must depart the graph"
+        );
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (f:File {{fqn: '{old_file}'}}) RETURN f.fqn"
+            )),
+            Vec::<String>::new(),
+            "a/a.go's File node must depart the graph"
+        );
+        assert_eq!(
+            query_rows("MATCH (s:Struct) WHERE s.path = 'c/c.go' RETURN s.fqn"),
+            vec!["go.scratch/c.Alpha".to_string()],
+            "c/c.go's Struct FQN must appear"
+        );
+        assert_eq!(
+            query_rows("MATCH (f:File {fqn: 'c/c.go'}) RETURN f.fqn"),
+            vec!["c/c.go".to_string()],
+            "c/c.go's File node must appear"
+        );
+
+        // Both departed items and their Reviews edges are gone.
+        for fqn in &attached {
+            assert_eq!(
+                query_rows(&format!("MATCH (f:Feedback {{fqn: '{fqn}'}}) RETURN f.fqn")),
+                Vec::<String>::new(),
+                "the departed target's feedback {fqn} must be deleted"
+            );
+            assert_eq!(
+                query_rows(&format!(
+                    "MATCH (f:Feedback {{fqn: '{fqn}'}})-[:Reviews]->(n) RETURN n.fqn"
+                )),
+                Vec::<String>::new(),
+                "the departed target's Reviews edge ({fqn}) must be deleted"
+            );
+        }
+        // The new identity's review set begins empty: nothing reviews the new
+        // code FQN or its File, and no Feedback record survives at all.
+        assert_eq!(
+            query_rows(
+                "MATCH (f:Feedback)-[:Reviews]->(s:Struct {fqn: 'go.scratch/c.Alpha'}) RETURN f.fqn"
+            ),
+            Vec::<String>::new(),
+            "the new code FQN must carry no feedback"
+        );
+        assert_eq!(
+            query_rows("MATCH (f:Feedback)-[:Reviews]->(n:File {fqn: 'c/c.go'}) RETURN f.fqn"),
+            Vec::<String>::new(),
+            "the new File FQN must carry no feedback"
+        );
+        assert_eq!(
+            query_rows("MATCH (f:Feedback) RETURN f.fqn"),
+            Vec::<String>::new(),
+            "only the departed items existed, so none remain"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
