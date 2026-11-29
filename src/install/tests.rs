@@ -773,4 +773,20 @@ Patch only.
             "an existing unrelated dependency must be preserved"
         );
     }
+
+    /// `merge_plugin_pin` returns `None` when the existing manifest cannot be
+    /// merged: unparseable JSON yields no value at all, and a parseable root
+    /// that is not an object has no `dependencies` to rewrite. The caller then
+    /// leaves the user's manifest untouched.
+    #[test]
+    fn merge_plugin_pin_returns_none_for_unparseable_json() {
+        assert!(
+            merge_plugin_pin("{not valid json", OPENCODE_PACKAGE_JSON).is_none(),
+            "unparseable JSON must yield no merge"
+        );
+        assert!(
+            merge_plugin_pin(r#"["not","an","object"]"#, OPENCODE_PACKAGE_JSON).is_none(),
+            "a JSON root that is not an object must yield no merge"
+        );
+    }
 }
