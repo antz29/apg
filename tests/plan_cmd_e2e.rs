@@ -4599,19 +4599,20 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Unit: `--force` cascades leave no orphan records — no task without its
-    /// phase, no edge to a removed plan/phase/task/planned record or Note; a
+    /// Unit: cascade removals leave no orphan records — no task without its
+    /// phase, no edge to a removed plan/phase/task/planned record or Note.
+    /// Feedback follows its target: a cascade deletes every `Feedback` whose
+    /// `Reviews` target it removes, together with that edge — in the plan store
+    /// and in the tier mirrors (a planned node's reviewer lives in
+    /// `.trans/implementation/`) — and each rm arm prints the removed count. A
     /// phase whose only dependents are Feedback/Note is removable WITHOUT
-    /// `--force` (its details edge and an orphaned Note go with it, while a
-    /// `Feedback` record and its `Reviews` reference survive the removal of the
-    /// node it reviews — a review item is closed by a reviewer, never dropped
-    /// by target removal). A plan
-    /// `--force` cascade removes every plan-family record but leaves the store
-    /// file in place while surviving Feedback exists.
+    /// `--force` (its orphaned Note is garbage-collected too). A plan `--force`
+    /// cascade removes every plan-family record and its feedback, emptying the
+    /// store so its file is deleted.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_rm_cascades_leave_no_orphan_records() {
-        let (apg_root, repo, _wt) = fixture("rm-cascade");
+        let (apg_root, repo, wt) = fixture("rm-cascade");
         let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
             Record::Plan {
@@ -4689,8 +4690,7 @@ mod e2e {
                 to: "github.com/x/y.Gateway".to_string(),
                 properties: layers::NodeProperties::default(),
             },
-            // Task-level feedback: its Reviews target is removed by the task
-            // cascade; the record survives either way.
+            // Task-level feedback: dies with the task cascade.
             Record::Feedback {
                 fqn: "foo/feedback-task".to_string(),
                 body: "task issue".to_string(),
@@ -4701,8 +4701,8 @@ mod e2e {
                 from: "foo/feedback-task".to_string(),
                 to: "foo/plan.phase-01.task-1".to_string(),
             },
-            // Phase-level feedback + a task note: the phase rm GC's the
-            // orphaned Note while the Feedback record survives.
+            // Phase-level feedback dies with the phase; the task note GC's when
+            // its phase Details edge goes.
             Record::Feedback {
                 fqn: "foo/feedback-1".to_string(),
                 body: "phase issue".to_string(),
@@ -4727,10 +4727,55 @@ mod e2e {
         ];
         artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
 
+        // A planned node's reviewer lands in the implementation tier mirror, not
+        // the plan store: the planned-node cascade must sweep it there too.
+        let mirror_path =
+            specs::transient_feedback_path(&apg_root, "foo", layers::Layer::Implementation);
+        let mirror_feedback = vec![
+            Record::Feedback {
+                fqn: "foo/feedback-mirror".to_string(),
+                body: "planned-node issue".to_string(),
+                status: "open".to_string(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-mirror".to_string(),
+                to: "github.com/x/y.Gateway".to_string(),
+            },
+        ];
+        artifacts::write_jsonl_and_reingest(&apg_root, &mirror_path, "foo", &mirror_feedback)
+            .unwrap();
+
+        // Every rm arm reports how many feedback records its cascade deleted.
+        let rm = |args: &[&str]| -> String {
+            let out = testutil::spawn_apg(args, &wt);
+            assert!(
+                out.status.success(),
+                "apg {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8(out.stdout).expect("utf-8 plan rm output");
+            assert!(
+                stdout.lines().any(
+                    |l| l.trim() == "Deleted 1 feedback record(s) reviewing removed plan nodes"
+                ),
+                "expected the deleted-feedback count on stdout, got: {stdout}"
+            );
+            stdout
+        };
+
         // The creates-targeted planned node refuses without --force; --force
-        // removes it plus its parent Contains edge, leaving no dangling edge.
+        // removes it plus its parent Contains edge, and deletes the
+        // implementation-tier feedback reviewing it with that Reviews edge.
         assert!(plan_rm_planned_at(&apg_root, "foo", "github.com/x/y.Gateway", false).is_err());
-        plan_rm_planned_at(&apg_root, "foo", "github.com/x/y.Gateway", true).unwrap();
+        rm(&[
+            "plan",
+            "rm",
+            "foo",
+            "planned",
+            "github.com/x/y.Gateway",
+            "--force",
+        ]);
         let recs = specs::read_jsonl(&path).unwrap();
         assert!(!recs.iter().any(
             |r| matches!(r, Record::PlannedNode { fqn, .. } if fqn == "github.com/x/y.Gateway")
@@ -4741,33 +4786,49 @@ mod e2e {
             )
         );
         assert_no_orphans(&recs);
+        let mirror = specs::read_jsonl(&mirror_path).unwrap();
+        assert!(
+            !mirror
+                .iter()
+                .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-mirror")),
+            "tier-mirror feedback dies with its removed planned target"
+        );
+        assert!(
+            !mirror.iter().any(
+                |r| matches!(r, Record::Reviews { from, .. } if from == "foo/feedback-mirror")
+            ),
+            "the tier-mirror Reviews edge goes with its feedback"
+        );
+        assert_no_orphans(&mirror);
 
-        // The feedback-bearing task refuses without --force; --force removes
-        // the task and its phase Contains edge, while the task's Feedback
-        // record and its Reviews reference survive.
+        // The feedback-bearing task refuses without --force; --force removes the
+        // task and its phase Contains edge, and deletes its Feedback with that
+        // Reviews edge.
         assert!(plan_rm_task_at(&apg_root, "foo", 1, 1, false).is_err());
-        plan_rm_task_at(&apg_root, "foo", 1, 1, true).unwrap();
+        rm(&["plan", "rm", "foo", "task", "1", "1", "--force"]);
         let recs = specs::read_jsonl(&path).unwrap();
         assert!(
             !recs.iter().any(|r| matches!(r, Record::Task { .. })),
             "no task may survive its phase's task cascade"
         );
         assert!(
-            recs.iter()
+            !recs
+                .iter()
                 .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-task")),
-            "the task's feedback survives its target's removal"
+            "the task's feedback dies with its removed target"
         );
         assert!(
-            recs.iter().any(|r| matches!(r, Record::Reviews { from, to }
-                if from == "foo/feedback-task" && to == "foo/plan.phase-01.task-1")),
-            "the retained feedback keeps its Reviews reference"
+            !recs
+                .iter()
+                .any(|r| matches!(r, Record::Reviews { from, .. } if from == "foo/feedback-task")),
+            "the removed feedback's Reviews edge goes with it"
         );
         assert_no_orphans(&recs);
 
         // A phase whose only dependents are Feedback/Note is removable WITHOUT
-        // --force: its incident edges go with it, the dependent Feedback
-        // survives (with its Reviews reference), and the orphaned Note is GC'd.
-        plan_rm_phase_at(&apg_root, "foo", 1, false).unwrap();
+        // --force: its incident edges go with it, the Feedback dies with its
+        // Reviews edge, and the orphaned Note is GC'd.
+        rm(&["plan", "rm", "foo", "phase", "1"]);
         let recs = specs::read_jsonl(&path).unwrap();
         assert!(
             !recs
@@ -4775,14 +4836,16 @@ mod e2e {
                 .any(|r| matches!(r, Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"))
         );
         assert!(
-            recs.iter()
+            !recs
+                .iter()
                 .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-1")),
-            "the phase's feedback survives its target's removal"
+            "the phase's feedback dies with its removed target"
         );
         assert!(
-            recs.iter().any(|r| matches!(r, Record::Reviews { from, to }
-                if from == "foo/feedback-1" && to == "foo/plan.phase-01")),
-            "the retained feedback keeps its Reviews reference"
+            !recs
+                .iter()
+                .any(|r| matches!(r, Record::Reviews { from, .. } if from == "foo/feedback-1")),
+            "the removed feedback's Reviews edge goes with it"
         );
         assert!(
             !recs
@@ -4801,38 +4864,14 @@ mod e2e {
         // The plan still carries phase-02, so a plain plan rm refuses...
         assert!(plan_rm_at(&apg_root, "foo", false).is_err());
 
-        // ...and a plan --force cascade removes every plan-family record while
-        // the plan-level Feedback (and each already-orphaned Feedback) survives
-        // — so the store is not emptied and the file is left in place.
-        plan_rm_at(&apg_root, "foo", true).unwrap();
+        // ...and a plan --force cascade removes every plan-family record and the
+        // plan-level feedback reviewing it, emptying the store — persist_rm then
+        // deletes the file.
+        rm(&["plan", "rm", "foo", "--force"]);
         assert!(
-            path.exists(),
-            "a store with surviving feedback must not be deleted"
+            !path.exists(),
+            "an emptied plan store must be deleted, not left as an empty file"
         );
-        let recs = specs::read_jsonl(&path).unwrap();
-        assert!(
-            !recs.iter().any(|r| matches!(
-                r,
-                Record::Plan { .. }
-                    | Record::PlanPhase { .. }
-                    | Record::Task { .. }
-                    | Record::PlannedNode { .. }
-            )),
-            "the whole-plan cascade removes every plan-family record"
-        );
-        for fqn in ["foo/feedback-plan", "foo/feedback-task", "foo/feedback-1"] {
-            assert!(
-                recs.iter()
-                    .any(|r| matches!(r, Record::Feedback { fqn: f, .. } if f == fqn)),
-                "feedback `{fqn}` survives the plan cascade"
-            );
-            assert!(
-                recs.iter()
-                    .any(|r| matches!(r, Record::Reviews { from, .. } if from == fqn)),
-                "feedback `{fqn}` keeps its Reviews reference"
-            );
-        }
-        assert_no_orphans(&recs);
 
         testutil::remove(&repo);
     }
