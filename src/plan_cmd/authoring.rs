@@ -734,8 +734,9 @@ pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> 
 /// Core of the `rm task` arm: refuse when the task is `done` or has ANY
 /// incident Feedback (naming the status/Feedback and the `--force` escape);
 /// `--force` cascades the task, its Contains edge, and any Note orphaned by the
-/// removal, while its Feedback records (and their `Reviews` edges) survive
-/// deliberately ([`cascade_remove`]). An absent task is an error.
+/// removal, then deletes each Feedback whose `Reviews` target was the removed
+/// task, together with that `Reviews` edge, and [`persist_rm`] reports the
+/// count. An absent task is an error.
 pub fn plan_rm_task_at(
     apg_root: &Path,
     project: &str,
