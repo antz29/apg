@@ -149,6 +149,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.warm.warm_prepared",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.pipeline.run_pipeline_with",
+      "properties": {}
     }
   ],
   "in": [
