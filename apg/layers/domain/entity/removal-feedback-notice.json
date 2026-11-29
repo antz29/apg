@@ -9,11 +9,6 @@
   "out": [
     {
       "kind": "contains",
-      "target": "domain.value.outstanding-item-list",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "domain.value.removal-item-list",
       "properties": {}
     }
