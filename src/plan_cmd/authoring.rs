@@ -651,11 +651,12 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
 /// still carries any phase/task/planned node (naming every dependent and the
 /// `--force` escape); `--force` cascades the WHOLE plan — the Plan record,
 /// every phase, task and planned node, every incident edge, and every Note
-/// orphaned by the removal — in one in-memory pass. Feedback records (and their
-/// `Reviews` edges) survive deliberately ([`cascade_remove`]), so
-/// [`persist_rm`] deletes the store only when the cascade left it empty: a
-/// store kept alive by surviving Feedback persists, and a later `apg plan add
-/// <project>` refuses on the existing file. An absent plan is an error and the
+/// orphaned by the removal — in one in-memory pass. Feedback dies with its
+/// target: the cascade deletes each Feedback whose `Reviews` target was
+/// removed, together with that `Reviews` edge, and [`persist_rm`] reports the
+/// count; it deletes the store when the cascade left it empty, while a store
+/// still holding a record that survived the removal persists and refuses the
+/// next `apg plan add <project>`. An absent plan is an error and the
 /// stored file is left untouched (nothing is written before the whole cascade
 /// is computed).
 pub fn plan_rm_at(apg_root: &Path, project: &str, force: bool) -> anyhow::Result<()> {
