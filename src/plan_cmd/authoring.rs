@@ -693,10 +693,12 @@ pub fn plan_rm_at(apg_root: &Path, project: &str, force: bool) -> anyhow::Result
 
 /// Core of the `rm phase` arm: refuse while the phase still has any task
 /// (naming the task and the `--force` escape). BOTH paths cascade the phase plus
-/// every incident edge and every Note orphaned by the removal (its Feedback
-/// records survive, [`cascade_remove`]); the `--force` path also removes the
-/// phase's tasks. A phase whose only dependents are Feedback/Note is removable
-/// WITHOUT `--force`. An absent phase is an error.
+/// every incident edge and every Note orphaned by the removal, then delete each
+/// Feedback whose `Reviews` target was removed, together with that `Reviews`
+/// edge, and [`persist_rm`] reports the count; the `--force` path also removes
+/// the phase's tasks. A phase whose only dependents are Feedback/Note is
+/// removable WITHOUT `--force` (the guard counts tasks only). An absent phase is
+/// an error.
 pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
     let mut records = load_plan(apg_root, project)?;
