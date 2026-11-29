@@ -22,7 +22,7 @@
 //! module, so `rust.apg.ingest.ingest_records` / `rust.apg.ingest.claim` keep
 //! exactly their FQNs.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
@@ -483,6 +483,11 @@ fn splice_cached(graph: &mut Graph, reuse: &Reuse, mut progress: Option<&mut Pro
     // spawned language's fresh scaffolding (emitted unconditionally, outside the
     // emission filter) is never shadowed by stale cache rows.
     //
+    // The record is addressed by the digest of the blob-identified file set the
+    // writing scan observed. A skipped language's files are all unchanged, so
+    // `reuse.files` carries that exact set: the pass reads the record keyed on
+    // precisely those inputs, never one written for a different tree.
+    //
     // The skipped language's `Language` root and each replayed
     // module's `Language -> Module` edge are DERIVED from the skipped language
     // itself, never read back from the record — the record is stored per
@@ -493,8 +498,14 @@ fn splice_cached(graph: &mut Graph, reuse: &Reuse, mut progress: Option<&mut Pro
     // attest. A language with an absent record and no replayed module
     // contributes nothing — a full rebuild materialises no root for a language
     // whose frontend emitted no record at all.
+    let observed: BTreeMap<String, String> = reuse
+        .files
+        .iter()
+        .map(|(rel, _, oid)| (rel.clone(), oid.clone()))
+        .collect();
     for lang in &reuse.skipped_langs {
-        let scaffolding = reuse.store.scaffolding(lang, reuse.cache_key);
+        let digest = crate::cache::ModuleScaffolding::inputs_digest(lang, &observed);
+        let scaffolding = reuse.store.scaffolding(lang, reuse.cache_key, &digest);
         let replayed: BTreeSet<&String> = cached_modules
             .iter()
             .filter(|(_, l)| *l == lang)

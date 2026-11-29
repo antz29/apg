@@ -88,24 +88,41 @@ pub fn record(
     // language replays it, keeping the assembled graph a full rebuild's
     // equal. This runs BEFORE the manifest/scan-record save, so a scaffolding
     // write failure aborts the recording and the next scan takes the full-scan
-    // fallback rather than reusing an incomplete store. A full scan's graph is
-    // complete (spawned languages emit their full scaffolding; skipped ones were
-    // just replayed), so its extraction is authoritative and written wholesale.
-    // The delta path's graph is target-only, so each spawned language's
-    // extraction is merged into the stored record instead — a partially-emitting
-    // frontend (COBOL) must not lose its untouched modules, while a module whose
-    // every file was re-emitted and that the delta no longer carries is retired.
+    // fallback rather than reusing an incomplete store.
+    //
+    // A record is addressed by the digest of the file set the writing scan
+    // observed, so a changed/added/removed file or a schema/projection/config
+    // bump re-addresses it. A full scan's graph is complete (spawned languages
+    // emit their full scaffolding), so a language with no record for exactly
+    // these inputs is written wholesale from that extraction; one already
+    // recorded for these inputs is the record this scan observed, so it is
+    // never rewritten from the assembly (a warm scan that ran no frontend must
+    // not persist its own replay). The delta path's graph is target-only, so
+    // each spawned language's extraction is merged into the record stored for
+    // the PRE-delta inputs and written back under the current input digest — a
+    // partially-emitting frontend (COBOL) must not lose its untouched modules,
+    // while a module whose every file was re-emitted and that the delta no
+    // longer carries is retired.
     let scaffolding = ModuleScaffolding::extract(graph, scan_root);
     if full_scan {
-        store.put_scaffolding_all(&scaffolding, cache_key)?;
+        for (lang, extracted) in &scaffolding {
+            let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+            if store.scaffolding(lang, cache_key, &digest).is_none() {
+                store.put_scaffolding(lang, extracted, cache_key, &digest)?;
+            }
+        }
     } else {
         for (lang, delta) in &scaffolding {
-            let stored = store.scaffolding(lang, cache_key).unwrap_or_default();
+            let digest = ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+            let previous = ModuleScaffolding::inputs_digest(lang, &stored_refs);
+            let stored = store
+                .scaffolding(lang, cache_key, &previous)
+                .unwrap_or_default();
             let merged = merge_scaffolding(stored.clone(), delta, targets_rel);
             // A one-file body edit merges to the stored record: writing it back
             // would re-encode an O(files) body for a no-op, so skip it.
             if merged != stored {
-                store.put_scaffolding(lang, &merged, cache_key)?;
+                store.put_scaffolding(lang, &merged, cache_key, &digest)?;
             }
         }
     }

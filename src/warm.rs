@@ -3,7 +3,7 @@
 //! A cohesive single-responsibility module: the warm verdict and the
 //! reused-universe derivation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::{cache, delta, git, graph, incremental};
@@ -75,9 +75,12 @@ pub fn warm_prepared(
         return None;
     }
     for lang in &languages {
-        // A language with no stored scaffolding cannot be reconstructed from
-        // the cache — fall back.
-        store.scaffolding(lang, &cache_key)?;
+        // A language with no record keyed on exactly this blob-identified file
+        // set cannot be reconstructed from the cache — fall back (the caller
+        // runs the ordinary prepare, whose missing-record promotion runs the
+        // frontend).
+        let digest = cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+        store.scaffolding(lang, &cache_key, &digest)?;
     }
     // The row's refs describe this tree; `manifest.root` is already the reading
     // checkout, so the re-recorded baseline stays coherent.
@@ -134,7 +137,8 @@ pub fn warm_universe(
         }
     }
     for lang in languages {
-        if let Some(scaffolding) = store.scaffolding(lang, cache_key) {
+        let digest = cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
+        if let Some(scaffolding) = store.scaffolding(lang, cache_key, &digest) {
             out.extend(scaffolding.modules);
         }
     }
@@ -184,8 +188,16 @@ pub fn reuse_universe(
             }
         }
     }
+    // The skipped language's observed file set is exactly the reused files that
+    // carry its units: every one of its files is unchanged (otherwise the
+    // language would have a target and its frontend would run).
+    let observed: BTreeMap<String, String> = files
+        .iter()
+        .map(|(rel, _, oid)| (rel.clone(), oid.clone()))
+        .collect();
     for lang in scaffold_langs {
-        if let Some(scaffolding) = store.scaffolding(lang, cache_key) {
+        let digest = cache::ModuleScaffolding::inputs_digest(lang, &observed);
+        if let Some(scaffolding) = store.scaffolding(lang, cache_key, &digest) {
             out.extend(scaffolding.modules);
         }
     }

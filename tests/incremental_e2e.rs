@@ -509,7 +509,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp-dir FactStore on disk); run via cargo test-e2e"]
     fn delta_record_merges_the_index_and_keeps_skipped_scaffolding() {
-        use apg::cache::{CacheKey, Manifest, ScanConfigKey};
+        use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
 
         let dir = std::env::temp_dir().join(format!("apg-delta-record-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -614,10 +614,12 @@ mod e2e {
         .unwrap();
 
         // A skipped language's scaffolding is only ever written by a full scan;
-        // capture it to prove the delta path never touches it.
+        // capture it to prove the delta path never touches it. The record is
+        // addressed by the digest of the file set the full scan observed.
+        let digest = |lang: &str| ModuleScaffolding::inputs_digest(lang, &manifest.entries);
         let java_before = FactStore::at(store_root.clone())
             .load()
-            .scaffolding("java", &cache_key)
+            .scaffolding("java", &cache_key, &digest("java"))
             .expect("the full scan wrote the skipped language");
 
         // The target-only delta graph: `src/a.go`/`src/c.go` re-emitted with a
@@ -768,7 +770,7 @@ mod e2e {
         // module is dropped.
         let store = FactStore::at(store_root.clone()).load();
         let go = store
-            .scaffolding("go", &cache_key)
+            .scaffolding("go", &cache_key, &digest("go"))
             .expect("the touched language has a record");
         assert!(go.modules.contains(&"go.svc".to_string()), "{go:?}");
         assert!(go.modules.contains(&"go.mixed".to_string()), "{go:?}");
@@ -815,7 +817,7 @@ mod e2e {
         // The skipped language's stored scaffolding is unchanged.
         let java_after = FactStore::at(store_root.clone())
             .load()
-            .scaffolding("java", &cache_key)
+            .scaffolding("java", &cache_key, &digest("java"))
             .unwrap();
         assert_eq!(
             java_after, java_before,

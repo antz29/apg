@@ -169,13 +169,15 @@ impl FactStore {
         }))
     }
 
-    /// The five-part content-and-config identity of one cached unit: format,
-    /// config digest, language, repo-relative path, and blob OID. The
-    /// resolution `inputs` are a diagnostic column of the row, never part of
-    /// this key.
+    /// The content-and-config identity of one cached unit: facts format, JSONL
+    /// schema and projection versions, config digest, language, repo-relative
+    /// path, and blob OID. The resolution `inputs` are a diagnostic column of
+    /// the row, never part of this key.
     fn unit_key(lang: &str, rel: &str, oid: &str, cache_key: &CacheKey) -> UnitKey {
         UnitKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: cache_key.jsonl_schema.clone(),
+            projection: cache_key.projection.clone(),
             config_digest: cache_key.config.clone(),
             lang: lang.to_string(),
             rel: rel.to_string(),
@@ -183,12 +185,17 @@ impl FactStore {
         }
     }
 
-    /// One language's scaffolding identity: format, config digest, language.
-    fn scaffolding_key(lang: &str, cache_key: &CacheKey) -> ScaffoldingKey {
+    /// One language's scaffolding identity: facts format, JSONL schema and
+    /// projection versions, config digest, language, and the digest of the
+    /// observed file set that produced the record.
+    fn scaffolding_key(lang: &str, cache_key: &CacheKey, inputs_digest: &str) -> ScaffoldingKey {
         ScaffoldingKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: cache_key.jsonl_schema.clone(),
+            projection: cache_key.projection.clone(),
             config_digest: cache_key.config.clone(),
             lang: lang.to_string(),
+            inputs_digest: inputs_digest.to_string(),
         }
     }
 
@@ -264,7 +271,7 @@ impl FactStore {
             .unwrap_or(false)
     }
 
-    /// Writes a unit under its five-part key: the encoded body, addressed by
+    /// Writes a unit under its key: the encoded body, addressed by
     /// content, plus the diagnostic inputs digest and the writing root. The
     /// write transaction is opened here on the first write and committed by
     /// [`Self::save_index`].
@@ -302,42 +309,55 @@ impl FactStore {
         }
     }
 
-    /// Writes one language's module scaffolding under its format+config+lang
-    /// key. It joins the same held write transaction as the per-file units, so
-    /// a scaffolding write failure aborts the whole recording.
+    /// Writes one language's module scaffolding under its digest-addressed key.
+    /// It joins the same held write transaction as the per-file units, so a
+    /// scaffolding write failure aborts the whole recording.
     pub fn put_scaffolding(
         &self,
         lang: &str,
         scaffolding: &ModuleScaffolding,
         cache_key: &CacheKey,
+        inputs_digest: &str,
     ) -> Result<()> {
         let encoded = body::encode(scaffolding)?;
-        let key = Self::scaffolding_key(lang, cache_key);
+        let key = Self::scaffolding_key(lang, cache_key, inputs_digest);
         let txn = self.write_txn()?;
         txn.put_body(encoded.id, &encoded.bytes)?;
         txn.put_scaffolding(&key, encoded.id)?;
         Ok(())
     }
 
-    /// Writes every language's scaffolding from a
-    /// [`ModuleScaffolding::extract`] map.
+    /// Writes every language's scaffolding from a [`ModuleScaffolding::extract`]
+    /// map, each under the observed-file-set digest `digests` holds for it. A
+    /// language with no digest was not observed by the writing scan, so it is
+    /// never written.
     pub fn put_scaffolding_all(
         &self,
         by_lang: &BTreeMap<String, ModuleScaffolding>,
         cache_key: &CacheKey,
+        digests: &BTreeMap<String, String>,
     ) -> Result<()> {
         for (lang, scaffolding) in by_lang {
-            self.put_scaffolding(lang, scaffolding, cache_key)?;
+            let Some(digest) = digests.get(lang) else {
+                continue;
+            };
+            self.put_scaffolding(lang, scaffolding, cache_key, digest)?;
         }
         Ok(())
     }
 
-    /// Reads a language's module scaffolding, or `None` when none was recorded
-    /// under this cache key (a `1`-projection store, or a language never seen).
-    pub fn scaffolding(&self, lang: &str, cache_key: &CacheKey) -> Option<ModuleScaffolding> {
+    /// Reads a language's module scaffolding for exactly this observed file
+    /// set, or `None` when no record is keyed on it (a different input set, a
+    /// `1`-projection store, or a language never seen).
+    pub fn scaffolding(
+        &self,
+        lang: &str,
+        cache_key: &CacheKey,
+        inputs_digest: &str,
+    ) -> Option<ModuleScaffolding> {
         let read = self.read()?;
         let body_id = read
-            .get_scaffolding(&Self::scaffolding_key(lang, cache_key))
+            .get_scaffolding(&Self::scaffolding_key(lang, cache_key, inputs_digest))
             .ok()??;
         let bytes = read.get_body(body_id).ok()??;
         body::decode::<ModuleScaffolding>(&bytes).ok()

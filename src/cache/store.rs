@@ -19,9 +19,10 @@
 //!
 //! The row shapes are fixed here because the phases 4 and 5 consumers may not
 //! change them: every `refs`, `scans`, `deps`, `signatures` and `overloads` row
-//! is scoped by [`WorktreeId`]; the units key is the five-part [`UnitKey`]
-//! (format, config digest, language, repo-relative path, blob OID) with `inputs`
-//! carried as a diagnostic column, never as part of the reuse predicate; and
+//! is scoped by [`WorktreeId`]; the units key is the [`UnitKey`] (facts format,
+//! JSONL schema and projection versions, config digest, language,
+//! repo-relative path, blob OID) with `inputs` carried as a diagnostic column,
+//! never as part of the reuse predicate; and
 //! the body tables move raw encoded bytes addressed by [`BodyId`], leaving the
 //! body codec to [`crate::cache::body`].
 
@@ -40,13 +41,13 @@ use serde::de::DeserializeOwned;
 use crate::cache::body::BodyId;
 
 /// The fact store's explicit format version: the rebuild predicate. This
-/// generation carries the manifest-free per-worktree scan row and the per-path
-/// refs writes, so a store written at format 1 is dropped and rebuilt on open —
-/// the one full scan the `fact-format-change-rebuilds-the-store` requirement
-/// sanctions for correctness. [`crate::cache::CacheKey`] folds this constant in
-/// its `format` field, so no pre-change scan row or refs set is ever mixed with
-/// the new encoding.
-pub const FACTS_FORMAT_VERSION: u32 = 2;
+/// generation carries the digest-addressed unit and scaffolding keys — the
+/// JSONL schema and projection versions folded into the key beside the config
+/// digest, and the scaffolding key further addressed by its observed
+/// file-set digest — so a store written at format 2 is dropped and rebuilt on
+/// open. [`crate::cache::CacheKey`] folds this constant in its `format` field,
+/// so no pre-change scan row or refs set is ever mixed with the new encoding.
+pub const FACTS_FORMAT_VERSION: u32 = 3;
 
 /// How long [`Store::begin_write`] waits for a competing writer before failing
 /// with [`contention_error`].
@@ -75,12 +76,16 @@ const META_FORMAT_KEY: &str = "format";
 /// worktree-scoped accessor. The store never derives it.
 pub type WorktreeId = [u8; 16];
 
-/// The five-part content-and-config identity of one cached fact unit. `inputs`
-/// is deliberately absent: a unit is reused on this key alone, and `inputs` is
-/// recorded with the row only as a diagnostic.
+/// The content-and-config identity of one cached fact unit: facts format,
+/// JSONL schema and projection versions, config digest, language,
+/// repo-relative path, and blob OID. `inputs` is deliberately absent: a unit is
+/// reused on this key alone, and `inputs` is recorded with the row only as a
+/// diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct UnitKey {
     pub format: u32,
+    pub jsonl_schema: String,
+    pub projection: String,
     pub config_digest: String,
     pub lang: String,
     pub rel: String,
@@ -97,12 +102,17 @@ pub struct UnitRow {
     pub writer_root: String,
 }
 
-/// One language's module-scaffolding identity under a format + config digest.
+/// One language's module-scaffolding identity: facts format, JSONL schema and
+/// projection versions, config digest, language, and the digest of its
+/// blob-identified observed file set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct ScaffoldingKey {
     pub format: u32,
+    pub jsonl_schema: String,
+    pub projection: String,
     pub config_digest: String,
     pub lang: String,
+    pub inputs_digest: String,
 }
 
 /// The declared tables. Keys are canonical bytes: worktree-scoped rows key on
@@ -482,8 +492,8 @@ impl WriteTxn {
         Ok(())
     }
 
-    /// Persists one fact unit under its five-part key, recording the
-    /// diagnostic inputs digest and the writing checkout root beside the body.
+    /// Persists one fact unit under its key, recording the diagnostic inputs
+    /// digest and the writing checkout root beside the body.
     pub fn put_unit(
         &self,
         key: &UnitKey,
@@ -744,7 +754,7 @@ impl ReadTxn {
         Ok(Some(from_bytes(row.value())?))
     }
 
-    /// True when the unit's five-part key is present, whatever its inputs.
+    /// True when the unit's key is present, whatever its inputs.
     pub fn has_unit(&self, key: &UnitKey) -> Result<bool> {
         let Some(table) = read_table(&self.txn, UNITS)? else {
             return Ok(false);

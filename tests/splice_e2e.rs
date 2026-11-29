@@ -2241,7 +2241,27 @@ mod e2e {
         );
         store.put(&frag, "/x", &cache_key).unwrap();
         let scaffolding = ModuleScaffolding::extract(&previous, Path::new("/x"));
-        store.put_scaffolding_all(&scaffolding, &cache_key).unwrap();
+        // The record is addressed by the digest of the file set this scan
+        // observed for each language. The skipped language's observed set is
+        // exactly its reused file; the spawned language's is its re-emitted one.
+        let observed: std::collections::BTreeMap<String, String> = [
+            ("csharp/Tests.cs".to_string(), "oid-skipped".to_string()),
+            ("go/changed.go".to_string(), "oid-changed".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let digests: std::collections::BTreeMap<String, String> = scaffolding
+            .keys()
+            .map(|lang| {
+                (
+                    lang.clone(),
+                    ModuleScaffolding::inputs_digest(lang, &observed),
+                )
+            })
+            .collect();
+        store
+            .put_scaffolding_all(&scaffolding, &cache_key, &digests)
+            .unwrap();
         // Commit the write round: the facade's reads see committed state only.
         store.save_index().unwrap();
 

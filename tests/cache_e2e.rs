@@ -484,12 +484,38 @@ mod e2e {
             ]
         );
 
-        store.put_scaffolding_all(&by_lang, &cache_key).unwrap();
+        // The observed file set is the blob identity of each language's files:
+        // the record is addressed by its digest, so the write and every read
+        // below use the set this scan observed.
+        let observed: std::collections::BTreeMap<String, String> = g
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.kind == NodeKind::File)
+            .filter_map(|(fqn, n)| {
+                n.location
+                    .as_ref()
+                    .map(|l| (l.path.to_string_lossy().into_owned(), format!("oid-{fqn}")))
+            })
+            .collect();
+        let digest = |lang: &str| ModuleScaffolding::inputs_digest(lang, &observed);
+        let digests: std::collections::BTreeMap<String, String> = by_lang
+            .keys()
+            .map(|lang| (lang.clone(), digest(lang)))
+            .collect();
+
+        store
+            .put_scaffolding_all(&by_lang, &cache_key, &digests)
+            .unwrap();
         store.save_index().unwrap();
-        assert_eq!(store.scaffolding("csharp", &cache_key).as_ref(), Some(cs));
+        assert_eq!(
+            store
+                .scaffolding("csharp", &cache_key, &digest("csharp"))
+                .as_ref(),
+            Some(cs)
+        );
         // The `Language` root and every module's edge survive the round-trip.
         let replayed_go = store
-            .scaffolding("go", &cache_key)
+            .scaffolding("go", &cache_key, &digest("go"))
             .expect("go scaffolding round-trips");
         assert_eq!(&replayed_go, go);
         // A drifted key sees nothing (the store never mis-reads an old unit).
@@ -497,7 +523,17 @@ mod e2e {
             languages: vec!["go".into()],
             ..Default::default()
         });
-        assert!(store.scaffolding("csharp", &drifted).is_none());
+        assert!(
+            store
+                .scaffolding("csharp", &drifted, &digest("csharp"))
+                .is_none()
+        );
+        // A drifted observed file set addresses nothing either.
+        assert!(
+            store
+                .scaffolding("csharp", &cache_key, "a different file set")
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1488,6 +1524,8 @@ mod e2e {
         let wt_id = worktree_id(&repo.root);
         let key = UnitKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: JSONL_SCHEMA_VERSION.to_string(),
+            projection: PROJECTION_RULES_VERSION.to_string(),
             config_digest: "cfg-grace".to_string(),
             lang: "go".to_string(),
             rel: "a/a.go".to_string(),
@@ -1568,6 +1606,8 @@ mod e2e {
         let wt_id = worktree_id(&wt);
         let key = UnitKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: JSONL_SCHEMA_VERSION.to_string(),
+            projection: PROJECTION_RULES_VERSION.to_string(),
             config_digest: "cfg-in-flight".to_string(),
             lang: "go".to_string(),
             rel: "b/b.go".to_string(),
@@ -1663,6 +1703,8 @@ mod e2e {
         let wt_id = worktree_id(&repo.root);
         let key = UnitKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: JSONL_SCHEMA_VERSION.to_string(),
+            projection: PROJECTION_RULES_VERSION.to_string(),
             config_digest: "cfg-gate".to_string(),
             lang: "go".to_string(),
             rel: "a/a.go".to_string(),

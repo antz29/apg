@@ -16,8 +16,8 @@
 //!    the repository. A body is a [`BodyId`] (BLAKE3-256) addressing a
 //!    postcard payload behind a one-byte codec header ([`body`]), so two
 //!    byte-identical bodies share one id and the store deduplicates on content
-//!    alone. A unit is keyed by the five-part [`UnitKey`] — `(format, config
-//!    digest, language, repo-relative path, blob OID)` — with its resolution
+//!    alone. A unit is keyed by the [`UnitKey`] — `(facts format, JSONL schema,
+//!    projection, config digest, language, repo-relative path, blob OID)` — with its resolution
 //!    `inputs` recorded as a diagnostic column, never as part of the reuse
 //!    predicate. The refs, scans and delta rows are per-worktree: every such
 //!    row is scoped by the reading worktree's [`WorktreeId`], so a fresh

@@ -5,7 +5,7 @@ use apg::ingest::*;
 use apg::layers::NodeProperties;
 use apg::schema::{Record, SCAN_HEAD};
 use apg::testutil::{fixture_db_config, schema_db_at};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 fn srec(id: &str, parent: &str, name: &str, path: &str) -> Record {
@@ -1479,7 +1479,23 @@ mod e2e {
         let frag = FileFragment::from_graph(&prev, skipped, "csharp/T.cs", "oid-t", "csharp");
         store.put(&frag, "/x", &cache_key).unwrap();
         let scaffolding = ModuleScaffolding::extract(&prev, std::path::Path::new("/x"));
-        store.put_scaffolding_all(&scaffolding, &cache_key).unwrap();
+        // The record is addressed by the digest of the observed file set: the
+        // skipped language's exact inputs are its reused file.
+        let observed: BTreeMap<String, String> = [(skipped.to_string(), "oid-t".to_string())]
+            .into_iter()
+            .collect();
+        let digests: BTreeMap<String, String> = scaffolding
+            .keys()
+            .map(|lang| {
+                (
+                    lang.clone(),
+                    ModuleScaffolding::inputs_digest(lang, &observed),
+                )
+            })
+            .collect();
+        store
+            .put_scaffolding_all(&scaffolding, &cache_key, &digests)
+            .unwrap();
         store.save_index().unwrap();
 
         // The whole assembly comes from the cache (the changed language
@@ -1619,7 +1635,24 @@ mod e2e {
             store.put(&frag, "/x", &cache_key).unwrap();
         }
         let scaffolding = ModuleScaffolding::extract(&full, Path::new("/x"));
-        store.put_scaffolding_all(&scaffolding, &cache_key).unwrap();
+        // The record is addressed by the digest of the observed file set: both
+        // namespace-less files are the skipped language's exact inputs.
+        let observed: BTreeMap<String, String> = files
+            .iter()
+            .map(|(path, _, oid)| ((*path).to_string(), (*oid).to_string()))
+            .collect();
+        let digests: BTreeMap<String, String> = scaffolding
+            .keys()
+            .map(|lang| {
+                (
+                    lang.clone(),
+                    ModuleScaffolding::inputs_digest(lang, &observed),
+                )
+            })
+            .collect();
+        store
+            .put_scaffolding_all(&scaffolding, &cache_key, &digests)
+            .unwrap();
         store.save_index().unwrap();
 
         let reuse = Reuse {
@@ -1759,8 +1792,15 @@ mod e2e {
             store.put(&frag, "/x", &cache_key).unwrap();
         }
         let scaffolding = ModuleScaffolding::extract(&full, Path::new("/x"));
+        // The record is addressed by the digest of the observed file set: both
+        // files are the skipped language's exact inputs.
+        let observed: BTreeMap<String, String> = files
+            .iter()
+            .map(|(path, oid)| ((*path).to_string(), (*oid).to_string()))
+            .collect();
+        let go_digest = ModuleScaffolding::inputs_digest("go", &observed);
         store
-            .put_scaffolding("go", &scaffolding["go"], &cache_key)
+            .put_scaffolding("go", &scaffolding["go"], &cache_key, &go_digest)
             .unwrap();
         store.save_index().unwrap();
 
@@ -1788,7 +1828,7 @@ mod e2e {
         legacy_record.languages.clear();
         legacy_record.language_edges.clear();
         store
-            .put_scaffolding("go", &legacy_record, &cache_key)
+            .put_scaffolding("go", &legacy_record, &cache_key, &go_digest)
             .unwrap();
         store.save_index().unwrap();
         let legacy = assemble(&store);
@@ -2051,11 +2091,23 @@ mod e2e {
                 &cache_key,
             )
             .unwrap();
+        let cached_scaffolding =
+            ModuleScaffolding::extract(&cached_csharp, std::path::Path::new("/x"));
+        // The skipped language's observed file set is its reused file.
+        let observed: BTreeMap<String, String> = [(skipped.to_string(), "oid-t".to_string())]
+            .into_iter()
+            .collect();
+        let digests: BTreeMap<String, String> = cached_scaffolding
+            .keys()
+            .map(|lang| {
+                (
+                    lang.clone(),
+                    ModuleScaffolding::inputs_digest(lang, &observed),
+                )
+            })
+            .collect();
         store
-            .put_scaffolding_all(
-                &ModuleScaffolding::extract(&cached_csharp, std::path::Path::new("/x")),
-                &cache_key,
-            )
+            .put_scaffolding_all(&cached_scaffolding, &cache_key, &digests)
             .unwrap();
         store.save_index().unwrap();
 
@@ -3057,7 +3109,22 @@ mod e2e {
         let frag = FileFragment::from_index(&index, "cs/Foo.cs", "cs/Foo.cs", "oid-foo", "csharp");
         store.put(&frag, "/x", &cache_key).unwrap();
         let scaffolding = ModuleScaffolding::extract(&full, Path::new("/x"));
-        store.put_scaffolding_all(&scaffolding, &cache_key).unwrap();
+        // The record is addressed by the digest of the observed file set.
+        let observed: BTreeMap<String, String> = [("cs/Foo.cs".to_string(), "oid-foo".to_string())]
+            .into_iter()
+            .collect();
+        let digests: BTreeMap<String, String> = scaffolding
+            .keys()
+            .map(|lang| {
+                (
+                    lang.clone(),
+                    ModuleScaffolding::inputs_digest(lang, &observed),
+                )
+            })
+            .collect();
+        store
+            .put_scaffolding_all(&scaffolding, &cache_key, &digests)
+            .unwrap();
         store.save_index().unwrap();
         let reuse = Reuse {
             store: &store,
@@ -3229,7 +3296,21 @@ mod e2e {
             let _ = std::fs::remove_dir_all(&dir);
             let mut store = FactStore::at(dir.join("facts"));
             store.put(&cached.1, "/x", &cache_key).unwrap();
-            store.put_scaffolding_all(&scaffolding, &cache_key).unwrap();
+            let observed: BTreeMap<String, String> = [(cached.0.to_string(), format!("oid-{tag}"))]
+                .into_iter()
+                .collect();
+            let digests: BTreeMap<String, String> = scaffolding
+                .keys()
+                .map(|lang| {
+                    (
+                        lang.clone(),
+                        ModuleScaffolding::inputs_digest(lang, &observed),
+                    )
+                })
+                .collect();
+            store
+                .put_scaffolding_all(&scaffolding, &cache_key, &digests)
+                .unwrap();
             store.save_index().unwrap();
             let reuse = Reuse {
                 store: &store,

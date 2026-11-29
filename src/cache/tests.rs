@@ -49,12 +49,14 @@ fn body_id(byte: u8) -> BodyId {
     [byte; 32]
 }
 
-/// One stored unit row plus its five-part key, with the format/config/lang
+/// One stored unit row plus its key, with the format/config/lang
 /// parts fixed so the caller varies only the identity a manifest matches on.
 fn unit(rel: &str, oid: &str, body: u8, writer_root: &str) -> (UnitKey, UnitRow) {
     (
         UnitKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: JSONL_SCHEMA_VERSION.into(),
+            projection: PROJECTION_RULES_VERSION.into(),
             config_digest: "cfg".into(),
             lang: "go".into(),
             rel: rel.into(),
@@ -73,8 +75,11 @@ fn scaffolding(lang: &str, body: u8) -> (ScaffoldingKey, BodyId) {
     (
         ScaffoldingKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: JSONL_SCHEMA_VERSION.into(),
+            projection: PROJECTION_RULES_VERSION.into(),
             config_digest: "cfg".into(),
             lang: lang.into(),
+            inputs_digest: "files-digest".into(),
         },
         body_id(body),
     )

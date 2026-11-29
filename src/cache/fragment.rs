@@ -632,6 +632,26 @@ pub struct ModuleScaffolding {
 }
 
 impl ModuleScaffolding {
+    /// The digest of one language's **blob-identified observed file set**: every
+    /// entry of `entries` (`repo-relative path -> blob OID`) whose path belongs
+    /// to `lang`, paired as `path\0oid` in path order. It is the scaffolding
+    /// key's input-set component, so a changed, added or removed file addresses
+    /// a different record with no other input moving. The tool-owned top-level
+    /// `apg/` layout is pruned exactly as the scan prunes it — it never carries
+    /// a fact unit, so it is not an observed source file.
+    pub fn inputs_digest(lang: &str, entries: &BTreeMap<String, String>) -> String {
+        let joined: Vec<String> = entries
+            .iter()
+            .filter(|(rel, _)| {
+                *rel != "apg"
+                    && !rel.starts_with("apg/")
+                    && crate::incremental::language_of(rel) == lang
+            })
+            .map(|(rel, oid)| format!("{rel}\0{oid}"))
+            .collect();
+        digest_str(&joined.join("\0"))
+    }
+
     /// Extracts every language's module scaffolding from a resolved graph.
     ///
     /// Only **real** modules are considered — a `planned` placeholder (a

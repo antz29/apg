@@ -127,6 +127,8 @@ mod unit {
     fn the_five_part_unit_key_carries_no_inputs_or_root() {
         let key = UnitKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: "jsonl-schema".into(),
+            projection: "projection".into(),
             config_digest: "cfg-digest".into(),
             lang: "rust".into(),
             rel: "src/lib.rs".into(),
@@ -155,8 +157,11 @@ mod unit {
     fn the_scaffolding_key_round_trips() {
         let key = ScaffoldingKey {
             format: FACTS_FORMAT_VERSION,
+            jsonl_schema: "jsonl-schema".into(),
+            projection: "projection".into(),
             config_digest: "cfg-digest".into(),
             lang: "go".into(),
+            inputs_digest: "files-digest".into(),
         };
         let encoded = scaffolding_key(&key).expect("encode the scaffolding key");
         assert_eq!(from_bytes::<ScaffoldingKey>(&encoded).expect("decode"), key);
