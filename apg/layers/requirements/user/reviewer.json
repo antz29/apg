@@ -7,11 +7,6 @@
   "out": [
     {
       "kind": "requires",
-      "target": "requirements.requirement.feedback-survives-target-removal",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.reviewer-reviews-notes",
       "properties": {}
     },

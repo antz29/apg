@@ -9,11 +9,6 @@
   "out": [],
   "in": [
     {
-      "kind": "contains",
-      "source": "requirements.requirement.feedback-survives-target-removal",
-      "properties": {}
-    },
-    {
       "kind": "driven-by",
       "source": "domain.service.feedback-lifecycle",
       "properties": {}

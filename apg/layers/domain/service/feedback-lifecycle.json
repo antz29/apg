@@ -12,11 +12,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.feedback-survives-target-removal",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.read-only-verdicts-open-the-database-read-only",
       "properties": {}
     },
