@@ -14,6 +14,11 @@
       "kind": "is-role",
       "target": "solution.role.scan-module",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.plan_cmd.authoring.cascade_remove",
+      "properties": {}
     }
   ],
   "in": [
