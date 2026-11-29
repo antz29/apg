@@ -24,6 +24,11 @@
       "kind": "realises",
       "target": "domain.service.opencode-integration",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/package.json",
+      "properties": {}
     }
   ],
   "in": [
