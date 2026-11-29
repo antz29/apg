@@ -5,5 +5,11 @@
   "body": "The review items a removal deletes, each named with its identity in the removal report.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.removal-feedback-notice",
+      "properties": {}
+    }
+  ]
 }
