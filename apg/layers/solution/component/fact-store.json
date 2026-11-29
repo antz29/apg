@@ -54,6 +54,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.cache.fragment.ModuleScaffolding.inputs_digest",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.factstore.FactStore.scaffolding",
+      "properties": {}
     }
   ],
   "in": [
