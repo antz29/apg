@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "restricted-scan-keeps-every-item",
-  "body": "A scan whose view a --module, --exclude-path, --blacklist, or apg/config.json scope narrowing restricts keeps every feedback item, because a target a partial view omits remains in the model.",
+  "body": "A scan whose view a --module, --exclude-path, --blacklist, or apg/config.json scope narrowing restricts keeps every feedback item, because the source file its target names still exists in the scanned tree.",
   "properties": {
     "feature": "review-integrity"
   },
