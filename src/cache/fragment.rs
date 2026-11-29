@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::{digest_str, kind_str, rel_path_of};
 use crate::graph::{Graph, Location, Node, NodeKind};
-use crate::layers::NodeProperties;
+use crate::layers::{LANGUAGE_ROOTS, NodeProperties};
 
 /// One node of a per-file fact unit: the minimal, serde-round-trippable shape
 /// needed to rebuild a [`Node`] without re-running a frontend. FQNs are already
@@ -661,7 +661,14 @@ impl ModuleScaffolding {
     /// pure-intermediate modules (no file of their own) and file-less
     /// descendants (e.g. an inline `mod tests`) are attributed to the same
     /// language as the files that anchor the component. A component with no
-    /// attached file anywhere is an empty/planned placeholder and is dropped.
+    /// attached file anywhere is attributed to the language root its module FQNs
+    /// establish — every module FQN is `<language-id>.<identity>`, so its first
+    /// dot-segment names the owning language when it is a known root (the C#
+    /// namespace chain, whose namespaces and solution/project modules carry no
+    /// direct `File` child, is such a component) — and its modules, hierarchy
+    /// edges and `Language -> Module` edges are recorded. A component whose
+    /// first segments name no known root is an empty/planned placeholder and is
+    /// dropped.
     ///
     /// Each surviving component records its `Language` root and a
     /// `Language -> Module` edge for **every** module of the component, derived
@@ -738,10 +745,30 @@ impl ModuleScaffolding {
                     }
                 }
             }
-            // No file anywhere in the component: an empty/planned placeholder,
-            // not scaffolding a scan should replay.
-            let Some(lang) = langs.into_iter().next() else {
-                continue;
+            // A component with no attached file anywhere is either a file-less
+            // real component - the C# namespace chain, whose namespaces and
+            // solution/project modules carry no direct `File` child, so no file
+            // anchors them - or an empty/planned placeholder. Every module FQN
+            // is `<language-id>.<identity>` and the roots are disjoint, so the
+            // first dot-segment names the owning language; the smallest root
+            // wins when a component somehow spans two. A component naming no
+            // known root stays dropped.
+            let lang = match langs.into_iter().next() {
+                Some(lang) => lang,
+                None => {
+                    let mut roots: BTreeSet<&str> = BTreeSet::new();
+                    for m in &component {
+                        if let Some(root) = m.split('.').next()
+                            && LANGUAGE_ROOTS.contains(&root)
+                        {
+                            roots.insert(root);
+                        }
+                    }
+                    let Some(root) = roots.into_iter().next() else {
+                        continue;
+                    };
+                    root.to_string()
+                }
             };
             let entry = out.entry(lang.clone()).or_default();
             // The component's `Language` root and every module's
