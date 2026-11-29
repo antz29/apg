@@ -69,6 +69,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.feedback-follows-its-target",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.target-removal-deletes-its-feedback",
+      "properties": {}
     }
   ],
   "in": [
