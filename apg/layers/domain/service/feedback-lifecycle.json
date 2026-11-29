@@ -74,6 +74,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.target-removal-deletes-its-feedback",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-add-refuses-only-on-a-plan-record",
+      "properties": {}
     }
   ],
   "in": [
