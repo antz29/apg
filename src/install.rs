@@ -464,6 +464,30 @@ pub fn prune_stale_suite(opencode_dir: &Path) -> std::io::Result<usize> {
     Ok(pruned)
 }
 
+/// Merges the embedded plugin pin into an existing `package.json` string: sets
+/// `dependencies["@opencode/plugin"]` to the version `embedded` declares and
+/// preserves every other key and dependency. Returns `None` when
+/// `existing_json` is not a JSON object or `embedded` carries no plugin pin —
+/// the caller then leaves the user's manifest untouched.
+fn merge_plugin_pin(existing_json: &str, embedded: &str) -> Option<String> {
+    let pin = serde_json::from_str::<serde_json::Value>(embedded)
+        .ok()?
+        .get("dependencies")?
+        .get("@opencode/plugin")?
+        .clone();
+    let mut manifest: serde_json::Value = serde_json::from_str(existing_json).ok()?;
+    let dependencies = manifest
+        .as_object_mut()?
+        .entry("dependencies")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    dependencies
+        .as_object_mut()?
+        .insert("@opencode/plugin".to_string(), pin);
+    let mut merged = serde_json::to_string_pretty(&manifest).ok()?;
+    merged.push('\n');
+    Some(merged)
+}
+
 /// Installs (or updates) the apg suite into the V2 `opencode_dir` layout: every
 /// `SUITE_TOOLS` plugin file into `plugins/`, the shared lib + upgrade guide
 /// into `lib/` (beside the plugins, outside opencode's plugin discovery), the
@@ -472,7 +496,10 @@ pub fn prune_stale_suite(opencode_dir: &Path) -> std::io::Result<usize> {
 /// files. Returns `(suite files written/updated, agents written/updated, files
 /// pruned)` — the two populations counted separately. `cmd_init` calls it
 /// against `~/.config/opencode/`; tests call it against a temp dir. The
-/// package.json scaffold is only written when absent (never clobbered). The
+/// package.json scaffold is written only when absent; an existing one is merged
+/// so its `@opencode/plugin` pin becomes this binary's embedded version (every
+/// other key and dependency preserved), and is left untouched with a warning
+/// when it is unparseable or unreadable. The
 /// embedded agent/tool prose it delivers carries the coordinator-mediated
 /// feedback cycle: the owning writer returns an ACTIONED/WONT-FIX claim and the
 /// coordinator performs the shallow claim-vs-change check and then actions the
@@ -485,7 +512,23 @@ pub fn install_suite(opencode_dir: &Path) -> anyhow::Result<(usize, usize, usize
     std::fs::create_dir_all(&agents_dir)?;
 
     let pkg_path = opencode_dir.join("package.json");
-    if !pkg_path.exists() {
+    if pkg_path.exists() {
+        match std::fs::read_to_string(&pkg_path) {
+            Ok(existing) => match merge_plugin_pin(&existing, OPENCODE_PACKAGE_JSON) {
+                Some(merged) => {
+                    write_if_changed(&pkg_path, &merged)?;
+                }
+                None => eprintln!(
+                    "warning: {} is not valid JSON; leaving it unchanged — the suite's `@opencode/plugin` import will not resolve until it declares the dependency",
+                    pkg_path.display()
+                ),
+            },
+            Err(e) => eprintln!(
+                "warning: could not read {} ({e}); leaving it unchanged",
+                pkg_path.display()
+            ),
+        }
+    } else {
         std::fs::write(&pkg_path, OPENCODE_PACKAGE_JSON)?;
     }
     let mut suite_files = 0usize;
