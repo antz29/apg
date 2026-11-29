@@ -2648,6 +2648,91 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// An unreadable `~/.config/opencode/package.json` is left byte-identical:
+    /// init cannot merge the embedded `@opencode/plugin` pin into a manifest it
+    /// cannot read, so it warns (naming the manifest and the read error) instead
+    /// of overwriting the user's file. The isolated HOME seeds valid JSON, then
+    /// drops it to mode `0o000` so the child's `read_to_string` fails with
+    /// `EACCES`; init still succeeds, and the stub `bun` on the child PATH keeps
+    /// the run off the network.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    #[cfg(unix)]
+    fn suite_install_leaves_an_unreadable_manifest_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base =
+            std::env::temp_dir().join(format!("apg-plugin-pin-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        // A pre-existing user manifest that is valid JSON but unreadable: init
+        // must leave it untouched (never overwrite content it could not read)
+        // and warn instead.
+        let opencode_dir = home.join(".config/opencode");
+        std::fs::create_dir_all(&opencode_dir).unwrap();
+        let manifest_path = opencode_dir.join("package.json");
+        std::fs::write(
+            &manifest_path,
+            r#"{"dependencies":{"@opencode/plugin":"2.0.29"}}"#,
+        )
+        .unwrap();
+        let before = std::fs::read(&manifest_path).unwrap();
+        std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // A stub `bun` ahead of the real PATH: the absent installed plugin still
+        // triggers `bun install`, which must exit cleanly without the network.
+        let stub_bin = base.join("bin");
+        std::fs::create_dir_all(&stub_bin).unwrap();
+        let bun = stub_bin.join("bun");
+        std::fs::write(&bun, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            stub_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .env("PATH", &path)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg init failed in {}: {}{}",
+            repo_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // Readable again for the parent process, then compared byte-for-byte.
+        std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let after = std::fs::read(&manifest_path).unwrap();
+        assert_eq!(
+            before,
+            after,
+            "an unreadable manifest must be left byte-identical: {}",
+            manifest_path.display()
+        );
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("warning:") && stderr.contains("could not read"),
+            "init must warn that the manifest is unreadable: {stderr}"
+        );
+        assert!(
+            stderr.contains(manifest_path.to_str().unwrap()),
+            "the warning must name the unreadable manifest: {stderr}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// `apg init` re-runs `bun install` only when the installed
     /// `@opencode/plugin` version differs from the pin this binary embeds: a
     /// matching `node_modules/@opencode/plugin/package.json` needs no network
