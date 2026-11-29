@@ -429,6 +429,11 @@
       "kind": "requires",
       "target": "requirements.requirement.concurrent-registry-reads-share-the-store",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.concurrent-registry-read-acceptance",
+      "properties": {}
     }
   ],
   "in": []
