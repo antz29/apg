@@ -99,8 +99,9 @@ pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
 
 /// `apg project resolve <name>` — print the registered worktree path on stdout,
 /// and nothing else. Reads the **main** checkout's registry, so it works from
-/// the main checkout and from inside any project worktree. Read-only: a missing
-/// registry file is an empty registry and is never created here.
+/// the main checkout and from inside any project worktree. Read-only: the
+/// store is opened for reading alone, and a missing registry file is an empty
+/// registry and is never created here.
 pub(crate) fn project_resolve(args: &[String]) -> anyhow::Result<()> {
     let Some(name) = args.first() else {
         anyhow::bail!("usage: apg project resolve <name>");
@@ -109,7 +110,7 @@ pub(crate) fn project_resolve(args: &[String]) -> anyhow::Result<()> {
     let identity = git::repo_identity(&apg_root)?;
     let registry_path = crate::registry::registry_path(&identity.main_root);
     let registry = if registry_path.exists() {
-        Some(crate::registry::Registry::open(&registry_path)?)
+        Some(crate::registry::Registry::open_read_only(&registry_path)?)
     } else {
         None
     };
@@ -238,23 +239,28 @@ pub(crate) fn project_claim(args: &[String]) -> anyhow::Result<()> {
     };
     let apg_root = require_apg_root()?;
     let identity = git::repo_identity(&apg_root)?;
-    let registry = crate::registry::require_registry(&identity.main_root)?;
-    let Some(mut entry) = registry.get(name)? else {
-        let mut names: Vec<String> = registry
-            .entries()?
-            .into_iter()
-            .map(|entry| entry.name)
-            .collect();
-        names.sort();
-        let registered = if names.is_empty() {
-            "<none>".to_string()
-        } else {
-            names.join(", ")
+    // The lookup takes the read-only class; the row is lifted out of that
+    // handle so the writer can open below for the single `put`.
+    let (registry_path, mut entry) = {
+        let registry = crate::registry::require_registry(&identity.main_root)?;
+        let Some(entry) = registry.get(name)? else {
+            let mut names: Vec<String> = registry
+                .entries()?
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect();
+            names.sort();
+            let registered = if names.is_empty() {
+                "<none>".to_string()
+            } else {
+                names.join(", ")
+            };
+            anyhow::bail!(
+                "refused: project `{name}` is not registered in the project registry `{reg}` (registered projects: {registered}). Fix: start it with `apg project start {name}`, or rebuild the registry from the worktree list with `apg project reconstruct`.",
+                reg = registry.path().display()
+            );
         };
-        anyhow::bail!(
-            "refused: project `{name}` is not registered in the project registry `{reg}` (registered projects: {registered}). Fix: start it with `apg project start {name}`, or rebuild the registry from the worktree list with `apg project reconstruct`.",
-            reg = registry.path().display()
-        );
+        (registry.path().to_path_buf(), entry)
     };
     if name == "main" {
         anyhow::bail!(
@@ -272,7 +278,7 @@ pub(crate) fn project_claim(args: &[String]) -> anyhow::Result<()> {
     };
     let previous = entry.owner.take();
     entry.owner = Some(claimant.clone());
-    registry.put(&entry)?;
+    crate::registry::Registry::open(&registry_path)?.put(&entry)?;
     println!(
         "Project `{name}` claimed by session `{claimant}` (previous owner: {}).",
         previous.as_deref().unwrap_or("none")
