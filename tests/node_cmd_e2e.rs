@@ -2682,7 +2682,7 @@ mod e2e {
         );
         run(
             &["node", "rm", "global", "constraint", "doomed"],
-            "Removed node global.constraint.doomed",
+            "Removed node global.constraint.doomed (deleted 0 feedback record(s))",
         );
 
         assert!(
