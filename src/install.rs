@@ -336,7 +336,7 @@ pub const MIGRATION_GUIDE: &str = "migration-guide.md";
 /// none exists, so the plugin files' `@opencode/plugin` import resolves.
 const OPENCODE_PACKAGE_JSON: &str = r#"{
   "dependencies": {
-    "@opencode/plugin": "2.0.29"
+    "@opencode/plugin": "2.4.3"
   }
 }
 "#;
