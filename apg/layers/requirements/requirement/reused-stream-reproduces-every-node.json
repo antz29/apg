@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "reused-stream-reproduces-every-node",
-  "body": "A scan that reuses a stream publishes the same Language, Module, File, Struct and Function nodes a forced rebuild of the tree publishes, reproducing each node or rerunning the stream's frontend, so reuse never causes a spec drift refusal.",
+  "body": "A scan that reuses a stream publishes the same Language, Module, File, Struct and Function nodes a forced rebuild publishes, reproducing each node or rerunning the stream's frontend, so the reuse path passes the spec drift check.",
   "properties": {
     "feature": "splice-equivalence"
   },
