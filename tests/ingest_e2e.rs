@@ -1432,187 +1432,146 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A language whose frontend was skipped re-emits nothing, so
-    /// its global module scaffolding (pure-intermediate modules, file-less
-    /// descendants, and every `Module -> Module` edge) must be replayed from the
-    /// store so the assembled graph — and, with it, the database rows it lands
-    /// in — matches a full rebuild. The replay is gated on the exact
-    /// `skipped_langs` verdict, so a spawned language is never shadowed by
-    /// stale cache rows.
+    /// requirements.requirement.reused-stream-reproduces-every-node: a reused
+    /// stream is reconstructible only from a scaffolding record addressed by
+    /// exactly the file set that stream observed. A language with no such record
+    /// is promoted into the target set by `prepare`, so its frontend runs and
+    /// records the scaffolding it emits — the scan never skips it and pass 2b
+    /// never replays a `Language` root and modules nothing attests. A record
+    /// keyed on the exact observed digest keeps the same language skipped, so
+    /// the promotion is keyed on the record's absence, never a blanket re-run.
     #[test]
-    #[ignore = "e2e tier: real I/O (temp spool dir); run via cargo test-e2e"]
-    fn skipped_language_scaffolding_is_replayed_into_the_assembly() {
-        use apg::cache::{CacheKey, FactStore, FileFragment, ModuleScaffolding, ScanConfigKey};
-        use apg::graph::{Graph, Location, Node, NodeKind};
-        use std::path::PathBuf;
-
-        let dir = std::env::temp_dir().join(format!("apg-splice-scaffold-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache_key = CacheKey::compute(&ScanConfigKey::default());
-        let mut store = FactStore::at(dir.join("facts"));
-
-        let module = || Node {
-            kind: NodeKind::Module,
-            ..Node::default()
+    #[ignore = "e2e tier: real I/O (scratch git repo/shared fact store/db.lbug); run via cargo test-e2e"]
+    fn reused_stream_without_its_record_runs_that_frontend() {
+        use apg::cache::{
+            CacheKey, FactStore, FileFragment, Manifest, ModuleScaffolding, ScanConfigKey,
         };
-        let located = |kind: NodeKind, path: &str| Node {
-            kind,
-            location: Some(Location {
-                path: PathBuf::from(path),
-                start: 0,
-                end: 1,
-                start_line: 1,
-                end_line: 1,
-            }),
-            code_type: "src".into(),
-            ..Node::default()
-        };
-        let skipped = "csharp/T.cs";
-        let mut prev = Graph::default();
-        prev.nodes.insert("Apg".into(), module());
-        prev.nodes.insert("Apg.CsharpFrontend".into(), module());
-        prev.nodes
-            .insert("Apg.CsharpFrontend.Tests".into(), module());
-        prev.nodes
-            .insert("Apg.CsharpFrontend.Tests.Inline".into(), module());
-        prev.nodes
-            .insert(skipped.into(), located(NodeKind::File, skipped));
-        prev.nodes.insert(
-            "Apg.CsharpFrontend.Tests.Program".into(),
-            located(NodeKind::Struct, skipped),
-        );
-        prev.contains
-            .insert(("Apg".into(), "Apg.CsharpFrontend".into()));
-        prev.contains.insert((
-            "Apg.CsharpFrontend".into(),
-            "Apg.CsharpFrontend.Tests".into(),
-        ));
-        prev.contains.insert((
-            "Apg.CsharpFrontend.Tests".into(),
-            "Apg.CsharpFrontend.Tests.Inline".into(),
-        ));
-        prev.contains
-            .insert(("Apg.CsharpFrontend.Tests".into(), skipped.into()));
-        prev.contains
-            .insert((skipped.into(), "Apg.CsharpFrontend.Tests.Program".into()));
+        use apg::delta::ScanRecord;
+        use apg::testutil::{Repo, touch_db};
 
-        let frag = FileFragment::from_graph(&prev, skipped, "csharp/T.cs", "oid-t", "csharp");
-        store.put(&frag, "/x", &cache_key).unwrap();
-        let scaffolding = ModuleScaffolding::extract(&prev, std::path::Path::new("/x"));
-        // The record is addressed by the digest of the observed file set: the
-        // skipped language's exact inputs are its reused file.
-        let observed: BTreeMap<String, String> = [(skipped.to_string(), "oid-t".to_string())]
-            .into_iter()
-            .collect();
-        let digests: BTreeMap<String, String> = scaffolding
-            .keys()
-            .map(|lang| {
-                (
-                    lang.clone(),
-                    ModuleScaffolding::inputs_digest(lang, &observed),
-                )
-            })
-            .collect();
-        store
-            .put_scaffolding_all(&scaffolding, &cache_key, &digests)
+        let config = ScanConfigKey {
+            languages: vec!["md".into(), "yaml".into()],
+            ..Default::default()
+        };
+        let cache_key = CacheKey::compute(&config);
+
+        // A recorded scan of a scratch checkout carrying a per-file fact unit for
+        // every manifest entry, plus (when `seed_yaml_record`) a `yaml`
+        // scaffolding record under the exact digest of the yaml file set that
+        // scan observed. `docs/a.md` is then edited, so `md` is the only changed
+        // language and `yaml` is the stream whose record `prepare` consults.
+        let prepare_after_md_edit = |tag: &str, seed_yaml_record: bool| {
+            let repo = Repo::new(tag);
+            repo.write("docs/a.md", "# A\n\nfirst\n");
+            repo.write("conf/app.yaml", "app: one\n");
+            let sha = repo.commit_all("source");
+
+            let apg_root = repo.apg_root();
+            let store_root = FactStore::resolve(&apg_root).unwrap().root;
+            std::fs::create_dir_all(&store_root).unwrap();
+            let manifest = Manifest::build(&repo.root);
+            manifest.save(&store_root).unwrap();
+            let mut store = FactStore::at(store_root.clone()).load();
+            for (rel, oid) in &manifest.entries {
+                let frag = FileFragment {
+                    rel_path: rel.clone(),
+                    blob_oid: oid.clone(),
+                    lang: apg::incremental::language_of(rel).to_string(),
+                    ..Default::default()
+                };
+                store
+                    .put(&frag, &repo.root.to_string_lossy(), &cache_key)
+                    .unwrap();
+            }
+            let yaml_digest = ModuleScaffolding::inputs_digest("yaml", &manifest.entries);
+            if seed_yaml_record {
+                store
+                    .put_scaffolding(
+                        "yaml",
+                        &ModuleScaffolding {
+                            modules: vec!["yaml".into()],
+                            languages: vec!["yaml".into()],
+                            language_edges: vec![("yaml".into(), "yaml".into())],
+                            ..Default::default()
+                        },
+                        &cache_key,
+                        &yaml_digest,
+                    )
+                    .unwrap();
+            }
+            store.save_index().unwrap();
+            ScanRecord {
+                sha,
+                cache_key: cache_key.clone(),
+                manifest,
+                content_key: None,
+            }
+            .save(&store_root)
             .unwrap();
-        store.save_index().unwrap();
+            touch_db(&apg_root);
 
-        // The whole assembly comes from the cache (the changed language
-        // contributes no records in this unit test).
-        let reuse = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: vec![("csharp/T.cs".into(), "csharp".into(), "oid-t".into())],
-            reader_root: "/x".into(),
-            skipped_langs: ["csharp".into()].into_iter().collect(),
+            repo.write("docs/a.md", "# A\n\nsecond\n");
+            repo.commit_all("md edit");
+            let prepared = apg::incremental::prepare(&repo.root, &apg_root, &config, false);
+            let store = FactStore::at(store_root).load();
+            let reused: BTreeSet<String> = prepared
+                .reuse_candidates
+                .iter()
+                .map(|f| f.rel.clone())
+                .collect();
+            (repo.root, store, yaml_digest, prepared, reused)
         };
-        let (graph, _) = ingest_with_reuse(
-            Vec::<Record>::new(),
-            &IngestOptions {
-                blacklist: &[],
-                language: "csharp",
-                config: None,
-                base: None,
-            },
-            Some(&reuse),
-            None,
-        );
-        // PHASE_09: the skipped language's `Language` root itself must be
-        // replayed, not just its modules.
-        assert!(
-            graph
-                .nodes
-                .get("csharp")
-                .is_some_and(|n| n.kind == NodeKind::Language),
-            "the skipped language's `Language` root must be replayed: {:?}",
-            graph.nodes.keys().collect::<Vec<_>>()
-        );
-        for m in [
-            "Apg",
-            "Apg.CsharpFrontend",
-            "Apg.CsharpFrontend.Tests",
-            "Apg.CsharpFrontend.Tests.Inline",
-        ] {
-            assert!(
-                graph.nodes.contains_key(m),
-                "the skipped language's module `{m}` must be replayed: {:?}",
-                graph.nodes.keys().collect::<Vec<_>>()
-            );
-            // PHASE_09: every replayed module hangs off its `Language` root.
-            assert!(
-                graph
-                    .contains
-                    .contains(&("csharp".to_string(), m.to_string())),
-                "the `Language -> Module` edge csharp -> {m} must be replayed"
-            );
-        }
-        for (from, to) in [
-            ("Apg", "Apg.CsharpFrontend"),
-            ("Apg.CsharpFrontend", "Apg.CsharpFrontend.Tests"),
-            (
-                "Apg.CsharpFrontend.Tests",
-                "Apg.CsharpFrontend.Tests.Inline",
-            ),
-        ] {
-            assert!(
-                graph.contains.contains(&(from.to_string(), to.to_string())),
-                "the `Module -> Module` edge {from} -> {to} must be replayed"
-            );
-        }
-        // The reused file's own unit and its Module→File edge survive.
-        assert!(graph.nodes.contains_key(skipped));
-        assert!(
-            graph
-                .contains
-                .contains(&("Apg.CsharpFrontend.Tests".to_string(), skipped.to_string()))
-        );
 
-        // The replay is gated on the skipped-language verdict: with an empty
-        // `skipped_langs` the same store contributes no scaffolding.
-        let not_skipped = Reuse {
-            store: &store,
-            cache_key: &cache_key,
-            files: vec![("csharp/T.cs".into(), "csharp".into(), "oid-t".into())],
-            reader_root: "/x".into(),
-            skipped_langs: BTreeSet::new(),
-        };
-        let (bare, _) = ingest_with_reuse(
-            Vec::<Record>::new(),
-            &IngestOptions {
-                blacklist: &[],
-                language: "csharp",
-                config: None,
-                base: None,
-            },
-            Some(&not_skipped),
-            None,
+        // (1) No record for yaml's exact inputs: the stream cannot be
+        // reconstructed, so prepare promotes the yaml files into the target set
+        // and the yaml frontend runs instead.
+        let (root, store, yaml_digest, prepared, reused) =
+            prepare_after_md_edit("p3-run-frontend-absent", false);
+        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+        assert!(
+            prepared.targets_rel.contains("docs/a.md"),
+            "the edited md file is the stage-1 target: {:?}",
+            prepared.targets_rel
         );
         assert!(
-            !bare.nodes.contains_key("Apg"),
-            "a language that was not skipped must not replay cached scaffolding"
+            store
+                .scaffolding("yaml", &cache_key, &yaml_digest)
+                .is_none(),
+            "the fixture must hold no yaml record for the observed file set"
         );
-        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            prepared.targets_rel.contains("conf/app.yaml"),
+            "a language with no record for its exact inputs must run its frontend: {:?}",
+            prepared.targets_rel
+        );
+        assert!(
+            !reused.contains("conf/app.yaml"),
+            "a promoted file is re-emitted, never reused: {reused:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+
+        // (2) A record keyed on the exact observed digest keeps yaml skipped, so
+        // it is reused rather than re-emitted: the promotion is not a blanket
+        // re-run of every language.
+        let (root, store, yaml_digest, prepared, reused) =
+            prepare_after_md_edit("p3-run-frontend-record", true);
+        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+        assert!(
+            store
+                .scaffolding("yaml", &cache_key, &yaml_digest)
+                .is_some(),
+            "the fixture must hold a yaml record for the observed file set"
+        );
+        assert!(
+            !prepared.targets_rel.contains("conf/app.yaml"),
+            "a record for the exact inputs keeps the stream skipped: {:?}",
+            prepared.targets_rel
+        );
+        assert!(
+            reused.contains("conf/app.yaml"),
+            "the recorded stream stays a reuse candidate: {reused:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A skipped csharp language whose every cached
@@ -1756,12 +1715,13 @@ mod e2e {
     /// requirements.requirement.reused-stream-reproduces-every-node: a stream a
     /// scan reuses reproduces every node it produced. The skipped language's
     /// `Language` root, its `Module` rows and each module's `Language -> Module`
-    /// edge are replayed from whichever scaffolding record the store holds — a
-    /// complete one, a legacy one (a record whose `languages`/`language_edges`
-    /// are empty), or none at all — while the per-file fact units carry the
-    /// declarations and their containment chain. With no record at all, the
-    /// record-only pure-intermediate module is the one row the reused units
-    /// cannot attest.
+    /// edge are replayed from the scaffolding record the store holds for exactly
+    /// that stream's observed file set — a complete one, or a legacy one (a
+    /// record whose `languages`/`language_edges` are empty) — while the per-file
+    /// fact units carry the declarations and their containment chain. A language
+    /// with no record for its exact inputs is never replayed here: `prepare`
+    /// promotes it into the target set so its frontend runs (see
+    /// `reused_stream_without_its_record_runs_that_frontend`).
     #[test]
     #[ignore = "e2e tier: real I/O (temp FactStore + db.lbug); run via cargo test-e2e"]
     fn reused_stream_replays_its_language_root_and_module_rows() {
@@ -1824,7 +1784,7 @@ mod e2e {
             .unwrap();
         store.save_index().unwrap();
 
-        let assemble = |store: &FactStore| {
+        let assemble = |store: &FactStore, skipped: &[&str]| {
             let reuse = Reuse {
                 store,
                 cache_key: &cache_key,
@@ -1833,13 +1793,13 @@ mod e2e {
                     .map(|(p, oid)| (p.to_string(), "go".to_string(), oid.to_string()))
                     .collect(),
                 reader_root: "/x".to_string(),
-                skipped_langs: ["go".to_string()].into_iter().collect(),
+                skipped_langs: skipped.iter().map(|l| (*l).to_string()).collect(),
             };
             ingest_with_reuse(Vec::<Record>::new(), &opts, Some(&reuse), None).0
         };
 
         // A complete record: the root, every module and every hierarchy edge.
-        let complete = assemble(&store);
+        let complete = assemble(&store, &["go"]);
         // A legacy record: one whose `languages`/`language_edges` are empty.
         // No serialization is involved — the record is replaced by a struct
         // with those two fields empty, so `splice_cached` must derive them
@@ -1851,23 +1811,10 @@ mod e2e {
             .put_scaffolding("go", &legacy_record, &cache_key, &go_digest)
             .unwrap();
         store.save_index().unwrap();
-        let legacy = assemble(&store);
-        // No record at all: only the reused units attest their modules. The
-        // facade has no delete, so a second store holds just the two units.
-        let mut bare = FactStore::at(dir.join("facts-bare"));
-        for (path, oid) in files {
-            let frag = FileFragment::from_index(&index, path, path, oid, "go");
-            bare.put(&frag, "/x", &cache_key).unwrap();
-        }
-        bare.save_index().unwrap();
-        let absent = assemble(&bare);
+        let legacy = assemble(&store, &["go"]);
 
         // Every record shape reproduces the `Language` root.
-        for (shape, graph) in [
-            ("complete", &complete),
-            ("legacy", &legacy),
-            ("absent", &absent),
-        ] {
+        for (shape, graph) in [("complete", &complete), ("legacy", &legacy)] {
             assert_eq!(
                 graph.nodes.get("go").map(|n| n.kind),
                 Some(NodeKind::Language),
@@ -1901,44 +1848,13 @@ mod e2e {
                 "{shape}: every containment edge"
             );
         }
-        // With no record, the root and every module a reused unit attests are
-        // replayed. The record-only pure-intermediate module is the exception:
-        // nothing on disk carries it, so only the units' parent modules survive.
+        // The replay is gated on the skipped-language verdict: with an empty
+        // `skipped_langs` the same store contributes no scaffolding, so no
+        // `Language` root is ever fabricated for a stream the scan did not skip.
+        let not_skipped = assemble(&store, &[]);
         assert!(
-            !absent.nodes.contains_key("go.demo"),
-            "without a record the pure-intermediate module has no source"
-        );
-        for m in ["go.demo/core", "go.demo/util"] {
-            assert!(
-                absent
-                    .nodes
-                    .get(m)
-                    .is_some_and(|n| n.kind == NodeKind::Module),
-                "absent: module `{m}` must be replayed: {:?}",
-                absent.nodes.keys().collect::<Vec<_>>()
-            );
-            assert!(
-                absent.contains.contains(&("go".to_string(), m.to_string())),
-                "absent: the `Language -> Module` edge go -> {m} must be replayed"
-            );
-        }
-        assert_eq!(
-            absent.nodes.keys().cloned().collect::<BTreeSet<_>>(),
-            full.nodes
-                .keys()
-                .filter(|f| *f != "go.demo")
-                .cloned()
-                .collect::<BTreeSet<_>>(),
-            "absent: every node the reused units and their modules attest"
-        );
-        assert_eq!(
-            absent.contains.iter().cloned().collect::<BTreeSet<_>>(),
-            full.contains
-                .iter()
-                .filter(|(a, b)| a != "go.demo" && b != "go.demo")
-                .cloned()
-                .collect::<BTreeSet<_>>(),
-            "absent: every containment edge but the record-only module's"
+            !not_skipped.nodes.contains_key("go"),
+            "a language that was not skipped must not replay cached scaffolding"
         );
 
         // And in the database it lands in, for every shape: the `Language` root
@@ -1949,22 +1865,12 @@ mod e2e {
         build_db(&full_db, &full);
         let full_rows = db_code_rows(&full_db);
         let full_roots = db_contains_pairs(&full_db, "Language", "Module");
-        for (shape, graph) in [
-            ("complete", &complete),
-            ("legacy", &legacy),
-            ("absent", &absent),
-        ] {
+        for (shape, graph) in [("complete", &complete), ("legacy", &legacy)] {
             let db = dir.join(shape).join("db.lbug");
             std::fs::create_dir_all(db.parent().unwrap()).unwrap();
             build_db(&db, graph);
-            let mut expected_rows = full_rows.clone();
-            let mut expected_roots = full_roots.clone();
-            if shape == "absent" {
-                if let Some(modules) = expected_rows.get_mut("Module") {
-                    modules.retain(|r| r.first().is_none_or(|f| f != "go.demo"));
-                }
-                expected_roots.retain(|p| p[1] != "go.demo");
-            }
+            let expected_rows = full_rows.clone();
+            let expected_roots = full_roots.clone();
             assert_eq!(
                 db_rows(&db, "MATCH (n:Language) RETURN n.fqn")
                     .into_iter()
@@ -2568,7 +2474,7 @@ mod e2e {
     /// the assembly has no `Language` node nor its `rust -> rust.diagcrate`
     /// edge, while the no-reuse reference materialises both from its
     /// `Record::Module` (the scaffolding replay is pinned separately by
-    /// `skipped_language_scaffolding_is_replayed_into_the_assembly`). The Module
+    /// `reused_stream_replays_its_language_root_and_module_rows`). The Module
     /// ROW is still compared — pass 2/2b realizes it from the warm unit.
     ///
     /// Fixture shape: a warm `FactStore` holds ONE file's
@@ -2905,7 +2811,7 @@ mod e2e {
         // `rust -> rust.diagcrate` edge) while the no-reuse reference
         // materialises one from its `Record::Module` (the scaffolding replay is
         // pinned separately by
-        // `skipped_language_scaffolding_is_replayed_into_the_assembly`). The
+        // `reused_stream_replays_its_language_root_and_module_rows`). The
         // Module ROW itself is still compared: pass 2/2b realizes it from the
         // warm unit.
         let assembled_db = dir.join("assembled").join("db.lbug");
