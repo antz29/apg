@@ -327,6 +327,13 @@ fn set_feedback(
 /// transient file that carries it (the plan store or one of the five tier
 /// mirrors), write-through.
 ///
+/// Under `global.constraint.feedback-follows-its-target`, a Feedback dies with
+/// its target: an explicit removal deletes the item and its `Reviews` edge in
+/// the same operation, a whole-tree scan deletes it when a source deletion or
+/// rename takes its target out, and a restricted scan deletes none. A status
+/// update therefore applies only to an item still present in the transient
+/// record set — the `!found` bail below is that enforcement.
+///
 /// **Commit-then-project**: the mutated mirror lands FIRST
 /// (via `write_jsonl_and_reingest`) and the exact projection delta — including
 /// the changed Feedback FQN — is applied only after it, so an
