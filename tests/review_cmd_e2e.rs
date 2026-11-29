@@ -1076,14 +1076,25 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// After a durable node reviewed by an item is
-    /// removed, the item stays visible to `apg review list` — the transient
-    /// record set is authoritative, so the Feedback and its reviewed-target
-    /// reference survive in the requirements mirror even though the DB
-    /// projection drops the node and its `Reviews` edge. The list marks the
-    /// absent target with the exact `<target> (removed target)` cell, and the
-    /// item still closes through the same `apg review reject|resolve <fqn>`
-    /// surfaces as any other.
+    /// A Feedback whose target is removed **out of band** is a *retained*
+    /// record, not a policed one: `feedback-follows-its-target`
+    /// (`global.constraint.feedback-follows-its-target`) deletes an item
+    /// together with its `Reviews` edge only through the paths it governs — an
+    /// explicit removal (`apg node rm`) and a whole-tree scan that sees its
+    /// target depart from the scanned tree — so an out-of-band target removal
+    /// is the case the law does not police. This test constructs exactly that
+    /// case through the **direct** `apg::layers::write_project` primitive,
+    /// which writes and projects the node-file delta alone and never runs the
+    /// explicit-removal cascade (`apg node rm` would delete the item and its
+    /// `Reviews` edge in one operation).
+    ///
+    /// The branch DB projection drops the removed node and therefore cannot
+    /// project the `Reviews` edge, while the transient record set still holds
+    /// both halves — which is why `apg review list` reports the retained item
+    /// and marks its absent target with the exact
+    /// `<target> (removed target)` cell, and an item carrying no `Reviews`
+    /// reference at all `(no target)`. The item still closes through the same
+    /// `apg review reject|resolve <fqn>` surfaces as any other.
     ///
     /// Durable mutations are per-invocation: the reviewed node's add and
     /// removal each complete in their own invocation, inside the blocking
@@ -1091,7 +1102,7 @@ mod e2e {
     /// projection), so no session is started, saved or ended. The transient
     /// `apg review …` writes take the same extended flock per invocation and
     /// need no live session either, so they run between the add (which the
-    /// review attaches to) and the removal (which orphans it).
+    /// review attaches to) and the removal (which leaves the item retained).
     #[test]
     #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git); run via cargo test-e2e"]
     fn review_list_marks_orphaned_target_and_closes_by_fqn() {
@@ -1130,9 +1141,12 @@ mod e2e {
             String::from_utf8_lossy(&reviewed.stderr)
         );
 
-        // Remove the reviewed node through the direct primitive: the DB
-        // projection drops the node — and the dangling Reviews edge with it —
-        // while the transient record set survives in `.trans`.
+        // Remove the reviewed node through the direct primitive, which bypasses
+        // the explicit-removal cascade: `apg node rm` deletes the item and its
+        // `Reviews` edge in one operation, so it cannot construct this retained
+        // case. The primitive projects the node-file delta alone — the branch DB
+        // drops the node and cannot project the `Reviews` edge — while the
+        // transient record set keeps both halves.
         let gone_path = apg::layers::node_file_path(
             &apg_root,
             layers::Layer::Requirements,
@@ -1141,8 +1155,8 @@ mod e2e {
         );
         apg::layers::write_project(&apg_root, &[], &[gone_path]).unwrap();
 
-        // The record set is authoritative: the orphan is still listed, with the
-        // exact marker cell for its now-absent target.
+        // The retained record is still reported, with the exact marker cell for
+        // its now-absent target.
         let listed = spawn_apg(&["review", "list"], &wt);
         assert!(
             listed.status.success(),
@@ -1202,8 +1216,8 @@ mod e2e {
         );
 
         // A Feedback record with no `Reviews` reference at all is still
-        // reported — the transient record set is authoritative — with an
-        // explicit `(no target)` marker in the target column, never skipped.
+        // reported, with an explicit `(no target)` marker in the target column,
+        // never skipped.
         let mirror = apg_root
             .join(specs::TRANS)
             .join("requirements")
