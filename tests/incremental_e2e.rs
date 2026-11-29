@@ -973,7 +973,7 @@ mod e2e {
                 }
             }
             let scaffolding = ModuleScaffolding::extract(&scaffold, &repo_dir);
-            let digests = scaffolding
+            let digests: std::collections::BTreeMap<String, String> = scaffolding
                 .keys()
                 .map(|lang| {
                     (
@@ -982,9 +982,11 @@ mod e2e {
                     )
                 })
                 .collect();
-            facts
-                .put_scaffolding_all(&scaffolding, &key, &digests)
-                .unwrap();
+            for (lang, record) in &scaffolding {
+                facts
+                    .put_scaffolding(lang, record, &key, &digests[lang])
+                    .unwrap();
+            }
             facts.save_index().unwrap();
             ScanRecord {
                 sha,
