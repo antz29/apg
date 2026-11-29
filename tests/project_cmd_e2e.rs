@@ -5483,6 +5483,60 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// Four simultaneous read-only `apg project resolve` calls over one
+    /// registered project all resolve: every child succeeds and prints exactly
+    /// the registered worktree path, so the registry read class serves
+    /// concurrent readers.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/registry); run via cargo test-e2e"]
+    fn registry_resolve_serves_four_concurrent_read_only_calls() {
+        let repo = Repo::new("registry-resolve-concurrent");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        testutil::scan_checkout(&repo.root).unwrap();
+
+        // The registry holds the canonicalised worktree, so the `/var` →
+        // `/private/var` temp symlink cannot split the store from the path
+        // `resolve` prints.
+        let wt_canon = repo.start_project("shared").canonicalize().unwrap();
+        {
+            let reg = registry::Registry::open(&registry_path_of(&repo)).unwrap();
+            reg.put(&registry::RegistryEntry::new("shared", &wt_canon))
+                .unwrap();
+        }
+
+        // Spawn all four before waiting on any: every child is live at the
+        // same time, so the reads genuinely overlap rather than run one after
+        // another.
+        let mut children: Vec<_> = (0..4)
+            .map(|_| {
+                testutil::ApgCommand::new(&["project", "resolve", "shared"])
+                    .cwd(&repo.root)
+                    .spawn()
+            })
+            .collect();
+
+        let expected = wt_canon.display().to_string();
+        for (i, child) in children.drain(..).enumerate() {
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "concurrent resolve #{i} must succeed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                expected,
+                "concurrent resolve #{i} must print exactly the registered worktree path"
+            );
+        }
+
+        testutil::remove(&repo);
+    }
+
     /// `apg project reconstruct` rebuilds the rows from the git worktree list —
     /// the main checkout as `main` plus each live project, both ownerless — and
     /// drops a stale row that no worktree backs.
