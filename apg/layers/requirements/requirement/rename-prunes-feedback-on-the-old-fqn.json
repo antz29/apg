@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "rename-prunes-feedback-on-the-old-fqn",
-  "body": "A rename changes a code target's FQN, so the item reviewing the old FQN is deleted with it and the new FQN starts with no review item.",
+  "body": "A rename changes a code target's FQN, so the item reviewing the old FQN is deleted with it while the new FQN's review set begins empty.",
   "properties": {
     "feature": "review-integrity"
   },
