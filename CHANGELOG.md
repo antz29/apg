@@ -9,6 +9,50 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.31.1
+
+Patch release: a registry read/write split with delegated session authorisation,
+deterministic structural reuse, concurrent-read safety for the project registry,
+agent-template spine-query corrections, and a C++ module-identity change that
+moves the repo's C++ FQNs.
+
+**Project registry.** Registry reads and writes run on separate paths, and
+`apg init` orders its registration writes so a re-init never publishes a
+half-updated row. Concurrent read-only opens of the registry retry within a
+bounded window instead of failing on the first collision, and exhaust as a
+named refusal that names the registry; a read overlapping a write now succeeds
+rather than racing it. An acceptance test proves the read-concurrency
+guarantee.
+
+**Delegated session authorisation.** The opencode suite forwards the calling
+session's ancestor chain, so a delegated (child) session is authorised for a
+project through its parent's ownership instead of being refused.
+
+**Structural reuse.** Cached structural facts are reused only when every
+determining input matches: the unit and scaffolding keys cover the full input
+set, a missing record is promoted rather than treated as a match, and
+collection is digest-addressed. The uncalled `FactStore::put_scaffolding_all`
+was removed, and the unit-key test was renamed to match the key it exercises.
+
+**Agent templates.** The `Realises` spine query in the shipped `spec-writer`,
+`codebase-navigator` and `implementation-phase-reviewer` templates named an
+edge direction the graph cannot satisfy; it now traverses the spine in the
+direction the model stores.
+
+**C++ module identity.** C++ module identities are path-based under the `cpp`
+language root (`cpp.cpplib*` moves to `cpp.src/cpplib*`), so the repo's C++
+FQNs change; see Migration.
+
+### Migration
+
+- **Re-scan the layout.** C++ module and member FQNs move from `cpp.cpplib*` to
+  `cpp.src/cpplib*`. Run `apg scan` with the new binary so the derived graph
+  carries the new identities.
+- **Rewrite C++ code references in durable nodes and plans.** Any
+  `implemented-by` target, note `details` target, or plan task/planned-node FQN
+  naming a `cpp.*` code identity must be updated to its new path-based
+  rendering; a durable reference to the old rendering is drift.
+
 ## v0.31.0
 
 Minor release: per-invocation sessions (a breaking CLI change), a source-comment
