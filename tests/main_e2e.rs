@@ -2831,6 +2831,65 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A failed `bun install` is non-fatal: `apg init` still succeeds, warning
+    /// (naming the `~/.config/opencode` dir it could not install into) instead
+    /// of aborting. The stub `bun` first on the child PATH exits 1, so the test
+    /// exercises the failure branch without reaching the network.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    #[cfg(unix)]
+    fn suite_install_warns_and_continues_when_bun_install_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("apg-init-bun-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        // A stub `bun` ahead of the real PATH that always fails: the absent
+        // installed plugin triggers `bun install`, whose non-zero exit must
+        // warn without failing init.
+        let stub_bin = base.join("bin");
+        std::fs::create_dir_all(&stub_bin).unwrap();
+        let bun = stub_bin.join("bun");
+        std::fs::write(&bun, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            stub_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .env("PATH", &path)
+            .output();
+        assert!(
+            out.status.success(),
+            "a failed `bun install` must not fail `apg init` in {}: {}{}",
+            repo_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("warning: could not bun install"),
+            "init must warn that `bun install` failed: {stderr}"
+        );
+        let opencode_dir = home.join(".config/opencode");
+        assert!(
+            stderr.contains(opencode_dir.to_str().unwrap()),
+            "the warning must name the ~/.config/opencode dir: {stderr}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The init success line reports each population's count against its OWN
     /// total: the suite files and the agents are counted separately, never
     /// folded into one counter, so a fresh `apg init` never prints a folded
