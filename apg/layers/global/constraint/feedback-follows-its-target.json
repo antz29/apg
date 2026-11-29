@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "feedback-follows-its-target",
+  "body": "A Feedback is a transient item of the current change-set — gitignored, never committed, gone with the branch — and it dies with its target: an explicit removal deletes it and its Reviews edge in the same operation, reporting the count removed, a whole-tree scan prunes only a target the previous whole-tree scan emitted and the new one no longer does, and a restricted scan never deletes one.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
