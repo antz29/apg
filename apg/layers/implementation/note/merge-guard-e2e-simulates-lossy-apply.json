@@ -4,6 +4,12 @@
   "name": "merge-guard-e2e-simulates-lossy-apply",
   "body": "The merge-guard e2e proves the post-rebuild guard by running a real scan of the merged tree and then deleting the claimed Struct from the rebuilt index, modelling the delta/splice assembly that applies records without re-running scan-time spec validation; it does not drive the real splice or incremental path. Upgrade to exercise the actual splice path once a fixture can take it, or once a hermetic apg scan seam exposes it.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.e2e.merge_spec_violating_rebuild_leaves_the_merge_unlanded_and_the_project_retryable",
+      "properties": {}
+    }
+  ],
   "in": []
 }
