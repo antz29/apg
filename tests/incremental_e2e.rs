@@ -1542,4 +1542,390 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// A non-forced reuse scan must never publish a Language set a forced
+    /// rebuild would not: a shared fact store whose record for a language is
+    /// foreign or partial, and a reused unit that names a language root as an
+    /// unresolved target, both make the recorded Language set untrustworthy.
+    /// The warm probe must miss and the affected language's frontend must
+    /// rerun, so the published Language set equals a `--force` rebuild's —
+    /// `json` present as a real `Language` (never replaced by an
+    /// `UnresolvedTarget` placeholder) and no spurious `dockerfile` root or
+    /// foreign module leaking out of the poisoned record.
+    ///
+    /// A scratch `/tmp` repo (`README.md` + `data.json`, plus the fixture's own
+    /// `.gitignore`) records the `md`/`json`/`misc` structural streams on one
+    /// cold scan. Two arms then poison the reuse state in isolation, each with
+    /// `db.lbug` discarded (the fact store kept) so the scan passes the
+    /// unchanged-tree fast path and reaches the warm probe:
+    ///
+    /// - a foreign `json` scaffolding record — it attests a `dockerfile`
+    ///   Language and a module rooted there — which a trusted replay would
+    ///   splice into the graph;
+    /// - a genuine record beside an `unresolved` node naming `json` injected
+    ///   into the unchanged `README.md` unit, which a warm assembly would admit
+    ///   before the skipped json root.
+    ///
+    /// Each arm's probe must miss (`[scan] incremental:`, no `warm cache`, the
+    /// json frontend reruns), and each arm's published Language set and code
+    /// identities must match a subsequent `--force` rebuild's. Both poisons are
+    /// then re-posed for the ordinary `prepare`: with a changed `README.md` as
+    /// the sole stage-1 target, a foreign record or a shadowing unchanged unit
+    /// must promote the json stream out of reuse into the target set.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/struct frontend/fact store/db.lbug); run via cargo test-e2e"]
+    fn foreign_partial_record_never_publishes_a_wrong_language_set() {
+        use apg::cache::{CacheKey, FragNode, Manifest, ModuleScaffolding, ScanConfigKey};
+        use apg::testutil::{ApgCommand, Repo};
+
+        let repo = Repo::new("foreign-partial-record");
+        repo.write("README.md", "# scratch\n");
+        repo.write("data.json", "{\"a\": 1}\n");
+        repo.commit_all("fixture");
+        let home = std::env::temp_dir().join(format!(
+            "apg-foreign-partial-record-home-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+        let scan = || {
+            ApgCommand::new(&["scan", "."])
+                .cwd(&repo.root)
+                .env("HOME", &home_s)
+                .output()
+        };
+
+        // The cold full scan records the complete baseline every reuse scan
+        // must reproduce: a json Language and the md/json fact units.
+        let cold = scan();
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        let cold_err = String::from_utf8_lossy(&cold.stderr).into_owned();
+        let scan_languages: Vec<String> = cold_err
+            .lines()
+            .find_map(|line| line.strip_prefix("Languages: "))
+            .expect("the scan reports its language selection")
+            .split(", ")
+            .map(str::to_string)
+            .collect();
+
+        // The db's Language/UnresolvedTarget FQNs, read from the derived index
+        // — the one observable a forced rebuild is compared against.
+        let fqns = |dir: &std::path::Path, query: &str| -> BTreeSet<String> {
+            let db_path = dir.join("apg/.trans/db.lbug");
+            let db =
+                lbug::Database::new(&db_path, apg::testutil::fixture_db_config().read_only(true))
+                    .unwrap_or_else(|e| panic!("open {}: {e}", db_path.display()));
+            let conn = lbug::Connection::new(&db).unwrap();
+            let (_, rows) = apg::splice::query_rows(&conn, query).unwrap();
+            rows.into_iter()
+                .filter_map(|row| row.into_iter().next())
+                .collect()
+        };
+        let language_query = "MATCH (n:Language) RETURN n.fqn";
+        let baseline_languages = fqns(&repo.root, language_query);
+        assert!(
+            baseline_languages.contains("json"),
+            "the fixture must publish a json Language: {baseline_languages:?}"
+        );
+        assert!(
+            baseline_languages.contains("md"),
+            "the fixture must publish an md Language: {baseline_languages:?}"
+        );
+
+        let store = FactStore::resolve(&repo.apg_root()).expect("resolve the shared fact store");
+        let record: ScanRecord = postcard::from_bytes(
+            &store
+                .scan(worktree_id(&repo.root))
+                .expect("the cold scan records this worktree's scan row"),
+        )
+        .expect("decode the scan record");
+        let cache_key = record.cache_key.clone();
+        let manifest = Manifest::build(&repo.root);
+        let json_digest = ModuleScaffolding::inputs_digest("json", &manifest.entries);
+        let correct = store
+            .scaffolding("json", &cache_key, &json_digest)
+            .expect("the cold scan records the json scaffolding");
+        let md_oid = manifest
+            .entries
+            .get("README.md")
+            .expect("README.md is a tracked file")
+            .clone();
+
+        // Discard only the derived index, keeping the fact store: a fresh
+        // `db.lbug` on an unchanged tree returns on the fast path before the
+        // warm probe ever sees the record.
+        let discard_db = || {
+            for suffix in ["", ".wal", ".shm"] {
+                let _ = std::fs::remove_file(repo.root.join(format!("apg/.trans/db.lbug{suffix}")));
+            }
+        };
+
+        // Arm 1 — a foreign record and no shadowing unit. The json scaffolding
+        // attests another Language and roots a module there, so a trusted
+        // replay would splice that foreign module into the graph.
+        let mut foreign = correct.clone();
+        foreign.languages.push("dockerfile".to_string());
+        foreign.modules.push("dockerfile.scratch".to_string());
+        foreign.modules.sort();
+        foreign.modules.dedup();
+        foreign
+            .language_edges
+            .push(("dockerfile".to_string(), "dockerfile.scratch".to_string()));
+        foreign.language_edges.sort();
+        foreign.language_edges.dedup();
+        assert_ne!(foreign, correct, "the poison must change the record");
+        store
+            .put_scaffolding("json", &foreign, &cache_key, &json_digest)
+            .unwrap();
+        store.save_index().unwrap();
+        assert!(
+            store
+                .scaffolding("json", &cache_key, &json_digest)
+                .is_some_and(|s| s.languages.iter().any(|l| l == "dockerfile")
+                    && s.modules.iter().any(|m| m == "dockerfile.scratch")),
+            "the fixture must seed the foreign record before the scan"
+        );
+        // Release the store's lock before the child opens it.
+        drop(store);
+        discard_db();
+
+        let foreign_out = scan();
+        let foreign_err = String::from_utf8_lossy(&foreign_out.stderr).into_owned();
+        assert!(
+            foreign_out.status.success(),
+            "foreign-record reuse scan failed: {foreign_err}"
+        );
+        assert!(
+            !foreign_err.contains("[scan] warm cache"),
+            "a foreign record must not be trusted as a warm cache: {foreign_err}"
+        );
+        assert!(
+            foreign_err.contains("[scan] incremental:"),
+            "the warm probe must miss into the ordinary incremental prepare: {foreign_err}"
+        );
+        assert!(
+            foreign_err.contains("[scan] running json frontend"),
+            "the foreign record's language must rerun rather than be reused: {foreign_err}"
+        );
+        let foreign_languages = fqns(&repo.root, language_query);
+        assert!(
+            foreign_languages.contains("json"),
+            "the foreign record's language must stay published: {foreign_languages:?}"
+        );
+        assert!(
+            !foreign_languages.contains("dockerfile"),
+            "a foreign record must not publish a spurious dockerfile Language: {foreign_languages:?}"
+        );
+        let foreign_code = code_identities(&repo.root);
+        assert!(
+            !foreign_code.contains("dockerfile.scratch"),
+            "a foreign record's module must never be spliced into the graph: {foreign_code:?}"
+        );
+
+        // Arm 2 — a genuine record plus a reused unit that names the json
+        // Language root as an unresolved target. Restore the cold record so the
+        // record check cannot mask this arm; the shadowing unit alone must make
+        // the warm probe miss.
+        let mut store = FactStore::resolve(&repo.apg_root()).expect("reopen the shared fact store");
+        store
+            .put_scaffolding("json", &correct, &cache_key, &json_digest)
+            .unwrap();
+        let (mut md_frag, md_root) = store
+            .candidate("md", "README.md", &md_oid, &cache_key)
+            .expect("arm 1 re-records the README.md unit");
+        md_frag.nodes.push(FragNode {
+            fqn: "json".into(),
+            kind: "unresolved".into(),
+            path: String::new(),
+            start: 0,
+            end: 0,
+            start_line: 0,
+            end_line: 0,
+            code_type: String::new(),
+            params: Vec::new(),
+            category: Some("external".into()),
+            status: None,
+        });
+        store.put(&md_frag, &md_root, &cache_key).unwrap();
+        store.save_index().unwrap();
+        assert!(
+            store
+                .scaffolding("json", &cache_key, &json_digest)
+                .is_some_and(|s| s.languages.iter().all(|l| l == "json")),
+            "arm 2 must start from a genuine json record"
+        );
+        assert!(
+            store
+                .candidate("md", "README.md", &md_oid, &cache_key)
+                .is_some_and(|(frag, _)| frag
+                    .nodes
+                    .iter()
+                    .any(|n| n.kind == "unresolved" && n.fqn == "json")),
+            "the fixture must seed the shadowing unresolved target"
+        );
+        drop(store);
+        discard_db();
+
+        let shadow_out = scan();
+        let shadow_err = String::from_utf8_lossy(&shadow_out.stderr).into_owned();
+        assert!(
+            shadow_out.status.success(),
+            "shadowing reuse scan failed: {shadow_err}"
+        );
+        assert!(
+            !shadow_err.contains("[scan] warm cache"),
+            "a shadowing unit must not be trusted as a warm cache: {shadow_err}"
+        );
+        assert!(
+            shadow_err.contains("[scan] incremental:"),
+            "the warm probe must miss into the ordinary incremental prepare: {shadow_err}"
+        );
+        assert!(
+            shadow_err.contains("[scan] running json frontend"),
+            "the shadowed json language must rerun rather than be reused: {shadow_err}"
+        );
+        let shadow_languages = fqns(&repo.root, language_query);
+        assert!(
+            shadow_languages.contains("json"),
+            "json must be published as a Language, not shadowed by the unresolved placeholder: {shadow_languages:?}"
+        );
+        assert!(
+            !fqns(&repo.root, "MATCH (n:UnresolvedTarget) RETURN n.fqn").contains("json"),
+            "json must be a real Language, never an UnresolvedTarget"
+        );
+        let shadow_code = code_identities(&repo.root);
+        assert!(
+            !shadow_err.contains("spec drift"),
+            "the shadowing reuse scan must not abort with spec drift: {shadow_err}"
+        );
+
+        // The oracle: a forced rebuild of the same tree publishes the same
+        // Language set and the same code identities both arms' scans must match.
+        let forced = ApgCommand::new(&["scan", ".", "--force"])
+            .cwd(&repo.root)
+            .env("HOME", &home_s)
+            .output();
+        assert!(
+            forced.status.success(),
+            "forced rebuild: {}",
+            String::from_utf8_lossy(&forced.stderr)
+        );
+        let forced_languages = fqns(&repo.root, language_query);
+        let forced_code = code_identities(&repo.root);
+        assert_eq!(
+            foreign_languages, forced_languages,
+            "the foreign-record reuse scan's Language set must equal a forced rebuild's"
+        );
+        assert_eq!(
+            shadow_languages, forced_languages,
+            "the shadowing reuse scan's Language set must equal a forced rebuild's"
+        );
+        assert_eq!(
+            foreign_code, forced_code,
+            "the foreign-record reuse scan's code identities must equal a forced rebuild's"
+        );
+        assert_eq!(
+            shadow_code, forced_code,
+            "the shadowing reuse scan's code identities must equal a forced rebuild's"
+        );
+
+        // The prepare arms — the incremental prepare's own promotion decision.
+        // A changed README makes `md` the sole stage-1 target, so `json` keeps a
+        // non-empty observed set with no target of its own and is exactly the
+        // language the promotion block decides on.
+        let config = ScanConfigKey {
+            languages: scan_languages,
+            classification: apg::cache::classification_digest(
+                apg::classify::ApgConfig::load(&repo.root).as_ref(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            CacheKey::compute(&config),
+            cache_key,
+            "the fixture must rebuild the cold scan's cache key"
+        );
+        repo.write("README.md", "# scratch\n\nsecond\n");
+        repo.commit_all("md edit");
+        let manifest = Manifest::build(&repo.root);
+        let json_digest = ModuleScaffolding::inputs_digest("json", &manifest.entries);
+        let misc_oid = manifest
+            .entries
+            .get(".gitignore")
+            .expect(".gitignore is a tracked file")
+            .clone();
+
+        let store = FactStore::resolve(&repo.apg_root()).expect("reopen the shared fact store");
+        store
+            .put_scaffolding("json", &foreign, &cache_key, &json_digest)
+            .unwrap();
+        store.save_index().unwrap();
+        drop(store);
+        let prepared = apg::incremental::prepare(&repo.root, &repo.apg_root(), &config, false);
+        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+        assert!(
+            prepared.targets_rel.contains("README.md"),
+            "the edited md file is the stage-1 target: {:?}",
+            prepared.targets_rel
+        );
+        assert!(
+            prepared.targets_rel.contains("data.json"),
+            "a foreign record must promote the json stream: {:?}",
+            prepared.targets_rel
+        );
+        assert!(
+            !prepared
+                .reuse_candidates
+                .iter()
+                .any(|f| f.rel == "data.json"),
+            "a promoted json file is re-emitted, never spliced: {:?}",
+            prepared.reuse_candidates
+        );
+
+        let mut store = FactStore::resolve(&repo.apg_root()).expect("reopen the shared fact store");
+        store
+            .put_scaffolding("json", &correct, &cache_key, &json_digest)
+            .unwrap();
+        let (mut misc_frag, misc_root) = store
+            .candidate("misc", ".gitignore", &misc_oid, &cache_key)
+            .expect("the store records the .gitignore unit");
+        misc_frag.nodes.push(FragNode {
+            fqn: "json".into(),
+            kind: "unresolved".into(),
+            path: String::new(),
+            start: 0,
+            end: 0,
+            start_line: 0,
+            end_line: 0,
+            code_type: String::new(),
+            params: Vec::new(),
+            category: Some("external".into()),
+            status: None,
+        });
+        store.put(&misc_frag, &misc_root, &cache_key).unwrap();
+        store.save_index().unwrap();
+        drop(store);
+        let prepared = apg::incremental::prepare(&repo.root, &repo.apg_root(), &config, false);
+        assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+        assert!(
+            prepared.targets_rel.contains("data.json"),
+            "a reused unit shadowing the json root must promote the json stream: {:?}",
+            prepared.targets_rel
+        );
+        assert!(
+            !prepared
+                .reuse_candidates
+                .iter()
+                .any(|f| f.rel == "data.json"),
+            "a promoted json file is re-emitted, never spliced: {:?}",
+            prepared.reuse_candidates
+        );
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
