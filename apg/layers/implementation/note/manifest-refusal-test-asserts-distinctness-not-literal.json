@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "manifest-refusal-test-asserts-distinctness-not-literal",
+  "body": "The unit test asserts the two refusal causes are distinct by assert_ne against the unparseable wording rather than pinning the non-object literal, so a future reword of the non-object cause still passes as long as the two stay distinct and the historical unparseable wording holds. Upgrade to exact equality only if the non-object wording becomes a compatibility promise.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
