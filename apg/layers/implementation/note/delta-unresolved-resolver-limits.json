@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "delta-unresolved-resolver-limits",
-  "body": "Two limits. (1) newly_real is O(delta nodes) and the resolver issues its label-split MERGEs plus one GC even when no seed unresolved row targets a new FQN; the GC scans the whole UnresolvedTarget table. Upgrade to a seeded-target index probe and a bounded GC only if this stage dominates a large-delta splice. (2) newly_real treats only status None or empty as real while the resolver's Cypher admits any status other than planned; a third code status would be skipped by the caller, so upgrade if a new code status is introduced.",
+  "body": "`resolve_delta_unresolved` probes each newly-real target by a constant literal FQN — five statements per target (the Function MERGE and DELETE; the Struct MERGE once per source label and one DELETE), the DELETE repeating the b/status match so wrong-kind rows stay unresolved — then GCs only the `newly_real` targets, so the earlier UNWIND-column cross-product (|UnresolvedCall| × |Function|) is gone. Limits: statement count is O(|newly_real|); the GC still scans the whole UnresolvedTarget node table (values delta-bounded, table scan not) — upgrade to per-target GC probes if T dwarfs the delta; the caller admits only status None or empty as real while the resolver's Cypher admits any status other than planned, so a third code status would be skipped by the caller.",
   "properties": {},
   "out": [
     {
