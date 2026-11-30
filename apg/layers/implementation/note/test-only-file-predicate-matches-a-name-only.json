@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "test-only-file-predicate-matches-a-name-only",
+  "body": "The predicate matches a bare file name, so a caller must pass a file name rather than a path; upgrade if a path-based form is ever needed.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
