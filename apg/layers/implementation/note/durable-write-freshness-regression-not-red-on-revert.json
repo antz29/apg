@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "durable-write-freshness-regression-not-red-on-revert",
+  "body": "The durable-write freshness regression asserts the positive invariant (seed_authored_identity equals tree_authored_identity after a MERGE-shaped durable write, and the next write accepted) on a real multi-pair fixture, but it is not red-on-revert: the unlabelled rel-group mis-bind it guards against was observed only on a developer-local defect-state database, and no self-contained fixture re-triggers it. Upgrade to a red-on-revert assertion if a deterministic storage trigger becomes available.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
