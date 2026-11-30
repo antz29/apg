@@ -4,6 +4,12 @@
   "name": "non-object-manifest-e2e-pins-wording",
   "body": "The non-object-manifest e2e asserts against the live `has a non-object JSON root` cause string and the stub-`bun` offline path; if that cause string or the merge-refusal wording changes, upgrade this test alongside the unparseable-manifest e2e.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.suite_install_leaves_a_non_object_manifest_unchanged_and_names_the_cause",
+      "properties": {}
+    }
+  ],
   "in": []
 }
