@@ -5068,4 +5068,245 @@ mod e2e {
 
         testutil::remove(&repo);
     }
+
+    /// A durable write that projects a multi-pair authored rel group through
+    /// the MERGE path must leave the graph fresh for the next write.
+    ///
+    /// The divergence this guards is a LadybugDB 0.22.3 unlabelled rel-group
+    /// join mis-bind: once a multi-pair rel group (`SpecImplementedBy`'s
+    /// Component→Module/File/Struct/Function sub-tables) has been written by a
+    /// MERGE projection, an unlabelled `(a)-[:T]->(b)` scan can mis-bind
+    /// `a.fqn` across the pair sub-tables. `seed_authored_identity` then
+    /// disagrees with `tree_authored_identity`, so the next durable write is
+    /// refused with `differing: authored digest`.
+    ///
+    /// Small fixtures miss the layout: a one-component claim puts the same
+    /// `a.fqn` on every row, hiding any per-row mis-bind. This fixture puts
+    /// several distinct Components in the rel group, each claiming four code
+    /// targets — one per pair sub-table — through ONE MERGE-shaped durable
+    /// write, and asserts both the digest equality on a fresh read-only open
+    /// and the acceptance of the next durable write.
+    ///
+    /// The "MERGE-shaped durable write" is the production projection the CLI
+    /// runs: `layers::write_project` → `Session::write_through` →
+    /// [`ArtifactDb::reingest_layers_on`], which writes each edge with a
+    /// label-pinned Cypher MERGE.
+    ///
+    /// **Observed limit (NOT red-on-revert).** Swapping
+    /// `seed_authored_identity`'s per-pair label-pinned scan back to the old
+    /// unlabelled per-table scan does NOT change this fixture's outcome, and a
+    /// development spike that copied the real graph to `/tmp` and re-projected
+    /// it through `reingest_layers_on` (merge-only, detach-one, detach-all) also
+    /// stayed equal. The mis-bind needs a storage state neither a self-contained
+    /// fixture of this shape nor that real-data spike reached, so this test
+    /// pins the positive invariant — a multi-pair MERGE projection leaves the
+    /// digest equal and the next write accepted — rather than demonstrating the
+    /// red. Do not claim it catches the label-pinning regression.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn durable_write_leaves_the_graph_fresh_for_the_next_write() {
+        const COMPONENTS: usize = 8;
+
+        let repo = Repo::new("nodecmd-authored-digest-multipair");
+        let wt = repo.start_project("foo");
+        let wt_apg = wt.join(specs::LAYOUT);
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        // The whole-model shell: a Stakeholder→Requirement→Service→Component
+        // spine, a Requirement containment edge, a DomainGroup holding a
+        // Service and an Entity, and a System→Container→Component hierarchy —
+        // so the shared multi-pair `Contains` group carries authored rows in
+        // several DIFFERENT from-label pairs, as the real spec does, not only
+        // code rows. Each component claims four code targets at write time.
+        let mut owner = node("requirements", "stakeholder", "owner");
+        owner.out = vec![testutil::out_edge(
+            "requires",
+            "requirements.requirement.hub",
+        )];
+        let mut hub = node("requirements", "requirement", "hub");
+        hub.in_edges = vec![
+            testutil::in_edge("requires", "requirements.stakeholder.owner"),
+            testutil::in_edge("driven-by", "domain.service.svc"),
+        ];
+        hub.out.push(testutil::out_edge(
+            "contains",
+            "requirements.requirement.leaf",
+        ));
+        let mut leaf = node("requirements", "requirement", "leaf");
+        leaf.in_edges = vec![
+            testutil::in_edge("contains", "requirements.requirement.hub"),
+            testutil::in_edge("driven-by", "domain.service.svc"),
+        ];
+        let mut svc = node("domain", "service", "svc");
+        svc.out = vec![
+            testutil::out_edge("driven-by", "requirements.requirement.hub"),
+            testutil::out_edge("driven-by", "requirements.requirement.leaf"),
+        ];
+        svc.in_edges
+            .push(testutil::in_edge("contains", "domain.group.grp"));
+        let mut grp = node("domain", "group", "grp");
+        grp.out = vec![
+            testutil::out_edge("contains", "domain.service.svc"),
+            testutil::out_edge("contains", "domain.entity.ent"),
+        ];
+        let mut ent = node("domain", "entity", "ent");
+        ent.properties
+            .insert("kind".to_string(), "entity".to_string());
+        ent.in_edges
+            .push(testutil::in_edge("contains", "domain.group.grp"));
+        let mut sys = node("solution", "system", "sys");
+        sys.out
+            .push(testutil::out_edge("contains", "solution.container.cont"));
+        let mut cont = node("solution", "container", "cont");
+        cont.properties
+            .insert("kind".to_string(), "app".to_string());
+        cont.in_edges
+            .push(testutil::in_edge("contains", "solution.system.sys"));
+        let mut rl = node("solution", "role", "rl");
+        rl.properties
+            .insert("applies-to".to_string(), "component".to_string());
+
+        // The scan payload and the components — one code node of each kind per
+        // component. `implemented-by` is added only at the MERGE write below;
+        // the scan therefore COPY-writes an EMPTY `SpecImplementedBy` group.
+        let mut payload = String::new();
+        let mut components: Vec<NodeFile> = Vec::new();
+        for i in 0..COMPONENTS {
+            let module = format!("fixture.m{i}");
+            let struct_fqn = format!("{module}.S{i}");
+            let file = format!("/abs/f{i}.go");
+            payload.push_str(&testutil::module_line(&module));
+            payload.push('\n');
+            payload.push_str(&testutil::struct_line(
+                &format!("s{i}"),
+                &module,
+                &format!("S{i}"),
+                &file,
+            ));
+            payload.push('\n');
+            payload.push_str(&testutil::function_line(
+                &format!("f{i}"),
+                &struct_fqn,
+                &format!("F{i}"),
+                &file,
+            ));
+            payload.push('\n');
+            payload.push_str(&testutil::file_line(&file, &module, 100));
+            payload.push('\n');
+
+            let cmp_name = format!("c{i}");
+            let mut cmp = node("solution", "component", &cmp_name);
+            cmp.out = vec![
+                testutil::out_edge("realises", "domain.service.svc"),
+                testutil::out_edge("is-role", "solution.role.rl"),
+            ];
+            cmp.in_edges
+                .push(testutil::in_edge("contains", "solution.container.cont"));
+            cont.out.push(testutil::out_edge(
+                "contains",
+                &format!("solution.component.{cmp_name}"),
+            ));
+            components.push(cmp);
+            svc.in_edges.push(testutil::in_edge(
+                "realises",
+                &format!("solution.component.{cmp_name}"),
+            ));
+            rl.in_edges.push(testutil::in_edge(
+                "is-role",
+                &format!("solution.component.{cmp_name}"),
+            ));
+        }
+        wt_write(&wt, "code/seed.scan.jsonl", &payload);
+        wt_commit(&wt, &["code/seed.scan.jsonl"], "seed the code kinds");
+
+        for n in [&owner, &hub, &leaf, &svc, &grp, &ent, &sys, &cont, &rl] {
+            layers::write_node(&wt_apg, n).unwrap();
+        }
+        for cmp in &components {
+            layers::write_node(&wt_apg, cmp).unwrap();
+        }
+        testutil::wt_commit_paths(&wt, &["apg/layers"], "seed the durable model");
+        testutil::scan_checkout(&wt).unwrap();
+
+        let db_path = wt_apg.join(specs::TRANS).join("db.lbug");
+        // Fixture sanity: the COPY-written DB already agrees with the tree, so
+        // any later divergence is the MERGE projection's doing.
+        assert_eq!(
+            apg::splice::seed::seed_authored_identity(&db_path).unwrap(),
+            apg::splice::seed::tree_authored_identity(&wt_apg).unwrap(),
+            "the scanned fixture's authored digest must agree before any MERGE write"
+        );
+
+        // The MERGE-shaped durable write: every component gains four
+        // `implemented-by` claims — one per `SpecImplementedBy` pair sub-table.
+        // The production projection applies it through
+        // `ArtifactDb::reingest_layers_on` (the CLI's own write path).
+        for (i, cmp) in components.iter_mut().enumerate() {
+            let module = format!("go.fixture.m{i}");
+            let file = format!("/abs/f{i}.go");
+            let struct_fqn = format!("{module}.S{i}");
+            let function_fqn = format!("{struct_fqn}.F{i}");
+            cmp.out.push(testutil::out_edge("implemented-by", &module));
+            cmp.out.push(testutil::out_edge("implemented-by", &file));
+            cmp.out
+                .push(testutil::out_edge("implemented-by", &struct_fqn));
+            cmp.out
+                .push(testutil::out_edge("implemented-by", &function_fqn));
+        }
+        layers::write_project(&wt_apg, &components, &[]).unwrap();
+
+        // Fixture sanity: every pair sub-table carries every component's claim
+        // (label-pinned counts, so this read is immune to the bug).
+        let expected = COMPONENTS.to_string();
+        for label in ["Module", "File", "Struct", "Function"] {
+            let q = format!("MATCH (:Component)-[:SpecImplementedBy]->(n:{label}) RETURN count(*)");
+            let out = testutil::spawn_apg(&["query", &q], &wt);
+            assert!(
+                out.status.success(),
+                "{label} pair query failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert_eq!(
+                text.lines().last().map(str::trim),
+                Some(expected.as_str()),
+                "the {label} pair sub-table must carry every implemented-by row: {text}"
+            );
+        }
+
+        // (1) A fresh read-only open: the DB's authored digest still equals the
+        // tree's AFTER the multi-pair MERGE projection.
+        assert_eq!(
+            apg::splice::seed::seed_authored_identity(&db_path).unwrap(),
+            apg::splice::seed::tree_authored_identity(&wt_apg).unwrap(),
+            "a multi-pair MERGE projection must leave seed_authored_identity == tree_authored_identity"
+        );
+
+        // (2) The next durable mutation is accepted: its staleness gate reads
+        // the same digest and must find no `differing: authored digest`.
+        let next = testutil::ApgCommand::new(&[
+            "node",
+            "update",
+            "requirements",
+            "requirement",
+            "hub",
+            "--body",
+            "accepted after the multi-pair merge",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
+        let stderr = String::from_utf8_lossy(&next.stderr);
+        assert!(
+            next.status.success(),
+            "the next durable write must be accepted after a multi-pair MERGE projection: {stderr}"
+        );
+        assert!(
+            !stderr.contains("authored digest"),
+            "the next write must not report a differing authored digest: {stderr}"
+        );
+
+        testutil::remove(&repo);
+    }
 }
