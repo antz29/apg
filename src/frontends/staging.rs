@@ -27,5 +27,16 @@ pub fn resolve_frontend_artifact(
     }
 }
 
+/// True for a directory name the frontend source watch prunes: build output
+/// (`target`, `bin`, `obj`), vendored trees (`vendor`, `node_modules`) and VCS
+/// metadata (`.git`) carry no frontend source, and each frontend's test tree
+/// (`tests`) never reaches the shipped frontend. Any other name is walked.
+pub fn is_pruned_frontend_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "vendor" | "node_modules" | "target" | "bin" | "obj" | ".git" | "tests"
+    )
+}
+
 #[cfg(test)]
 mod tests;
