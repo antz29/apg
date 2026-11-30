@@ -464,6 +464,19 @@ pub fn prune_stale_suite(opencode_dir: &Path) -> std::io::Result<usize> {
     Ok(pruned)
 }
 
+/// Classifies an existing `package.json` string for the suite install: `None`
+/// when it parses to a JSON object (mergeable), otherwise the cause the caller
+/// reports. An unparseable manifest keeps the historical `is not valid JSON`
+/// wording (an existing e2e asserts it); valid JSON whose root is not an object
+/// gets a distinct cause.
+fn manifest_refusal_reason(existing_json: &str) -> Option<&'static str> {
+    match serde_json::from_str::<serde_json::Value>(existing_json) {
+        Err(_) => Some("is not valid JSON"),
+        Ok(v) if !v.is_object() => Some("has a non-object JSON root"),
+        Ok(_) => None,
+    }
+}
+
 /// Merges the embedded plugin pin into an existing `package.json` string: sets
 /// `dependencies["@opencode/plugin"]` to the version `embedded` declares and
 /// preserves every other key and dependency. Returns `None` when
@@ -499,7 +512,8 @@ fn merge_plugin_pin(existing_json: &str, embedded: &str) -> Option<String> {
 /// package.json scaffold is written only when absent; an existing one is merged
 /// so its `@opencode/plugin` pin becomes this binary's embedded version (every
 /// other key and dependency preserved), and is left untouched with a warning
-/// when it is unparseable or unreadable. The
+/// when it is unparseable, has a non-object JSON root, is unreadable, or cannot
+/// be written. The
 /// embedded agent/tool prose it delivers carries the coordinator-mediated
 /// feedback cycle: the owning writer returns an ACTIONED/WONT-FIX claim and the
 /// coordinator performs the shallow claim-vs-change check and then actions the
@@ -516,11 +530,18 @@ pub fn install_suite(opencode_dir: &Path) -> anyhow::Result<(usize, usize, usize
         match std::fs::read_to_string(&pkg_path) {
             Ok(existing) => match merge_plugin_pin(&existing, OPENCODE_PACKAGE_JSON) {
                 Some(merged) => {
-                    write_if_changed(&pkg_path, &merged)?;
+                    if let Err(e) = write_if_changed(&pkg_path, &merged) {
+                        eprintln!(
+                            "warning: could not write {} ({e}); leaving it unchanged — the suite's `@opencode/plugin` import will not resolve until the manifest is writable",
+                            pkg_path.display()
+                        );
+                    }
                 }
                 None => eprintln!(
-                    "warning: {} is not valid JSON; leaving it unchanged — the suite's `@opencode/plugin` import will not resolve until it declares the dependency",
-                    pkg_path.display()
+                    "warning: {} {}; leaving it unchanged — the suite's `@opencode/plugin` import will not resolve until it declares the dependency",
+                    pkg_path.display(),
+                    manifest_refusal_reason(&existing)
+                        .unwrap_or("does not declare a `@opencode/plugin` dependency")
                 ),
             },
             Err(e) => eprintln!(
