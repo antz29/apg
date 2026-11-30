@@ -236,6 +236,7 @@ HERMETIC_E2E_EXCLUDES=(
   main_e2e:scan_then_immediate_plan_verify_treats_the_branch_graph_as_fresh
   main_e2e:post_scan_non_session_bookkeeping_mutations_treat_the_graph_as_fresh
   main_e2e:zero_target_incremental_scan_keeps_the_agent_roster_without_duplicates
+  main_e2e:delta_scan_readout_distinguishes_run_from_database_total
   # ... plus the scans that pair gofrontend with another frontend: the
   # structural claim (go+md, md+go) and the mixed Go+Python single graph.
   main_e2e:structural_scan_emits_file_node_per_tracked_file
