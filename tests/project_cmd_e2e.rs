@@ -3645,6 +3645,212 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
+    // phase-01 task-2 (e2e): a post-merge rebuild that SUCCEEDS but lands an
+    // index omitting a code FQN the merged spec claims `implemented-by` (the
+    // lossy delta/splice assembly shape the guard exists for) is caught by the
+    // post-rebuild spec validation and unlanded exactly like a rebuild
+    // failure: main is back at its pre-merge HEAD, the merged authored node
+    // file is gone, the stale derived index is discarded, the worktree, branch
+    // and branch DB remain, and a retried merge with a real scan lands and
+    // self-cleans.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_spec_violating_rebuild_leaves_the_merge_unlanded_and_the_project_retryable() {
+        // Fold every scan (main pre-scan + the spec-violating rebuild + the
+        // retried merge's rebuild) into ONE CWD_LOCK hold.
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-spec-violating-rebuild");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+
+        // Main must carry a fresh scan: start seeds the branch from it, and
+        // the recorded scan anchors the pre-merge HEAD the rollback restores.
+        start_scan_locked(&repo.root).unwrap();
+        let pre_merge = repo.head_sha();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // A merge-strength-valid durable spec claiming the fixture's scanned
+        // code + a verify-passing plan (no planned node, no feedback) so the
+        // merge reaches the rebuild.
+        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
+        artifacts::write_jsonl_and_reingest(
+            &wt_apg,
+            &plan_path,
+            "foo",
+            &[
+                Record::Plan {
+                    fqn: "foo/plan".to_string(),
+                    title: "foo plan".to_string(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".to_string(),
+                    number: 1,
+                    title: "P1".to_string(),
+                    deliverable: "D".to_string(),
+                    status: "pending".to_string(),
+                },
+                Record::Contains {
+                    from: "foo/plan".to_string(),
+                    to: "foo/plan.phase-01".to_string(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "foo/plan.phase-01".to_string(),
+                    to: "requirements.requirement.timer".to_string(),
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".to_string(),
+                    title: "touch go.fixture.mod.Store".to_string(),
+                    status: "pending".to_string(),
+                },
+                Record::StructModify {
+                    from: "foo/plan.phase-01.task-1".to_string(),
+                    to: "go.fixture.mod.Store".to_string(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".to_string(),
+                    to: "foo/plan.phase-01.task-1".to_string(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
+        let foo_tip = git2::Repository::open(&wt)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+
+        // The rebuild SUCCEEDS (a full scan of the merged tree) but lands an
+        // index that omits the claimed code: simulate the delta/splice assembly
+        // path, which applies records without re-running the scan-time spec
+        // validation, by dropping the claimed Struct from the rebuilt index.
+        // The guard's post-rebuild validation — against main's rebuilt code
+        // universe with an empty planned set — must catch the drift.
+        let spec_violating_rebuild = |dir: &Path| -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)?;
+            let db_path = dir.join(specs::LAYOUT).join(specs::TRANS).join("db.lbug");
+            let db = lbug::Database::new(&db_path, testutil::fixture_db_config())
+                .map_err(|e| anyhow::anyhow!("open {}: {e}", db_path.display()))?;
+            let conn = lbug::Connection::new(&db)
+                .map_err(|e| anyhow::anyhow!("connect {}: {e}", db_path.display()))?;
+            conn.query("MATCH (n:Struct) WHERE n.fqn = 'go.fixture.mod.Store' DETACH DELETE n")
+                .map_err(|e| {
+                    anyhow::anyhow!("drop the claimed code from the rebuilt index: {e}")
+                })?;
+            Ok(())
+        };
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&spec_violating_rebuild))
+            .expect_err("the spec-violating rebuild must unland the merge, not land it");
+        let err = format!("{err:#}");
+        // The merge is unlanded by the *guard* — main's rebuilt index no
+        // longer holds the merged spec's claimed code FQN.
+        assert!(err.contains("merge is unlanded"), "{err}");
+        assert!(
+            err.contains(
+                "spec drift: code FQN `go.fixture.mod.Store` is gone from the scanned graph"
+            ),
+            "the post-rebuild spec validation must name the omitted claimed FQN: {err}"
+        );
+
+        // Main is back at its pre-merge HEAD: the merge did not land.
+        assert_eq!(
+            repo.head_sha(),
+            pre_merge,
+            "main must be reset to the pre-merge commit"
+        );
+        assert!(repo.is_clean(), "the restored main checkout must be clean");
+        assert!(
+            !repo
+                .root
+                .join("apg/layers/requirements/requirement/timer.json")
+                .exists(),
+            "the merged authored node file must not survive the rollback"
+        );
+        // The rebuild recorded the abandoned merge HEAD in the derived index,
+        // so it no longer matches the restored HEAD and is discarded.
+        let main_trans = repo.apg_root().join(specs::TRANS);
+        assert!(
+            !main_trans.join("db.lbug").exists(),
+            "main's stale derived index must be discarded when it no longer matches the restored HEAD"
+        );
+        assert!(
+            !git::is_fresh(&repo.apg_root()),
+            "with no derived index main cannot serve as fresh"
+        );
+        // The project stays retryable: worktree + branch + branch DB remain.
+        assert!(wt.is_dir(), "the worktree must remain for the retry");
+        assert!(
+            wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+            "the branch DB must remain"
+        );
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        assert!(
+            main_repo.find_worktree("foo").is_ok(),
+            "the worktree must stay registered for the retry"
+        );
+        assert!(
+            main_repo
+                .find_branch("foo", git2::BranchType::Local)
+                .is_ok(),
+            "the project branch must stay for the retry"
+        );
+
+        // The retried merge, with a real full scan, lands and self-cleans.
+        project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
+        assert_eq!(
+            repo.head_sha(),
+            foo_tip.to_string(),
+            "the retried merge must land the project tip"
+        );
+        assert!(!wt.exists(), "the merged worktree must be removed");
+        assert!(
+            main_repo.find_worktree("foo").is_err(),
+            "the merged worktree must be unregistered"
+        );
+        assert!(
+            main_repo
+                .find_branch("foo", git2::BranchType::Local)
+                .is_err(),
+            "the merged branch must be deleted"
+        );
+        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+        assert!(
+            db.has_node("requirements.requirement.timer"),
+            "the retried rebuild must land the merged spec"
+        );
+        assert!(
+            db.has_node(format!("{MOD_FQN}.Store").as_str()),
+            "the retried rebuild must land the claimed code"
+        );
+        drop(db);
+        assert!(
+            !git::is_stale(&repo.apg_root()),
+            "main's scan_meta must be fresh after the retried rebuild"
+        );
+        assert!(
+            repo.is_clean(),
+            "main must be clean after the retried merge"
+        );
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
     // phase-02: `apg project delete <name>` — the abandon path. Every
     // refusal names the actual state + one fix command; success removes the
     // worktree + deletes the branch (commits discarded); never the default
