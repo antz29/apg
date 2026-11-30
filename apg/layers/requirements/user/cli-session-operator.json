@@ -44,6 +44,11 @@
       "kind": "requires",
       "target": "requirements.requirement.session-write-through-to-the-database",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.durable-write-leaves-graph-fresh",
+      "properties": {}
     }
   ],
   "in": []

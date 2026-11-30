@@ -7,5 +7,11 @@
     "feature": "scan-freshness"
   },
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    }
+  ]
 }
