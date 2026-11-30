@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "manifest-write-failure-e2e-pins-pin-literal",
+  "body": "The write-failure e2e's second-run assertion hardcodes the embedded @opencode/plugin pin (2.4.3), matching the sibling manifest e2e tests; a pin bump must update this literal alongside them. The root-skip probe is a writability probe on the read-only manifest rather than an euid read, so it also covers permission-ignoring mounts.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
