@@ -5298,4 +5298,257 @@ mod e2e {
 
         testutil::remove(&repo);
     }
+
+    /// A durable write-through that re-MERGEs the multi-pair `Details` group
+    /// must leave the authored digest equal to the tree's.
+    ///
+    /// LadybugDB 0.22.3 mis-binds a rel group's `a.fqn` across its pair
+    /// sub-tables once a COPY-written group is MERGE-projected: a label-pinned
+    /// `MATCH (a:<from>)-[:Details]->(b:<to>) RETURN a.fqn, b.fqn` then reports
+    /// a neighbouring row's from-FQN. `seed_authored_identity` (the DB-side
+    /// digest the durable-write staleness gate compares) reads exactly that
+    /// form, so the next durable write is refused with `differing: authored
+    /// digest`.
+    ///
+    /// The fixture carries the two ingredients a fresh full load lacks. Scale:
+    /// the read's plan resolves the group differently once the destination
+    /// code tables are large, so the cold scan COPYs 20000 modules × (module +
+    /// struct + function + file). Layout: the Notes and the four populated
+    /// `Details` pair sub-tables are written as deterministic PARQUET load
+    /// files — the Note table in reverse order, so its row order differs from
+    /// the rel from-column order — and COPYed over the code tables. The
+    /// write-through then MERGEs the same 340 Function / 25 File / 15 Struct /
+    /// 5 Module rows, so nothing changes and the digest must not move. A
+    /// from-FQN predicate (`WHERE a.fqn <> ''`) forces the from node through
+    /// its own node table and keeps the digest stable.
+    #[test]
+    #[ignore = "e2e tier: real I/O (db.lbug/temp dir/git/process); run via cargo test-e2e"]
+    fn details_rel_group_projection_keeps_the_authored_digest_equal() {
+        const MODULES: usize = 20000;
+        const FUNCTION_NOTES: usize = 340;
+        const FILE_NOTES: usize = 25;
+        const STRUCT_NOTES: usize = 15;
+        const MODULE_NOTES: usize = 5;
+        const TOTAL_NOTES: usize = FUNCTION_NOTES + FILE_NOTES + STRUCT_NOTES + MODULE_NOTES;
+
+        let repo = Repo::new("nodecmd-details-digest");
+        let wt = repo.start_project("foo");
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // The code universe: `MODULES` modules, each with one struct, one
+        // function and one file — a detail target of every kind.
+        let mut payload = String::new();
+        for i in 0..MODULES {
+            let module = format!("fixture.m{i}");
+            let struct_fqn = format!("{module}.S{i}");
+            let file = format!("/abs/f{i}.go");
+            payload.push_str(&testutil::module_line(&module));
+            payload.push('\n');
+            payload.push_str(&testutil::struct_line(
+                &format!("s{i}"),
+                &module,
+                &format!("S{i}"),
+                &file,
+            ));
+            payload.push('\n');
+            payload.push_str(&testutil::function_line(
+                &format!("f{i}"),
+                &struct_fqn,
+                &format!("F{i}"),
+                &file,
+            ));
+            payload.push('\n');
+            payload.push_str(&testutil::file_line(&file, &module, 100));
+            payload.push('\n');
+        }
+
+        // The Notes: one `details` edge each, distributed across the four code
+        // pair sub-tables exactly like the live spec.
+        let mut notes: Vec<NodeFile> = Vec::new();
+        let add_note = |target: String, notes: &mut Vec<NodeFile>| {
+            let i = notes.len();
+            let mut note = node("implementation", "note", &format!("n{i}"));
+            note.out = vec![testutil::out_edge("details", &target)];
+            notes.push(note);
+        };
+        for i in 0..FUNCTION_NOTES {
+            add_note(format!("go.fixture.m{i}.S{i}.F{i}"), &mut notes);
+        }
+        for i in 0..FILE_NOTES {
+            add_note(format!("/abs/f{i}.go"), &mut notes);
+        }
+        for i in 0..STRUCT_NOTES {
+            add_note(format!("go.fixture.m{i}.S{i}"), &mut notes);
+        }
+        for i in 0..MODULE_NOTES {
+            add_note(format!("go.fixture.m{i}"), &mut notes);
+        }
+        wt_write(&wt, "code/seed.scan.jsonl", &payload);
+        wt_commit(&wt, &["code/seed.scan.jsonl"], "seed the code kinds");
+
+        // The cold scan COPY-writes the large code tables; with no note files
+        // in the tree yet, the whole `Details` group starts empty.
+        testutil::scan_checkout(&wt).unwrap();
+
+        // The notes land in the durable tree afterwards, so the tree-side
+        // digest and the deterministically COPYed DB rows describe the same
+        // set.
+        for note in &notes {
+            layers::write_node(&wt_apg, note).unwrap();
+        }
+
+        let db_path = wt_apg.join(specs::TRANS).join("db.lbug");
+
+        // The deterministic COPY half of the fixture: the Notes and the four
+        // populated `Details` pair sub-tables are COPYed over the scan's large
+        // code tables, with `note.parquet` in REVERSE note order so the Note
+        // node table's row order differs from the rel from-column order. That
+        // is the layout the production write-through's MERGE projection then
+        // meets.
+        let dir = wt.join("loadfiles");
+        std::fs::create_dir_all(&dir).unwrap();
+        apg::load::build_load_files(&apg::graph::Graph::default(), &dir).unwrap();
+        let note_fqns: Vec<String> = (0..TOTAL_NOTES)
+            .rev()
+            .map(|i| format!("implementation.note.n{i}"))
+            .collect();
+        apg::load::write_parquet(
+            &dir.join("note.parquet"),
+            &[
+                ("fqn", apg::load::Col::Str(note_fqns)),
+                (
+                    "body",
+                    apg::load::Col::Str(vec![String::new(); TOTAL_NOTES]),
+                ),
+                (
+                    "kind",
+                    apg::load::Col::Str(vec![String::new(); TOTAL_NOTES]),
+                ),
+                (
+                    "properties",
+                    apg::load::Col::Str(vec!["{}".to_string(); TOTAL_NOTES]),
+                ),
+                ("updated", apg::load::Col::I64(vec![0; TOTAL_NOTES])),
+            ],
+        )
+        .unwrap();
+        let mut function_from = Vec::new();
+        let mut function_to = Vec::new();
+        for i in 0..FUNCTION_NOTES {
+            function_from.push(format!("implementation.note.n{i}"));
+            function_to.push(format!("go.fixture.m{i}.S{i}.F{i}"));
+        }
+        let mut file_from = Vec::new();
+        let mut file_to = Vec::new();
+        for i in 0..FILE_NOTES {
+            file_from.push(format!("implementation.note.n{}", FUNCTION_NOTES + i));
+            file_to.push(format!("/abs/f{i}.go"));
+        }
+        let mut struct_from = Vec::new();
+        let mut struct_to = Vec::new();
+        for i in 0..STRUCT_NOTES {
+            struct_from.push(format!(
+                "implementation.note.n{}",
+                FUNCTION_NOTES + FILE_NOTES + i
+            ));
+            struct_to.push(format!("go.fixture.m{i}.S{i}"));
+        }
+        let mut module_from = Vec::new();
+        let mut module_to = Vec::new();
+        for i in 0..MODULE_NOTES {
+            module_from.push(format!(
+                "implementation.note.n{}",
+                FUNCTION_NOTES + FILE_NOTES + STRUCT_NOTES + i
+            ));
+            module_to.push(format!("go.fixture.m{i}"));
+        }
+        for (name, from, to) in [
+            ("details_note_function.parquet", function_from, function_to),
+            ("details_note_file.parquet", file_from, file_to),
+            ("details_note_struct.parquet", struct_from, struct_to),
+            ("details_note_module.parquet", module_from, module_to),
+        ] {
+            let n = from.len();
+            apg::load::write_parquet(
+                &dir.join(name),
+                &[
+                    ("from", apg::load::Col::Str(from)),
+                    ("to", apg::load::Col::Str(to)),
+                    ("properties", apg::load::Col::Str(vec!["{}".to_string(); n])),
+                ],
+            )
+            .unwrap();
+        }
+        {
+            let db = lbug::Database::new(&db_path, testutil::fixture_db_config()).unwrap();
+            let conn = lbug::Connection::new(&db).unwrap();
+            apg::load::copy_from(&conn, &dir).unwrap();
+        }
+
+        // Baseline: the COPY-built DB agrees with the tree.
+        let before = apg::splice::seed::seed_authored_identity(&db_path).unwrap();
+        let tree_before = apg::splice::seed::tree_authored_identity(&wt_apg).unwrap();
+        assert_eq!(
+            before, tree_before,
+            "the COPY-written fixture must agree with the tree before any MERGE"
+        );
+
+        // The durable write-through re-projection: MERGE every Note and
+        // Details row. It changes no row (same identities, same properties), so
+        // the authored digest must not move.
+        let mut records: Vec<Record> = (0..TOTAL_NOTES)
+            .map(|i| Record::Note {
+                fqn: format!("implementation.note.n{i}"),
+                body: String::new(),
+                kind: String::new(),
+                properties: Default::default(),
+            })
+            .collect();
+        let mut push = |from: String, to: String| {
+            records.push(Record::Details {
+                from,
+                to,
+                properties: Default::default(),
+            })
+        };
+        for i in 0..FUNCTION_NOTES {
+            push(
+                format!("implementation.note.n{i}"),
+                format!("go.fixture.m{i}.S{i}.F{i}"),
+            );
+        }
+        for i in 0..FILE_NOTES {
+            push(
+                format!("implementation.note.n{}", FUNCTION_NOTES + i),
+                format!("/abs/f{i}.go"),
+            );
+        }
+        for i in 0..STRUCT_NOTES {
+            push(
+                format!("implementation.note.n{}", FUNCTION_NOTES + FILE_NOTES + i),
+                format!("go.fixture.m{i}.S{i}"),
+            );
+        }
+        for i in 0..MODULE_NOTES {
+            push(
+                format!(
+                    "implementation.note.n{}",
+                    FUNCTION_NOTES + FILE_NOTES + STRUCT_NOTES + i
+                ),
+                format!("go.fixture.m{i}"),
+            );
+        }
+        apg::artifacts::reingest_layers(&wt_apg, &BTreeSet::new(), &records).unwrap();
+
+        // Immediately after the re-projection the DB's authored digest must
+        // still equal the tree's: no row changed.
+        let seed_after = apg::splice::seed::seed_authored_identity(&db_path).unwrap();
+        let tree_after = apg::splice::seed::tree_authored_identity(&wt_apg).unwrap();
+        assert_eq!(
+            seed_after, tree_after,
+            "a Details MERGE projection must leave seed_authored_identity == tree_authored_identity"
+        );
+
+        testutil::remove(&repo);
+    }
 }
