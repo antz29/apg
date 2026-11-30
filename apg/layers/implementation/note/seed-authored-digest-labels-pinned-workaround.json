@@ -4,6 +4,12 @@
   "name": "seed-authored-digest-labels-pinned-workaround",
   "body": "`seed_authored_identity` reads each authored rel edge label-pinned per declared pair, working around a LadybugDB 0.22.3 unlabelled rel-group join mis-bind (an unlabelled `(a)-[:T]->(b)` scan can mis-bind `a.fqn` across pair sub-tables after a MERGE-written rel group). Collapse back to a per-table unlabelled scan if a future engine fixes unlabelled endpoint binding.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.splice.seed.seed_authored_identity",
+      "properties": {}
+    }
+  ],
   "in": []
 }
