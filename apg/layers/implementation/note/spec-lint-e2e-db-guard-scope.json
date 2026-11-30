@@ -4,6 +4,12 @@
   "name": "spec-lint-e2e-db-guard-scope",
   "body": "`DB_GUARD` serializes the five `spec_lint_e2e` cases that open or derive the in-process database (the two child-process-only cases do not take it), capping the process address-space peak; it costs wall time in isolation (about 8 s vs about 2 s) and is per-file only. Limit: a new case in this file that opens an in-process database without taking the guard reintroduces the VA flake; upgrade by removing the guard once in-process opens adopt the fixture config.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/spec_lint_e2e.rs",
+      "properties": {}
+    }
+  ],
   "in": []
 }
