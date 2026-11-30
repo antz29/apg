@@ -104,6 +104,11 @@
       "kind": "implemented-by",
       "target": "rust.incremental_e2e.e2e.foreign_partial_record_never_publishes_a_wrong_language_set",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.project_cmd_e2e.e2e.merge_guard_refuses_a_language_incomplete_main_graph",
+      "properties": {}
     }
   ],
   "in": [
