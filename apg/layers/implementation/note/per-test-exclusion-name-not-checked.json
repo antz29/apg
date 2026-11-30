@@ -4,6 +4,12 @@
   "name": "per-test-exclusion-name-not-checked",
   "body": "A per-test exclusion whose substring matches no test is not diagnosed: `scripts/test-e2e.sh` warns only when an `--exclude` entry names no discovered binary, so renaming an excluded test silently re-includes it in the hermetic selection; upgrade the runner with a per-name match check if per-test excludes become frequent.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "scripts/test-e2e.sh",
+      "properties": {}
+    }
+  ],
   "in": []
 }
