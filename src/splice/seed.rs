@@ -576,37 +576,21 @@ pub fn seed_authored_identity(previous: &Path) -> anyhow::Result<String> {
     // `Contains`/`Calls`/`Uses` tables' code pairs while retaining authored
     // edges whose target is a code FQN (`Details`, `Reviews`,
     // `SpecImplementedBy`).
-    let rel_tables: Vec<&str> = [
-        "Contains",
-        "Calls",
-        "Uses",
-        "Details",
-        "Reviews",
-        "Gates",
-        "Satisfies",
-        "DrivenBy",
-        "Represents",
-        "SpecImplementedBy",
-        "AppliesTo",
-        "Publishes",
-        "Subscribes",
-        "Requires",
-        "Reads",
-        "Writes",
-        "IsRole",
-        "Realises",
-    ]
-    .into_iter()
-    .chain(
-        load::tables::TASK_EDGE_TABLES
-            .iter()
-            .map(|(table, _)| *table),
-    )
-    .collect();
-    for table in rel_tables {
+    //
+    // Each pair is read with BOTH endpoint labels pinned, straight from the one
+    // schema declaration [`load::tables::rel_table_pairs`]: an unlabelled
+    // endpoint read mis-binds `a.fqn` across a rel group's pair sub-tables once
+    // that group has been written by a MERGE projection (LadybugDB 0.22.3), so
+    // a durable write would otherwise leave the digest divergent. A code-label
+    // source can never be an authored node, so its pairs carry no authored row
+    // and are skipped.
+    for &(table, from_label, to_label) in load::tables::rel_table_pairs() {
+        if load::tables::is_code_label(from_label) {
+            continue;
+        }
         let (_, edge_rows) = query_rows(
             &conn,
-            &format!("MATCH (a)-[:{table}]->(b) RETURN a.fqn, b.fqn"),
+            &format!("MATCH (a:{from_label})-[:{table}]->(b:{to_label}) RETURN a.fqn, b.fqn"),
         )?;
         for row in edge_rows {
             let from = cell(&row, 0);
