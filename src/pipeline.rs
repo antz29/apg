@@ -207,16 +207,6 @@ pub(crate) fn run_pipeline_with(
         cleanup_report.span_violations_removed,
     ));
 
-    log.ln(&format!(
-        "graph: {} nodes, {} contain edges, {} calls edges, {} uses edges, {} unresolved calls, {} unresolved uses",
-        graph.nodes.len(),
-        graph.contains.len(),
-        graph.calls.len(),
-        graph.uses.len(),
-        graph.unresolved_calls.len(),
-        graph.unresolved_uses.len(),
-    ));
-
     // Record the just-assembled graph back into the shared
     // content-addressed store (manifest, scan record, per-file fact units, the
     // portable dep/signature/overload indexes). Recording is a best-effort
@@ -343,62 +333,90 @@ pub(crate) fn run_pipeline_with(
         }
         _ => None,
     };
-    if let Some(report) = splice_report {
+    // The graph this run actually loads: the splice branch publishes the seeded
+    // copy; a full-load branch loads the assembled `graph`, or — on a delta
+    // scan whose splice was declined or failed — the full graph re-assembled
+    // from the buffered spool and unchanged-file reuse.
+    let mut full_graph: Option<graph::Graph> = None;
+    if let Some(report) = &splice_report {
         log.ln(&format!(
-            "[load] splice: {} node(s) upserted, {} deleted, {} rel(s) re-inserted, {} unresolved GC'd, scan row refreshed: {}; full load skipped",
+            "[load] splice: {} node(s) upserted, {} deleted, {} rel(s) re-inserted, {} unresolved GC'd, scan row refreshed: {}; database total: {} node(s); full load skipped",
             report.nodes_upserted,
             report.nodes_deleted,
             report.edges_merged,
             report.unresolved_gc,
             report.scan_refreshed,
+            report.database_total,
         ));
         // Publish (the publish narrows it to one artifact):
         // the target state flips ONE artifact — the database — atomically, so
         // the assembled full in-memory graph lands as `db.lbug` alone, with
         // no export argument left to carry.
-    } else {
+    } else if delta {
         // EVERY full-load branch of the incremental path must
         // load the FULL graph. `graph` is the target-only delta graph above, so
         // re-assemble the full graph from the buffered spool plus the
         // unchanged-file reuse plan — covering both causes: `try_splice_build`
         // declining (a guard refusal or a mid-sequence DML failure) and
         // `force_full_load` short-circuiting the splice entirely.
-        let full_graph = if delta {
-            log.ln(
-                "[load] full-load fallback: re-assembling the full graph (buffered spool + unchanged-file reuse) — the delta graph is never loaded",
-            );
-            let plan = input
-                .and_then(|i| i.reuse.as_ref())
-                .expect("an incremental delta scan always carries a reuse plan");
-            let holder = cache::FactStore::at(plan.store_root.clone()).load();
-            let reuse = plan.reuse(&holder);
-            let opts = ingest::IngestOptions {
-                blacklist,
-                language,
-                config,
-                base,
-            };
-            let (mut assembled, _) =
-                ingest::ingest_with_reuse(delta_spool.iter().cloned(), &opts, Some(&reuse), None);
-            // The ORDINARY cleanup: this is the full graph, not a delta-shaped
-            // one, so none of the seed-universe pruning applies.
-            cleanup(
-                &mut assembled,
-                &CleanupOptions {
-                    user_excludes: path_excludes.to_vec(),
-                    language: language.to_string(),
-                    universe: BTreeSet::new(),
-                },
-            );
-            Some(assembled)
-        } else {
-            None
+        log.ln(
+            "[load] full-load fallback: re-assembling the full graph (buffered spool + unchanged-file reuse) — the delta graph is never loaded",
+        );
+        let plan = input
+            .and_then(|i| i.reuse.as_ref())
+            .expect("an incremental delta scan always carries a reuse plan");
+        let holder = cache::FactStore::at(plan.store_root.clone()).load();
+        let reuse = plan.reuse(&holder);
+        let opts = ingest::IngestOptions {
+            blacklist,
+            language,
+            config,
+            base,
         };
-        let graph = full_graph.as_ref().unwrap_or(&graph);
+        let (mut assembled, _) =
+            ingest::ingest_with_reuse(delta_spool.iter().cloned(), &opts, Some(&reuse), None);
+        // The ORDINARY cleanup: this is the full graph, not a delta-shaped
+        // one, so none of the seed-universe pruning applies.
+        cleanup(
+            &mut assembled,
+            &CleanupOptions {
+                user_excludes: path_excludes.to_vec(),
+                language: language.to_string(),
+                universe: BTreeSet::new(),
+            },
+        );
+        full_graph = Some(assembled);
+    }
+
+    // The ordinary scan summary, named by the load path: this is the work of
+    // THIS run, distinct from the whole-database total a delta/splice run
+    // prints beside its splice counts above. A full-load fallback reports the
+    // re-assembled full graph it actually loads, never the delta graph.
+    let loaded = full_graph.as_ref().unwrap_or(&graph);
+    let load_path = if splice_report.is_some() {
+        "delta"
+    } else if full_graph.is_some() {
+        "full-load fallback"
+    } else if warm {
+        "warm replay"
+    } else {
+        "full load"
+    };
+    log.ln(&format!(
+        "graph ({load_path}): {} nodes, {} contain edges, {} calls edges, {} uses edges, {} unresolved calls, {} unresolved uses",
+        loaded.nodes.len(),
+        loaded.contains.len(),
+        loaded.calls.len(),
+        loaded.uses.len(),
+        loaded.unresolved_calls.len(),
+        loaded.unresolved_uses.len(),
+    ));
+
+    if splice_report.is_none() {
         let dir = temp_dir();
         std::fs::create_dir_all(&dir).unwrap();
         log.ln("[load] writing parquet load files...");
-        load::build_load_files(graph, &dir).unwrap();
+        load::build_load_files(loaded, &dir).unwrap();
         log.ln("[load] parquet files written");
 
         // cwd is `.trans`, so the derived index lives at "."; discard the index
