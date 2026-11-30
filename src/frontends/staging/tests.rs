@@ -56,4 +56,21 @@ mod unit {
         }
         assert!(!is_pruned_frontend_dir("src"));
     }
+
+    /// A frontend's test-suffixed files carry no shipped source, so the watch
+    /// skips them; a production file whose name merely contains "test" stays
+    /// watched.
+    #[test]
+    fn is_test_only_file_skips_suffixes_and_keeps_self_test_h() {
+        for name in [
+            "tests.rs",
+            "foo_test.go",
+            "FooTest.java",
+            "foo.test.ts",
+            "foo_test.rs",
+        ] {
+            assert!(is_test_only_file(name), "{name} must be test-only");
+        }
+        assert!(!is_test_only_file("src/cpplib/self_test.h"));
+    }
 }
