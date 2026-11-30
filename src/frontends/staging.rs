@@ -38,5 +38,17 @@ pub fn is_pruned_frontend_dir(name: &str) -> bool {
     )
 }
 
+/// True for a file name the frontend source watch skips as test-only: an exact
+/// `tests.rs`, or a name ending `_test.go`, `Test.java`, `.test.ts` or
+/// `_test.rs`. A production file whose name merely contains "test"
+/// (`src/cpplib/self_test.h`) is not test-only and stays watched.
+pub fn is_test_only_file(name: &str) -> bool {
+    name == "tests.rs"
+        || name.ends_with("_test.go")
+        || name.ends_with("Test.java")
+        || name.ends_with(".test.ts")
+        || name.ends_with("_test.rs")
+}
+
 #[cfg(test)]
 mod tests;
