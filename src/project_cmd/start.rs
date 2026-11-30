@@ -28,10 +28,11 @@ pub(crate) fn project_start(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The default rebuild: a real `apg scan` of the main checkout (production).
+/// The default rebuild: a forced (full-load) `apg scan` of the main checkout
+/// (production), so a corrupt derived index cannot survive the merge rebuild.
 /// The optional `ScanFn` override lets tests drive a hermetic rebuild.
 pub(crate) fn real_scan(dir: &Path) -> anyhow::Result<()> {
-    crate::cmd_scan(&[dir.display().to_string()])
+    crate::cmd_scan(&["--force".to_string(), dir.display().to_string()])
 }
 
 /// The rebuild injection seam (`project merge`'s main rebuild).

@@ -201,21 +201,20 @@ pub fn project_merge_at(
         repo.checkout_head(Some(&mut git2::build::CheckoutBuilder::new().force()))?;
     }
 
-    // Main rebuild: a plain scan on main, and it is unconditional — every
-    // change-set (a spec-only one included) takes this same rebuild, with no
-    // source-diff or spec-only short-circuit: the merged authored rows are in
+    // Main rebuild: a forced, full-load scan on main, and it is unconditional —
+    // every change-set (a spec-only one included) takes this same rebuild, with
+    // no source-diff or spec-only short-circuit: the merged authored rows are in
     // main's database only after this rebuild assembles them from
     // `apg/layers/**` plus the scanned code, so skipping it would leave the
     // database stale. The rebuild is then guarded: every merged `implemented-by`
-    // target must resolve in main's rebuilt code universe. A changed tree can
-    // take the delta/splice path, which assembles records without re-running
-    // the scan-time spec validation, so without this check a merge could land a
-    // spec-violating index. Cleanup runs ONLY on the success path; a rebuild or
-    // guard failure instead rolls the merge back (below), leaving the worktree
-    // and branch for the retry. The worktree is unregistered + removed and the
-    // project branch deleted (safe: the merged branch is by definition merged
-    // into the default branch; the default branch itself is hard-refused inside
-    // delete_branch).
+    // target must resolve in main's rebuilt code universe. An assembly path that
+    // skips the scan-time spec validation would otherwise land a spec-violating
+    // index, so without this check a merge could land one. Cleanup runs ONLY on
+    // the success path; a rebuild or guard failure instead rolls the merge back
+    // (below), leaving the worktree and branch for the retry. The worktree is
+    // unregistered + removed and the project branch deleted (safe: the merged
+    // branch is by definition merged into the default branch; the default branch
+    // itself is hard-refused inside delete_branch).
     let rebuild = rebuild.unwrap_or(&real_scan);
     let rebuilt_and_valid = rebuild_catching_panic(&identity.main_root, rebuild).and_then(|()| {
         // Read the merged layer store and validate every `implemented-by`
