@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "scan-summary-emitted-after-load-dispatch",
+  "body": "The ordinary scan summary is emitted after the DB-build dispatch so it can name the actual load path, not inside the ingest-assembly log section; a test that asserts the old pre-dispatch position must reorder the emission rather than move the summary back.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
