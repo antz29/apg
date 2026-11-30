@@ -9,6 +9,29 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.32.2
+
+Patch release: correct scan reuse across worktrees, a forced post-merge rebuild,
+and durable writes that leave the graph fresh.
+
+**Scan reuse.** A non-forced scan that reuses another worktree's shared fact set
+no longer publishes a wrong Language set: `warm_prepared` rejects a
+foreign/partial record and `prepare` promotes a foreign/partial reused language,
+so the stream reruns and reproduces a forced rebuild's node set.
+
+**Merge rebuild.** `apg project merge`'s post-merge main rebuild is a forced full
+load, so a Language-only corrupt index cannot land; the existing
+`implemented-by` guard and unland rollback remain.
+
+**Durable-write freshness.** `seed_authored_identity` reads each authored rel
+edge per declared pair with both endpoint labels pinned, working around a
+LadybugDB 0.22.3 unlabelled rel-group join mis-bind, so a durable write leaves
+the graph fresh for the next mutation without a forced scan.
+
+**No durable-spec model change.** One requirement
+(`durable-write-leaves-graph-fresh`) was added — a normal spec delta, not a
+model change. No migration is required.
+
 ## v0.32.1
 
 Patch release: a merge guard for spec-violating indexes, hardened `apg init`
