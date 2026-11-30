@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "manifest-refusal-reason-third-none-shape",
+  "body": "The classifier distinguishes unparseable JSON from a valid-JSON non-object root; it does not cover the third shape merge_plugin_pin rejects — an object whose `dependencies` value is not an object — which still falls back to the does-not-declare-the-dependency warning. Upgrade to a precise cause if a future test or manifest case exercises a non-object `dependencies`.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
