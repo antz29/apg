@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "merge-regression-pins-via-dropped-code-ref",
-  "body": "The merge Language-integrity regression pins the guarantee through a dropped claimed code FQN in the rebuilt universe, not a dedicated Language-set completeness check, because the merge guard validates code refs only. Upgrade the test to a per-language completeness assertion if such a check is added to the guard.",
+  "body": "The merge Language-integrity regression pins two things: the post-rebuild guard refuses whenever main's rebuilt universe omits a claimed code FQN (it deletes the whole `go` subtree, including the claimed Struct), and the production default rebuild carries the forced-full-load marker `[scan] forced rebuild (--force) — full scan`, so removing `--force` from `real_scan` fails the test. Its default-seam step assumes the fixture carries only synthetic payload code a real scan cannot reproduce; upgrade the assertion if the fixture gains real Go source, since the real merge would then land.",
   "properties": {},
   "out": [
     {
