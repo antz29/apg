@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "durable-write-leaves-graph-fresh",
+  "body": "A durable write leaves its worktree's graph fresh, so the next mutation or verification run immediately afterwards in that worktree treats the graph as fresh.",
+  "properties": {
+    "feature": "scan-freshness"
+  },
+  "out": [],
+  "in": []
+}
