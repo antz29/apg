@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "seed-authored-digest-labels-pinned-workaround",
-  "body": "`seed_authored_identity` reads each authored rel edge label-pinned per declared pair, working around a LadybugDB 0.22.3 unlabelled rel-group join mis-bind (an unlabelled `(a)-[:T]->(b)` scan can mis-bind `a.fqn` across pair sub-tables after a MERGE-written rel group). Collapse back to a per-table unlabelled scan if a future engine fixes unlabelled endpoint binding.",
+  "body": "`seed_authored_identity` reads each authored rel edge label-pinned per declared pair and with a non-empty from-FQN predicate, working around the pinned LadybugDB 0.22.3 rel-group projection mis-bind: after a MERGE-written multi-pair rel group the per-pair read can project a neighbouring row's from node into `a.fqn`, so the predicate forces the from node through its own table. Label pinning alone is insufficient. Drop the predicate and collapse to a per-table unlabelled scan if a future engine fixes endpoint binding.",
   "properties": {},
   "out": [
     {
