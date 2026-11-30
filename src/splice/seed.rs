@@ -577,20 +577,25 @@ pub fn seed_authored_identity(previous: &Path) -> anyhow::Result<String> {
     // edges whose target is a code FQN (`Details`, `Reviews`,
     // `SpecImplementedBy`).
     //
-    // Each pair is read with BOTH endpoint labels pinned, straight from the one
-    // schema declaration [`load::tables::rel_table_pairs`]: an unlabelled
-    // endpoint read mis-binds `a.fqn` across a rel group's pair sub-tables once
-    // that group has been written by a MERGE projection (LadybugDB 0.22.3), so
-    // a durable write would otherwise leave the digest divergent. A code-label
-    // source can never be an authored node, so its pairs carry no authored row
-    // and are skipped.
+    // Each pair is read with BOTH endpoint labels pinned AND a from-FQN
+    // predicate, straight from the one schema declaration
+    // [`load::tables::rel_table_pairs`]: once a rel group has been written by a
+    // MERGE projection, a label-pinned read alone still lets LadybugDB 0.22.3
+    // project an off-pair `a.fqn` across the group's sub-tables, so a durable
+    // write would otherwise leave the digest divergent. The predicate (`a.fqn
+    // <> ''`) excludes nothing — every authored node's primary key is
+    // non-empty — while forcing the from node through its own table. A
+    // code-label source can never be an authored node, so its pairs carry no
+    // authored row and are skipped.
     for &(table, from_label, to_label) in load::tables::rel_table_pairs() {
         if load::tables::is_code_label(from_label) {
             continue;
         }
         let (_, edge_rows) = query_rows(
             &conn,
-            &format!("MATCH (a:{from_label})-[:{table}]->(b:{to_label}) RETURN a.fqn, b.fqn"),
+            &format!(
+                "MATCH (a:{from_label})-[:{table}]->(b:{to_label}) WHERE a.fqn <> '' RETURN a.fqn, b.fqn"
+            ),
         )?;
         for row in edge_rows {
             let from = cell(&row, 0);
