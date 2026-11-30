@@ -40,6 +40,14 @@ fn wt_write(wt: &Path, rel: &str, content: &str) {
 mod e2e {
     use super::*;
 
+    /// Serializes the cases that open or derive an in-process database. Such an
+    /// open (`write_project`/`ArtifactDb::open`/`scan_checkout`) takes the
+    /// engine's ~8 TiB virtual-address reservation per `Database` unless
+    /// `APG_DB_*` is set, which the test process never sets; several of them
+    /// running at once at 5+ libtest threads exhausts the process address space.
+    /// Child-process-only cases do not take this guard.
+    static DB_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// `apg spec lint` reports the deterministic R3/R4 violations and the
     /// shared whole-model cardinalities as ERRORS against a scratch `/tmp`
     /// repo: R3 (two notes detailing one node) and R4 (a note whose `details`
@@ -58,6 +66,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn spec_lint_reports_r3_r4_and_skips_delta_gates() {
+        let _db = DB_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let (apg_root, repo, wt) = wt_fixture("report");
 
         // Real scanned code: the branch gets a current `db.lbug` and the
@@ -198,6 +207,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn node_add_and_update_emit_advisory_wording_warning() {
+        let _db = DB_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let (apg_root, repo, wt) = wt_fixture("advisory");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -473,6 +483,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (node files/git/process); run via cargo test-e2e"]
     fn spec_lint_tier_scopes_domain_violations() {
+        let _db = DB_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let repo = Repo::new("speclint-tier-domain");
         let wt = repo.start_project("foo");
         let apg_root = wt.join(specs::LAYOUT);
@@ -616,6 +627,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (node files/git/process); run via cargo test-e2e"]
     fn spec_lint_tier_scopes_requirements_violations() {
+        let _db = DB_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let repo = Repo::new("speclint-tier-req");
         let wt = repo.start_project("foo");
         let apg_root = wt.join(specs::LAYOUT);
@@ -734,6 +746,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (node files/git/process); run via cargo test-e2e"]
     fn tier_scoped_constraint_with_metadata_is_authorable() {
+        let _db = DB_GUARD.lock().unwrap_or_else(|e| e.into_inner());
         let (apg_root, repo, wt) = wt_fixture("attaches");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
