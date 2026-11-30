@@ -789,4 +789,32 @@ Patch only.
             "a JSON root that is not an object must yield no merge"
         );
     }
+
+    /// `manifest_refusal_reason` separates the two refusal causes: an
+    /// unparseable manifest keeps the historical `is not valid JSON` wording,
+    /// valid JSON whose root is not an object gets a distinct cause, and a
+    /// mergeable object is not refused at all.
+    #[test]
+    fn manifest_refusal_reason_distinguishes_the_two_causes() {
+        let unparseable =
+            manifest_refusal_reason("not json").expect("unparseable JSON must be refused");
+        assert_eq!(
+            unparseable, "is not valid JSON",
+            "the unparseable cause keeps the historical wording"
+        );
+
+        for non_object in ["[]", "42"] {
+            let cause = manifest_refusal_reason(non_object)
+                .expect("a valid non-object JSON root must be refused");
+            assert_ne!(
+                cause, unparseable,
+                "a non-object JSON root must yield a cause distinct from unparseable JSON"
+            );
+        }
+
+        assert!(
+            manifest_refusal_reason(r#"{"name":"x"}"#).is_none(),
+            "a mergeable JSON object must not be refused"
+        );
+    }
 }
