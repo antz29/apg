@@ -4,6 +4,12 @@
   "name": "details-regression-fixture-scale",
   "body": "The details rel-group projection regression builds about 80k code nodes (roughly 6.5 s per e2e run) because the mis-bind only appears at that read-plan scale; revisit if the engine planner or the fixture cost changes.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.node_cmd_e2e.e2e.details_rel_group_projection_keeps_the_authored_digest_equal",
+      "properties": {}
+    }
+  ],
   "in": []
 }
