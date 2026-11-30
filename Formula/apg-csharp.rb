@@ -14,8 +14,8 @@ class ApgCsharp < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.32.2"
-    rebuild 22
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "9b8ab2649f8877bd806d6f86e5ba0fbae097e017f4f36784825b87f416b83548"
+    rebuild 23
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "41c7092727751e6f3295c30a458a65f864d19df6b0fc860f56beefdfcc4469ed"
   end
 
   depends_on "dotnet" => :build

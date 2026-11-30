@@ -16,8 +16,8 @@ class ApgPy < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.32.2"
-    rebuild 22
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "8491c03b0e78d8d354a4464fb861e601c3ee2bbb60f73a9260e1538cb7f91b8e"
+    rebuild 23
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "a243d99e50c0b3332d0f116ea7e35c552c7c7d9c4c8afb62688d75e06950513d"
   end
 
   # A bottle block is merged here by the bottle workflow once this formula is

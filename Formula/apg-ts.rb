@@ -16,8 +16,8 @@ class ApgTs < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.32.2"
-    rebuild 22
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "217988d61f84152a27d4e997fd50597cd9cab47ab40d0d5047da7f73600d9fbd"
+    rebuild 23
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "4815cce23989591d14ad3d8b7241638a455b6cebe6e8111ea8b76ab618ab2eac"
   end
 
   depends_on "node" # npm ci to fetch typescript at build; node at scan time
