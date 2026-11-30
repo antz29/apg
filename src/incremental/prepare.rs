@@ -616,15 +616,21 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
     // A language whose scaffolding record cannot reconstruct exactly its
     // observed input set cannot be replayed when its frontend is skipped: a
     // missing record leaves pass 2b inserting a `Language` root and modules
-    // nothing attests, and a present record that omits a declaration its own
-    // reused units carry replays an incomplete language. Promote every one of
-    // its observed files into the target set so its frontend runs and re-emits
-    // (and re-records) that language — the prepare-side analog of
-    // `warm::warm_prepared`'s record-missing/record-incomplete fallback. Only a
-    // partial scan (a non-empty target set) can skip a language — an empty
-    // target set runs every frontend unfiltered — so an empty set is left
-    // untouched, and the `inputs_digest` file-set spelling (language bucket,
-    // tool-owned layout pruned) matches pass 2b's read.
+    // nothing attests, a present record that omits a declaration its own reused
+    // units carry replays an incomplete language, a record whose recorded
+    // Language set is foreign or partial (another root attested, a module not
+    // rooted at its language, a `Language -> Module` edge naming another root)
+    // replays the wrong Language set, and a reused unit naming a language root
+    // as an unresolved target shadows that root (pass 2b admits the placeholder
+    // first and never replaces a present node). Promote every one of its
+    // observed files into the target set so its frontend runs and re-emits (and
+    // re-records) that language — the prepare-side analog of
+    // `warm::warm_prepared`'s record fallback. Only a partial scan (a non-empty
+    // target set) can skip a language — an empty target set runs every frontend
+    // unfiltered — so an empty set is left untouched, and the `inputs_digest`
+    // file-set spelling (language bucket, tool-owned layout pruned) matches
+    // pass 2b's read. A record attesting no root (a legacy row) keeps the
+    // existing contract.
     if !targets_rel.is_empty() {
         let store = FactStore::at(store_root.clone()).load();
         let configured: BTreeSet<&str> = config
@@ -639,27 +645,48 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
             .filter(|rel| *rel != "apg" && !rel.starts_with("apg/"))
             .map(|rel| language_of(rel))
             .collect();
+        // Every language root a reused unit names as an unresolved target.
+        let shadowed: BTreeSet<String> = reuse_candidates
+            .iter()
+            .filter_map(|f| store.candidate(&f.lang, &f.rel, &f.oid, &cache_key))
+            .flat_map(|(frag, _)| frag.nodes)
+            .filter(|n| n.kind == "unresolved")
+            .map(|n| n.fqn)
+            .collect();
         for lang in observed {
             if !configured.contains(lang) || with_targets.contains(lang) {
                 continue;
             }
             let digest = crate::cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
-            let reproducible = store
-                .scaffolding(lang, &cache_key, &digest)
-                .is_some_and(|record| {
-                    let files: Vec<(String, String, String)> = reuse_candidates
-                        .iter()
-                        .filter(|f| f.lang == lang)
-                        .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
-                        .collect();
-                    crate::warm::record_reproduces_language_modules(
-                        lang,
-                        &record.modules,
-                        &files,
-                        &store,
-                        &cache_key,
-                    )
-                });
+            let reproducible = !shadowed.contains(lang)
+                && store
+                    .scaffolding(lang, &cache_key, &digest)
+                    .is_some_and(|record| {
+                        let prefix = format!("{lang}.");
+                        // Rooted at this language: its own root (the legacy
+                        // spelling of a root module) or a `<lang>.`-prefixed FQN.
+                        let rooted = |fqn: &str| fqn == lang || fqn.starts_with(&prefix);
+                        (record.languages.iter().all(|l| l == lang)
+                            && record.modules.iter().all(|m| rooted(m))
+                            && record
+                                .language_edges
+                                .iter()
+                                .all(|(from, to)| from == lang && rooted(to)))
+                            && {
+                                let files: Vec<(String, String, String)> = reuse_candidates
+                                    .iter()
+                                    .filter(|f| f.lang == lang)
+                                    .map(|f| (f.rel.clone(), f.lang.clone(), f.oid.clone()))
+                                    .collect();
+                                crate::warm::record_reproduces_language_modules(
+                                    lang,
+                                    &record.modules,
+                                    &files,
+                                    &store,
+                                    &cache_key,
+                                )
+                            }
+                    });
             if !reproducible {
                 targets_rel.extend(
                     manifest
