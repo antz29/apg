@@ -7899,6 +7899,118 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// The ordinary scan summary names the load path, and a delta run prints the
+    /// whole-database total from the splice report beside its per-delta counts —
+    /// so a delta cannot be misread as a partial or corrupt graph. The loaded
+    /// graph itself must be unchanged: `apg query`'s node and relationship
+    /// counts agree before and after the delta scan.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn delta_scan_readout_distinguishes_run_from_database_total() {
+        let (base, repo_dir) = winb_scratch("delta-readout", &winb_go_fixture());
+        let home = base.join("home");
+        let init = winb_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            init.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+
+        // A cold full scan builds the seed DB and labels the full-load path.
+        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        let cold_err = String::from_utf8_lossy(&cold.stderr);
+        assert!(
+            cold_err.contains("graph (full load):"),
+            "the cold scan must label the full load: {cold_err}"
+        );
+        assert!(
+            !cold_err.contains("full load skipped"),
+            "the cold scan must not splice: {cold_err}"
+        );
+
+        // Whole-graph counts through the public `apg query` surface.
+        let counts = || -> (String, String) {
+            let nodes = winb_run(
+                &repo_dir,
+                &home,
+                &[
+                    "query",
+                    "MATCH (n) RETURN label(n) AS kind, count(*) AS c ORDER BY kind",
+                ],
+            );
+            assert!(
+                nodes.status.success(),
+                "node counts: {}",
+                String::from_utf8_lossy(&nodes.stderr)
+            );
+            let rels = winb_run(
+                &repo_dir,
+                &home,
+                &[
+                    "query",
+                    "MATCH (a)-[r]->(b) RETURN label(r) AS kind, count(*) AS c ORDER BY kind",
+                ],
+            );
+            assert!(
+                rels.status.success(),
+                "relationship counts: {}",
+                String::from_utf8_lossy(&rels.stderr)
+            );
+            (
+                String::from_utf8_lossy(&nodes.stdout).into_owned(),
+                String::from_utf8_lossy(&rels.stdout).into_owned(),
+            )
+        };
+        let before = counts();
+
+        // A body-only edit: the content key changes, so the next scan is a
+        // delta, but no declaration, edge or unresolved target moves.
+        std::fs::write(
+            repo_dir.join("a/a.go"),
+            "package a\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf is the leaf function.\nfunc Leaf() int { return 42 }\n",
+        )
+        .unwrap();
+
+        let delta = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            delta.status.success(),
+            "delta scan: {}",
+            String::from_utf8_lossy(&delta.stderr)
+        );
+        let delta_err = String::from_utf8_lossy(&delta.stderr);
+        assert!(
+            delta_err.contains("graph (delta):"),
+            "the delta run must label the delta load path: {delta_err}"
+        );
+        assert!(
+            delta_err.contains("[load] splice:") && delta_err.contains("full load skipped"),
+            "the delta run must splice rather than fall back to the full load: {delta_err}"
+        );
+        assert!(
+            delta_err.contains("database total:"),
+            "the splice line must carry the database total: {delta_err}"
+        );
+        assert!(
+            !delta_err.contains("[load] writing parquet load files"),
+            "a delta run must not full-load: {delta_err}"
+        );
+
+        // Only the run's own work is reported; the loaded graph is identical.
+        assert_eq!(
+            before,
+            counts(),
+            "a body-only delta must leave every node and relationship count unchanged"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Every FULL-LOAD branch of an incremental scan
     /// re-assembles the FULL graph before the load — the target-only delta graph
     /// is never handed to `build_load_files`.
