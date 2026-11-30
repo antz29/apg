@@ -1,7 +1,8 @@
 //! `apg project merge` — verify gate → merge-strength validation → merge →
-//! main rebuild → self-cleanup. A failed rebuild rolls the merge back: the
-//! default branch is reset to the pre-merge commit and a stale main derived
-//! graph discarded, so the merge is unlanded and retryable.
+//! main rebuild → self-cleanup. A failed rebuild — or a rebuild that surfaces a
+//! merged spec violation — rolls the merge back: the default branch is reset to
+//! the pre-merge commit and a stale main derived graph discarded, so the merge
+//! is unlanded and retryable.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -32,8 +33,12 @@ pub(crate) fn project_merge(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// Core of `project merge` (split for tests). The default `rebuild` is a real
-/// unguarded `apg scan` of the main checkout; tests override it. After the
-/// verify gate → merge-strength validation → merge → rebuild succeed, the
+/// `apg scan` of the main checkout; tests override it. After the rebuild
+/// succeeds, every merged `implemented-by` target is validated against main's
+/// rebuilt code universe (a no-op planned set), so a rebuild that omitted a
+/// claimed code FQN cannot land a spec-violating index. After the
+/// verify gate → merge-strength validation → merge → rebuild + post-rebuild
+/// validation succeed, the
 /// merged project cleans up after itself: its worktree is removed, its branch
 /// deleted and its registry row removed (self-cleanup; never the default
 /// branch). Every refusal
@@ -196,18 +201,38 @@ pub fn project_merge_at(
         repo.checkout_head(Some(&mut git2::build::CheckoutBuilder::new().force()))?;
     }
 
-    // Main rebuild: a plain unguarded scan on main, and it is unconditional —
-    // every change-set (a spec-only one included) takes this same rebuild, with
-    // no source-diff or spec-only short-circuit: the merged authored rows are in
+    // Main rebuild: a plain scan on main, and it is unconditional — every
+    // change-set (a spec-only one included) takes this same rebuild, with no
+    // source-diff or spec-only short-circuit: the merged authored rows are in
     // main's database only after this rebuild assembles them from
     // `apg/layers/**` plus the scanned code, so skipping it would leave the
-    // database stale. Cleanup runs ONLY on the success path; a rebuild failure
-    // instead rolls the merge back (below), leaving the worktree and branch for
-    // the retry. The worktree is unregistered + removed and the project branch
-    // deleted (safe: the merged branch is by definition merged into the default
-    // branch; the default branch itself is hard-refused inside delete_branch).
+    // database stale. The rebuild is then guarded: every merged `implemented-by`
+    // target must resolve in main's rebuilt code universe. A changed tree can
+    // take the delta/splice path, which assembles records without re-running
+    // the scan-time spec validation, so without this check a merge could land a
+    // spec-violating index. Cleanup runs ONLY on the success path; a rebuild or
+    // guard failure instead rolls the merge back (below), leaving the worktree
+    // and branch for the retry. The worktree is unregistered + removed and the
+    // project branch deleted (safe: the merged branch is by definition merged
+    // into the default branch; the default branch itself is hard-refused inside
+    // delete_branch).
     let rebuild = rebuild.unwrap_or(&real_scan);
-    if let Err(err) = rebuild_catching_panic(&identity.main_root, rebuild) {
+    let rebuilt_and_valid = rebuild_catching_panic(&identity.main_root, rebuild).and_then(|()| {
+        // Read the merged layer store and validate every `implemented-by`
+        // target against the rebuilt code. Main carries no planned nodes, so
+        // the planned universe is empty: an unresolved target is drift, not a
+        // pending promise.
+        let nodes = layers::read_existing_nodes(main_apg_root)?;
+        let refs: Vec<&str> = nodes
+            .iter()
+            .flat_map(|n| n.out.iter())
+            .filter(|e| e.kind == "implemented-by")
+            .map(|e| e.target.as_str())
+            .collect();
+        let (scanned, _planned) = crate::artifacts::code_universes(main_apg_root)?;
+        layers::validate_code_refs(&refs, &scanned, &BTreeSet::new())
+    });
+    if let Err(err) = rebuilt_and_valid {
         // The merge landed but main's derived graph did not follow it. Roll the
         // default branch back to the pre-merge commit so the merge is unlanded,
         // then discard a derived index that no longer matches the restored HEAD
@@ -222,11 +247,11 @@ pub fn project_merge_at(
         }
         if let Err(reset_err) = rollback {
             anyhow::bail!(
-                "main rebuild failed after merging `{name}` and the default branch could not be rolled back to {pre_merge} ({reset_err}) — the merge is landed with a stale graph: {err}. Fix: run `apg scan` in the main checkout."
+                "the post-merge rebuild or its spec validation failed after merging `{name}` and the default branch could not be rolled back to {pre_merge} ({reset_err}) — the merge is landed with a stale graph: {err}. Fix: run `apg scan` in the main checkout."
             );
         }
         anyhow::bail!(
-            "main rebuild failed after merging `{name}` — the merge is unlanded: the default branch was reset to the pre-merge commit {pre_merge} and main's derived graph discarded where it no longer matched. Fix: re-run `apg project merge {name}`. Rebuild error: {err}"
+            "the post-merge rebuild or its spec validation failed after merging `{name}` — the merge is unlanded: the default branch was reset to the pre-merge commit {pre_merge} and main's derived graph discarded where it no longer matched. Fix: re-run `apg project merge {name}`. Rebuild/validation error: {err}"
         );
     }
     git::remove_worktree(&identity.main_root, name)?;
