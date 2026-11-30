@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "init-survives-a-failed-manifest-write",
+  "body": "A failure writing the merged package manifest warns and leaves the user's manifest untouched, so apg init completes and a re-run retries the write.",
+  "properties": {
+    "feature": "opencode-2x-support"
+  },
+  "out": [],
+  "in": []
+}
