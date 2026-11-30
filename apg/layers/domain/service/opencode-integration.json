@@ -154,6 +154,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.init-leaves-an-unparseable-manifest-intact",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.init-survives-a-failed-manifest-write",
+      "properties": {}
     }
   ],
   "in": [
