@@ -12,6 +12,11 @@
       "kind": "requires",
       "source": "requirements.user.cli-session-operator",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.session-durability",
+      "properties": {}
     }
   ]
 }

@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.session-save-validates-what-it-writes",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.durable-write-leaves-graph-fresh",
+      "properties": {}
     }
   ],
   "in": [
