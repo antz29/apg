@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "non-object-manifest-e2e-pins-wording",
+  "body": "The non-object-manifest e2e asserts against the live `has a non-object JSON root` cause string and the stub-`bun` offline path; if that cause string or the merge-refusal wording changes, upgrade this test alongside the unparseable-manifest e2e.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
