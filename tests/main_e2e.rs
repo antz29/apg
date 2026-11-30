@@ -2648,6 +2648,88 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A valid-JSON manifest whose root is not an object (here a top-level
+    /// array) is left byte-identical: init cannot merge the embedded
+    /// `@opencode/plugin` pin into an `[]`, so it warns (naming the manifest and
+    /// the non-object cause, distinct from `is not valid JSON`) instead of
+    /// overwriting the user's file. The isolated HOME seeds `[]`; init still
+    /// succeeds, and the stub `bun` on the child PATH keeps the run off the
+    /// network.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    #[cfg(unix)]
+    fn suite_install_leaves_a_non_object_manifest_unchanged_and_names_the_cause() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base =
+            std::env::temp_dir().join(format!("apg-plugin-pin-non-object-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        // A pre-existing user manifest that is valid JSON whose root is an
+        // array, not an object: init must leave it untouched (never overwrite
+        // shape it cannot merge) and warn with the non-object cause.
+        let opencode_dir = home.join(".config/opencode");
+        std::fs::create_dir_all(&opencode_dir).unwrap();
+        let manifest_path = opencode_dir.join("package.json");
+        std::fs::write(&manifest_path, b"[]").unwrap();
+        let before = std::fs::read(&manifest_path).unwrap();
+
+        // A stub `bun` ahead of the real PATH: the absent installed plugin still
+        // triggers `bun install`, which must exit cleanly without the network.
+        let stub_bin = base.join("bin");
+        std::fs::create_dir_all(&stub_bin).unwrap();
+        let bun = stub_bin.join("bun");
+        std::fs::write(&bun, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            stub_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .env("PATH", &path)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg init failed in {}: {}{}",
+            repo_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let after = std::fs::read(&manifest_path).unwrap();
+        assert_eq!(
+            before,
+            after,
+            "a non-object manifest must be left byte-identical: {}",
+            manifest_path.display()
+        );
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("warning:") && stderr.contains("has a non-object JSON root"),
+            "init must warn that the manifest root is not an object: {stderr}"
+        );
+        assert!(
+            !stderr.contains("is not valid JSON"),
+            "the non-object cause must be distinct from the unparseable-JSON cause: {stderr}"
+        );
+        assert!(
+            stderr.contains(manifest_path.to_str().unwrap()),
+            "the warning must name the non-object manifest: {stderr}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// An unreadable `~/.config/opencode/package.json` is left byte-identical:
     /// init cannot merge the embedded `@opencode/plugin` pin into a manifest it
     /// cannot read, so it warns (naming the manifest and the read error) instead
