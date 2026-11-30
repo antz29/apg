@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "scan-readout-distinguishes-run-from-total",
+  "body": "The ordinary scan readout reports the work of this run distinctly from the database total, so a delta run cannot be misread as a partial or corrupt graph while the loaded graph is unchanged.",
+  "properties": {
+    "feature": "scan-readout"
+  },
+  "out": [],
+  "in": []
+}
