@@ -145,7 +145,11 @@ files — the system of record at rest).
 
 Point every development worktree of a checkout at one shared
 `CARGO_TARGET_DIR`, so the frontends and their staging are built once per
-checkout instead of once per worktree:
+checkout instead of once per worktree. Cross-worktree sharing requires it
+**exported**: `cargo --target-dir` alone shares only the `OUT_DIR`-based
+engines (Go, C++, Java, TS, C#, SQL), while the standalone-crate frontends
+`build.rs` resolves follow only an exported `CARGO_TARGET_DIR` and otherwise
+build into the crate-local `src/<lib>/target`.
 
 - `build.rs` resolves each standalone-crate frontend from
   `$CARGO_TARGET_DIR/release/<bin>` when that variable is set and non-empty,
