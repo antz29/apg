@@ -164,6 +164,11 @@
       "kind": "requires",
       "target": "requirements.requirement.init-leaves-an-unparseable-manifest-intact",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.init-survives-a-failed-manifest-write",
+      "properties": {}
     }
   ],
   "in": []
