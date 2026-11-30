@@ -312,6 +312,33 @@ HERMETIC_E2E_EXCLUDES=(
   progress_e2e:no_progress_flag_is_accepted_and_silent
   progress_e2e:fresh_fast_path_is_progress_silent
   progress_e2e:pty_scan_streams_one_symbol_per_node_and_a_matching_summary
+
+  # The shared-store / incremental-reuse scenarios: each cold-scans a scratch
+  # Go fixture with a real `apg scan`, so it spawns gofrontend (the D1
+  # module-scaffolding pair — splice_e2e:module_scaffolding_survives_a_partial_
+  # scan_that_skips_a_language and cache_e2e:module_scaffolding_covers_
+  # intermediates_descendants_and_round_trips — is in-memory/temp-dir only and
+  # deliberately stays in the hermetic selection).
+  cache_e2e:one_store_file_shared_by_every_worktree
+  cache_e2e:concurrent_writers_wait_then_fail_with_the_named_contention_error
+  cache_e2e:wrong_format_marker_rebuilds_the_store_on_open
+  cache_e2e:corrupt_facts_db_is_rebuilt_on_open
+  cache_e2e:legacy_fact_directory_is_retired_once_and_the_toolchain_cache_survives
+  cache_e2e:each_worktree_keeps_its_rows_and_units_reuse_on_the_oid_alone
+  cache_e2e:scan_writes_its_intent_then_clears_it_after_the_record_commit
+  incremental_e2e:incomplete_record_is_not_trusted_by_a_reuse_scan
+  incremental_e2e:incomplete_record_promotes_its_language_into_the_target_set
+  incremental_e2e:fresh_worktree_warm_assembles_from_the_shared_scan_row_with_zero_frontends
+  splice_e2e:full_load_fallback_publishes_the_tree_authored_digest
+  splice_e2e:authored_digest_fallback_and_splice_paths_match_a_force_rebuild
+  splice_e2e:forced_scan_heals_a_poisoned_scaffolding_record
+  splice_e2e:reuse_paths_match_a_force_rebuild_on_every_code_table
+  main_e2e:renamed_away_target_edge_is_dropped_and_the_scan_graph_stays_closed
+  main_e2e:whole_tree_scan_prunes_feedback_for_a_deleted_target
+  main_e2e:whole_tree_forced_scan_prunes_feedback_for_a_deleted_target
+  main_e2e:restricted_scan_keeps_every_feedback_item
+  main_e2e:rename_prunes_feedback_on_the_old_fqn_only
+  project_cmd_e2e:project_start_seeds_fact_rows_so_the_worktree_first_scan_is_incremental
 )
 
 if [ -n "$MODE" ]; then
