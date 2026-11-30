@@ -132,6 +132,11 @@ pub struct SpliceReport {
     /// number that grows with the delta's node/edge count, however large the
     /// delta is.
     pub dml_statements: u64,
+    /// Total node count of the seeded database once the delta DML has landed
+    /// (`MATCH (n) RETURN count(*)`, read on the already-open seeded
+    /// connection). The whole-database total the per-delta counts above are a
+    /// slice of; never read by reopening the published `db.lbug`.
+    pub database_total: u64,
 }
 
 impl SeededDb {
@@ -635,6 +640,11 @@ pub fn apply(conn: &Connection, delta: &SpliceDelta<'_>) -> anyhow::Result<Splic
     ))?;
     report.dml_statements += 2;
     report.scan_refreshed = true;
+
+    // The whole-database total, read on the connection that applied the delta
+    // (the seeded copy is complete and current at this point) rather than by
+    // reopening the published `db.lbug`.
+    report.database_total = count(conn, "MATCH (n) RETURN count(*)")? as u64;
 
     Ok(report)
 }
