@@ -9519,4 +9519,330 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// A large-unresolved fixture — 12k `UnresolvedCall`, 3k `UnresolvedUse`,
+    /// 4.5k `UnresolvedTarget`, 6k `Function`, 1.5k `Struct` — whose targeted
+    /// delta newly declares 20 of those targets (plus a wrong-kind pair). The
+    /// incremental scan must take the SPLICE (per-target literal PK probes + a
+    /// delta-scoped GC), never the pre-fix per-target `UNWIND`-column
+    /// cross-product that exhausts the spawned child's 128 MiB fixture buffer
+    /// pool and falls back to a full load (`domain.constraint.db-splice-
+    /// equivalence` via `pipeline::try_splice_build`).
+    ///
+    /// The cold scan fixes the store's recorded content key; the synthetic seed
+    /// then replaces the local `db.lbug` (same key, no Function/Struct row for
+    /// the FQNs the delta will declare) so the seed guard accepts it. The delta
+    /// re-emits only the new `decl/targets.go`. Asserted on the published DB:
+    /// each newly-real Function gains its `Calls` edges and each newly-real
+    /// Struct its `Uses` edges; the wrong-kind rows (UnresolvedCall onto a real
+    /// Struct, UnresolvedUse onto a real Function) stay unresolved; the 20
+    /// resolved `UnresolvedTarget` rows are GC'd while the two wrong-kind and
+    /// every untouched target row survive.
+    ///
+    /// Real `/tmp` git repo + spawned `apg` (the child inherits the `APG_DB_*`
+    /// fixture overrides) + the real Go frontend + real `db.lbug` files, so this
+    /// is `#[ignore]`d e2e (`global.constraint.test-tier-boundaries`).
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/db.lbug/git); run via cargo test-e2e"]
+    fn splice_is_taken_on_a_large_unresolved_fixture() {
+        use apg::testutil::Repo;
+
+        // The measured shape that exhausts the 128 MiB fixture buffer pool under
+        // the pre-fix per-target `UNWIND` resolver.
+        const FUNCS: usize = 6_000;
+        const STRUCTS: usize = 1_500;
+        const CALLS: usize = 12_000;
+        const USES: usize = 3_000;
+        const OTHER_TARGETS: usize = 4_478;
+        const PER_TARGET: usize = 100;
+        const RESOLVED: usize = 10;
+
+        let repo = Repo::new("large-unresolved-splice");
+        let home = sibling_home(&repo, "large-unresolved-splice");
+        let home_s = home.to_str().unwrap();
+        let db = repo.apg_root().join(".trans").join("db.lbug");
+
+        // A cold scan of a tiny Go tree records the content-key baseline (the
+        // store's recorded Scan row) the later delta is derived from.
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        repo.write(
+            "a/a.go",
+            "package a\n\n// Leaf is untouched.\nfunc Leaf() int { return 1 }\n",
+        );
+        repo.commit_all("fixture: baseline tree");
+        let cold_err = String::from_utf8_lossy(&apg_ok(&repo.root, home_s, &["scan", "."]).stderr)
+            .into_owned();
+        assert!(
+            cold_err.contains("[load] writing parquet load files")
+                && !cold_err.contains("full load skipped"),
+            "the cold scan must full-load: {cold_err}"
+        );
+        let content_key = scan_row_of(&db).2;
+        assert!(
+            !content_key.is_empty(),
+            "the cold scan must record a content key"
+        );
+
+        // ---- The synthetic large-unresolved seed ---------------------------
+        // Its Scan row keeps the cold content key (the seed guard's input) and it
+        // carries NO Function/Struct row for the FQNs the delta will declare, so
+        // they are `newly_real`.
+        let resolved_fns: Vec<String> = (0..RESOLVED)
+            .map(|i| format!("go.scratch/decl.TargetF{i}"))
+            .collect();
+        let resolved_structs: Vec<String> = (0..RESOLVED)
+            .map(|i| format!("go.scratch/decl.TargetS{i}"))
+            .collect();
+        let wrong_struct = "go.scratch/decl.WrongStruct".to_string();
+        let wrong_fn = "go.scratch/decl.WrongFn".to_string();
+        let fn_names: Vec<String> = (0..FUNCS).map(|j| format!("go.big.src.F{j}")).collect();
+        let struct_names: Vec<String> = (0..STRUCTS).map(|k| format!("go.big.ty.S{k}")).collect();
+        let other_targets: Vec<String> = (0..OTHER_TARGETS)
+            .map(|k| format!("big.other.T{k}"))
+            .collect();
+
+        let mut seed_graph = Graph::default();
+        let target = |cat: &str| Node {
+            kind: NodeKind::UnresolvedTarget,
+            category: Some(cat.to_string()),
+            ..Node::default()
+        };
+        for (j, fqn) in fn_names.iter().enumerate() {
+            seed_graph.nodes.insert(
+                fqn.clone(),
+                located(NodeKind::Function, &format!("/big/f{j}.go"), 1, 5),
+            );
+        }
+        for (k, fqn) in struct_names.iter().enumerate() {
+            seed_graph.nodes.insert(
+                fqn.clone(),
+                located(NodeKind::Struct, &format!("/big/s{k}.go"), 1, 5),
+            );
+        }
+        for fqn in resolved_fns
+            .iter()
+            .chain(resolved_structs.iter())
+            .chain([&wrong_struct, &wrong_fn])
+            .chain(other_targets.iter())
+        {
+            seed_graph.nodes.insert(fqn.clone(), target("unknown"));
+        }
+
+        // The resolved targets: 100 seed `UnresolvedCall` per newly-real
+        // Function and 100 seed `UnresolvedUse` per newly-real Struct.
+        for (i, target_fqn) in resolved_fns.iter().enumerate() {
+            for u in 0..PER_TARGET {
+                seed_graph.unresolved_calls.insert((
+                    fn_names[i * PER_TARGET + u].clone(),
+                    target_fqn.clone(),
+                    String::new(),
+                ));
+            }
+        }
+        for (i, target_fqn) in resolved_structs.iter().enumerate() {
+            for u in 0..PER_TARGET {
+                seed_graph
+                    .unresolved_uses
+                    .insert((fn_names[i * PER_TARGET + u].clone(), target_fqn.clone()));
+            }
+        }
+        // The wrong-kind pair: an UnresolvedCall onto a newly-real STRUCT and an
+        // UnresolvedUse onto a newly-real FUNCTION both stay unresolved.
+        for u in 0..PER_TARGET {
+            seed_graph.unresolved_calls.insert((
+                fn_names[FUNCS - PER_TARGET + u].clone(),
+                wrong_struct.clone(),
+                String::new(),
+            ));
+            seed_graph.unresolved_uses.insert((
+                fn_names[FUNCS - 2 * PER_TARGET + u].clone(),
+                wrong_fn.clone(),
+            ));
+        }
+        // The remaining edges name targets OUTSIDE `newly_real`: untouched.
+        for k in 0..(CALLS - 11 * PER_TARGET) {
+            seed_graph.unresolved_calls.insert((
+                fn_names[k % FUNCS].clone(),
+                other_targets[k % OTHER_TARGETS].clone(),
+                String::new(),
+            ));
+        }
+        for k in 0..(USES - 11 * PER_TARGET) {
+            seed_graph.unresolved_uses.insert((
+                fn_names[k % FUNCS].clone(),
+                other_targets[(k * 7) % OTHER_TARGETS].clone(),
+            ));
+        }
+        assert_eq!(
+            seed_graph.unresolved_calls.len(),
+            CALLS,
+            "the fixture must carry exactly {CALLS} unresolved calls"
+        );
+        assert_eq!(
+            seed_graph.unresolved_uses.len(),
+            USES,
+            "the fixture must carry exactly {USES} unresolved uses"
+        );
+        seed_graph.nodes.insert(
+            SCAN_HEAD.into(),
+            scan_node("large-sha", &content_key, "2026-01-02T00:00:00Z"),
+        );
+        build_db(&db, &seed_graph);
+
+        // ---- The delta: a new Go file declaring the 20 targets -------------
+        let mut decl = String::from("package decl\n\n");
+        for i in 0..RESOLVED {
+            decl.push_str(&format!("func TargetF{i}() int {{ return {i} }}\n"));
+        }
+        for i in 0..RESOLVED {
+            decl.push_str(&format!("type TargetS{i} struct {{ N int }}\n"));
+        }
+        decl.push_str("type WrongStruct struct { N int }\n\nfunc WrongFn() int { return 1 }\n");
+        repo.write("decl/targets.go", &decl);
+        repo.commit_all("fixture: declare the newly-real targets");
+
+        // ---- The incremental scan must SPLICE ------------------------------
+        let inc_err = String::from_utf8_lossy(&apg_ok(&repo.root, home_s, &["scan", "."]).stderr)
+            .into_owned();
+        assert!(
+            !inc_err.contains("unresolved re-resolution failed"),
+            "the bounded resolver must not exhaust the pool: {inc_err}"
+        );
+        assert!(
+            !inc_err.contains("Buffer manager exception"),
+            "no buffer-pool blow-up is allowed: {inc_err}"
+        );
+        assert!(
+            inc_err.contains("[load] splice:") && inc_err.contains("full load skipped"),
+            "the large-unresolved delta must take the splice, not a full-load fallback: {inc_err}"
+        );
+        assert!(
+            !inc_err.contains("[load] full-load fallback")
+                && !inc_err.contains("[load] writing parquet load files"),
+            "a splice must publish the seeded copy, never re-assemble: {inc_err}"
+        );
+
+        // ---- Correctness of the flipped / kept / GC'd rows -----------------
+        let published = Database::new(&db, fixture_db_config().read_only(true)).unwrap();
+        let conn = Connection::new(&published).unwrap();
+        let pairs = |cypher: &str| -> BTreeSet<(String, String)> {
+            let (names, rows) = query_rows(&conn, cypher).unwrap();
+            let a = column_index(&names, "a").unwrap();
+            let b = column_index(&names, "b").unwrap();
+            rows.iter().map(|r| (cell(r, a), cell(r, b))).collect()
+        };
+        let total = |table: &str| -> i64 {
+            let (_, rows) =
+                query_rows(&conn, &format!("MATCH ()-[r:{table}]->() RETURN count(*)")).unwrap();
+            rows.first()
+                .and_then(|r| r.first())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(-1)
+        };
+
+        let calls = pairs(
+            "MATCH (a:Function)-[:Calls]->(b:Function) \
+             WHERE b.fqn STARTS WITH 'go.scratch/decl.TargetF' RETURN a.fqn AS a, b.fqn AS b",
+        );
+        for target_fqn in &resolved_fns {
+            let got = calls.iter().filter(|(_, b)| b == target_fqn).count();
+            assert_eq!(
+                got, PER_TARGET,
+                "`{target_fqn}` must gain exactly {PER_TARGET} Calls edges: {calls:?}"
+            );
+        }
+        let uses = pairs(
+            "MATCH (a:Function)-[:Uses]->(b:Struct) \
+             WHERE b.fqn STARTS WITH 'go.scratch/decl.TargetS' RETURN a.fqn AS a, b.fqn AS b",
+        );
+        for target_fqn in &resolved_structs {
+            let got = uses.iter().filter(|(_, b)| b == target_fqn).count();
+            assert_eq!(
+                got, PER_TARGET,
+                "`{target_fqn}` must gain exactly {PER_TARGET} Uses edges: {uses:?}"
+            );
+        }
+
+        // The wrong-kind directions survive untouched.
+        let kept_calls = pairs(&format!(
+            "MATCH (a:Function)-[:UnresolvedCall]->(u:UnresolvedTarget {{fqn: '{wrong_struct}'}}) \
+             RETURN a.fqn AS a, u.fqn AS b"
+        ));
+        assert_eq!(
+            kept_calls.len(),
+            PER_TARGET,
+            "an UnresolvedCall onto a newly-real Struct must stay unresolved: {kept_calls:?}"
+        );
+        let kept_uses = pairs(&format!(
+            "MATCH (a:Function)-[:UnresolvedUse]->(u:UnresolvedTarget {{fqn: '{wrong_fn}'}}) \
+             RETURN a.fqn AS a, u.fqn AS b"
+        ));
+        assert_eq!(
+            kept_uses.len(),
+            PER_TARGET,
+            "an UnresolvedUse onto a newly-real Function must stay unresolved: {kept_uses:?}"
+        );
+
+        // The 20 resolved target rows are GC'd; the wrong-kind and untouched
+        // rows survive.
+        let (_, rows) = query_rows(
+            &conn,
+            "MATCH (u:UnresolvedTarget) WHERE u.fqn STARTS WITH 'go.scratch/decl.Target' RETURN u.fqn",
+        )
+        .unwrap();
+        assert!(
+            rows.is_empty(),
+            "the GC must remove every resolved target row: {rows:?}"
+        );
+        let (_, rows) = query_rows(&conn, "MATCH (u:UnresolvedTarget) RETURN count(*)").unwrap();
+        let kept_targets: i64 = rows
+            .first()
+            .and_then(|r| r.first())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(-1);
+        assert_eq!(
+            kept_targets,
+            (OTHER_TARGETS + 2) as i64,
+            "only the two wrong-kind rows and every untouched target row survive the GC"
+        );
+        for target_fqn in [&wrong_struct, &wrong_fn] {
+            let (_, rows) = query_rows(
+                &conn,
+                &format!("MATCH (u:UnresolvedTarget {{fqn: '{target_fqn}'}}) RETURN u.fqn"),
+            )
+            .unwrap();
+            assert_eq!(
+                rows.len(),
+                1,
+                "`{target_fqn}` stays unresolved and keeps its row"
+            );
+        }
+
+        // The flipped rels are exactly the resolved halves of the seed's edges.
+        assert_eq!(
+            total("Calls"),
+            (RESOLVED * PER_TARGET) as i64,
+            "each flipped UnresolvedCall must become exactly one Calls edge"
+        );
+        assert_eq!(
+            total("Uses"),
+            (RESOLVED * PER_TARGET) as i64,
+            "each flipped UnresolvedUse must become exactly one Uses edge"
+        );
+        assert_eq!(
+            total("UnresolvedCall"),
+            (CALLS - RESOLVED * PER_TARGET) as i64,
+            "only the newly-real Function targets' UnresolvedCall rows may flip"
+        );
+        assert_eq!(
+            total("UnresolvedUse"),
+            (USES - RESOLVED * PER_TARGET) as i64,
+            "only the newly-real Struct targets' UnresolvedUse rows may flip"
+        );
+        drop(conn);
+        drop(published);
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
