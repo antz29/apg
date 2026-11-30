@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "real-scan-force-is-production-default-only",
+  "body": "The merge rebuild forces a full load only through the production default `real_scan`; the `ScanFn` injection seam still lets a test supply a non-forced rebuild, so the force guarantee holds for the production merge path alone. Upgrade if a test or embedder must also be guaranteed a full load.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
