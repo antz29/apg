@@ -2815,6 +2815,133 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A read-only `~/.config/opencode/package.json` is left byte-identical: it
+    /// is a valid JSON object that lacks the `@opencode/plugin` pin, so init's
+    /// merge has content to write, but the file's `0o444` mode makes the write
+    /// fail with `EACCES` — init warns (naming the manifest and the write
+    /// failure) instead of aborting, and leaves the user's file untouched.
+    /// Restoring the write permission and re-running init lands the embedded
+    /// pin. The stub `bun` on the child PATH keeps both runs off the network;
+    /// a root run (which writes through `0o444`) skips this arm cleanly.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    #[cfg(unix)]
+    fn suite_install_warns_and_completes_when_the_manifest_write_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!(
+            "apg-plugin-pin-read-only-manifest-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        // A pre-existing user manifest that is a valid JSON object but lacks
+        // the `@opencode/plugin` pin, so init's merge produces content to
+        // write — then made read-only so that write fails for a non-root run.
+        let opencode_dir = home.join(".config/opencode");
+        std::fs::create_dir_all(&opencode_dir).unwrap();
+        let manifest_path = opencode_dir.join("package.json");
+        std::fs::write(&manifest_path, r#"{"name":"keep-me","private":true}"#).unwrap();
+        let before = std::fs::read(&manifest_path).unwrap();
+        std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        // A root run (or a permission-ignoring mount) writes through `0o444`
+        // and would never observe the warning: restore the mode and skip
+        // cleanly rather than fail.
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest_path)
+            .is_ok()
+        {
+            std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&base);
+            eprintln!(
+                "read-only manifest arm: writable despite 0o444 (running as root?) — skipped"
+            );
+            return;
+        }
+
+        // A stub `bun` ahead of the real PATH: the manifest lacks the plugin
+        // pin and the installed plugin is absent, so init spawns `bun install`,
+        // which must exit cleanly without the network.
+        let stub_bin = base.join("bin");
+        std::fs::create_dir_all(&stub_bin).unwrap();
+        let bun = stub_bin.join("bun");
+        std::fs::write(&bun, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            stub_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .env("PATH", &path)
+            .output();
+        assert!(
+            out.status.success(),
+            "a failed manifest write must not abort apg init in {}: {}{}",
+            repo_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // The failed write leaves the manifest untouched: read it back (the
+        // parent can still read it) and compare byte-for-byte.
+        let after = std::fs::read(&manifest_path).unwrap();
+        assert_eq!(
+            before,
+            after,
+            "a manifest whose write failed must be left byte-identical: {}",
+            manifest_path.display()
+        );
+
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("warning:") && stderr.contains("could not write"),
+            "init must warn that the manifest write failed: {stderr}"
+        );
+        assert!(
+            stderr.contains(manifest_path.to_str().unwrap()),
+            "the warning must name the unwritable manifest: {stderr}"
+        );
+
+        // Restore the permission and re-run init: the merge now lands the pin.
+        std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .env("PATH", &path)
+            .output();
+        assert!(
+            out.status.success(),
+            "the re-run after restoring the permission must succeed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&manifest).expect("the rewritten package.json is valid JSON");
+        assert_eq!(
+            parsed["dependencies"]["@opencode/plugin"], "2.4.3",
+            "the re-run writes the embedded plugin pin: {manifest}"
+        );
+        assert_eq!(
+            parsed["name"], "keep-me",
+            "the merge preserves the manifest's other keys: {manifest}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// `apg init` re-runs `bun install` only when the installed
     /// `@opencode/plugin` version differs from the pin this binary embeds: a
     /// matching `node_modules/@opencode/plugin/package.json` needs no network
