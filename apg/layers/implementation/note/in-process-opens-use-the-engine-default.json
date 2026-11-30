@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "in-process-opens-use-the-engine-default",
+  "body": "In-process database opens take the engine default — an 8 TiB virtual reservation per Database — unless APG_DB_* is set; an e2e binary whose tests call write_project, scan or freshness in-process can hold several handles per active test and exhaust the 64-bit user address space at 5+ libtest threads, surfacing as an mmap failure that the schema fold renders as `differing: schema`. `tests/spec_lint_e2e.rs` serializes its five in-process cases (DB_GUARD) as a mitigation; the root upgrade is for in-process opens to consult the fixture-sized config, after which the guard can be removed.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
