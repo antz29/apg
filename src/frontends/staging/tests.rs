@@ -37,4 +37,23 @@ mod unit {
             expected
         );
     }
+
+    /// Build output, vendored trees, VCS metadata and each frontend's test tree
+    /// carry no shipped frontend source, so the watch prunes them; an ordinary
+    /// source directory is walked.
+    #[test]
+    fn is_pruned_frontend_dir_prunes_build_output_and_vendored_directories() {
+        for name in [
+            "vendor",
+            "node_modules",
+            "target",
+            "bin",
+            "obj",
+            ".git",
+            "tests",
+        ] {
+            assert!(is_pruned_frontend_dir(name), "{name} must be pruned");
+        }
+        assert!(!is_pruned_frontend_dir("src"));
+    }
 }
