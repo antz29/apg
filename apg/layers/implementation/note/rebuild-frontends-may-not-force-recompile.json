@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "rebuild-frontends-may-not-force-recompile",
+  "body": "APG_REBUILD_FRONTENDS removes the resolved artifact and its staged copy, but cargo may re-uplift a cached deps/ binary without recompiling; upgrade to an explicit cargo clean or a touch of the crate input if a shared target dir ever needs a guaranteed rebuild.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
