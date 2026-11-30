@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "splice-total-count-precedes-unresolved-gc",
+  "body": "The splice report's database total is read at the end of the delta DML, before resolve_delta_unresolved garbage-collects rows the delta made orphaned, so a delta that resolves unresolved edges can print a total above the final database count by that GC delta; move the count after the GC (a try_splice_build change) if exact printed-versus-final parity is ever asserted.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
