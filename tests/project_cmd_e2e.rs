@@ -4023,6 +4023,31 @@ mod e2e {
             "the project branch must stay for the retry"
         );
 
+        // The DEFAULT rebuild seam, exercised for real: the CLI drives
+        // `project_merge_at(..., None)`, i.e. production `real_scan`. It must
+        // run a FORCED full-load scan — the marker below is what a reverted
+        // `--force` cannot produce (it would log the warm-cache/fast-path or a
+        // different full-scan reason instead). The fixture's real scan cannot
+        // re-derive the synthetic `go.fixture.mod.Store`, so the same
+        // post-rebuild guard unlands this merge too; the scan output it prints
+        // is the proof the default seam forced the rebuild.
+        let real_merge = testutil::ApgCommand::new(&["project", "merge", "foo"])
+            .cwd(&repo.root)
+            .output();
+        let real_err = String::from_utf8_lossy(&real_merge.stderr);
+        assert!(
+            !real_merge.status.success(),
+            "the default rebuild cannot reproduce the synthetic go code, so the merge must be unlanded: {real_err}"
+        );
+        assert!(
+            real_err.contains("[scan] forced rebuild (--force) — full scan"),
+            "the DEFAULT rebuild seam must run a forced full-load scan, not a reuse path: {real_err}"
+        );
+        assert!(
+            real_err.contains("merge is unlanded"),
+            "the default rebuild's guard must unland the merge: {real_err}"
+        );
+
         // The retried merge, with a real full scan, lands and self-cleans.
         project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
         assert_eq!(
