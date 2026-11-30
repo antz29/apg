@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "frontend-artifact-fallback-relative-to-build-cwd",
+  "body": "The resolver keeps the crate-relative src/<lib>/target/release/<bin> fallback relative to the build script's working directory, as build.rs does, not to CARGO_MANIFEST_DIR; upgrade if a build ever runs from outside the package root.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
