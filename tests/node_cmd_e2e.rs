@@ -5091,17 +5091,6 @@ mod e2e {
     /// runs: `layers::write_project` → `Session::write_through` →
     /// [`ArtifactDb::reingest_layers_on`], which writes each edge with a
     /// label-pinned Cypher MERGE.
-    ///
-    /// **Observed limit (NOT red-on-revert).** Swapping
-    /// `seed_authored_identity`'s per-pair label-pinned scan back to the old
-    /// unlabelled per-table scan does NOT change this fixture's outcome, and a
-    /// development spike that copied the real graph to `/tmp` and re-projected
-    /// it through `reingest_layers_on` (merge-only, detach-one, detach-all) also
-    /// stayed equal. The mis-bind needs a storage state neither a self-contained
-    /// fixture of this shape nor that real-data spike reached, so this test
-    /// pins the positive invariant — a multi-pair MERGE projection leaves the
-    /// digest equal and the next write accepted — rather than demonstrating the
-    /// red. Do not claim it catches the label-pinning regression.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn durable_write_leaves_the_graph_fresh_for_the_next_write() {
