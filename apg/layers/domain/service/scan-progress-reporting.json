@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.scan-progress-output",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-readout-distinguishes-run-from-total",
+      "properties": {}
     }
   ],
   "in": [

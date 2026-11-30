@@ -12,6 +12,11 @@
       "kind": "requires",
       "source": "requirements.user.frontend-installer",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-progress-reporting",
+      "properties": {}
     }
   ]
 }
