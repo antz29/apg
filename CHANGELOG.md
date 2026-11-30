@@ -9,6 +9,31 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.32.1
+
+Patch release: a merge guard for spec-violating indexes, hardened `apg init`
+manifest writes, and a hermetic e2e selection.
+
+**Merge guard.** `apg project merge`'s post-merge main rebuild now validates
+every `implemented-by` target of the merged layer store against main's rebuilt
+code universe, and a violation takes the existing unland rollback. A merge can
+no longer land a spec-violating index: the default branch is hard-reset to the
+pre-merge commit, the stale main derived index is discarded, and the project
+branch and worktree stay so the merge retries once the spec is fixed.
+
+**Init manifest hardening.** `apg init` now warns and continues — leaving the
+user's package manifest untouched — when the merged manifest cannot be written.
+The refusal warning distinguishes an unparseable JSON manifest from a
+valid-JSON document whose root is not an object.
+
+**Hermetic e2e.** Twenty Go-frontend-spawning scenarios are excluded from the
+hermetic `scripts/gate.sh --e2e` selection; the complete `--e2e-full`
+selection still runs them.
+
+**No durable-spec model change.** One requirement
+(`init-survives-a-failed-manifest-write`) was added — a normal spec delta, not
+a model change. No migration is required.
+
 ## v0.32.0
 
 Minor release: feedback follows its target (a breaking change to the plan and
