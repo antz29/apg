@@ -976,5 +976,7 @@ pub fn read_targets_file(path: &Path) -> Vec<String> {
         .collect()
 }
 
+pub mod staging;
+
 #[cfg(test)]
 mod tests;
