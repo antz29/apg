@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "merge-regression-pins-via-dropped-code-ref",
+  "body": "The merge Language-integrity regression pins the guarantee through a dropped claimed code FQN in the rebuilt universe, not a dedicated Language-set completeness check, because the merge guard validates code refs only. Upgrade the test to a per-language completeness assertion if such a check is added to the guard.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
