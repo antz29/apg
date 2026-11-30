@@ -25,10 +25,14 @@ use crate::{cache, delta, git, graph, incremental};
 /// is then judged without a source walk: every entry of that manifest
 /// outside the tool-owned top-level `apg/` layout must have a stored fact unit
 /// under the current key (the layout itself is never scanned as code, so it is
-/// ignored), and every such language's stored module scaffolding must reproduce
-/// every declaration its own reused units carry. A single missing
-/// unit/scaffold, or a scaffold that omits a declaration, is a miss (the caller
-/// falls back), so the warm path can never assemble an incomplete graph.
+/// ignored), and every such language's stored module scaffolding must be that
+/// language's own — attesting this root, rooted under it and reproducing every
+/// declaration its own reused units carry — while no reused unit may name a
+/// language root as an unresolved target. A single missing unit/scaffold, a
+/// scaffold that omits a declaration, a record whose Language set is foreign or
+/// partial, or a shadowed root is a miss (the caller falls back), so the warm
+/// path can never assemble a graph whose Language set a forced rebuild would not
+/// publish.
 pub fn warm_prepared(
     project_dir: &Path,
     apg_root: &Path,
@@ -75,6 +79,24 @@ pub fn warm_prepared(
     if reuse_candidates.is_empty() {
         return None;
     }
+    // A reused unit that names a language root as an unresolved target would
+    // shadow that root: the assembly admits the placeholder before the skipped
+    // language's root is replayed, and a present node is never replaced, so the
+    // stream would publish the placeholder instead of the `Language` node a
+    // forced rebuild materialises. That makes the reused Language set partial
+    // for this tree — fall back, so the ordinary path reruns the frontend.
+    for f in &reuse_candidates {
+        let Some((frag, _)) = store.candidate(&f.lang, &f.rel, &f.oid, &cache_key) else {
+            continue;
+        };
+        if frag
+            .nodes
+            .iter()
+            .any(|n| n.kind == "unresolved" && languages.contains(&n.fqn))
+        {
+            return None;
+        }
+    }
     for lang in &languages {
         // A language with no record keyed on exactly this blob-identified file
         // set cannot be reconstructed from the cache — fall back (the caller
@@ -82,6 +104,22 @@ pub fn warm_prepared(
         // frontend).
         let digest = cache::ModuleScaffolding::inputs_digest(lang, &manifest.entries);
         let record = store.scaffolding(lang, &cache_key, &digest)?;
+        // The record must be genuinely this language's: any Language root it
+        // attests is this one, every module it carries is rooted under it, and
+        // every `Language -> Module` edge names it. A record attesting no root
+        // (a legacy row) keeps the existing contract; a foreign or partial one
+        // would replay another language's Language set into this stream — fall
+        // back, so the ordinary path reruns the frontend.
+        let prefix = format!("{lang}.");
+        if !record.languages.iter().all(|l| l == lang)
+            || !record.modules.iter().all(|m| m.starts_with(&prefix))
+            || !record
+                .language_edges
+                .iter()
+                .all(|(from, to)| from == lang && to.starts_with(&prefix))
+        {
+            return None;
+        }
         // A record that cannot reproduce every declaration its own reused units
         // carry would replay an incomplete language — fall back, so the
         // ordinary prepare reruns that language's frontend.
