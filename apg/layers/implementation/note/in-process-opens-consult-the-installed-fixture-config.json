@@ -4,6 +4,12 @@
   "name": "in-process-opens-consult-the-installed-fixture-config",
   "body": "In-process test opens consult the fixture-sized config installed by install_fixture_db_config through system_config, so a test process no longer reserves the engine-default ~8 TiB per Database; once installed, the config outranks APG_DB_* for the rest of the process, so a test that needs the environment path uses a spawned child.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.system_config",
+      "properties": {}
+    }
+  ],
   "in": []
 }
