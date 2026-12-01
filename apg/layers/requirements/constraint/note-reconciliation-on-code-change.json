@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "note-reconciliation-on-code-change",
+  "body": "A code change reconciles every implementation-layer note whose subject it changes, rewriting or removing a falsified note in the same change-set, so the review keeps the note set a truthful known-limits ledger.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
