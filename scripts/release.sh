@@ -48,7 +48,7 @@ fi
 # by the default `cargo test --lib` suite: a release that ran only the default
 # gate would ship a red release HEAD (the 0.11.0 miss: RELEASE_VERSION stayed
 # 0.10.4 at the tagged HEAD).
-echo "==> Gate: scripts/gate.sh --e2e-full (fmt/check/clippy/build/test + complete e2e tier)"
+echo "==> Gate: scripts/gate.sh --e2e-full (fmt/clippy --all-targets -D warnings/build/test + complete e2e tier)"
 scripts/gate.sh --e2e-full
 
 RELEASE_SHA="$(git rev-parse HEAD)"
