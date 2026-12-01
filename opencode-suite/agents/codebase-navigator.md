@@ -649,7 +649,7 @@ real I/O — filesystem including `temp_dir()`, `db.lbug`, git, a process spawn)
 invocations are `cargo test --lib` (unit+int, seconds, the default gate), `cargo test-unit`,
 `cargo test-int`, and `cargo test-e2e` (`cargo test e2e:: -- --ignored --test-threads=4`);
 **e2e is opt-in and final**, and runs against a scratch `/tmp` repo, never the apg repo. The
-repo gate is `scripts/gate.sh` (fmt → check → clippy `-D warnings` → build → test → the JS/TS
+repo gate is `scripts/gate.sh` (fmt → clippy --all-targets -D warnings → build → test → the JS/TS
 suites; `--e2e` appends the e2e tiers) — **run-only for every agent except
 `build-implementer`**, which owns it. The frontend crates (`src/structlib`, `src/pylib`) are
 separate cargo projects, so their tiers run from their own directories, never by the root gate.
