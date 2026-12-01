@@ -962,7 +962,9 @@ pub fn is_fresh_with_state(
 ///   model;
 /// - `"schema"` — the DB's table shape is not this binary's;
 /// - `"authored digest"` — the DB's authored/transient digest differs from the
-///   tree's (or either digest could not be computed);
+///   tree's, the tree's digest could not be computed, or the DB digest could
+///   not be read on a schema-broken-but-openable database (an unreadable DB
+///   digest on a schema-`Ok` database is named contention, not this label);
 /// - `"content key"` — the recorded content-identity key is absent
 ///   (pre-hardening) or differs from the current tree's;
 /// - `"sha"` — the recorded HEAD sha differs from the current one;
