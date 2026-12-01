@@ -4,6 +4,12 @@
   "name": "one-fixture-config-per-process",
   "body": "The installer takes the first fixture config a process installs; a later distinct fixture-sized config is ignored because OnceLock::set keeps the first — upgrade to a settable slot if one test binary ever needs two distinct fixture configs.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.testutil.install_fixture_db_config",
+      "properties": {}
+    }
+  ],
   "in": []
 }
