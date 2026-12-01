@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "post-rebuild-guard-root-set-and-double-freshness-read",
+  "body": "The guard compares Language root sets only, so a root present with an emptied subtree passes (the implemented-by claim check covers that case); upgrade to a per-root node-count comparison if a partially-assembled stream needs catching. On a freshness failure it reads is_fresh and then refusal_message — two read-only opens — to name the differing inputs; fold that into one freshness_snapshot match if merge-failure latency ever matters.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
