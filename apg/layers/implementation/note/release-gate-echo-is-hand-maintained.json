@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "release-gate-echo-is-hand-maintained",
+  "body": "`scripts/release.sh`'s gate echo is a human-readable label, not an enforced step list: no test pins it to `scripts/gate.sh`'s steps, so a future gate-step change must update the echo by hand. Upgrade when the gate's step list becomes machine-readable and both consume one declaration.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
