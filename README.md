@@ -689,7 +689,7 @@ operation edge.
   in the change-set delta is covered by a task or phase; every `modifies` of a
   planned node licensed by a `creates` of the same FQN in an earlier phase) and
   prints the merge handoff. `apg project merge <name>` (from the main checkout)
-  then runs verify → merge → unguarded main rebuild. A post-merge rebuild that
+  then runs verify → merge → guarded main rebuild. A post-merge rebuild that
   fails — a returned error or a panic — unlands the merge instead of leaving a
   stale main graph, as does one that reports success but leaves the graph stale
   for the merged HEAD or drops a Language root the merged branch's graph
