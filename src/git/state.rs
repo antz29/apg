@@ -6,7 +6,7 @@ use lbug::{Connection, Database};
 
 use crate::artifacts::db::system_config;
 use crate::specs;
-use crate::splice::seed::{cell, query_rows};
+use crate::splice::seed::{SeedFallback, cell, query_rows};
 
 /// The git state of a directory at a point in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -620,6 +620,64 @@ pub fn db_presence(apg_root: &Path) -> Result<bool, FreshnessReadFailure> {
         })
 }
 
+/// Fold the schema-shape and authored-digest probes' outcomes into the
+/// freshness inputs they contribute, or the availability failure that makes the
+/// read contended.
+///
+/// **PURE**: no git, filesystem, database or process access — [`freshness_facts`]
+/// runs the two probes and this only folds their results, so the unit tier can
+/// pass values and assert each arm.
+///
+/// The arm map:
+///
+/// - a probe that cannot open/read the database
+///   ([`SeedFallback::Unreadable`] — unreadable, locked or corrupt) is the
+///   availability failure [`FreshnessReadFailure`], which
+///   [`freshness_snapshot`] renders as
+///   [`Contended`](FreshnessSnapshot::Contended) — never a differing-input
+///   label;
+/// - a schema probe on an **openable** database whose table shape differs
+///   ([`SeedFallback::IncompatibleSchema`]) is the `"schema"` verdict, never
+///   contention — and a schema-broken database keeps that label even when the
+///   authored probe then cannot read it, because the database itself opened;
+/// - a readable authored-digest divergence (`Ok(false)`) is the
+///   `"authored digest"` verdict.
+///
+/// The labels keep the gather's order: `"schema"` before `"authored digest"`.
+pub fn seed_freshness_inputs(
+    database: &Path,
+    schema: Result<(), SeedFallback>,
+    authored: Result<bool, SeedFallback>,
+) -> Result<Vec<&'static str>, FreshnessReadFailure> {
+    let failure = |source: String| FreshnessReadFailure {
+        database: database.to_path_buf(),
+        waited: Duration::ZERO,
+        budget: Duration::ZERO,
+        source: anyhow::Error::msg(source),
+    };
+    let mut differing: Vec<&'static str> = Vec::new();
+    let schema_broken = match schema {
+        Ok(()) => false,
+        Err(SeedFallback::Unreadable(source)) => return Err(failure(source)),
+        Err(_) => {
+            differing.push("schema");
+            true
+        }
+    };
+    match authored {
+        Ok(true) => {}
+        Ok(false) => differing.push("authored digest"),
+        // A schema-broken (but openable) database keeps its `"schema"` label: an
+        // authored read failure on it is a digest that could not be computed —
+        // the old `"authored digest"` verdict — never contention.
+        Err(SeedFallback::Unreadable(source)) if !schema_broken => {
+            return Err(failure(source));
+        }
+        Err(_) => differing.push("authored digest"),
+    }
+    Ok(differing)
+}
+
 /// Collects the freshness facts from **one** read-only per-invocation
 /// [`session::Session`] on `<apg_root>/.trans/db.lbug` and the caller's
 /// already-captured [`GitState`]: whether `db.lbug` exists, its own
@@ -650,11 +708,13 @@ pub fn db_presence(apg_root: &Path) -> Result<bool, FreshnessReadFailure> {
 ///
 /// The schema-shape ([`crate::splice::seed::validate_compatible`]) and authored
 /// digest ([`crate::splice::seed::seed_authored_identity`] against
-/// [`crate::splice::seed::tree_authored_identity`]) checks stay **verdicts**
-/// (`"schema"`, `"authored digest"`): each conflates a mismatch on a *readable*
-/// database — a genuine difference — with a read failure, and an unreadable
-/// database has already failed the opening read above, so turning either
-/// verdict into a read failure would drop a genuinely differing input's label.
+/// [`crate::splice::seed::tree_authored_identity`]) probes are folded by the
+/// pure [`seed_freshness_inputs`]: a **readable** database's mismatch stays a
+/// verdict (`"schema"`, `"authored digest"`), while a probe that cannot
+/// open/read the database ([`SeedFallback::Unreadable`]) is this function's
+/// `Err` — named contention, never a differing-input label. An
+/// `IncompatibleSchema` probe opened the database, so it stays the `"schema"`
+/// verdict.
 fn freshness_facts(
     apg_root: &Path,
     state: &GitState,
@@ -714,18 +774,11 @@ fn freshness_facts(
     })? {
         differing.push("pending state");
     }
-    if crate::splice::seed::validate_compatible(&db_path(apg_root)).is_err() {
-        differing.push("schema");
-    }
-    let authored_ok = match crate::splice::seed::seed_authored_identity(&db_path(apg_root)) {
-        Ok(db) => {
-            crate::splice::seed::tree_authored_identity(apg_root).is_ok_and(|tree| tree == db)
-        }
-        Err(_) => false,
-    };
-    if !authored_ok {
-        differing.push("authored digest");
-    }
+    let schema = crate::splice::seed::validate_compatible(&database);
+    let authored = crate::splice::seed::seed_authored_identity(&database).map(|db| {
+        crate::splice::seed::tree_authored_identity(apg_root).is_ok_and(|tree| tree == db)
+    });
+    differing.extend(seed_freshness_inputs(&database, schema, authored)?);
     match rec.content_key.as_deref() {
         // Pre-hardening: freshness cannot be verified.
         None => differing.push("content key"),
