@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "build-writes-one-target-root-per-checkout",
+  "body": "The repository gate, the e2e runner and the build script's frontend-crate builds write under the checkout's one target root, so a gate run adds no worktree-local or frontend-crate target root.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
