@@ -421,7 +421,7 @@ branch, seeds the branch DB from main's current scan (`apg scan` on main first),
 worktree path. Sessions and agents then run with **cwd inside that worktree** — walk-up
 discovery finds its own `apg/` and branch DB. **Main is never a mutation place**: the guarded
 node/edge/plan/review mutations refuse outside a project worktree, on the project branch. Main
-is integrated only via **`apg project merge <name>`** (verify gate → merge → unguarded main
+is integrated only via **`apg project merge <name>`** (verify gate → merge → guarded main
 rebuild), with exactly two carve-outs: the **`agent-builder`** commits its main-checkout
 maintenance on main — the `.opencode/agents/**` scaffold, the repo-root `opencode.json` model
 map, and the repo-root `AGENTS.md` hygiene (see `opencode-suite/agents/agent-builder.md`) — and
