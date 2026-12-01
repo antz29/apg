@@ -439,6 +439,11 @@
       "kind": "requires",
       "target": "requirements.requirement.freshness-separates-unreadable-database-from-schema-difference",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.merge-unlands-an-incomplete-or-stale-rebuild",
+      "properties": {}
     }
   ],
   "in": []
