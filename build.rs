@@ -1,10 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-// `resolve_frontend_artifact` in this build-script copy is superseded by
-// `checkout_target_dir`+`frontend_artifact`; the module keeps only the watch
-// predicates until the follow-up task deletes the resolver from the source.
-#[allow(dead_code)]
 #[path = "src/frontends/staging.rs"]
 mod staging;
 
