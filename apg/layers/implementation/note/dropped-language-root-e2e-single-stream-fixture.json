@@ -4,6 +4,12 @@
   "name": "dropped-language-root-e2e-single-stream-fixture",
   "body": "The dropped-root arm is exercised only by the single-stream (`go`-only) synthetic fixture; a rebuild that drops one of several roots is not separately tested — upgrade when a multi-`LangSwitch` fixture exists in testutil::scan_checkout_locked. The test also asserts the guard's exact dropped-root message prefix, so a reword of that message must update the assertion.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.e2e.merge_unlands_a_rebuild_that_drops_an_unclaimed_language_root",
+      "properties": {}
+    }
+  ],
   "in": []
 }
