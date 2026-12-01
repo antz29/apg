@@ -4,6 +4,12 @@
   "name": "readout-parity-test-csv-and-hermetic-coverage",
   "body": "The exact total is summed from the `apg query` CSV per-label rows assuming the count is the last comma-free field; upgrade to `apg query --json` parsing if a label or column can ever contain a comma. The scenario is in HERMETIC_E2E_EXCLUDES (Go fixture), so `scripts/gate.sh --e2e` skips it — only `--e2e-full` or the direct targeted invocation covers it.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.delta_scan_readout_distinguishes_run_from_database_total",
+      "properties": {}
+    }
+  ],
   "in": []
 }
