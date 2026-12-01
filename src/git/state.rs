@@ -560,45 +560,6 @@ pub fn db_recorded_scan(apg_root: &Path) -> Option<RecordedScan> {
     db_recorded_scan_result(apg_root).ok().flatten()
 }
 
-/// The same `Scan` row [`db_recorded_scan_result`] reads, taken through a
-/// read-only per-invocation [`crate::session::Session`] handle, with the same
-/// three outcomes:
-///
-/// - `Err` — the read-only session could not be opened or the read failed: the
-///   recorded state is "unreadable now", never an absent row;
-/// - `Ok(None)` — a readable database carrying no usable recorded scan: no
-///   `Scan` row, an empty `git_sha`, or a `git_clean` that is neither `"true"`
-///   nor `"false"` (an empty `content_key` parses to `content_key: None`);
-/// - `Ok(Some(_))` — one usable row, the module selection being the recorded
-///   `modules` column verbatim.
-pub fn db_recorded_scan_routed(apg_root: &Path) -> anyhow::Result<Option<RecordedScan>> {
-    let session = crate::session::Session::open(apg_root)?;
-    let conn = Connection::new(session.db())?;
-    let (_, rows) = query_rows(
-        &conn,
-        "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key, s.modules AS modules",
-    )?;
-    let Some(row) = rows.first() else {
-        return Ok(None);
-    };
-    let sha = cell(row, 0);
-    if sha.is_empty() {
-        return Ok(None);
-    }
-    let clean = match cell(row, 1).as_str() {
-        "true" => true,
-        "false" => false,
-        _ => return Ok(None),
-    };
-    let key = cell(row, 2);
-    Ok(Some(RecordedScan {
-        sha,
-        clean,
-        content_key: (!key.is_empty()).then_some(key),
-        modules: cell(row, 3),
-    }))
-}
-
 /// True when `<apg_root>/.trans/db.lbug` exists, false when the filesystem
 /// reports it absent ([`std::io::ErrorKind::NotFound`] alone); any other
 /// metadata error — permission, symlink loop, I/O — is a named
@@ -893,7 +854,7 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 /// the existing DB", so with no `db.lbug` at all there is nothing to reuse →
 /// NOT fresh. A missing/pre-hardening recorded key means freshness cannot be
 /// verified → NOT fresh. The recorded state is read from the DB alone
-/// ([`db_recorded_scan`]); the DB↔export agreement half has retired, so
+/// ([`freshness_facts`]); the DB↔export agreement half has retired, so
 /// `graph.jsonl` plays no part in the verdict.
 ///
 /// **Per-invocation session**: the same `Scan` row is read on the held
