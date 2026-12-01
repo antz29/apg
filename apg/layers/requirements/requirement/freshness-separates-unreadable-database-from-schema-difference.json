@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "freshness-separates-unreadable-database-from-schema-difference",
+  "body": "A branch database that cannot be read surfaces as named contention rather than a differing freshness input, while a readable database's schema-shape or authored-digest mismatch is a differing freshness input.",
+  "properties": {
+    "feature": "scan-freshness"
+  },
+  "out": [],
+  "in": []
+}
