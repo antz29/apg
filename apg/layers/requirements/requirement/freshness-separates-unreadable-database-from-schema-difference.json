@@ -7,5 +7,11 @@
     "feature": "scan-freshness"
   },
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.splice-eligibility",
+      "properties": {}
+    }
+  ]
 }
