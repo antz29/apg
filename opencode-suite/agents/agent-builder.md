@@ -417,8 +417,8 @@ durable node/edge mutation refuses outside a project worktree.
     `FOO=* cargo build` invites smuggling. Use a covered form — cargo's own `--config`
     (`cargo build --config 'env.FOO="1"'`) — or the gate entry point below. (Your own single `APG_SUITE_E2E=1`
     rule is the deliberate exception and is granted to no generated agent.)
-  - **A multi-command gate is ONE coordinator-owned entry point.** Express a fixed sequence (fmt → check → clippy
-    → build → test) as one script (`set -e`, stops at the first failure, e.g. `scripts/gate.sh`) granted as an
+  - **A multi-command gate is ONE coordinator-owned entry point.** Express a fixed sequence of the project's own
+    steps as one script (`set -e`, stops at the first failure) granted as an
     exact `shell` pattern (`scripts/gate.sh`, `scripts/gate.sh *`) — granting **run, not edit**: the script's
     directory stays out of the agent's edit scope, so the sequence cannot be rewritten. Chaining is banned, so
     without this the agent runs N separate calls and nothing proves it ran them all.
