@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "validate-compatible-err-shape-undistinguished",
-  "body": "`validate_compatible` returns `Result<(), SeedFallback>` with no availability arm, so its callers fold every `Err` to not-fresh and cannot distinguish an unreadable database from a shape mismatch; that was sufficient while the response was the same rebuild, but `freshness_facts` now folds any `Err` into the `differing: schema` input, so a transient open or mmap failure is reported as a stale schema. Upgrade by adding a distinct availability arm and carrying it into the freshness verdict (the contended/unreadable arm) rather than the schema label.",
+  "body": "`validate_compatible` returns `Result<(), SeedFallback>` with no availability arm, so its callers fold every `Err` to not-fresh and cannot distinguish an unreadable database from a shape mismatch. `freshness_facts` folds any `Err` into the `differing: schema` input, so a transient open or mmap failure is reported as a stale schema. Upgrade by adding a distinct availability arm and carrying it into the freshness verdict (the contended/unreadable arm) rather than the schema label.",
   "properties": {},
   "out": [
     {
