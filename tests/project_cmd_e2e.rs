@@ -5810,10 +5810,10 @@ mod e2e {
             );
         }
 
-        // A stub rebuild reaches the merge success path without a real scan:
-        // the assertion is the registry row's removal, not the graph contents.
-        let stub_rebuild = |_dir: &Path| -> anyhow::Result<()> { Ok(()) };
-        project_merge_at(&repo.apg_root(), "reg-merge", Some(&stub_rebuild)).unwrap();
+        // The merge success path rebuilds main with the real scan, so a fresh
+        // main graph survives `post_rebuild_guard`; with the step done, the
+        // registry row's removal is what this test asserts.
+        project_merge_at(&repo.apg_root(), "reg-merge", Some(&start_scan_locked)).unwrap();
 
         let reg = registry::Registry::open(&registry_path_of(&repo)).unwrap();
         assert!(
