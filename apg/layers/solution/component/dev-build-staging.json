@@ -24,11 +24,6 @@
       "kind": "realises",
       "target": "domain.service.source-layout",
       "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "src/frontends/staging.rs",
-      "properties": {}
     }
   ],
   "in": [
