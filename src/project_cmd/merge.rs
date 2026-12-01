@@ -1,7 +1,8 @@
 //! `apg project merge` — verify gate → merge-strength validation → merge →
 //! main rebuild → self-cleanup. A failed rebuild — or a rebuild that surfaces a
-//! merged spec violation — rolls the merge back: the default branch is reset to
-//! the pre-merge commit and a stale main derived graph discarded, so the merge
+//! merged spec violation, drops a `Language` root the branch graph carried or
+//! leaves main's graph stale — rolls the merge back: the default branch is reset
+//! to the pre-merge commit and a stale main derived graph discarded, so the merge
 //! is unlanded and retryable.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,8 +38,10 @@ pub(crate) fn project_merge(args: &[String]) -> anyhow::Result<()> {
 /// `apg scan` of the main checkout; tests override it. After the rebuild
 /// succeeds, every merged `implemented-by` target is validated against main's
 /// rebuilt code universe (a no-op planned set), so a rebuild that omitted a
-/// claimed code FQN cannot land a spec-violating index. After the
-/// verify gate → merge-strength validation → merge → rebuild + post-rebuild
+/// claimed code FQN cannot land a spec-violating index, and the rebuilt graph is
+/// then guarded ([`post_rebuild_guard`]): it must be fresh for the merged HEAD
+/// and must still carry every `Language` root the branch graph carried. After
+/// the verify gate → merge-strength validation → merge → rebuild + post-rebuild
 /// validation succeed, the
 /// merged project cleans up after itself: its worktree is removed, its branch
 /// deleted and its registry row removed (self-cleanup; never the default
@@ -208,10 +211,14 @@ pub fn project_merge_at(
     // main's database only after this rebuild assembles them from
     // `apg/layers/**` plus the scanned code, so skipping it would leave the
     // database stale. The rebuild is then guarded: every merged `implemented-by`
-    // target must resolve in main's rebuilt code universe. An assembly path that
+    // target must resolve in main's rebuilt code universe, and the rebuilt graph
+    // itself must be fresh for the merged HEAD while still carrying each
+    // `Language` root the branch graph carried. An assembly path that
     // skips the scan-time spec validation would otherwise land a spec-violating
-    // index, so without this check a merge could land one. Cleanup runs ONLY on
-    // the success path; a rebuild or guard failure instead rolls the merge back
+    // index, so without this check a merge could land one; a rebuild that
+    // re-ran nothing leaves a stale or Language-incomplete index the same way.
+    // Cleanup runs ONLY on the success path; a rebuild or guard failure instead
+    // rolls the merge back
     // (below), leaving the worktree and branch for the retry. The worktree is
     // unregistered + removed and the project branch deleted (safe: the merged
     // branch is by definition merged into the default branch; the default branch
@@ -230,7 +237,15 @@ pub fn project_merge_at(
             .map(|e| e.target.as_str())
             .collect();
         let (scanned, _planned) = crate::artifacts::code_universes(main_apg_root)?;
-        layers::validate_code_refs(&refs, &scanned, &BTreeSet::new())
+        layers::validate_code_refs(&refs, &scanned, &BTreeSet::new())?;
+        // The rebuild's own output is guarded last, still before any rollback:
+        // main's graph must be fresh for the merged HEAD and must still carry
+        // each `Language` root the branch graph carried. The `implemented-by`
+        // check runs first so a Language-incomplete index is still diagnosed by
+        // the claimed code FQN that dropped with it; this guard adds the arms
+        // no spec claim pins — a dropped root nothing claims, and a rebuild that
+        // reported `Ok` without writing.
+        post_rebuild_guard(&wt_apg, main_apg_root)
     });
     if let Err(err) = rebuilt_and_valid {
         // The merge landed but main's derived graph did not follow it. Roll the
@@ -359,4 +374,49 @@ pub fn language_roots(apg_root: &Path) -> anyhow::Result<BTreeSet<String>> {
         ))
     })?;
     Ok(rows.iter().map(|row| cell(row, 0)).collect())
+}
+
+/// Guard the post-merge rebuild's own output: every `Language` root the merged
+/// branch's graph carried must survive into main's rebuilt graph, and that
+/// rebuilt graph must be fresh for the merged HEAD.
+///
+/// A rebuild that returns `Ok` without writing leaves main's index recorded
+/// against the pre-merge commit, so [`git::is_fresh`] is false and the merge
+/// unlands rather than landing a graph for a HEAD main no longer holds. A root
+/// the branch carried that main's rebuilt graph dropped means the assembly
+/// skipped a whole frontend stream; the merged tree still holds those sources,
+/// so the index is incomplete and it unlands too. A root main only gains is
+/// legitimate — the default branch carries sources the branch never had.
+///
+/// Both databases are opened read-only over one handle each, so this is safe
+/// under the branch worktree's held lock, and a missing database is a returned
+/// error naming it, never a panic.
+fn post_rebuild_guard(wt_apg: &Path, main_apg_root: &Path) -> anyhow::Result<()> {
+    let branch_roots = language_roots(wt_apg)?;
+    let main_roots = language_roots(main_apg_root)?;
+    if !git::is_fresh(main_apg_root) {
+        // `refusal_message` names the verdict's cause — the differing freshness
+        // inputs, or the unreadable database — and is `None` only when there is
+        // no scan or no git identity to compare, which the rebuild just left.
+        let cause = git::refusal_message(main_apg_root).unwrap_or_else(|| {
+            format!(
+                "{} records no scan for the merged HEAD",
+                main_apg_root.display()
+            )
+        });
+        anyhow::bail!(
+            "the post-merge rebuild reported success but main's derived graph is not fresh for the merged HEAD ({cause})"
+        );
+    }
+    let dropped: Vec<&str> = branch_roots
+        .difference(&main_roots)
+        .map(String::as_str)
+        .collect();
+    if !dropped.is_empty() {
+        anyhow::bail!(
+            "the post-merge rebuild dropped Language root(s) the merged branch's graph carried: {} — the merged tree still holds those sources, so the rebuilt graph is incomplete",
+            dropped.join(", ")
+        );
+    }
+    Ok(())
 }
