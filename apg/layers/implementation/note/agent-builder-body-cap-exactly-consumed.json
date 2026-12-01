@@ -4,6 +4,12 @@
   "name": "agent-builder-body-cap-exactly-consumed",
   "body": "The agent-builder template body is at exactly its pinned 464-line cap after the D5 ledger bullet, so any further growth to that template fails `shipped_agent_templates_carry_the_skeleton_and_body_budget` and needs a coordinated per-template cap + corpus re-pin. Upgrade when the next agent-builder edit is planned.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "opencode-suite/agents/agent-builder.md",
+      "properties": {}
+    }
+  ],
   "in": []
 }
