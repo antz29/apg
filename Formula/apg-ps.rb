@@ -11,14 +11,14 @@ class ApgPs < Formula
   desc "PowerShell scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.32.3",
-      revision: "289f5ca06aa337ddb0928cd73d0f6ffeab445fba"
+      tag:      "v0.32.4",
+      revision: "300d9b07c6e83fe342ae938fc3485a1b5b3cec4e"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.32.3"
-    rebuild 15
+    root_url "https://github.com/antz29/apg/releases/download/v0.32.4"
+    rebuild 16
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "ea5d6eb909149d2b8d79f240dfcb50b54d9f90dd357698bf8eed4a6d2fd4c3db"
   end
 
