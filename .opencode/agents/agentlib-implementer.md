@@ -285,7 +285,7 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   no allow rule; use the command's own config form,
   `cargo build --config 'env.…="…"'`.
 - **Cover every file type the steps touch.** Your edits are crate Rust plus
-  its own `Cargo.toml`/`Cargo.lock`/`build.rs`; fmt/check/clippy/test on the
+  its own `Cargo.toml`/`Cargo.lock`; fmt/check/clippy/test on the
   manifest reach every one, and the e2e tier runs with
   `cargo test e2e:: --manifest-path src/agentlib/Cargo.toml -- --ignored
   --test-threads=4`.

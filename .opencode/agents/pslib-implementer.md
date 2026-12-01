@@ -321,7 +321,7 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   form, `cargo build --config 'env.…="…"'`. If the C compiler is missing,
   stop and report — do not work around it.
 - **Cover every file type the steps touch.** Your edits are crate Rust plus its
-  own `Cargo.toml`/`Cargo.lock`/`build.rs`; fmt/check/clippy/test on the
+  own `Cargo.toml`/`Cargo.lock`; fmt/check/clippy/test on the
   manifest reach every one.
 - **An untracked dependency directory is bootstrapped, not assumed.** None:
   the crates.io dependencies are fetched into the registry cache by the first

@@ -239,8 +239,8 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   out; no external COBOL parser/grammar/runtime. It emits **facts only** —
   never FQNs, never graph assembly.
 - **Tests**: unit/int in `src/cobollib/src/tests.rs` (inner `unit`/`int`
-  submodules); e2e in `src/cobollib/tests/cobollib_e2e.rs` (`#[ignore]`d,
-  `mod e2e`, sharing `tests/common/mod.rs`); vendored corpora/fixtures live
+  submodules); e2e under `src/cobollib/tests/*_e2e.rs` (`#[ignore]`d, wrapped
+  in `mod e2e`, helpers held in-file); vendored corpora/fixtures live
   under `src/cobollib/tests/**`. You own them;
   `cargo test --manifest-path src/cobollib/Cargo.toml` is your gate, and the
   e2e tier runs with `… e2e:: -- --ignored --test-threads=4`.

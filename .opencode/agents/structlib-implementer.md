@@ -229,8 +229,8 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 
 ## The repo you implement in
 
-- **Your crate**: `src/structlib/` (including its own `Cargo.toml`/`Cargo.lock`/
-  `build.rs`); never `src/structlib/target/**`. Deps: `serde`/`serde_json`/
+- **Your crate**: `src/structlib/` (including its own `Cargo.toml`/
+  `Cargo.lock`); never `src/structlib/target/**`. Deps: `serde`/`serde_json`/
   `unicode-normalization`. It emits **facts only** — never FQNs, never graph
   assembly.
 - **Tests**: unit/int in `src/structlib/src/tests.rs`; e2e in
@@ -279,7 +279,7 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   no allow rule; use the command's own config form,
   `cargo build --config 'env.…="…"'`.
 - **Cover every file type the steps touch.** Your edits are crate Rust plus
-  its own `Cargo.toml`/`Cargo.lock`/`build.rs`; fmt/check/clippy/test on the
+  its own `Cargo.toml`/`Cargo.lock`; fmt/check/clippy/test on the
   manifest reach every one, and the e2e tier runs with
   `cargo test e2e:: --manifest-path src/structlib/Cargo.toml -- --ignored
   --test-threads=4`.

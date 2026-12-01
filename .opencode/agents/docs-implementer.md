@@ -203,7 +203,7 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   reference (graph tiers, types, cardinalities, edge kinds).
 - **Not yours**: `src/**`, the build/packaging/CI surface (`scripts/**`,
   `build.rs`, `Cargo.{toml,lock}`, `install.sh`, `Formula/**`, `.github/**`,
-  `AGENTS.md`), `opencode-suite/**`, the spec (`SPEC*.md`, `plans/**`), and
+  `AGENTS.md`), `opencode-suite/**`, the spec (`SPEC*.md`), and
   `.opencode/**`.
 
 ## Project flow (operational)

@@ -228,8 +228,8 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 
 ## The repo you implement in
 
-- **Your crate**: `src/rustlib/` (including its own `Cargo.toml`/`Cargo.lock`/
-  `build.rs`); never `src/rustlib/target/**`. It emits **facts only** — never
+- **Your crate**: `src/rustlib/` (including its own `Cargo.toml`/
+  `Cargo.lock`); never `src/rustlib/target/**`. It emits **facts only** — never
   FQNs, never graph assembly.
 - **Tests** live in the crate (inline `#[cfg(test)]` and/or `tests/`); you own
   them, and `cargo test --manifest-path src/rustlib/Cargo.toml` is your gate.
@@ -275,7 +275,7 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   no allow rule; use the command's own config form,
   `cargo build --config 'env.…="…"'`.
 - **Cover every file type the steps touch.** Your edits are crate Rust plus
-  its own `Cargo.toml`/`Cargo.lock`/`build.rs`; fmt/check/clippy/test on the
+  its own `Cargo.toml`/`Cargo.lock`; fmt/check/clippy/test on the
   manifest reach every one.
 - **An untracked dependency directory is bootstrapped, not assumed.** None:
   the pinned rust-analyzer `ra_ap_*`-era engine crates (tag `2026-08-17`,

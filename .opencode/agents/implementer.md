@@ -439,13 +439,13 @@ reviewer:    apg_review_reject <f>                               → status = op
 ## The repo you implement in
 
 - **Language/layout**: Rust, edition 2024 — a top-level `src/*.rs` module set
-  (`main.rs`, `lib.rs`, `scan.rs`, `review_cmd.rs`, `query.rs`, `session.rs`,
-  `pipeline.rs`, `progress.rs`, `frontends.rs`, `graph.rs`, `cleanup.rs`,
-  `logging.rs`, `specs.rs`, `install.rs`, `warm.rs`, `testutil.rs`) plus **directory
-  modules**: a `src/<module>/mod.rs` tree for `artifacts`, `cache`, `git`,
-  `impact`, `incremental`, `ingest`, `layers`, `load`, `plan_cmd`,
-  `project_cmd`, `splice`, and the `src/<module>.rs` + `src/<module>/**` pairs
-  for `classify`, `delta`, `frontends`, `install`, `node_cmd`, `progress`,
+  (`main.rs`, `lib.rs`, `scan.rs`, `query.rs`, `session.rs`, `pipeline.rs`,
+  `graph.rs`, `cleanup.rs`, `logging.rs`, `specs.rs`, `warm.rs`, `testutil.rs`,
+  `cobol.rs`, `ps.rs`, `registry.rs`) plus **directory modules**: a
+  `src/<module>/mod.rs` tree for `artifacts`, `cache`, `git`, `impact`,
+  `incremental`, `ingest`, `layers`, `load`, `plan_cmd`, `project_cmd`, and
+  `splice`, and the `src/<module>.rs` + `src/<module>/**` pairs for `classify`,
+  `delta`, `frontends`, `install`, `node_cmd`, `progress`, `review_cmd`,
   `schema`, `spec_lint`, `timing`, and `version_gate`.
 - **Tests layout**: production stays in `src/*.rs` / `src/<module>/**`; unit/int
   tests live in sibling `src/<module>/tests.rs` files (inner `unit`/`int`
@@ -474,7 +474,7 @@ reviewer:    apg_review_reject <f>                               → status = op
   `src/install.rs` via `include_str!`); your grant covers it worktree-rooted.
   **`.opencode/` remains off-limits.**
 - **`.gitignore`** is yours when a task calls for it. **`README.md`** belongs to
-  **`docs-implementer`**; `SPEC*.md` and `plans/**` are not in your grant.
+  **`docs-implementer`**; `SPEC*.md` is not in your grant.
 
 ## Project flow (operational)
 
