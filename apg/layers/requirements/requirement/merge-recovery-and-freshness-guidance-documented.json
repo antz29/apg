@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "merge-recovery-and-freshness-guidance-documented",
-  "body": "The agent guide and the readme document that a merge rebuild failing by returned error or panic leaves the merge unlanded and the project retryable, and that a freshness refusal names each differing input.",
+  "body": "The agent guide and readme document that a merge rebuild that fails, drops a language root, or is stale against the new HEAD leaves the merge unlanded and the project retryable, and that a freshness refusal names each differing input.",
   "properties": {
     "feature": "agent-prompt-clarity"
   },
