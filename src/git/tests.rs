@@ -565,4 +565,53 @@ mod unit {
             .expect("the error is a FreshnessReadFailure");
         assert_eq!(failure.waited, FRESHNESS_READ_STEP);
     }
+
+    /// The schema/authored probe outcomes fold into verdicts, except that a
+    /// probe which cannot read the database is one named read failure — never a
+    /// differing-input label. Pure: the probe outcomes are constructed values.
+    #[test]
+    fn seed_freshness_inputs_separates_unreadable_from_mismatch() {
+        use crate::splice::seed::SeedFallback;
+
+        let database = Path::new("/repo/apg/.trans/db.lbug");
+        let unreadable = || SeedFallback::Unreadable("db.lbug is locked".into());
+        let incompatible = || SeedFallback::IncompatibleSchema("missing table Foo".into());
+
+        // Either probe unable to read is the named failure, not a verdict.
+        for (schema, authored) in [(Err(unreadable()), Ok(true)), (Ok(()), Err(unreadable()))] {
+            let failure = seed_freshness_inputs(database, schema, authored)
+                .expect_err("an unreadable database is contention, never a verdict");
+            assert_eq!(failure.database, database.to_path_buf());
+            assert_eq!(failure.waited, Duration::ZERO);
+            assert_eq!(failure.budget, Duration::ZERO);
+            assert!(
+                format!("{:#}", failure.source).contains("db.lbug is locked"),
+                "the failure names the read cause: {:#}",
+                failure.source
+            );
+        }
+
+        // A readable, shape-different database is exactly the schema verdict.
+        assert_eq!(
+            seed_freshness_inputs(database, Err(incompatible()), Ok(true)).unwrap(),
+            vec!["schema"]
+        );
+        // A readable authored-digest divergence is exactly that verdict.
+        assert_eq!(
+            seed_freshness_inputs(database, Ok(()), Ok(false)).unwrap(),
+            vec!["authored digest"]
+        );
+        // Both agree: no differing input.
+        assert!(
+            seed_freshness_inputs(database, Ok(()), Ok(true))
+                .unwrap()
+                .is_empty()
+        );
+        // A schema-broken but openable database keeps `"schema"`: its authored
+        // read failure is the digest verdict, never contention.
+        assert_eq!(
+            seed_freshness_inputs(database, Err(incompatible()), Err(unreadable())).unwrap(),
+            vec!["schema", "authored digest"]
+        );
+    }
 }
