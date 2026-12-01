@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "release-carries-the-known-limitations-ledger",
+  "body": "Every release CHANGELOG.md entry carries a Known limitations (accepted) section listing the defect tracker's accepted items and reasons, the runbook reviews it first, and the release-agent refuses a cut while an Open item is unaccounted for.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
