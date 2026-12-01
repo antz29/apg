@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// `resolve_frontend_artifact` in this build-script copy is superseded by
+// `checkout_target_dir`+`frontend_artifact`; the module keeps only the watch
+// predicates until the follow-up task deletes the resolver from the source.
+#[allow(dead_code)]
 #[path = "src/frontends/staging.rs"]
 mod staging;
 
@@ -143,13 +147,28 @@ fn stage_dir() -> PathBuf {
     stage_dir
 }
 
-/// Resolve a standalone-crate frontend binary: with a shared dev target dir
-/// (`CARGO_TARGET_DIR` set and non-empty) the crate's `cargo build --release`
-/// lands in `<CARGO_TARGET_DIR>/release/<bin>`; without one it lands in the
-/// crate-local `src/<lib>/target/release/<bin>`. The caller keeps its own
-/// existence/skip check on the returned path.
-fn frontend_artifact(lib: &str, bin: &str) -> PathBuf {
-    staging::resolve_frontend_artifact(std::env::var_os("CARGO_TARGET_DIR").as_deref(), lib, bin)
+/// The checkout's one cargo target root: an exported, non-empty
+/// `CARGO_TARGET_DIR`, else the outer build's own target root — the parent of
+/// the profile dir `OUT_DIR` lives under — so every worktree of a checkout
+/// shares one frontend build tree instead of a crate-local target/.
+fn checkout_target_dir() -> PathBuf {
+    match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        // <target>/<profile>/frontends -> <target>
+        _ => stage_dir()
+            .ancestors()
+            .nth(2)
+            .expect("OUT_DIR has unexpected shape")
+            .to_path_buf(),
+    }
+}
+
+/// Resolve a standalone-crate frontend binary from the checkout's one target
+/// root: every crate build below runs `cargo build --release --target-dir
+/// <root>`, so the artifact always lands in `<root>/release/<bin>`. The caller
+/// keeps its own existence/skip check on the returned path.
+fn frontend_artifact(bin: &str) -> PathBuf {
+    checkout_target_dir().join("release").join(bin)
 }
 
 /// Whether this build must replace every standalone-crate frontend artifact
@@ -209,7 +228,7 @@ fn main() {
         // Agent frontend (standalone Rust crate, compiled in isolation). Fail-closed
         // unlike the others: the root gate's `cargo build` is this staging's only
         // verification, so a failed build or copy must abort instead of skipping.
-        let agentfrontend = frontend_artifact("agentlib", "agentfrontend");
+        let agentfrontend = frontend_artifact("agentfrontend");
         let staged = stage_dir.join("agentfrontend");
         if frontend_rebuild_requested() {
             let _ = std::fs::remove_file(&agentfrontend);
@@ -222,6 +241,8 @@ fn main() {
             .arg("--release")
             .arg("--bin")
             .arg("agentfrontend")
+            .arg("--target-dir")
+            .arg(checkout_target_dir())
             .status()
             .expect("failed to run cargo build for src/agentlib");
         assert!(status.success(), "cargo build for src/agentlib failed");
@@ -386,7 +407,7 @@ fn stage_go(out_dir: &str, stage_dir: &Path) -> Vec<String> {
 
 /// Rust frontend (rust-analyzer engine, compiled in isolation).
 fn stage_rust(stage_dir: &Path) -> Vec<String> {
-    let rustfrontend = frontend_artifact("rustlib", "rustfrontend");
+    let rustfrontend = frontend_artifact("rustfrontend");
     if frontend_rebuild_requested() {
         let _ = std::fs::remove_file(&rustfrontend);
         let _ = std::fs::remove_file(stage_dir.join("rustfrontend"));
@@ -397,7 +418,9 @@ fn stage_rust(stage_dir: &Path) -> Vec<String> {
         .arg("src/rustlib/Cargo.toml")
         .arg("--release")
         .arg("--bin")
-        .arg("rustfrontend");
+        .arg("rustfrontend")
+        .arg("--target-dir")
+        .arg(checkout_target_dir());
     let rust_ok = cmd.status().is_ok_and(|s| s.success()) && rustfrontend.exists();
     if rust_ok {
         println!(
@@ -413,18 +436,19 @@ fn stage_rust(stage_dir: &Path) -> Vec<String> {
 
 /// Structural frontend (bundled scanner, standalone Rust crate, compiled in isolation).
 fn stage_struct(stage_dir: &Path) -> Vec<String> {
-    // Compile structlib with cargo into the frontend target dir — an exported
-    // `CARGO_TARGET_DIR` (one per checkout, shared across worktrees) else the
-    // crate-local `src/structlib/target`. ALWAYS `--release`, independent of
-    // the outer cargo profile, and staged into the ACTIVE outer profile's
-    // frontends dir. structlib is a standalone, non-workspace crate exactly
-    // like src/rustlib, so its lockfile stays independent of the root crate.
-    // ONE `structfrontend` binary serves every structural stream id — the `md`
-    // stream plus the per-format streams and the residual `misc` — and the
-    // baked `APG_FRONTEND_STRUCT` points at its staged path (`frontend_cmd`'s
-    // dev fallback for every structural id). On failure, skip the structural
-    // scanner rather than aborting the whole build (like the other frontends).
-    let structfrontend = frontend_artifact("structlib", "structfrontend");
+    // Compile structlib with cargo into the checkout's one target root
+    // (`checkout_target_dir`: an exported `CARGO_TARGET_DIR` else the outer
+    // build's target root, shared across worktrees). ALWAYS `--release`,
+    // independent of the outer cargo profile, and staged into the ACTIVE outer
+    // profile's frontends dir. structlib is a standalone, non-workspace crate
+    // exactly like src/rustlib, so its lockfile stays independent of the root
+    // crate. ONE `structfrontend` binary serves every structural stream id —
+    // the `md` stream plus the per-format streams and the residual `misc` —
+    // and the baked `APG_FRONTEND_STRUCT` points at its staged path
+    // (`frontend_cmd`'s dev fallback for every structural id). On failure, skip
+    // the structural scanner rather than aborting the whole build (like the
+    // other frontends).
+    let structfrontend = frontend_artifact("structfrontend");
     if frontend_rebuild_requested() {
         let _ = std::fs::remove_file(&structfrontend);
         let _ = std::fs::remove_file(stage_dir.join("structfrontend"));
@@ -435,7 +459,9 @@ fn stage_struct(stage_dir: &Path) -> Vec<String> {
         .arg("src/structlib/Cargo.toml")
         .arg("--release")
         .arg("--bin")
-        .arg("structfrontend");
+        .arg("structfrontend")
+        .arg("--target-dir")
+        .arg(checkout_target_dir());
     let struct_ok = cmd.status().is_ok_and(|s| s.success()) && structfrontend.exists();
     if struct_ok {
         let staged = stage_dir.join("structfrontend");
@@ -468,16 +494,17 @@ fn stage_struct(stage_dir: &Path) -> Vec<String> {
 
 /// Python frontend (Astral ty engine, compiled in isolation).
 fn stage_py(stage_dir: &Path) -> Vec<String> {
-    // Compile pylib with cargo into the frontend target dir — an exported
-    // `CARGO_TARGET_DIR` (one per checkout, shared across worktrees) else the
-    // crate-local `src/pylib/target`. ALWAYS `--release`, independent of the
-    // outer cargo profile, and staged into the ACTIVE outer profile's
-    // frontends dir. pylib is a standalone, non-workspace crate exactly like
-    // src/rustlib and src/structlib, so its lockfile stays independent of the
-    // root crate. The staged artifact is the `pyfrontend` binary (the crate's
-    // `[[bin]]` name — unaffected by the `[package]` name). On failure, skip py
-    // rather than aborting the whole build (like the other frontends).
-    let pyfrontend = frontend_artifact("pylib", "pyfrontend");
+    // Compile pylib with cargo into the checkout's one target root
+    // (`checkout_target_dir`: an exported `CARGO_TARGET_DIR` else the outer
+    // build's target root, shared across worktrees). ALWAYS `--release`,
+    // independent of the outer cargo profile, and staged into the ACTIVE outer
+    // profile's frontends dir. pylib is a standalone, non-workspace crate
+    // exactly like src/rustlib and src/structlib, so its lockfile stays
+    // independent of the root crate. The staged artifact is the `pyfrontend`
+    // binary (the crate's `[[bin]]` name — unaffected by the `[package]` name).
+    // On failure, skip py rather than aborting the whole build (like the other
+    // frontends).
+    let pyfrontend = frontend_artifact("pyfrontend");
     if frontend_rebuild_requested() {
         let _ = std::fs::remove_file(&pyfrontend);
         let _ = std::fs::remove_file(stage_dir.join("pyfrontend"));
@@ -488,7 +515,9 @@ fn stage_py(stage_dir: &Path) -> Vec<String> {
         .arg("src/pylib/Cargo.toml")
         .arg("--release")
         .arg("--bin")
-        .arg("pyfrontend");
+        .arg("pyfrontend")
+        .arg("--target-dir")
+        .arg(checkout_target_dir());
     let py_ok = cmd.status().is_ok_and(|s| s.success()) && pyfrontend.exists();
     if py_ok {
         println!("cargo:rustc-env=APG_FRONTEND_PY={}", pyfrontend.display());
@@ -501,15 +530,16 @@ fn stage_py(stage_dir: &Path) -> Vec<String> {
 
 /// COBOL frontend (standalone Rust crate, compiled in isolation).
 fn stage_cobol(stage_dir: &Path) -> Vec<String> {
-    // Compile cobollib with cargo into the frontend target dir — an exported
-    // `CARGO_TARGET_DIR` (one per checkout, shared across worktrees) else the
-    // crate-local `src/cobollib/target`. ALWAYS `--release`, independent of the
-    // outer cargo profile, and staged into the ACTIVE outer profile's frontends
-    // dir (same rationale as pylib above). cobollib is a standalone,
-    // non-workspace crate, so its lockfile stays independent of the root crate.
-    // The staged artifact is the `cobolfrontend` binary. On failure, skip
-    // cobol rather than aborting the whole build (like the other frontends).
-    let cobolfrontend = frontend_artifact("cobollib", "cobolfrontend");
+    // Compile cobollib with cargo into the checkout's one target root
+    // (`checkout_target_dir`: an exported `CARGO_TARGET_DIR` else the outer
+    // build's target root, shared across worktrees). ALWAYS `--release`,
+    // independent of the outer cargo profile, and staged into the ACTIVE outer
+    // profile's frontends dir (same rationale as pylib above). cobollib is a
+    // standalone, non-workspace crate, so its lockfile stays independent of the
+    // root crate. The staged artifact is the `cobolfrontend` binary. On
+    // failure, skip cobol rather than aborting the whole build (like the other
+    // frontends).
+    let cobolfrontend = frontend_artifact("cobolfrontend");
     if frontend_rebuild_requested() {
         let _ = std::fs::remove_file(&cobolfrontend);
         let _ = std::fs::remove_file(stage_dir.join("cobolfrontend"));
@@ -520,7 +550,9 @@ fn stage_cobol(stage_dir: &Path) -> Vec<String> {
         .arg("src/cobollib/Cargo.toml")
         .arg("--release")
         .arg("--bin")
-        .arg("cobolfrontend");
+        .arg("cobolfrontend")
+        .arg("--target-dir")
+        .arg(checkout_target_dir());
     let cobol_ok = cmd.status().is_ok_and(|s| s.success()) && cobolfrontend.exists();
     if cobol_ok {
         println!(
@@ -536,10 +568,10 @@ fn stage_cobol(stage_dir: &Path) -> Vec<String> {
 
 /// PowerShell frontend (standalone Rust crate, compiled in isolation).
 fn stage_ps(stage_dir: &Path) -> Vec<String> {
-    // Same shape as stage_cobol: always `--release` into the resolved frontend
-    // target dir, staged into the active profile's frontends dir; skip on
-    // failure.
-    let psfrontend = frontend_artifact("pslib", "psfrontend");
+    // Same shape as stage_cobol: always `--release` into the checkout's one
+    // target root (`checkout_target_dir`), staged into the active profile's
+    // frontends dir; skip on failure.
+    let psfrontend = frontend_artifact("psfrontend");
     if frontend_rebuild_requested() {
         let _ = std::fs::remove_file(&psfrontend);
         let _ = std::fs::remove_file(stage_dir.join("psfrontend"));
@@ -550,7 +582,9 @@ fn stage_ps(stage_dir: &Path) -> Vec<String> {
         .arg("src/pslib/Cargo.toml")
         .arg("--release")
         .arg("--bin")
-        .arg("psfrontend");
+        .arg("psfrontend")
+        .arg("--target-dir")
+        .arg(checkout_target_dir());
     let ps_ok = cmd.status().is_ok_and(|s| s.success()) && psfrontend.exists();
     if ps_ok {
         println!("cargo:rustc-env=APG_FRONTEND_PS={}", psfrontend.display());
