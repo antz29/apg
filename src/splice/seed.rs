@@ -132,7 +132,7 @@ pub fn seed_checked(previous: &Path, expected: Option<&str>, assembled: &str) ->
     // a fallback (never a panic), exactly like the content-key read above.
     let seed_authored = match seed_authored_identity(previous) {
         Ok(identity) => identity,
-        Err(e) => return SeedDecision::FullLoad(SeedFallback::Unreadable(e.to_string())),
+        Err(fallback) => return SeedDecision::FullLoad(fallback),
     };
     if seed_authored != assembled {
         return SeedDecision::FullLoad(SeedFallback::UnrepresentedAuthored {
@@ -517,10 +517,15 @@ fn snapshot_code_kind(label: &str) -> Option<NodeKind> {
 ///
 /// Pure of side effects on the DB (read-only; no writes and no schema changes)
 /// and never panics: a missing, locked, or corrupt DB — or one missing a table —
-/// is returned as an `Err`.
-pub fn seed_authored_identity(previous: &Path) -> anyhow::Result<String> {
-    let db = Database::new(previous, system_config(true)?)?;
-    let conn = Connection::new(&db)?;
+/// is returned as [`SeedFallback::Unreadable`], the same typed fallback
+/// [`seed_checked`] propagates to the full-load decision.
+pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
+    let db = Database::new(
+        previous,
+        system_config(true).map_err(|e| SeedFallback::Unreadable(e.to_string()))?,
+    )
+    .map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
+    let conn = Connection::new(&db).map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
 
     // Every authored/transient node table and its columns in `create_schema`
     // order — the exact table/column vocabulary `build_load_files` writes.
@@ -557,7 +562,8 @@ pub fn seed_authored_identity(previous: &Path) -> anyhow::Result<String> {
             .map(|c| format!("n.`{c}`"))
             .collect::<Vec<_>>()
             .join(", ");
-        let (_, node_rows) = query_rows(&conn, &format!("MATCH (n:{table}) RETURN {projection}"))?;
+        let (_, node_rows) = query_rows(&conn, &format!("MATCH (n:{table}) RETURN {projection}"))
+            .map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
         for row in node_rows {
             authored.insert(cell(&row, 0));
             let mut canonical: Vec<String> = Vec::with_capacity(columns.len() + 2);
@@ -566,7 +572,10 @@ pub fn seed_authored_identity(previous: &Path) -> anyhow::Result<String> {
             for i in 0..columns.len() {
                 canonical.push(cell(&row, i));
             }
-            rows.push(serde_json::to_string(&canonical)?);
+            rows.push(
+                serde_json::to_string(&canonical)
+                    .map_err(|e| SeedFallback::Unreadable(e.to_string()))?,
+            );
         }
     }
 
@@ -596,17 +605,16 @@ pub fn seed_authored_identity(previous: &Path) -> anyhow::Result<String> {
             &format!(
                 "MATCH (a:{from_label})-[:{table}]->(b:{to_label}) WHERE a.fqn <> '' RETURN a.fqn, b.fqn"
             ),
-        )?;
+        )
+        .map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
         for row in edge_rows {
             let from = cell(&row, 0);
             if authored.contains(&from) {
                 let to = cell(&row, 1);
-                rows.push(serde_json::to_string(&[
-                    "E",
-                    table,
-                    from.as_str(),
-                    to.as_str(),
-                ])?);
+                rows.push(
+                    serde_json::to_string(&["E", table, from.as_str(), to.as_str()])
+                        .map_err(|e| SeedFallback::Unreadable(e.to_string()))?,
+                );
             }
         }
     }
@@ -1066,6 +1074,12 @@ impl SeedFallback {
                 format!("seeded db.lbug copy could not be opened: {e}")
             }
         }
+    }
+}
+
+impl std::fmt::Display for SeedFallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.describe())
     }
 }
 
