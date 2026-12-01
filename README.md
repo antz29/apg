@@ -861,16 +861,20 @@ also runs the release-version guard (which reads `Cargo.toml`/`Cargo.lock`/
 `cargo test --lib` + every e2e scenario).
 
 The gate is `scripts/gate.sh` — the single command that runs, stopping at the
-first failure, `actionlint` over `.github/workflows/*.yml` (skipped with a
-warning where the dev-machine tool is absent), a per-file `ruby -c` over
-`Formula/*.rb`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo build`, `cargo test --lib`
-(the fast unit+int default), the `opencode-suite/node_modules` bootstrap from
-the committed `opencode-suite/bun.lock` (skipped when the directory is
-present), `bun test` (in `opencode-suite/`) and `node --test` (in
-`src/tslib/`). `scripts/gate.sh --e2e` and `scripts/gate.sh --e2e-full` both
-append the e2e tier through the per-binary runner `bash scripts/test-e2e.sh`,
-and differ only in that runner's selection: `--e2e` is the **hermetic**
+first failure: `actionlint` over `.github/workflows/*.yml` (skipped with a
+warning where the dev-machine tool is absent) → a per-file `ruby -c` over
+`Formula/*.rb` → the shell syntax check (`sh -n`/`bash -n` over `install.sh`
+and each `scripts/*.sh`, the shell chosen per file by its shebang) →
+`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` →
+`cargo build` → `cargo test --lib` (the fast unit+int default suite) → the
+`opencode-suite/node_modules` bootstrap from the committed
+`opencode-suite/bun.lock` (run when the directory is absent or lacks the
+type-check toolchain, skipped only when that toolchain is present) → the
+suite-local type check (`tsc --noEmit -p tsconfig.json` in `opencode-suite/`)
+→ `bun test` (in `opencode-suite/`) → `node --test` (in `src/tslib/`).
+`scripts/gate.sh --e2e` and `scripts/gate.sh --e2e-full` both append the e2e
+tier through the per-binary runner `bash scripts/test-e2e.sh`, and differ only
+in that runner's selection: `--e2e` is the **hermetic**
 selection — the built `apg` binary alone, so a scenario that spawns a
 per-language frontend (an acceptance scan) or the pinned-scale 50k-file rescan
 is excluded — while `--e2e-full` is the **complete** selection, running every
