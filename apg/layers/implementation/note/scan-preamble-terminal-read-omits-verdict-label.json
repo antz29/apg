@@ -4,6 +4,12 @@
   "name": "scan-preamble-terminal-read-omits-verdict-label",
   "body": "The terminal snapshot-read arm of `staleness_line` renders `<database> is unreadable: <cause>` with no verdict label and no waited/budget pair, while the `db_presence` probe-error arm keeps `CONTENDED (database … unreadable: <cause>)`; the asymmetry is accepted because the probe has no retry machinery and is pinned by `tests/git_e2e.rs:2708-2719`. Upgrade only if the two lines must read identically.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.git.state.staleness_line",
+      "properties": {}
+    }
+  ],
   "in": []
 }
