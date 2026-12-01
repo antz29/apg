@@ -31,6 +31,14 @@
 #                            #     with NO --exclude (the real-frontend
 #                            #     acceptance scans and the pinned-scale rescan
 #                            #     included), AND the opencode-suite boundary e2e
+#   scripts/gate.sh --reclaim
+#                            # NOT a gate run: remove the checkout's derived
+#                            #     build trees (the main checkout's target/ plus
+#                            #     the six src/<lib>/target roots), refusing when
+#                            #     the caller exported CARGO_TARGET_DIR
+#   scripts/gate.sh --reclaim --selftest
+#                            # the same removal against a throwaway tree under
+#                            #     the gitignored apg/.scratch/reclaim-selftest/
 #
 # E2E SELECTION (why --e2e excludes what it excludes)
 # Hermetic means the built `apg` binary alone: its bundled structural scanner
@@ -85,6 +93,152 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# The caller's CARGO_TARGET_DIR, captured before the gate resolves and exports
+# its own: `--reclaim`'s predicate is about what the caller pointed at, never
+# the build tree the gate itself uses.
+CALLER_TARGET_DIR="${CARGO_TARGET_DIR:-}"
+
+# --- reclaim: remove the checkout's derived build trees ----------------------
+#
+# `cargo build` writes one target root per checkout — the main checkout's
+# target/, plus the six standalone crates' crate-local roots — and nothing
+# cleans it. `--reclaim` removes only those default-derived roots. The pinned
+# predicate: it refuses, with a named error and nothing deleted, when the
+# CALLER exported a non-empty CARGO_TARGET_DIR — an explicitly pointed target
+# root is never auto-reclaimed — and it takes no root argument and makes no
+# inside/outside-the-checkout comparison. The tracked tree, apg/layers/** and
+# apg/.trans are never touched.
+
+# The main checkout root, from `git rev-parse --git-common-dir` (which names
+# the main checkout's .git even from a linked worktree).
+reclaim_root() {
+  local common
+  common=$(git rev-parse --git-common-dir) || return 1
+  (cd "$(dirname "$common")" && pwd)
+}
+
+# The derived build trees of a checkout root, one per line: its target/ plus
+# the six standalone crates' crate-local roots.
+reclaim_paths() {
+  printf '%s\n' "$1/target"
+  for crate in rustlib structlib pylib cobollib pslib agentlib; do
+    printf '%s/src/%s/target\n' "$1" "$crate"
+  done
+}
+
+# Remove every derived build tree of a checkout root — the one code path plain
+# `--reclaim` and `--selftest` both run.
+reclaim_remove() {
+  local path
+  reclaim_paths "$1" | while IFS= read -r path; do
+    rm -rf -- "$path"
+  done
+}
+
+# The `--selftest` branch: self-provision a throwaway checkout tree under the
+# gitignored apg/.scratch/reclaim-selftest/, prove the refusal and the removal
+# against it, and leave the real checkout root untouched.
+reclaim_selftest() {
+  local scratch="$PWD/apg/.scratch/reclaim-selftest" crate path refusal dirty
+  printf 'reclaim selftest: scratch root %s\n' "$scratch"
+
+  rm -rf -- "$scratch"
+  mkdir -p "$scratch/target/debug/frontends" "$scratch/target/release/frontends" "$scratch/target/e2e-logs"
+  : >"$scratch/target/debug/frontends/probe"
+  : >"$scratch/target/e2e-logs/probe"
+  for crate in rustlib structlib pylib cobollib pslib agentlib; do
+    mkdir -p "$scratch/src/$crate/target"
+    : >"$scratch/src/$crate/target/probe"
+  done
+
+  # Before any rm: every resolved path must sit under the scratch root.
+  while IFS= read -r path; do
+    case "$path" in
+      "$scratch"/*) ;;
+      *)
+        printf 'reclaim selftest: FAIL — resolved path %s is outside %s\n' "$path" "$scratch" >&2
+        return 1
+        ;;
+    esac
+  done < <(reclaim_paths "$scratch")
+
+  # Point the identical reclaim code path at the scratch checkout, so no bug in
+  # this self-test can reach the real checkout root.
+  reclaim_root() { printf '%s\n' "$scratch"; }
+
+  # The pinned refusal, against the still-populated scratch tree: a
+  # caller-exported CARGO_TARGET_DIR deletes nothing.
+  CALLER_TARGET_DIR="$scratch/target"
+  if refusal=$(reclaim 2>&1); then
+    printf 'reclaim selftest: FAIL — the exported-CARGO_TARGET_DIR refusal did not fire\n' >&2
+    return 1
+  fi
+  CALLER_TARGET_DIR=
+  [ -d "$scratch/target/debug/frontends" ] || {
+    printf 'reclaim selftest: FAIL — the refused run deleted the scratch tree\n' >&2
+    return 1
+  }
+  printf 'reclaim selftest: refused as expected: %s\n' "$refusal"
+
+  # The real removal, over the scratch tree.
+  reclaim
+  while IFS= read -r path; do
+    [ ! -e "$path" ] || {
+      printf 'reclaim selftest: FAIL — %s survived the reclaim\n' "$path" >&2
+      return 1
+    }
+  done < <(reclaim_paths "$scratch")
+
+  # The tracked tree (git status --porcelain), the durable layers and the scan
+  # fact store stay untouched.
+  dirty=$(git status --porcelain -- apg/.scratch apg/layers apg/.trans)
+  if [ -n "$dirty" ]; then
+    printf 'reclaim selftest: FAIL — the reclaim dirtied the tracked tree:\n%s\n' "$dirty" >&2
+    return 1
+  fi
+  rmdir "$scratch" 2>/dev/null || true
+
+  printf 'reclaim selftest: PASS\n'
+}
+
+reclaim() {
+  local root
+  case "${1:-}" in
+    '') ;;
+    --selftest)
+      reclaim_selftest
+      return
+      ;;
+    *)
+      printf 'gate: --reclaim accepts no argument (got %s)\n' "$1" >&2
+      return 2
+      ;;
+  esac
+  if [ -n "$CALLER_TARGET_DIR" ]; then
+    printf 'gate: refusing to reclaim build trees: CARGO_TARGET_DIR is exported and non-empty (%s) — an explicitly pointed target root is never auto-reclaimed; unset it to reclaim the default checkout root\n' "$CALLER_TARGET_DIR" >&2
+    return 1
+  fi
+  root=$(reclaim_root) || return 1
+  reclaim_remove "$root"
+}
+
+# The run's mode: no argument is the default gate, `--e2e` appends the hermetic
+# e2e selection, `--e2e-full` the complete one, and `--reclaim` removes the
+# checkout's derived build trees instead of running the gate. Any other mode is
+# refused.
+MODE="${1:-}"
+case "$MODE" in
+  --reclaim)
+    reclaim "${2:-}"
+    exit
+    ;;
+  '' | --e2e | --e2e-full) ;;
+  *)
+    printf 'gate: unknown mode: %s (expected --e2e, --e2e-full or --reclaim)\n' "$MODE" >&2
+    exit 2
+    ;;
+esac
+
 # One target root per checkout: an exported CARGO_TARGET_DIR, else the main
 # checkout's target/, so BIN, the cargo steps and the e2e runner all write and
 # read the same build tree instead of a worktree-local one.
@@ -93,17 +247,6 @@ CARGO_TARGET_DIR=$(checkout_target_dir)
 export CARGO_TARGET_DIR
 
 BIN="$CARGO_TARGET_DIR/debug/apg"
-
-# The run's mode: no argument is the default gate, `--e2e` appends the hermetic
-# e2e selection, `--e2e-full` the complete one. Any other mode is refused.
-MODE="${1:-}"
-case "$MODE" in
-  '' | --e2e | --e2e-full) ;;
-  *)
-    printf 'gate: unknown mode: %s (expected --e2e or --e2e-full)\n' "$MODE" >&2
-    exit 2
-    ;;
-esac
 
 # The run's full ordered step list, declared up front so the end-of-run summary
 # can name every step — including the ones an earlier failure left not run.
