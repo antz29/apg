@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "registry-e2e-stubbed-rebuild",
-  "body": "The merge row-removal acceptance test stubs the main rebuild, so it proves row removal on the success path but not the rebuilt graph, and the re-init assertion can only prove created_at preservation inside one sub-second window; exercise the real rebuild and use a sentinel timestamp when either limit becomes a risk.",
+  "body": "The re-init `created_at` preservation assertion (`registry_init_registers_one_main_row`, `tests/project_cmd_e2e.rs:5981-5984`) compares two back-to-back `apg init` runs, so it proves preservation only when they fall in different sub-second windows; a re-created row would usually be indistinguishable. Upgrade by seeding a sentinel `created_at` before the second init when re-init preservation must be proven exactly. The merge row-removal test now exercises the real rebuild (`project_merge_at(..., Some(&start_scan_locked))`), so no stub limit remains.",
   "properties": {},
   "out": [
     {
