@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "build-budget-scope-and-lock",
+  "body": "The budget check measures the main checkout's target root and each frontend crate's target root, never a project worktree's target, and holds a cross-process lock across measure and reclaim so concurrent gate runs never interleave.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
