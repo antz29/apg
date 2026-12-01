@@ -143,21 +143,21 @@ files — the system of record at rest).
 
 ### Development artifacts across worktrees (dev/test)
 
-Point every development worktree of a checkout at one shared
-`CARGO_TARGET_DIR`, so the frontends and their staging are built once per
-checkout instead of once per worktree. Cross-worktree sharing requires it
-**exported**: `cargo --target-dir` alone shares only the `OUT_DIR`-based
-engines (Go, C++, Java, TS, C#, SQL), while the standalone-crate frontends
-`build.rs` resolves follow only an exported `CARGO_TARGET_DIR` and otherwise
-build into the crate-local `src/<lib>/target`.
+Every worktree of a checkout shares **one cargo target root**: an exported,
+non-empty `CARGO_TARGET_DIR` when set, else the main checkout's `target/`,
+derived from `git rev-parse --git-common-dir` (which names the main checkout's
+`.git` even from a linked worktree). The gate, the e2e runner and `build.rs`
+all resolve that same root, so the frontends and their staging are built once
+per checkout instead of once per worktree, and `build.rs` passes `--target-dir`
+at it to its six standalone-crate builds (`src/rustlib`, `src/structlib`,
+`src/pylib`, `src/cobollib`, `src/pslib`, `src/agentlib`) — no build writes a
+crate-local `src/<lib>/target`.
 
 - `build.rs` resolves each standalone-crate frontend from
-  `$CARGO_TARGET_DIR/release/<bin>` when that variable is set and non-empty,
-  falling back to `src/<lib>/target/release/<bin>` otherwise. The
-  `OUT_DIR`-based engines (Go, C++, Java, TS, C#, SQL) follow the shared
-  target dir because their `OUT_DIR` lives inside it; staging lands in
-  `<target-dir>/<profile>/frontends`, so `target/<profile>/…` in this guide
-  means `$CARGO_TARGET_DIR/<profile>/…` when the shared dir is set.
+  `<target-root>/release/<bin>`. The `OUT_DIR`-based engines (Go, C++, Java,
+  TS, C#, SQL) follow the shared target dir because their `OUT_DIR` lives
+  inside it; staging lands in `<target-root>/<profile>/frontends`, so
+  `target/<profile>/…` in this guide means `<target-root>/<profile>/…`.
 - `APG_REBUILD_FRONTENDS=1` (or `true`, case-insensitive) forces replacement
   of each resolved artifact and its staged copy, so a shared target dir is
   refreshed without a manual `cargo clean`. Current limit: cargo may re-uplift
@@ -172,6 +172,17 @@ build into the crate-local `src/<lib>/target`.
   `build.rs` and every production `src/ingest/*.rs` (`tests.rs` excluded); a
   changed `APG_BUILD_FRONTENDS` also re-runs the build script.
 - `APG_FRONTEND_DIR` remains the runtime override for frontend lookup.
+- `scripts/gate.sh --reclaim` removes the checkout's derived build trees. The
+  pinned predicate: `--reclaim` refuses, with a named error and nothing
+  deleted, when `CARGO_TARGET_DIR` is exported and non-empty, and otherwise
+  removes only the default-derived checkout target root — the main checkout's
+  `target/`, resolved from `git rev-parse --git-common-dir` — plus the six
+  `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target` roots, so an
+  explicitly pointed target root is never auto-reclaimed and no
+  inside/outside-the-checkout path comparison is made. The tracked tree,
+  `apg/layers/**` and the `apg/.trans` scan fact store stay untouched. It is an
+  explicit opt-in mode — never part of the default, `--e2e` or `--e2e-full`
+  step list — and the first real reclaim needs explicit user sign-off.
 
 This is a dev/test arrangement only — the release install path and the
 packaging formulae are unchanged.
@@ -550,7 +561,7 @@ stopping at the first failure: `actionlint` over `.github/workflows/*.yml`
 (skipped with a warning where the dev-machine tool is absent), a per-file
 `ruby -c` over `Formula/*.rb`, the shell syntax check (`sh -n install.sh`
 plus `bash -n` over each `scripts/*.sh`, the shell chosen per file by its
-shebang), `cargo fmt --check` → `cargo check --all-targets` → `cargo clippy
+shebang), `cargo fmt --check` → `cargo clippy
 --all-targets -- -D warnings` → `cargo build` → `cargo test --lib` (the default
 unit+int suite) → the `opencode-suite/node_modules` bootstrap from the
 committed `opencode-suite/bun.lock` (run when the directory is absent or lacks
@@ -881,7 +892,7 @@ Forward release (the `scripts/release.sh <version>` helper automates steps 4–5
    (skipped with a warning where the dev-machine tool is absent) → a per-file
    `ruby -c` over `Formula/*.rb` → the shell syntax check (`sh -n install.sh`
    plus `bash -n` over each `scripts/*.sh`, per shebang) → `cargo fmt --check`
-   → `cargo check --all-targets` → `cargo clippy --all-targets -D warnings` →
+   → `cargo clippy --all-targets -D warnings` →
    `cargo build` → `cargo test --lib` (the unit+int default suite) → the
    `opencode-suite/node_modules` bootstrap (when the directory is absent or
    lacks the type-check toolchain) → the type check (the suite-local
@@ -892,7 +903,8 @@ Forward release (the `scripts/release.sh <version>` helper automates steps 4–5
    per-binary runner — every e2e scenario, the real-frontend acceptance scans
    and the pinned-scale rescan included) and the opencode-suite boundary e2e. In
    practice that means `cargo build` first, then the default unit+int suite and
-   the **complete e2e tier** pass (not just `cargo check`). `cargo test --lib` is the fast unit+int default gate
+   the **complete e2e tier** pass (not just the fast default suite).
+   `cargo test --lib` is the fast unit+int default gate
    and does **not** run the release-version guard: those tests read
    `Cargo.toml`/`Cargo.lock`/`README.md` from disk and are therefore **e2e**, so
    the guard runs only under the complete e2e tier
