@@ -12,8 +12,8 @@ class ApgJava < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.32.3"
-    rebuild 24
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "64497ccbfc4c79736672fbbeecee0a62391e9c2acce2fe17c4b325ce588c2182"
+    rebuild 25
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "f315988a8b961a5503f2ce7f5c3717b7f8d3bbec3234e5c128799d5ced1934db"
   end
 
   depends_on "openjdk" # javac to build the frontend; java at runtime
