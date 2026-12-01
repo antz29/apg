@@ -4,6 +4,12 @@
   "name": "target-root-helper-has-no-behavioural-test",
   "body": "checkout_target_dir has no script-level behavioural test: the gate's shell step only runs `sh -n` and the repo has no shell test tier, so the derivation is exercised only by a gate run (and by callers that export CARGO_TARGET_DIR). Upgrade when a shell self-test harness exists — the `--reclaim --selftest` branch is a reclaim self-test, not a helper test.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "sh.scripts/target-root.sh.checkout_target_dir",
+      "properties": {}
+    }
+  ],
   "in": []
 }
