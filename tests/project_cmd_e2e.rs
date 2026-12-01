@@ -4307,6 +4307,231 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
+    // phase-02 task-4 (e2e): a post-merge rebuild that returns `Ok` WITHOUT
+    // writing leaves main's index recorded against the pre-merge HEAD, so the
+    // guard's freshness arm unlands the merge — the implemented-by validation
+    // passes (the claimed code is in main's pre-merge graph), and neither the
+    // dropped-Language-root arm nor spec drift fires.
+    // ------------------------------------------------------------------
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_unlands_a_rebuild_that_writes_nothing() {
+        // Fold every scan (main pre-scan + the retried merge's rebuild) into ONE
+        // CWD_LOCK hold; the no-write rebuild takes none.
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-rebuild-writes-nothing");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+
+        // Main must carry a fresh scan: start seeds the branch from it, and the
+        // recorded scan anchors the pre-merge HEAD the rollback restores.
+        start_scan_locked(&repo.root).unwrap();
+        let pre_merge = repo.head_sha();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // A merge-strength-valid durable spec claiming the fixture's scanned
+        // code + a verify-passing plan (no planned node, no feedback) so the
+        // merge reaches the rebuild.
+        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
+        artifacts::write_jsonl_and_reingest(
+            &wt_apg,
+            &plan_path,
+            "foo",
+            &[
+                Record::Plan {
+                    fqn: "foo/plan".to_string(),
+                    title: "foo plan".to_string(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".to_string(),
+                    number: 1,
+                    title: "P1".to_string(),
+                    deliverable: "D".to_string(),
+                    status: "pending".to_string(),
+                },
+                Record::Contains {
+                    from: "foo/plan".to_string(),
+                    to: "foo/plan.phase-01".to_string(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "foo/plan.phase-01".to_string(),
+                    to: "requirements.requirement.timer".to_string(),
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".to_string(),
+                    title: "touch go.fixture.mod.Store".to_string(),
+                    status: "pending".to_string(),
+                },
+                Record::StructModify {
+                    from: "foo/plan.phase-01.task-1".to_string(),
+                    to: "go.fixture.mod.Store".to_string(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".to_string(),
+                    to: "foo/plan.phase-01.task-1".to_string(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
+        let foo_tip = git2::Repository::open(&wt)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+
+        // The rebuild SUCCEEDS but writes nothing: main's derived index is never
+        // rewritten, so it still records the pre-merge HEAD while the merged
+        // tree is at the project tip. The implemented-by validation reads that
+        // still-present pre-merge graph — the claimed `go.fixture.mod.Store` is
+        // there, so it passes — and only the guard's freshness arm can unland
+        // the merge.
+        let writes_nothing = |_dir: &Path| -> anyhow::Result<()> { Ok(()) };
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&writes_nothing)).expect_err(
+            "a rebuild that reports Ok without writing a fresh main graph must not land",
+        );
+        let err = format!("{err:#}");
+        assert!(err.contains("merge is unlanded"), "{err}");
+        // The unland is the guard's freshness arm: main's index is stale against
+        // the merged HEAD, and the message names the graph plus its differing
+        // inputs — NOT the dropped-Language-root arm and NOT spec drift (nothing
+        // claimed was dropped, so the implemented-by validation passed).
+        assert!(
+            err.contains(
+                "the post-merge rebuild reported success but main's derived graph is not fresh for the merged HEAD"
+            ),
+            "the unland must be the guard's freshness arm: {err}"
+        );
+        assert!(
+            err.contains("graph is stale (recorded ") && err.contains("; differing: "),
+            "the freshness arm must name the stale graph and its differing inputs: {err}"
+        );
+        assert!(
+            err.contains("sha"),
+            "the moved HEAD sha must be named among the differing inputs: {err}"
+        );
+        assert!(
+            !err.contains("dropped Language root(s)"),
+            "the edge/root set is intact, so the Language-subset arm must not fire: {err}"
+        );
+        assert!(
+            !err.contains("spec drift: code FQN"),
+            "the claimed code survived, so the implemented-by validation must pass: {err}"
+        );
+
+        // Main is back at its pre-merge HEAD: the merge did not land.
+        assert_eq!(
+            repo.head_sha(),
+            pre_merge,
+            "main must be reset to the pre-merge commit"
+        );
+        assert!(repo.is_clean(), "the restored main checkout must be clean");
+        assert!(
+            !repo
+                .root
+                .join("apg/layers/requirements/requirement/timer.json")
+                .exists(),
+            "the merged authored node file must not survive the rollback"
+        );
+        // The rebuild never wrote, so the pre-merge index still matches the
+        // restored HEAD and is KEPT — not discarded as a stale index.
+        let main_trans = repo.apg_root().join(specs::TRANS);
+        assert!(
+            main_trans.join("db.lbug").exists(),
+            "main's pre-merge derived index must be kept when it still matches the restored HEAD"
+        );
+        assert!(
+            git::is_fresh(&repo.apg_root()),
+            "the kept pre-merge index must be fresh against the restored HEAD"
+        );
+        assert!(
+            !git::is_stale(&repo.apg_root()),
+            "the kept pre-merge index must not be stale"
+        );
+        // Kept means the pre-merge graph: the scanned code is there, and the
+        // abandoned merge's authored rows never entered it.
+        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+        assert!(
+            db.has_node("go.fixture.mod.Store"),
+            "the kept index is the pre-merge scanned graph"
+        );
+        assert!(
+            !db.has_node("requirements.requirement.timer"),
+            "the abandoned merge's spec must not appear in the kept pre-merge graph"
+        );
+        drop(db);
+        // The project stays retryable: worktree + branch + branch DB remain.
+        assert!(wt.is_dir(), "the worktree must remain for the retry");
+        assert!(
+            wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+            "the branch DB must remain"
+        );
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        assert!(
+            main_repo.find_worktree("foo").is_ok(),
+            "the worktree must stay registered for the retry"
+        );
+        assert!(
+            main_repo
+                .find_branch("foo", git2::BranchType::Local)
+                .is_ok(),
+            "the project branch must stay for the retry"
+        );
+
+        // The retried merge, with a real full scan, lands and self-cleans.
+        project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
+        assert_eq!(
+            repo.head_sha(),
+            foo_tip.to_string(),
+            "the retried merge must land the project tip"
+        );
+        assert!(!wt.exists(), "the merged worktree must be removed");
+        assert!(
+            main_repo.find_worktree("foo").is_err(),
+            "the merged worktree must be unregistered"
+        );
+        assert!(
+            main_repo
+                .find_branch("foo", git2::BranchType::Local)
+                .is_err(),
+            "the merged branch must be deleted"
+        );
+        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+        assert!(
+            db.has_node("requirements.requirement.timer"),
+            "the retried rebuild must land the merged spec"
+        );
+        assert!(
+            db.has_node(format!("{MOD_FQN}.Store").as_str()),
+            "the retried rebuild must land the claimed code"
+        );
+        drop(db);
+        assert!(
+            !git::is_stale(&repo.apg_root()),
+            "main's scan_meta must be fresh after the retried rebuild"
+        );
+        assert!(
+            repo.is_clean(),
+            "main must be clean after the retried merge"
+        );
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
     // phase-02: `apg project delete <name>` — the abandon path. Every
     // refusal names the actual state + one fix command; success removes the
     // worktree + deletes the branch (commits discarded); never the default
