@@ -691,10 +691,12 @@ operation edge.
   prints the merge handoff. `apg project merge <name>` (from the main checkout)
   then runs verify → merge → unguarded main rebuild. A post-merge rebuild that
   fails — a returned error or a panic — unlands the merge instead of leaving a
-  stale main graph: the default branch is hard-reset to the pre-merge commit,
-  the stale main derived index (`apg/.trans/db.lbug`) is discarded, and the
-  project branch and worktree stay so re-running `apg project merge <name>`
-  retries with no manual main scan. Push/tag remain human-approved acts.
+  stale main graph, as does one that reports success but leaves the graph stale
+  for the merged HEAD or drops a Language root the merged branch's graph
+  carried: the default branch is hard-reset to the pre-merge commit, the stale
+  main derived index (`apg/.trans/db.lbug`) is discarded, and the project
+  branch and worktree stay so re-running `apg project merge <name>` retries with
+  no manual main scan. Push/tag remain human-approved acts.
 
 ## Configuration
 
