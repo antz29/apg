@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "build-artifact-footprint-bounded-and-reclaimable",
+  "body": "A checkout's build output stays within the target root its builds share and is reclaimed through the repository gate, so a source tree's artifact footprint follows the tree rather than its build history.",
+  "properties": {
+    "feature": "repo-gate"
+  },
+  "out": [],
+  "in": []
+}
