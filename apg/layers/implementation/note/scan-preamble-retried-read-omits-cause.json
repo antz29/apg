@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "scan-preamble-retried-read-omits-cause",
+  "body": "A retried `Contended` read keeps the spent waited/budget contention wording and names no underlying cause; only the terminal read names it, and the unit test pins the exact retried string. Upgrade if a retried read's cause must also appear in the scan preamble.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
