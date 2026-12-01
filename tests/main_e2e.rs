@@ -9374,7 +9374,8 @@ mod e2e {
     /// `#[ignore]`-and-invoke. (A) root workspace membership unchanged;
     /// (B) a separate rustlib lockfile distinct from the root's;
     /// (C) build.rs still compiles rustlib into its resolved target dir — the
-    /// shared `$CARGO_TARGET_DIR/release/` when set, else its isolated one.
+    /// shared `$CARGO_TARGET_DIR/release/` when set, else the target root's
+    /// `release/` derived from the test binary's profile ancestry.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/build artifacts under the resolved target dir); run via cargo test-e2e"]
     fn rust_build_isolation_preserved() {

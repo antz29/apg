@@ -3,26 +3,6 @@ use super::*;
 mod unit {
     use super::*;
 
-    /// Without an exported `CARGO_TARGET_DIR` (absent or empty), the frontend
-    /// builds in its own crate, so the artifact resolves under
-    /// `src/<lib>/target/release/<bin>`.
-    #[test]
-    fn resolve_frontend_artifact_falls_back_to_the_crate_local_target_dir() {
-        let expected = Path::new("src")
-            .join("golib")
-            .join("target")
-            .join("release")
-            .join("gofrontend");
-        assert_eq!(
-            resolve_frontend_artifact(None, "golib", "gofrontend"),
-            expected
-        );
-        assert_eq!(
-            resolve_frontend_artifact(Some(OsStr::new("")), "golib", "gofrontend"),
-            expected
-        );
-    }
-
     /// Build output, vendored trees, VCS metadata and each frontend's test tree
     /// carry no shipped frontend source, so the watch prunes them; an ordinary
     /// source directory is walked.
