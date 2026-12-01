@@ -614,4 +614,41 @@ mod unit {
             vec!["schema", "authored digest"]
         );
     }
+
+    /// The Contended render separates a **terminal** first read from a
+    /// **retried** one. The terminal shape names the database and the
+    /// underlying cause and claims no contention — no label, no waited/budget
+    /// pair it never spent; the retried shape keeps the `CONTENDED` wording and
+    /// the pair it did spend. Pure: the snapshot's fields are constructed
+    /// directly, no probe and no database.
+    #[test]
+    fn contended_staleness_line_names_the_cause_and_splits_terminal_from_retried() {
+        let database = Path::new("/repo/apg/.trans/db.lbug");
+        let cause = "Could not set lock on file db.lbug";
+
+        let terminal = contended_staleness_line(database, Duration::ZERO, Duration::ZERO, cause);
+        assert_eq!(
+            terminal,
+            format!("database `{}` is unreadable: {cause}", database.display()),
+            "a terminal first read names the database and the cause"
+        );
+        for forbidden in ["CONTENDED", "waited", "budget"] {
+            assert!(
+                !terminal.contains(forbidden),
+                "a terminal first read must not claim `{forbidden}`: {terminal}"
+            );
+        }
+
+        let waited = Duration::from_millis(250);
+        let budget = Duration::from_secs(1);
+        let retried = contended_staleness_line(database, waited, budget, cause);
+        assert_eq!(
+            retried,
+            format!(
+                "CONTENDED (database `{}` unreadable; waited {waited:?} of a {budget:?} budget)",
+                database.display()
+            ),
+            "a retried read keeps the contention wording and the pair it spent"
+        );
+    }
 }

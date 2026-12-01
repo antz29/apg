@@ -2474,16 +2474,26 @@ mod e2e {
 
         let line = staleness_line(&apg, &git_state(&apg), None);
         assert!(
-            line.contains("CONTENDED"),
-            "the staleness line must name contention: {line}"
+            line.contains(&db_display),
+            "the terminal line must name the database path: {line}"
         );
         assert!(
-            line.contains(&db_display),
-            "the contention line must name the database path: {line}"
+            line.contains("unreadable"),
+            "the terminal line must say the database is unreadable: {line}"
         );
+        assert!(
+            line.contains(&cause),
+            "the terminal line must name the underlying cause: {line}"
+        );
+        for forbidden in ["CONTENDED", "waited", "budget"] {
+            assert!(
+                !line.contains(forbidden),
+                "a terminal first read must not claim `{forbidden}`: {line}"
+            );
+        }
         assert!(
             !line.contains("STALE"),
-            "the contention line must never print STALE: {line}"
+            "the terminal line must never print STALE: {line}"
         );
         testutil::remove(&repo);
 
