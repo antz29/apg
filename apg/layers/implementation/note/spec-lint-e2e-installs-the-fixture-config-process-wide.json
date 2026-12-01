@@ -4,6 +4,12 @@
   "name": "spec-lint-e2e-installs-the-fixture-config-process-wide",
   "body": "The five in-process cases install the fixture config at the start; the install is process-wide, so the first case's install makes the rest no-ops — if a future case opens a database before another case's install has run, add a shared helper that installs on first use.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/spec_lint_e2e.rs",
+      "properties": {}
+    }
+  ],
   "in": []
 }
