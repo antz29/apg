@@ -7,11 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::artifacts::parse_args;
+use crate::artifacts::{ArtifactDb, parse_args};
 use crate::git;
 use crate::layers::{self, NodeFile};
 use crate::plan_cmd;
 use crate::specs;
+use crate::splice::seed::{cell, query_rows};
 
 use super::require_apg_root;
 use super::start::{ScanFn, real_scan};
@@ -339,4 +340,23 @@ fn merge_strength_check(wt_apg: &Path, name: &str) -> anyhow::Result<()> {
         "refused: merge-strength validation failed for `{name}` — the whole model must be consistent before merge (SPEC §8.2), with every Component claiming at least one real scanned-code `implemented-by` target and no code node claimed by more than one Component (no shared claims): {}",
         problems.join("; ")
     )
+}
+
+/// The `Language` root FQNs in the database at `apg_root` — one per scanned
+/// frontend stream (`go`, `rust`, `json`, …). Opens `apg/.trans/db.lbug`
+/// **read-only** over one handle and reads nothing else, so it is safe under the
+/// branch worktree's held lock and never contends on the sidecars. The merge
+/// guard compares a branch's set against main's.
+pub fn language_roots(apg_root: &Path) -> anyhow::Result<BTreeSet<String>> {
+    let db = ArtifactDb::open_read_only(apg_root)?;
+    let conn = db
+        .conn()
+        .map_err(|err| err.context(format!("opening a connection to {}", apg_root.display())))?;
+    let (_, rows) = query_rows(&conn, "MATCH (l:Language) RETURN l.fqn").map_err(|err| {
+        err.context(format!(
+            "reading the Language root set of {}",
+            apg_root.display()
+        ))
+    })?;
+    Ok(rows.iter().map(|row| cell(row, 0)).collect())
 }
