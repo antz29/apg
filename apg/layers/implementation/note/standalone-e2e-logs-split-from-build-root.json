@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "standalone-e2e-logs-split-from-build-root",
+  "body": "A standalone `scripts/test-e2e.sh` run with `CARGO_TARGET_DIR` unset logs under the main checkout's `target/` while `cargo test --no-run` still builds into the worktree-local `target/`, because the runner passes no `--target-dir`; inside the gate the two agree because `scripts/gate.sh` exports `CARGO_TARGET_DIR` before invoking it. Upgrade when a standalone e2e run must also share the build tree.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
