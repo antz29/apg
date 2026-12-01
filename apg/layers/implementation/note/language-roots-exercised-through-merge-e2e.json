@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "language-roots-exercised-through-merge-e2e",
+  "body": "language_roots is exercised only through the phase-2 merge e2e scenarios, not a direct read test; add a direct assertion if the guard ever depends on the raw set shape.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
