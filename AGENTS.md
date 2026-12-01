@@ -320,9 +320,11 @@ The project builds a single `apg` binary (package `apg`):
   (`<main>/apg/.trans/projects.db`):
   `start <name>` (from the main checkout: worktree + branch + branch DB off
   the default branch, prints `apg/.worktrees/<name>`), `merge <name>` (from
-  the main checkout: verify gate → merge → unguarded main rebuild; a rebuild
-  that fails — a returned error or a panic — unlands the merge rather than
-  leaving a stale main graph: the default branch is hard-reset to the
+  the main checkout: verify gate → merge → unconditional main rebuild, then
+  guarded — it unlands the merge rather than leaving a stale main graph when
+  the rebuild returns an error or panics, when the rebuilt graph is stale for
+  the merged HEAD, or when it drops a `Language` root the merged branch's
+  graph carried: the default branch is hard-reset to the
   pre-merge commit, the stale main derived index is discarded, and the project
   branch and worktree stay so re-running `apg project merge <name>` retries,
   with no manual main scan; a verify-gate staleness refusal names every
@@ -780,8 +782,10 @@ FQN rendering. See *The installed binary is the contract* above.
 
 2. **Spin up a scratch repo with at least one real source file.** The source
    matters: `apg project merge` rebuilds the main graph after merging and
-   **self-cleans only on success**. A rebuild that fails — a returned error or
-   a panic — unlands the merge instead of leaving a stale main graph: the
+   **self-cleans only on success**. The merge unlands instead of leaving a
+   stale main graph when the rebuild returns an error or panics, when the
+   rebuilt graph is stale for the merged HEAD, or when it drops a `Language`
+   root the merged branch's graph carried: the
    default branch is hard-reset to the pre-merge commit, the stale main derived
    index (`apg/.trans/db.lbug`) is discarded, and the project branch and
    worktree stay so re-running `apg project merge <name>` retries — no manual
@@ -834,11 +838,13 @@ Traps the gate enforces that surprise first-timers: `project merge` refuses with
 *"no plan for project …"* until `apg plan add <project>` has run; durable
 `node`/`edge` mutations refuse on the default branch (author **inside** the
 worktree); and a refused merge leaves the worktree and branch untouched, while a
-merge that fails **after** landing is unlanded the same way — the default branch
-is hard-reset to the pre-merge commit, the stale main derived index is
-discarded, and the worktree and branch stay so `apg project merge <name>`
-retries with no manual main scan. A staleness refusal and the scan preamble name
-every differing freshness input as `differing: …`.
+merge that fails **after** landing is unlanded the same way — a rebuild that
+returns an error or panics, a rebuilt graph stale for the merged HEAD, or a
+rebuilt graph missing a `Language` root the merged branch's graph carried — the
+default branch is hard-reset to the pre-merge commit, the stale main derived
+index is discarded, and the worktree and branch stay so `apg project merge
+<name>` retries with no manual main scan. A staleness refusal and the scan
+preamble name every differing freshness input as `differing: …`.
 
 ## Deploying a release (cutting a tag)
 
@@ -902,8 +908,11 @@ Forward release (the `scripts/release.sh <version>` helper automates steps 4–5
    pins — the four surfaces the release-version guard tests read
    (`env!("CARGO_PKG_VERSION")` ties Cargo.toml to the const) — and write the
    release's `CHANGELOG.md` entry: a `## v<X.Y.Z>` heading above the existing
-   highest version (newest-first), summarizing the release; add a
-   `### Migration` subsection only when the release changes the durable-spec
+   highest version (newest-first), summarizing the release. Review
+   `apg/.scratch/defects.md` first: the entry must carry a **Known limitations
+   (accepted)** section listing the tracker's `Accepted` items and their
+   reasons, and no release is cut while an `Open` item is unaccounted for. Add
+   a `### Migration` subsection only when the release changes the durable-spec
    model (`apg init` slices those sections into `apg/migration-guide.md`).
    Once the new binary is installed, re-run `apg init` so the repo's own
    `apg/config.json` layout `version` shares its major.minor (the version gate
