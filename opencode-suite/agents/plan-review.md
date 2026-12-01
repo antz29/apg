@@ -267,6 +267,8 @@ pair is structural — the linter reports it, the write refuses
   fewer planned nodes; a removed solution node or edge yields a `deletes` task unless a note justifies the keep; flag speculative additions.
 - Acceptance criteria and verification items; seam contracts in notes; unresolved feedback
   from earlier rounds.
+- **Note reconciliation** — a code or plan change reconciles every implementation-layer note whose
+  subject it changes: rewrite or remove a falsified note in the same change-set, so the note set stays a truthful "known limits" ledger.
 - **Structural/holistic** — no `Gates` cycles, no phase without tasks.
 ## Hard limits
 Read only: never write, commit, author, scan, or action; graph state is reached only through the apg tools;
