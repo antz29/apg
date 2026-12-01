@@ -4,7 +4,7 @@
 #
 # WHY THIS EXISTS
 # The agent permission grants are deny-by-default and forbid chaining, so the
-# gate (fmt -> check -> clippy -> build -> test) would otherwise be N separate
+# gate (fmt -> clippy -> build -> test) would otherwise be N separate
 # calls with nothing enforcing that all of them ran. A cargo alias cannot wrap
 # a sequence: an alias value is a cargo subcommand, and arbitrary-command
 # aliases are an unimplemented proposal (rust-lang/cargo#6575). `make`/`just`
@@ -18,7 +18,7 @@
 #
 # USAGE
 #   scripts/gate.sh          # actionlint, Formula ruby -c, shell -n, fmt --check,
-#                            # check, clippy, build, test --lib, suite deps,
+#                            # clippy, build, test --lib, suite deps,
 #                            # suite tsc --noEmit, bun test, node --test
 #   scripts/gate.sh --e2e    # ... then the e2e tier's HERMETIC selection: the
 #                            #     per-binary runner scripts/test-e2e.sh skipping
@@ -85,7 +85,14 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-BIN="$PWD/target/debug/apg"
+# One target root per checkout: an exported CARGO_TARGET_DIR, else the main
+# checkout's target/, so BIN, the cargo steps and the e2e runner all write and
+# read the same build tree instead of a worktree-local one.
+. scripts/target-root.sh
+CARGO_TARGET_DIR=$(checkout_target_dir)
+export CARGO_TARGET_DIR
+
+BIN="$CARGO_TARGET_DIR/debug/apg"
 
 # The run's mode: no argument is the default gate, `--e2e` appends the hermetic
 # e2e selection, `--e2e-full` the complete one. Any other mode is refused.
@@ -105,7 +112,6 @@ STEPS=(
   "ruby -c   (Formula/*.rb)"
   "shell -n   (install.sh, scripts/*.sh; by shebang)"
   "cargo fmt --check   (cargo fmt fixes)"
-  "cargo check --all-targets"
   "cargo clippy --all-targets -- -D warnings"
   "cargo build"
   "cargo test --lib   (default suite: unit+int)"
@@ -178,9 +184,6 @@ done
 
 step
 cargo fmt --check
-
-step
-cargo check --all-targets
 
 step
 cargo clippy --all-targets -- -D warnings
