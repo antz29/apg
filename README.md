@@ -826,6 +826,16 @@ allowlist: `go`, `java`, `cpp`, `rust`, `ts`, `csharp`, `struct`, `py`, `agent`,
 agent-definition frontend) to
 limit what build.rs compiles — the split brew formulae rely on this.
 
+Every worktree of a checkout shares one cargo target root: an exported,
+non-empty `CARGO_TARGET_DIR` when set, else the main checkout's `target/`,
+derived from `git rev-parse --git-common-dir` (which names the main checkout's
+`.git` even from a linked worktree), so `target/<profile>/frontends` above is
+`<target-root>/<profile>/frontends`. The gate exports that root so its binary,
+`cargo build` and `cargo test --lib` write there, the e2e runner logs under it,
+and `build.rs` passes `--target-dir` at it to its six standalone-crate builds
+(`src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}`) — no build writes a
+worktree-local or crate-local `target/`.
+
 The test suite is split into three tiers (`global.constraint.test-tier-boundaries`):
 **unit** (exactly one unit) and **int** (2+ units) are pure in-memory tests that
 fake filesystem/database/git/process; **e2e** is any test that does real I/O (a
@@ -853,8 +863,8 @@ also runs the release-version guard (which reads `Cargo.toml`/`Cargo.lock`/
 The gate is `scripts/gate.sh` — the single command that runs, stopping at the
 first failure, `actionlint` over `.github/workflows/*.yml` (skipped with a
 warning where the dev-machine tool is absent), a per-file `ruby -c` over
-`Formula/*.rb`, `cargo fmt --check`, `cargo check --all-targets`,
-`cargo clippy --all-targets -- -D warnings`, `cargo build`, `cargo test --lib`
+`Formula/*.rb`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+`cargo build`, `cargo test --lib`
 (the fast unit+int default), the `opencode-suite/node_modules` bootstrap from
 the committed `opencode-suite/bun.lock` (skipped when the directory is
 present), `bun test` (in `opencode-suite/`) and `node --test` (in
@@ -872,6 +882,18 @@ binaries (`splice_e2e`) capped lower, one log per binary under
 `target/e2e-logs/`, and a non-zero exit on any failure — and the opencode-suite
 boundary e2e. It is run-only for every agent except `build-implementer`, which
 owns `scripts/**`.
+
+`scripts/gate.sh --reclaim` removes the checkout's derived build trees. It is an
+explicit opt-in — never part of the default, `--e2e` or `--e2e-full` step list —
+and the first real reclaim needs explicit user sign-off. The pinned predicate:
+`--reclaim` refuses, with a named error and nothing deleted, when
+`CARGO_TARGET_DIR` is exported and non-empty, and otherwise removes only the
+default-derived checkout target root — the main checkout's `target/`, resolved
+from `git rev-parse --git-common-dir` — plus the six
+`src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target` roots, so an
+explicitly pointed target root is never auto-reclaimed and no
+inside/outside-the-checkout path comparison is made. The tracked tree,
+`apg/layers/**` and the `apg/.trans` scan fact store stay untouched.
 
 ## Project layout
 
