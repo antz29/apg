@@ -84,6 +84,11 @@
       "kind": "requires",
       "target": "requirements.requirement.tier-separable-tests",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.build-artifact-footprint-bounded-and-reclaimable",
+      "properties": {}
     }
   ],
   "in": []
