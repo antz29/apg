@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "seed-fallback-display-not-error",
+  "body": "SeedFallback implements Display but not std::error::Error; add the Error impl if a caller ever needs to `?` a SeedFallback into anyhow::Error — no caller does today, because expect/unwrap need only Debug and the one production caller pattern-matches Err(_).",
+  "properties": {},
+  "out": [],
+  "in": []
+}
