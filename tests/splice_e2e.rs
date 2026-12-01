@@ -8943,35 +8943,25 @@ mod e2e {
     /// `apg scan . --force`, and asserts the record now holds the complete
     /// module set again — then replays it through the warm/reuse assembly.
     ///
-    /// Arm 1 (CLI, real binary): a scratch `/tmp` Go repo (`go.mod` module
-    /// `scratch`, packages `a` and `b`) whose extraction carries the
-    /// pure-intermediate module `go.scratch` — a module with no `File` child,
-    /// expressible only by the scaffolding record. The cold scan records the
-    /// complete record; the test drops `go.scratch` from it through the
-    /// `FactStore` API and commits. `apg scan . --force` must heal it: the
-    /// record equals the cold scan's complete record again, and a replay of the
-    /// healed record publishes `go.scratch` (the module and its `Language`
-    /// edge), so the warm universe an `implemented-by` validation reads no
-    /// longer omits it.
-    ///
-    /// Arm 2 (seam, no C# frontend spawn): an in-memory graph carrying the
-    /// file-less C# namespace chain (`csharp.Apg` →
-    /// `csharp.Apg.CsharpFrontend` → `csharp.Apg.CsharpFrontend.Tests`) gets a
-    /// chain-less `csharp` record; the chain-less record's replay publishes no
-    /// `csharp.Apg`, the production `replace_scaffolding` (the non-warm
-    /// full-scan replacement path) restores the record, and the next replay
-    /// publishes every namespace `Module`, its `Language` edge and the
-    /// `Module -> Module` hierarchy.
+    /// The fixture is a scratch `/tmp` Go repo (`go.mod` module `scratch`,
+    /// packages `a` and `b`) whose extraction carries the pure-intermediate
+    /// module `go.scratch` — a module with no `File` child, expressible only by
+    /// the scaffolding record. The cold scan records the complete record; the
+    /// test drops `go.scratch` from it through the `FactStore` API and commits.
+    /// `apg scan . --force` must heal it: the record equals the cold scan's
+    /// complete record again, and a replay of the healed record publishes
+    /// `go.scratch` (the module and its `Language` edge), so the warm universe
+    /// an `implemented-by` validation reads no longer omits it.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/db.lbug/git); run via cargo test-e2e"]
     fn forced_scan_heals_a_poisoned_scaffolding_record() {
-        use apg::cache::{CacheKey, FactStore, Manifest, ModuleScaffolding, ScanConfigKey};
+        use apg::cache::{FactStore, Manifest, ModuleScaffolding};
         use apg::delta::ScanRecord;
         use apg::ingest::{IngestOptions, Reuse, ingest_with_reuse};
         use apg::schema::Record;
         use apg::testutil::Repo;
 
-        // ---- Arm 1: the candidate binary's real `apg scan . --force` --------
+        // ---- The candidate binary's real `apg scan . --force` ---------------
         let repo = Repo::new("poisoned-scaffolding");
         repo.write("go.mod", "module scratch\n\ngo 1.21\n");
         repo.write("a/a.go", "package a\n\nfunc A() int { return 1 }\n");
@@ -9132,7 +9122,30 @@ mod e2e {
         }
         drop(replay_store);
 
-        // ---- Arm 2: the seam-level C# namespace chain -----------------------
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The non-warm full-scan `replace_scaffolding` REPLACES a chain-less
+    /// language scaffolding record with the complete extraction, so the next
+    /// warm replay publishes the file-less namespace chain.
+    ///
+    /// An in-memory graph carries the file-less C# namespace chain
+    /// (`csharp.Apg` → `csharp.Apg.CsharpFrontend` →
+    /// `csharp.Apg.CsharpFrontend.Tests`), and a chain-less `csharp` record
+    /// seeded in the on-disk `FactStore` publishes no `csharp.Apg` on replay.
+    /// The production `replace_scaffolding` — the non-warm full-scan
+    /// replacement path (empty target set, `warm = false`) — restores the
+    /// record, and the next replay publishes every namespace `Module`, its
+    /// `Language` edge and the `Module -> Module` hierarchy. Nothing here
+    /// spawns a frontend or the CLI.
+    #[test]
+    #[ignore = "e2e tier: real I/O (the scratch(\"poisoned-csharp\") directory and the on-disk FactStore); run via cargo test-e2e"]
+    fn replace_scaffolding_restores_a_chain_less_namespace_record() {
+        use apg::cache::{CacheKey, FactStore, Manifest, ModuleScaffolding, ScanConfigKey};
+        use apg::ingest::{IngestOptions, Reuse, ingest_with_reuse};
+        use apg::schema::Record;
+
         let dir = scratch("poisoned-csharp");
         let changed = "/x/go/changed.go".to_string();
         let skipped = "/x/csharp/Tests.cs".to_string();
@@ -9299,8 +9312,6 @@ mod e2e {
             }
         }
 
-        let _ = std::fs::remove_dir_all(&repo.root);
-        let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
