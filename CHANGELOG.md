@@ -9,6 +9,37 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.32.4
+
+Patch release: freshness names contention instead of a schema difference, a
+post-rebuild merge guard unlands an incomplete or stale rebuild, and the delta
+readout e2e pins the printed node total.
+
+**Freshness diagnostic (R7).** `seed_authored_identity` now carries a typed
+`SeedFallback`, and a pure `seed_freshness_inputs` fold routes an unreadable
+branch database to a named contention instead of a schema mismatch, while a
+readable schema/authored-digest mismatch keeps its differing-input labels.
+In-process test opens consult a process-wide fixture-sized database config, and
+`DB_GUARD` is gone from `tests/spec_lint_e2e.rs`, so its five cases run
+concurrently.
+
+**Post-rebuild merge guard.** `project_merge_at` now unlands when the rebuilt
+main graph drops a Language root the branch carried, or is not fresh against the
+new HEAD, checked inside the existing post-rebuild closure before rollback. Two
+new e2e scenarios cover it, and the registry merge e2e now uses a real rebuild.
+
+**Readout parity (test-side).** The delta readout e2e asserts the printed
+`database total:` equals the exact node total.
+
+**Durable spec.** Two requirements were added
+(`freshness-separates-unreadable-database-from-schema-difference` and
+`merge-unlands-an-incomplete-or-stale-rebuild`), with a `scan-driver` ->
+readout-e2e `implemented-by` claim, and a stale implementation note was
+reconciled (removed).
+
+**No durable-spec model change.** No model change occurred, and no migration is
+required.
+
 ## v0.32.3
 
 Patch release: durable writes stay fresh under multi-pair rel groups, a large
