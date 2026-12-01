@@ -9439,10 +9439,10 @@ mod e2e {
 
         // (C) BUILD.RS STILL COMPILES RUSTLIB IN ISOLATION: `cargo build
         // --manifest-path src/rustlib/Cargo.toml ... --release --bin
-        // rustfrontend`, targeting the resolved target dir
-        // (`$CARGO_TARGET_DIR/release/` when set, else the isolated
-        // `src/rustlib/target/release/`; ALWAYS `--release`, independent of
-        // the outer cargo profile).
+        // rustfrontend`, targeting the one checkout target root
+        // (`$CARGO_TARGET_DIR/release/` when set, else the target root's
+        // `release/`; ALWAYS `--release`, independent of the outer cargo
+        // profile).
         let build_rs = std::fs::read_to_string(root.join("build.rs")).unwrap();
         assert!(
             build_rs.contains("--manifest-path") && build_rs.contains("src/rustlib/Cargo.toml"),
@@ -9454,12 +9454,22 @@ mod e2e {
         );
         // build.rs compiles rustlib with `--release` regardless of the outer
         // cargo profile, then stages it into the active profile's frontends
-        // dir. The artifact lands in the shared `$CARGO_TARGET_DIR/release/`
-        // when that variable is set (build.rs's `frontend_artifact`), and in
-        // the isolated `src/rustlib/target/release/` otherwise.
+        // dir. The artifact lands in `$CARGO_TARGET_DIR/release/` when that
+        // variable is set and non-empty (build.rs's `checkout_target_dir`),
+        // else in the checkout target root's `release/` — the parent of this
+        // test binary's profile dir, never a crate-local
+        // `src/rustlib/target/release/`.
+        let profile_dir = apg::testutil::apg_bin()
+            .parent()
+            .expect("apg binary has a parent")
+            .to_path_buf();
+        let checkout_target_dir = profile_dir
+            .parent()
+            .expect("the profile dir has a parent")
+            .to_path_buf();
         let rustfrontend = match std::env::var("CARGO_TARGET_DIR") {
             Ok(dir) if !dir.is_empty() => PathBuf::from(dir).join("release/rustfrontend"),
-            _ => root.join("src/rustlib/target/release/rustfrontend"),
+            _ => checkout_target_dir.join("release/rustfrontend"),
         };
         assert!(
             rustfrontend.is_file(),
@@ -9467,10 +9477,6 @@ mod e2e {
                  run `cargo build` (build.rs compiles it there)",
             rustfrontend.display()
         );
-        let profile_dir = apg::testutil::apg_bin()
-            .parent()
-            .expect("apg binary has a parent")
-            .to_path_buf();
         let root_artifact = profile_dir.join("rustfrontend");
         assert!(
             !root_artifact.exists(),
