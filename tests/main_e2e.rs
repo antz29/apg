@@ -7992,19 +7992,52 @@ mod e2e {
             delta_err.contains("[load] splice:") && delta_err.contains("full load skipped"),
             "the delta run must splice rather than fall back to the full load: {delta_err}"
         );
-        assert!(
-            delta_err.contains("database total:"),
-            "the splice line must carry the database total: {delta_err}"
-        );
+        // The readout's node total comes ONLY from the number after the literal
+        // `database total:` label — anchoring on the label, never a generic
+        // first-`node(s)` match, which would grab the earlier
+        // `{n} node(s) upserted` run count and be silently wrong.
+        let reported_total: u64 = delta_err
+            .split_once("database total:")
+            .and_then(|(_, rest)| {
+                let digits: String = rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                digits.parse().ok()
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "the splice line must carry a `database total: <n> node(s)` total: {delta_err}"
+                )
+            });
         assert!(
             !delta_err.contains("[load] writing parquet load files"),
             "a delta run must not full-load: {delta_err}"
         );
 
         // Only the run's own work is reported; the loaded graph is identical.
+        let after = counts();
+        // The same query family `counts()` runs, per-label rows summed: the
+        // exact post-delta node total `apg query` reports.
+        let exact_total: u64 = after
+            .0
+            .lines()
+            .skip(1)
+            .filter_map(|row| row.rsplit_once(','))
+            .map(|(_, count)| {
+                count
+                    .trim()
+                    .parse::<u64>()
+                    .expect("a per-label count is a number")
+            })
+            .sum();
         assert_eq!(
-            before,
-            counts(),
+            reported_total, exact_total,
+            "the splice readout's database total must equal `apg query`'s exact node total"
+        );
+        assert_eq!(
+            before, after,
             "a body-only delta must leave every node and relationship count unchanged"
         );
 
