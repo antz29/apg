@@ -29,15 +29,19 @@
 # <binary>:<test-substring> runs it with each matching test skipped (libtest
 # `--skip <test-substring>`). Nothing is excluded by default, so the full
 # selection passes no libtest flags and a newly added scenario runs in both
-# modes. Logs land in $CARGO_TARGET_DIR/e2e-logs/ (default `target/e2e-logs/`);
-# the process exits non-zero if any binary fails.
+# modes. Logs land in <checkout target root>/e2e-logs/ — an exported
+# CARGO_TARGET_DIR, else the main checkout's `target/` — and the process exits
+# non-zero if any binary fails.
 #
 # macOS default bash 3.2 has no `wait -n`, so the pool waits on specific pids.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+# One target root per checkout: an exported CARGO_TARGET_DIR, else the main
+# checkout's target/, so a standalone run logs where the gate's build tree is.
+. scripts/target-root.sh
+TARGET_DIR=$(checkout_target_dir) || exit 1
 LOG_DIR="$TARGET_DIR/e2e-logs"
 
 # Heavy binaries open many databases and are capped to at most 2 libtest
@@ -66,8 +70,9 @@ Options:
                                   skipped (repeatable)
   -h, --help                      show this help
 
-Logs: $CARGO_TARGET_DIR/e2e-logs/<binary>.log (default target/e2e-logs/),
-with the exit status beside it. The runner exits non-zero if any binary fails.
+Logs: <checkout target root>/e2e-logs/<binary>.log (`CARGO_TARGET_DIR` when
+exported, else the main checkout's `target/`), with the exit status beside it.
+The runner exits non-zero if any binary fails.
 EOF
 }
 
