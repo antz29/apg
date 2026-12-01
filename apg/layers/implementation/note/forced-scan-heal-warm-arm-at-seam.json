@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "forced-scan-heal-warm-arm-at-seam",
-  "body": "The CLI arm proves a real `apg scan . --force` replaces the store's poisoned record, but the warm/reuse publication half is proven at the seam (`warm_universe` plus `ingest_with_reuse` over the healed store), not by a second candidate-binary scan; upgrade to a second CLI scan if the pipeline's md-change replay ever needs end-to-end coverage.",
+  "body": "The CLI arm proves a real `apg scan . --force` replaces the store's poisoned record; the healed record's warm/reuse publication is proven by the separate frontend-free seam test `rust.splice_e2e.e2e.replace_scaffolding_restores_a_chain_less_namespace_record`, so no second candidate-binary scan exercises the replay. Upgrade to a second CLI scan if the pipeline's md-change replay ever needs end-to-end coverage.",
   "properties": {},
   "out": [
     {
