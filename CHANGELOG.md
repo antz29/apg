@@ -9,6 +9,44 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.32.3
+
+Patch release: durable writes stay fresh under multi-pair rel groups, a large
+splice no longer exhausts the buffer pool, and the spec lint e2e tier is
+de-flaked.
+
+**Durable-write freshness.** The 0.32.2 per-pair label pinning was still
+insufficient: LadybugDB 0.22.3's rel-group projection could mis-bind the *from*
+node across a multi-pair `Details` group after a `MERGE`, leaving the DB-side
+authored digest divergent so the next durable write refused at an identical sha
+with `differing: authored digest`. `seed_authored_identity` now reads every
+authored pair under a from-FQN predicate, and a deterministic red-on-revert e2e
+regression guards it.
+
+**Splice buffer pool.** The delta unresolved re-resolution's `UNWIND`-column
+join defeated the primary-key index and materialised
+`|UnresolvedCall| × |Function|` rows, exhausting the buffer pool on a large
+splice. `resolve_delta_unresolved` now probes each target by constant-literal
+primary key and scopes its garbage collection to the newly real nodes —
+signature unchanged, wrong-kind semantics preserved. A regression proves the
+splice is still taken on a large-unresolved fixture at the 128 MiB fixture pool,
+and the scenario is excluded from the hermetic `--e2e` selection only: the
+complete `--e2e-full` selection still runs it.
+
+**Spec lint e2e flake (test-side).** The full-run `spec_lint_e2e` flake,
+reproducible at five or more libtest threads, came from in-process database
+opens at the engine-default ~8 TiB virtual-address reservation exhausting the
+64-bit user address space and being misrendered as `differing: schema`. The five
+in-process cases are now serialized by a mutex in the file itself — no assertion
+weakened — with the root and product upgrades deferred and recorded as durable
+notes.
+
+**Implementation notes.** Eight implementation-layer notes were added or
+updated; there is no spec delta and no new requirement.
+
+**No durable-spec model change.** No model change occurred, and no migration is
+required.
+
 ## v0.32.2
 
 Patch release: correct scan reuse across worktrees, a forced post-merge rebuild,
