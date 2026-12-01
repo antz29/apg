@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "merge-unlands-an-incomplete-or-stale-rebuild",
+  "body": "A post-merge rebuild that leaves main's graph missing a language root the branch graph carried, or not fresh against the new HEAD, is a failed rebuild that unlands the merge.",
+  "properties": {
+    "feature": "splice-equivalence"
+  },
+  "out": [],
+  "in": []
+}
