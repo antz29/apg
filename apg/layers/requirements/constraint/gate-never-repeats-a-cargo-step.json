@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "gate-never-repeats-a-cargo-step",
+  "body": "The repository gate never runs a cargo step whose work another gate step already performs, so clippy's all-targets pass is the gate's one check-mode type-check.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
