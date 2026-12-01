@@ -1178,10 +1178,10 @@ pub fn refusal_message(apg_root: &Path) -> Option<String> {
 }
 
 /// The one-line staleness summary `apg scan` prints (requirement 5): recorded
-/// `<sha>@<clean>` vs current `<sha>@<clean>` → `STALE`/`FRESH`/`CONTENDED`,
-/// evaluated against the *pre-scan* DB before the new scan overwrites it. N/A
-/// when the scan is not in a git repo, or when there is no prior scan to be
-/// stale.
+/// `<sha>@<clean>` vs current `<sha>@<clean>` → `STALE`/`FRESH`/`CONTENDED`, or
+/// a named read failure when the database cannot be read, evaluated against the
+/// *pre-scan* DB before the new scan overwrites it. N/A when the scan is not in
+/// a git repo, or when there is no prior scan to be stale.
 ///
 /// The exact line shapes:
 ///
@@ -1196,13 +1196,18 @@ pub fn refusal_message(apg_root: &Path) -> Option<String> {
 ///   included when `requested` is `Some` and differs from the recorded one. A DB
 ///   with no readable `Scan` row reports the single `recorded scan` label with
 ///   recorded `-@-`.
+/// - `Git state: recorded -@- vs current <cur> → database `<path>` is
+///   unreadable: <cause>` — the snapshot's data read failed terminally (it never
+///   retried) after the presence probe passed, so the line names the database
+///   and the underlying cause and claims no contention: no `CONTENDED` label and
+///   no waited/budget pair. This arm never prints `STALE` and never prints an
+///   empty or misleading differing list; the recorded state is `-@-` because
+///   nothing about the DB is known.
 /// - `Git state: recorded -@- vs current <cur> → CONTENDED (database `<path>`
-///   unreadable; waited <waited> of a <budget> budget)` — the snapshot's data
-///   read failed (a terminal failure or an exhausted transient retry) after the
-///   presence probe passed; the pair is the snapshot's, so `waited` is zero when
-///   the read never retried, and this arm names no cause. A contended read
-///   never prints `STALE` and never prints an empty or misleading differing
-///   list; the recorded state is `-@-` because nothing about the DB is known.
+///   unreadable; waited <waited> of a <budget> budget)` — the same data read
+///   retried a transient lock/busy failure and exhausted its bounded budget, so
+///   the pair is the one it actually spent. Also `-@-` recorded, never `STALE`,
+///   never an empty or misleading differing list.
 /// - `Git state: recorded -@- vs current <cur> → CONTENDED (database `<path>`
 ///   unreadable: <cause>)` — the [`db_presence`] metadata probe itself failed
 ///   with something other than `NotFound` (permission, symlink loop, I/O). The
@@ -1266,11 +1271,40 @@ pub fn staleness_line(apg_root: &Path, current: &GitState, requested: Option<&[S
             database,
             waited,
             budget,
+            cause,
             ..
         } => format!(
-            "Git state: recorded {} vs current {cur} → CONTENDED (database `{}` unreadable; waited {waited:?} of a {budget:?} budget)",
+            "Git state: recorded {} vs current {cur} → {}",
             rec(None),
-            database.display()
+            contended_staleness_line(&database, waited, budget, &cause)
         ),
     }
+}
+
+/// The [`FreshnessSnapshot::Contended`] arm of [`staleness_line`], rendered
+/// from the snapshot's own fields — **PURE** data-in/string-out, calling no
+/// presence probe and no freshness read, so the unit tier can pin both shapes
+/// in memory.
+///
+/// A **terminal** read (`waited` zero: it never retried) names the database and
+/// the underlying cause and claims no contention:
+///
+/// `database `<path>` is unreadable: <cause>`
+///
+/// A **retried** read keeps the spent contention pair:
+///
+/// `CONTENDED (database `<path>` unreadable; waited <waited> of a <budget> budget)`
+pub fn contended_staleness_line(
+    database: &Path,
+    waited: Duration,
+    budget: Duration,
+    cause: &str,
+) -> String {
+    if waited.is_zero() {
+        return format!("database `{}` is unreadable: {cause}", database.display());
+    }
+    format!(
+        "CONTENDED (database `{}` unreadable; waited {waited:?} of a {budget:?} budget)",
+        database.display()
+    )
 }
