@@ -3,8 +3,10 @@
 //! anywhere in src (R6), so fixture construction cannot use it either.
 //!
 //! It compiles unconditionally (not only under `cfg(test)`) so the e2e
-//! integration crates can reach it as `apg::testutil`; nothing here is
-//! ever called by production code.
+//! integration crates can reach it as `apg::testutil`; production never calls
+//! it except that `artifacts::db::system_config` peeks
+//! [`INSTALLED_FIXTURE_DB_CONFIG`], written only by
+//! [`install_fixture_db_config`].
 //!
 //! R4 consequence: mutation-command tests no longer run against non-git
 //! temp dirs — a write must happen inside a real project context (the
@@ -242,6 +244,9 @@ const FIXTURE_DB_THREADS: u64 = 2;
 ///
 /// Built as a value, never through the process environment: `set_var` is
 /// process-wide and would leak across parallel tests (edition 2024).
+///
+/// Install it as the config [`crate::artifacts::db::system_config`] consults
+/// with [`install_fixture_db_config`].
 pub fn fixture_db_config() -> lbug::SystemConfig {
     static CONFIG: std::sync::OnceLock<lbug::SystemConfig> = std::sync::OnceLock::new();
     CONFIG
@@ -255,6 +260,26 @@ pub fn fixture_db_config() -> lbug::SystemConfig {
             .expect("fixture database config")
         })
         .clone()
+}
+
+/// The fixture config once `install_fixture_db_config` has written it, peeked by
+/// [`crate::artifacts::db::system_config`] before any `APG_DB_*` environment
+/// read.
+pub(crate) static INSTALLED_FIXTURE_DB_CONFIG: std::sync::OnceLock<lbug::SystemConfig> =
+    std::sync::OnceLock::new();
+
+/// Install [`fixture_db_config`] as the process-wide config
+/// [`crate::artifacts::db::system_config`] returns, so an in-process fixture's
+/// database opens at the fixture-sized settings without touching the process
+/// environment.
+///
+/// Once written the installed config wins over every `APG_DB_*` variable. The
+/// first install wins: a duplicate or racing install — the parallel in-process
+/// `spec_lint` cases install it independently — is an idempotent no-op on the
+/// identical constants (`OnceLock::set`'s already-set result is ignored), never
+/// a panic. Production never calls this.
+pub fn install_fixture_db_config() {
+    let _ = INSTALLED_FIXTURE_DB_CONFIG.set(fixture_db_config());
 }
 
 /// The process-wide **schema template**: a file-backed database carrying the

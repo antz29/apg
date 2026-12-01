@@ -376,18 +376,31 @@ fn env_u64(name: &str) -> anyhow::Result<Option<u64>> {
     }
 }
 
-/// The engine [`SystemConfig`] one database open uses: [`SystemConfig::default`]
-/// with the site's `read_only` flag, then the fixture-sized
-/// `APG_DB_MAX_SIZE` (byte size), `APG_DB_BUFFER_POOL` (bytes) and
-/// `APG_DB_THREADS` (count) test overrides folded in through
-/// [`apply_db_overrides`]. With all three unset the base config is returned
-/// unchanged, so production behaviour is exactly the engine default.
+/// The engine [`SystemConfig`] one database open uses, in precedence order:
+///
+/// 1. the fixture config installed process-wide by
+///    [`crate::testutil::install_fixture_db_config`] (test-only), returned with
+///    the caller's `read_only` flag applied and without reading any `APG_DB_*`
+///    variable — the installed fixture config wins over the environment;
+/// 2. otherwise [`SystemConfig::default`] with the site's `read_only` flag, then
+///    the fixture-sized `APG_DB_MAX_SIZE` (byte size), `APG_DB_BUFFER_POOL`
+///    (bytes) and `APG_DB_THREADS` (count) test overrides folded in through
+///    [`apply_db_overrides`];
+/// 3. with nothing installed and all three unset the base config is returned
+///    unchanged.
+///
+/// The installer is only ever called by tests, so production behaviour is
+/// exactly the engine default — byte-identical to before the installed-config
+/// step existed.
 ///
 /// These three variables are read **here and nowhere else** — no caller mutates
 /// the process environment. They are test-only: an override that does not parse,
 /// or a `max_size` below the 8 MiB floor or not a power of two, is a hard error
 /// naming the input, never silently ignored or clamped.
 pub fn system_config(read_only: bool) -> anyhow::Result<SystemConfig> {
+    if let Some(installed) = crate::testutil::INSTALLED_FIXTURE_DB_CONFIG.get() {
+        return Ok(installed.clone().read_only(read_only));
+    }
     let max_size = match std::env::var("APG_DB_MAX_SIZE") {
         Ok(raw) => Some(raw),
         Err(std::env::VarError::NotPresent) => None,
