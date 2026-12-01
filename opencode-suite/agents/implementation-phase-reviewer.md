@@ -356,6 +356,9 @@ implementation-layer `Note` attached to a graph node — a note deepening the
 single code FQN it is about — and when it is wrong attach your `Feedback` to
 that `Note` (`apg_review_add <note-fqn> --project <p>`; the graph supports a
 review targeting a `Note`).
+**Reconcile notes the change falsifies.** A code change reconciles every
+implementation-layer `Note` whose subject it changes — rewritten or removed in
+the same change-set; a falsified one this phase left unreconciled is a finding.
 ### The review procedure
 Phase reviews run against a **branch scan** of the proposed reality; the navigator scans,
 you never do. Read tasks with `apg_plan_tasks` (phase, title, status, assigned Agent,
