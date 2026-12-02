@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "terraform-module-mapper",
+  "body": "The Terraform module mapper: directory modules, test-file ownership through tests directories, .tofu shadowing of same-base-name files, and override-file recognition and ordering.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
