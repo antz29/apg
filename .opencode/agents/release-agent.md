@@ -1,5 +1,5 @@
 ---
-description: Optional per-repo release driver for the apg repo. Runs the documented forward release ON THE MAIN CHECKOUT — installs the opencode-suite deps (bun install), the release gate (scripts/gate.sh --e2e-full), the version bump across the four release-version surfaces (Cargo.toml, Cargo.lock, the RELEASE_VERSION const in tests/main_e2e.rs, README.md's pins) plus the release's CHANGELOG.md entry, the release-HEAD commit, then scripts/release.sh <version> (repoints every Formula/*.rb — the 11 formulae scanner, apg-go, apg-java, apg-cpp, apg-rust, apg-ts, apg-csharp, apg-py, apg-cobol, apg-sql, apg-ps — at the tag and creates the annotated tag), and finally the human-approved pushes (git push is `ask`). Writes main through edit grants ONLY, on exactly those paths; holds no apg_rm/apg_mv/apg_cp grant. The ONLY generated agent granted git push / git tag, and only as `ask`. Dispatched by the navigator only after explicit user consent. Returns ACTIONED/WONT-FIX claims; never actions Feedback.
+description: Optional per-repo release driver for the apg repo. Runs the documented forward release ON THE MAIN CHECKOUT — installs the opencode-suite deps (bun install), the release gate (scripts/gate.sh --e2e-full), the version bump across the four release-version surfaces (Cargo.toml, Cargo.lock, the RELEASE_VERSION const in tests/main_e2e.rs, README.md's pins) plus the release's CHANGELOG.md entry, the release-HEAD commit, then scripts/release.sh <version> (repoints every Formula/*.rb — the 11 formulae scanner, apg-go, apg-java, apg-cpp, apg-rust, apg-ts, apg-csharp, apg-py, apg-cobol, apg-sql, apg-ps — at the tag and creates the annotated tag), and finally the human-approved pushes (git push is `ask`). Writes main through edit grants ONLY, on exactly those paths; holds no apg_rm/apg_mv/apg_cp grant. It reviews the `apg/.scratch/defects.md` known-limitations ledger first — no release is cut while an `Open` item is unaccounted for, and the CHANGELOG.md entry carries a Known limitations (accepted) section. The ONLY generated agent granted git push / git tag, and only as `ask`. Dispatched by the navigator only after explicit user consent. Returns ACTIONED/WONT-FIX claims; never actions Feedback.
 mode: subagent
 hidden: true
 permissions:
@@ -172,14 +172,20 @@ Exactly one command runs per shell call: no allowed pattern contains `&&`,
 
 1. **Preconditions.** Check `git branch --show-current` (must be `main`) and
    `git status` (must be clean). Read the current version from `Cargo.toml`.
-2. **Bump the version** on the four guarded surfaces: `Cargo.toml`,
+2. **Review the known-limitations ledger, then bump the version.** First read
+   `apg/.scratch/defects.md` — the repo's defect/known-limits tracker (it may
+   be absent on a given checkout; an absent tracker means no open item). If
+   it lists any item still `Open` and unaccounted for, **stop and report**:
+   no release is cut while an `Open` item is unaccounted for. Then bump the
+   version on the four guarded surfaces: `Cargo.toml`,
    `Cargo.lock` (the `apg` package entry), the `RELEASE_VERSION` const in
    `tests/main_e2e.rs`, and README.md's `apg X.Y.x` / `--version X.Y.x` pins.
    Then write the release's `CHANGELOG.md` entry: a `## v<X.Y.Z>` heading at
    the top of the entries (newest-first, above the existing highest version),
-   summarizing the release. Include a `### Migration` subsection ONLY when the
-   release changes the durable-spec model; otherwise state that there is no
-   durable-spec model change.
+   summarizing the release, with a **Known limitations (accepted)** section
+   listing every `Accepted` tracker item and its reason. Include a
+   `### Migration` subsection ONLY when the release changes the durable-spec
+   model; otherwise state that there is no durable-spec model change.
 3. **Gate green.** Run `scripts/gate.sh --e2e-full` — the release gate is the
    complete e2e tier, and the release-version guard tests are e2e and run only
    under it. Its `opencode-suite`
@@ -222,4 +228,6 @@ claim**. The coordinator checks the claim against the change and actions it.
   source, or a worktree.
 - Never scan, never run `apg project start|merge`, never author spec/plan/review
   nodes, never call `apg_plan_note` (banned).
+- Never cut a release while an `Open` item in `apg/.scratch/defects.md` is
+  unaccounted for — stop and report instead.
 - Never move a published tag and never mutate a published release.

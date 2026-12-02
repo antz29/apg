@@ -46,6 +46,7 @@ permissions:
   - { action: edit, resource: "apg/.worktrees/*/src/version_gate/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/frontends/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/install/**", effect: allow }
+  - { action: edit, resource: "apg/.worktrees/*/src/review_cmd/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/progress/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/tests/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/opencode-suite/**", effect: allow }
@@ -170,6 +171,7 @@ permissions:
   - { action: apg_rm, resource: "apg/.worktrees/*/src/version_gate/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/frontends/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/install/**", effect: allow }
+  - { action: apg_rm, resource: "apg/.worktrees/*/src/review_cmd/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/progress/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/tests/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/opencode-suite/**", effect: allow }
@@ -197,6 +199,7 @@ permissions:
   - { action: apg_mv, resource: "apg/.worktrees/*/src/version_gate/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/frontends/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/install/**", effect: allow }
+  - { action: apg_mv, resource: "apg/.worktrees/*/src/review_cmd/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/progress/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/tests/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/opencode-suite/**", effect: allow }
@@ -224,6 +227,7 @@ permissions:
   - { action: apg_cp, resource: "apg/.worktrees/*/src/version_gate/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/frontends/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/install/**", effect: allow }
+  - { action: apg_cp, resource: "apg/.worktrees/*/src/review_cmd/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/progress/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/tests/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/opencode-suite/**", effect: allow }
@@ -554,8 +558,13 @@ reviewer:    apg_review_reject <f>                               → status = op
   `build-implementer`'s): `actionlint` over `.github/workflows/*.yml` (skipped
   with a loud warning where the tool is absent) → a per-file `ruby -c` over
   `Formula/*.rb` → the shell syntax check (`sh -n install.sh` plus `bash -n`
-  over each `scripts/*.sh`, per shebang) → `cargo fmt --check` →
-  `cargo check --all-targets` → `cargo clippy --all-targets -- -D warnings` →
+  over each `scripts/*.sh`, per shebang) → `cargo fmt --check` → the
+  **build budget** step (measures the checkout's derived build trees — the
+  main `target/` plus the six
+  `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target` roots — and
+  auto-reclaims them when they exceed the `APG_GATE_BUILD_BUDGET` ceiling,
+  default 10 GiB; an exported non-empty `CARGO_TARGET_DIR` makes it a no-op)
+  → `cargo clippy --all-targets -- -D warnings` →
   `cargo build` → `cargo test --lib` (the unit+int default suite) → the
   `opencode-suite/node_modules` bootstrap (when absent or lacking the
   type-check toolchain) → the suite-local `tsc --noEmit -p tsconfig.json` (in
@@ -564,8 +573,10 @@ reviewer:    apg_review_reject <f>                               → status = op
   appends the cargo e2e tier through the per-binary runner
   `scripts/test-e2e.sh` (its hermetic selection — the built `apg` binary
   alone; the per-language-frontend and pinned-scale scenarios are excluded)
-  plus the opencode-suite boundary e2e — `--e2e-full` is the complete
-  selection. Every run, green or red, ends with a per-step summary (passed /
+  plus the opencode-suite boundary e2e — `--e2e-full` appends the complete
+  selection (the same runner, no excludes; both modes end with the boundary
+  e2e). `scripts/gate.sh --reclaim` removes the checkout's derived build
+  trees instead of running the gate. Every run, green or red, ends with a per-step summary (passed /
   failed / skipped / not run) — quote it when you report a gate result. Running it is the whole done-contract; the steps as separate
   calls are the same contract. Clippy standard is **zero warnings**.
 - **Fast core-only build**: `cargo build --config 'env.APG_BUILD_FRONTENDS="0"'`
