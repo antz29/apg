@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "domain.service.terraform-conformance",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.terraform-language-integration",
+      "properties": {}
     }
   ],
   "in": [
