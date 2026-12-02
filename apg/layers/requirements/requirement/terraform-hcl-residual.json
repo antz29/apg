@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "terraform-hcl-residual",
+  "body": "A .hcl file outside the Terraform claim stays in the structural scanner's residual misc stream, and a .json file outside it stays in the structural json stream.",
+  "properties": {
+    "feature": "terraform-frontend"
+  },
+  "out": [],
+  "in": []
+}
