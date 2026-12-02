@@ -56,6 +56,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-tfvars-unresolved",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-unmatched-override",
+      "properties": {}
     }
   ],
   "in": [
