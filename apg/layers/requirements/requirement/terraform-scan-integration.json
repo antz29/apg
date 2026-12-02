@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-code-type",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-id-prefix",
+      "properties": {}
     }
   ],
   "in": [
