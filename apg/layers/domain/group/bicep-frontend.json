@@ -1,0 +1,11 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "bicep-frontend",
+  "body": "The Azure Bicep source-scanning subdomain: template and parameter files as modules, their declarations, the symbol references and file dependencies between them, and the scan settings that admit them.",
+  "properties": {
+    "attribute": "supporting"
+  },
+  "out": [],
+  "in": []
+}
