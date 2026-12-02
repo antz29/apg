@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-context-values",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-local-module-source",
+      "properties": {}
     }
   ],
   "in": [
