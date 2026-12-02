@@ -279,6 +279,73 @@ build_used_bytes() {
   printf '%s\n' "$total"
 }
 
+# Take the cross-process lock that serialises the build-budget measure+reclaim
+# critical section, under the checkout root's gitignored apg/.trans/ (shared by
+# every worktree, never the tracked tree). The lock is an atomically-`mkdir`ed
+# directory holding the acquiring shell's PID: portable, because flock(1) is
+# absent on macOS. Contention is resolved by the recorded PID — this same shell
+# re-enters successfully, a dead holder's stale lock is removed and retried, and
+# a live holder is waited on for a few seconds before a named error — so no
+# invocation can deadlock or spin forever. Returns 0 on acquisition, non-zero
+# (with the sole diagnostic) on failure.
+build_budget_lock() {
+  local root lock parent pid waited=0 empty=0
+  root=${1:-}
+  if [ -z "$root" ]; then
+    printf 'gate: build_budget_lock needs the checkout root\n' >&2
+    return 1
+  fi
+  lock="$root/apg/.trans/build-budget.lock"
+  parent=${lock%/*}
+  mkdir -p "$parent" || {
+    printf 'gate: cannot create the build-budget lock directory %s\n' "$parent" >&2
+    return 1
+  }
+  while :; do
+    if mkdir "$lock" 2>/dev/null; then
+      printf '%s\n' "$$" >"$lock/pid"
+      return 0
+    fi
+    pid=
+    if [ -f "$lock/pid" ]; then
+      IFS= read -r pid <"$lock/pid" || pid=
+    fi
+    if [ "$pid" = "$$" ]; then
+      # Re-entrant: this shell already holds the lock; never block on itself.
+      return 0
+    fi
+    if [ -z "$pid" ]; then
+      # The acquirer has not written its PID yet; give it a moment, then treat a
+      # still-empty lock as stale.
+      if [ "$empty" -lt 5 ]; then
+        empty=$((empty + 1))
+        sleep 0.1
+        continue
+      fi
+      rm -rf -- "$lock" 2>/dev/null || true
+      waited=$((waited + 1))
+    elif kill -0 "$pid" 2>/dev/null; then
+      # A live foreign holder: wait a bounded few seconds, then fail loudly.
+      if [ "$waited" -ge 50 ]; then
+        printf 'gate: build-budget lock at %s is held by live pid %s; giving up after 5s\n' "$lock" "$pid" >&2
+        return 1
+      fi
+      waited=$((waited + 1))
+      sleep 0.1
+      continue
+    else
+      # The holder is gone: a dead PID cannot be released, so drop the stale
+      # lock and retry.
+      rm -rf -- "$lock" 2>/dev/null || true
+      waited=$((waited + 1))
+    fi
+    if [ "$waited" -ge 100 ]; then
+      printf 'gate: build-budget lock at %s could not be acquired: a stale lock keeps reappearing\n' "$lock" >&2
+      return 1
+    fi
+  done
+}
+
 # The run's mode: no argument is the default gate, `--e2e` appends the hermetic
 # e2e selection, `--e2e-full` the complete one, and `--reclaim` removes the
 # checkout's derived build trees instead of running the gate. Any other mode is
