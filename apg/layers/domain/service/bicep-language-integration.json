@@ -49,6 +49,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-scan-integration",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-scan-time-deps",
+      "properties": {}
     }
   ],
   "in": [
