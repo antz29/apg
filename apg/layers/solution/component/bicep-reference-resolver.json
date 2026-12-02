@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "bicep-reference-resolver",
+  "body": "The Bicep reference resolver: scoped symbol, parent and child-accessor resolution, func calls, and module, using, extends and import path resolution with registry classification and path normalisation.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
