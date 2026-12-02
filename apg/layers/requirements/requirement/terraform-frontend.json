@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-module-identity",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-reference-facts",
+      "properties": {}
     }
   ],
   "in": []
