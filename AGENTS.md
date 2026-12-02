@@ -172,17 +172,25 @@ crate-local `src/<lib>/target`.
   `build.rs` and every production `src/ingest/*.rs` (`tests.rs` excluded); a
   changed `APG_BUILD_FRONTENDS` also re-runs the build script.
 - `APG_FRONTEND_DIR` remains the runtime override for frontend lookup.
-- `scripts/gate.sh --reclaim` removes the checkout's derived build trees. The
-  pinned predicate: `--reclaim` refuses, with a named error and nothing
-  deleted, when `CARGO_TARGET_DIR` is exported and non-empty, and otherwise
-  removes only the default-derived checkout target root — the main checkout's
-  `target/`, resolved from `git rev-parse --git-common-dir` — plus the six
-  `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target` roots, so an
-  explicitly pointed target root is never auto-reclaimed and no
-  inside/outside-the-checkout path comparison is made. The tracked tree,
-  `apg/layers/**` and the `apg/.trans` scan fact store stay untouched. It is an
-  explicit opt-in mode — never part of the default, `--e2e` or `--e2e-full`
-  step list — and the first real reclaim needs explicit user sign-off.
+- `scripts/gate.sh --reclaim` removes the checkout's derived build trees — the
+  main checkout's `target/`, resolved from `git rev-parse --git-common-dir`,
+  plus the six `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target`
+  roots — and is the manual form of the same removal path every gate run now
+  uses. Every default, `--e2e` and `--e2e-full` run carries a **build budget**
+  step between `cargo fmt --check` and the first compiling cargo step
+  (`cargo clippy --all-targets -- -D warnings`): it measures that same set
+  (worktree-local targets are out of scope), and when the output exceeds the
+  budget it reclaims it through the `--reclaim` path, then carries on — no
+  human sign-off. The budget defaults to **10 GiB = 10737418240 bytes** and is
+  overridden only through `APG_GATE_BUILD_BUDGET` (a plain integer or a
+  `K`/`M`/`G` binary suffix); a non-empty invalid value fails the gate closed
+  with a named error before any build step, and there is no CLI flag. A
+  cross-process lock spans the measure and the reclaim, and an exported
+  non-empty `CARGO_TARGET_DIR` still means an explicitly pointed target root:
+  the automatic step does nothing and `--reclaim` refuses with a named error,
+  so nothing is deleted. No inside/outside-the-checkout path comparison is
+  made, and the tracked tree, `apg/layers/**` and the `apg/.trans` scan fact
+  store stay untouched.
 
 This is a dev/test arrangement only — the release install path and the
 packaging formulae are unchanged.
@@ -561,7 +569,9 @@ stopping at the first failure: `actionlint` over `.github/workflows/*.yml`
 (skipped with a warning where the dev-machine tool is absent), a per-file
 `ruby -c` over `Formula/*.rb`, the shell syntax check (`sh -n install.sh`
 plus `bash -n` over each `scripts/*.sh`, the shell chosen per file by its
-shebang), `cargo fmt --check` → `cargo clippy
+shebang), `cargo fmt --check` → a `build budget` step (the automatic
+pre-build reclaim described above — measure the checkout's derived build
+trees and, over budget, reclaim them) → `cargo clippy
 --all-targets -- -D warnings` → `cargo build` → `cargo test --lib` (the default
 unit+int suite) → the `opencode-suite/node_modules` bootstrap from the
 committed `opencode-suite/bun.lock` (run when the directory is absent or lacks
