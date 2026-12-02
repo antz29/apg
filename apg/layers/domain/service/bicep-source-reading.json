@@ -4,7 +4,13 @@
   "name": "bicep-source-reading",
   "body": "The capability that reads a Bicep file through its text encoding, the newline-aware hand-written parse and its line-based error recovery into facts located in that file, reporting each syntax error.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-crash-reason",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
