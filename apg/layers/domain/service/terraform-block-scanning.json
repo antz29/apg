@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-local-structs",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-block-facts",
+      "properties": {}
     }
   ],
   "in": [
