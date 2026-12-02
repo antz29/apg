@@ -59,6 +59,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-reference-facts",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-using-dependency",
+      "properties": {}
     }
   ],
   "in": [
