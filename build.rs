@@ -166,8 +166,9 @@ fn checkout_target_dir() -> PathBuf {
         .expect("OUT_DIR has unexpected shape")
         .to_path_buf();
     let nested = root.join("frontend-crates");
+    let disjoint = staging::nested_target_is_disjoint(&nested, &root, &profile_dir);
     assert!(
-        staging::nested_target_is_disjoint(&nested, &root, &profile_dir),
+        disjoint,
         "build.rs: nested frontend target {} is not disjoint from the outer cargo target root {} or lies inside the outer profile dir {}; it must be outside both so the nested builds never contend the outer target's lock",
         nested.display(),
         root.display(),
