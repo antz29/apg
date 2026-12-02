@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-error-recovery",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-error-report",
+      "properties": {}
     }
   ],
   "in": [
