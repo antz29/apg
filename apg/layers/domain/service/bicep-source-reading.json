@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-valid-syntax-parse",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-text-encoding",
+      "properties": {}
     }
   ],
   "in": [
