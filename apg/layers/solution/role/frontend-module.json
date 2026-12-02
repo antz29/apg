@@ -222,6 +222,11 @@
       "kind": "is-role",
       "source": "solution.component.bicep-test-suite",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.bicep-source-reader",
+      "properties": {}
     }
   ]
 }

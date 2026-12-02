@@ -4,7 +4,13 @@
   "name": "bicep-source-reader",
   "body": "The Bicep source reader: the claimed-file walk, UTF-8 decoding, the newline-significant lexer with string interpolation, and the hand-written recursive-descent parser with line-based recovery.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.frontend-module",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
