@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-import-structs",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-declaration-structs",
+      "properties": {}
     }
   ],
   "in": [
