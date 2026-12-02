@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "terraform-fact-emitter",
+  "body": "The Terraform fact emitter and terraformfrontend entry point: the unified JSONL stream on stdout, and the parse-failure lines, diagnostics, error count and failure reason on stderr.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
