@@ -4,6 +4,8 @@
 //! Everything here is pure std and takes the name by `&str`, so the policy is
 //! unit-testable without touching the process environment.
 
+use std::path::Path;
+
 /// True for a directory name the frontend source watch prunes: build output
 /// (`target`, `bin`, `obj`), vendored trees (`vendor`, `node_modules`) and VCS
 /// metadata (`.git`) carry no frontend source, and each frontend's test tree
@@ -25,6 +27,14 @@ pub fn is_test_only_file(name: &str) -> bool {
         || name.ends_with("Test.java")
         || name.ends_with(".test.ts")
         || name.ends_with("_test.rs")
+}
+
+/// True when a nested frontend build target cannot collide with the outer
+/// cargo build's lock: the target is not the outer build's target root and
+/// does not lie inside the outer profile directory (which cargo locks for the
+/// whole build, build scripts included).
+pub fn nested_target_is_disjoint(nested: &Path, root: &Path, profile_dir: &Path) -> bool {
+    nested != root && !nested.starts_with(profile_dir)
 }
 
 #[cfg(test)]
