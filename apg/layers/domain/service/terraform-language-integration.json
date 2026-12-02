@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-file-dependency-ingest",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-scan-time-deps",
+      "properties": {}
     }
   ],
   "in": [
