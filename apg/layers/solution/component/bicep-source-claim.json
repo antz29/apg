@@ -4,7 +4,13 @@
   "name": "bicep-source-claim",
   "body": "The Bicep claim and classification arms: the .bicep and .bicepparam claim in any letter case, and the test, generated and external code-type segment rules applied to Bicep files.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
