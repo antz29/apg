@@ -6,7 +6,13 @@
   "properties": {
     "attribute": "supporting"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.service.terraform-block-scanning",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
