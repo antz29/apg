@@ -217,6 +217,11 @@
       "kind": "is-role",
       "source": "solution.component.bicep-reference-resolver",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.bicep-test-suite",
+      "properties": {}
     }
   ]
 }
