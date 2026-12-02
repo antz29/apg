@@ -31,6 +31,11 @@
       "kind": "contains",
       "target": "solution.component.terraform-source-reader",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.terraform-fact-emitter",
+      "properties": {}
     }
   ],
   "in": [
