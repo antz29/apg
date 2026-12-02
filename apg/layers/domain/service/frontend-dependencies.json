@@ -84,6 +84,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-build-deps",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-language-ceiling",
+      "properties": {}
     }
   ],
   "in": [
