@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-extends-dependency",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-path-normalisation",
+      "properties": {}
     }
   ],
   "in": [
