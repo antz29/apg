@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "domain.service.bicep-language-integration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.bicep-declaration-scanning",
+      "properties": {}
     }
   ],
   "in": [
