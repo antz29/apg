@@ -5,5 +5,11 @@
   "body": "The capability that assigns each Terraform file to exactly one directory module, places test files with the module they test, and applies OpenTofu shadowing and override-file ordering.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.terraform-frontend",
+      "properties": {}
+    }
+  ]
 }

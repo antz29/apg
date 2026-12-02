@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "domain.service.terraform-language-integration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.terraform-module-identity",
+      "properties": {}
     }
   ],
   "in": [
