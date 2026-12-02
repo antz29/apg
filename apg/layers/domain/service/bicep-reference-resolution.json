@@ -49,6 +49,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-symbol-uses",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-registry-reference",
+      "properties": {}
     }
   ],
   "in": [
