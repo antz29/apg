@@ -5,5 +5,11 @@
   "body": "The capability that claims Terraform and OpenTofu files consistently across detection, incremental mapping and the structural scanner, prunes .terraform directories, and assigns each file its code type.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.terraform-frontend",
+      "properties": {}
+    }
+  ]
 }

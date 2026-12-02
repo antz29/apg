@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "domain.service.terraform-module-identity",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.terraform-source-classification",
+      "properties": {}
     }
   ],
   "in": [
