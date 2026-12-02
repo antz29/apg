@@ -14,6 +14,11 @@
       "kind": "realises",
       "target": "domain.service.terraform-source-classification",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.terraformfrontend.source.is_terraform_source",
+      "properties": {}
     }
   ],
   "in": [
