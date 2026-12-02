@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-file-dependency-ingest",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-build-deps",
+      "properties": {}
     }
   ],
   "in": [
