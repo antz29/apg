@@ -149,15 +149,19 @@ derived from `git rev-parse --git-common-dir` (which names the main checkout's
 `.git` even from a linked worktree). The gate, the e2e runner and `build.rs`
 all resolve that same root, so the frontends and their staging are built once
 per checkout instead of once per worktree, and `build.rs` passes `--target-dir`
-at it to its six standalone-crate builds (`src/rustlib`, `src/structlib`,
-`src/pylib`, `src/cobollib`, `src/pslib`, `src/agentlib`) — no build writes a
-crate-local `src/<lib>/target`.
+at `<target-root>/frontend-crates` to its six standalone-crate builds
+(`src/rustlib`, `src/structlib`, `src/pylib`, `src/cobollib`, `src/pslib`,
+`src/agentlib`) — no build writes a crate-local `src/<lib>/target`. That nested
+directory is the dedicated subdirectory the outer build never locks, and a
+structural guard in `build.rs` fails the build when it equals the outer target
+root or lies inside the outer profile dir.
 
 - `build.rs` resolves each standalone-crate frontend from
-  `<target-root>/release/<bin>`. The `OUT_DIR`-based engines (Go, C++, Java,
-  TS, C#, SQL) follow the shared target dir because their `OUT_DIR` lives
-  inside it; staging lands in `<target-root>/<profile>/frontends`, so
-  `target/<profile>/…` in this guide means `<target-root>/<profile>/…`.
+  `<target-root>/frontend-crates/release/<bin>`. The `OUT_DIR`-based engines
+  (Go, C++, Java, TS, C#, SQL) follow the shared target dir because their
+  `OUT_DIR` lives inside it; staging lands in
+  `<target-root>/<profile>/frontends`, so `target/<profile>/…` in this guide
+  means `<target-root>/<profile>/…`.
 - `APG_REBUILD_FRONTENDS=1` (or `true`, case-insensitive) forces replacement
   of each resolved artifact and its staged copy, so a shared target dir is
   refreshed without a manual `cargo clean`. Current limit: cargo may re-uplift
