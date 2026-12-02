@@ -19,11 +19,6 @@
       "kind": "implemented-by",
       "target": "rust.terraformfrontend.source.is_terraform_source",
       "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "src/classify.rs",
-      "properties": {}
     }
   ],
   "in": [
