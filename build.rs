@@ -169,7 +169,7 @@ fn checkout_target_dir() -> PathBuf {
     let disjoint = staging::nested_target_is_disjoint(&nested, &root, &profile_dir);
     assert!(
         disjoint,
-        "build.rs: nested frontend target {} is not disjoint from the outer cargo target root {} or lies inside the outer profile dir {}; it must be outside both so the nested builds never contend the outer target's lock",
+        "build.rs: nested frontend target {} is not disjoint from the outer cargo target root {} or lies inside the outer profile dir {}; it must not be the outer target root and must not lie inside the outer profile dir, so the nested builds never contend the outer target's lock",
         nested.display(),
         root.display(),
         profile_dir.display(),
