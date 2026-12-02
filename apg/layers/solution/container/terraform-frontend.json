@@ -16,6 +16,11 @@
       "kind": "is-role",
       "target": "solution.role.frontend-container",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.terraform-reference-resolver",
+      "properties": {}
     }
   ],
   "in": [
