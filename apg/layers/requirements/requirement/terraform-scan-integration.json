@@ -51,6 +51,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-incremental-edges",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-language-root",
+      "properties": {}
     }
   ],
   "in": [
