@@ -24,6 +24,11 @@
       "kind": "implemented-by",
       "target": "src/terraformlib/Cargo.lock",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "Formula/apg-terraform.rb",
+      "properties": {}
     }
   ],
   "in": [
