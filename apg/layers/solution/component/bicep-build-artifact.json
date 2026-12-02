@@ -24,6 +24,11 @@
       "kind": "implemented-by",
       "target": "src/biceplib/Cargo.toml",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/biceplib/Cargo.lock",
+      "properties": {}
     }
   ],
   "in": [
