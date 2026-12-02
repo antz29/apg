@@ -38,5 +38,11 @@
       "properties": {}
     }
   ],
-  "in": []
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.iac-codebase-owner",
+      "properties": {}
+    }
+  ]
 }
