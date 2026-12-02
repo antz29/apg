@@ -47,6 +47,17 @@ export function appendSatisfies(cli: string[], satisfies?: string[]) {
   else for (const s of satisfies) cli.push("--satisfies", s)
 }
 
+/**
+ * Append a phase's `--prereq` flags. A present-but-empty list is forwarded as a
+ * bare `--prereq` — the CLI's supplied-empty marker, which clears the phase's
+ * Gates set — while an absent list emits nothing (set untouched).
+ */
+export function appendPrereq(cli: string[], prereq?: string[]) {
+  if (prereq === undefined) return
+  if (prereq.length === 0) cli.push("--prereq")
+  else for (const p of prereq) cli.push("--prereq", p)
+}
+
 type ApgPlanAddInput = {
   action?: string
   project: string
@@ -214,7 +225,7 @@ export default Plugin.define({
               cli.push("phase", input.number)
               if (input.title) cli.push("--title", input.title)
               if (input.deliverable) cli.push("--deliverable", input.deliverable)
-              for (const p of input.prereq ?? []) cli.push("--prereq", p)
+              appendPrereq(cli, input.prereq)
               appendSatisfies(cli, input.satisfies)
             } else if (kind === "task") {
               if (!input.phaseNumber || !input.taskNumber)
@@ -244,7 +255,7 @@ export default Plugin.define({
             if (!input.title) return { content: "Error: phase requires title" }
             cli.push("phase", input.number, "--title", input.title)
             if (input.deliverable) cli.push("--deliverable", input.deliverable)
-            for (const p of input.prereq ?? []) cli.push("--prereq", p)
+            appendPrereq(cli, input.prereq)
             appendSatisfies(cli, input.satisfies)
           } else if (kind === "task") {
             if (!input.phaseNumber || !input.taskNumber)
