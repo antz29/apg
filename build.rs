@@ -252,6 +252,9 @@ fn main() {
     if enabled(&frontends, "terraform") {
         languages.extend(stage_terraform(&stage_dir));
     }
+    if enabled(&frontends, "bicep") {
+        languages.extend(stage_bicep(&stage_dir));
+    }
     if enabled(&frontends, "agent") {
         // Agent frontend (standalone Rust crate, compiled in isolation). Fail-closed
         // unlike the others: the root gate's `cargo build` is this staging's only
