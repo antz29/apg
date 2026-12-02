@@ -6,7 +6,13 @@
   "properties": {
     "attribute": "supporting"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.service.bicep-conformance",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
