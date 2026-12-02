@@ -5,5 +5,11 @@
   "body": "The capability that proves the Terraform frontend against fixture configurations covering every claimed suffix, block kind, module source form and failure path.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.terraform-frontend",
+      "properties": {}
+    }
+  ]
 }
