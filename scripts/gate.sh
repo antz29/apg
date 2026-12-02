@@ -18,7 +18,7 @@
 #
 # USAGE
 #   scripts/gate.sh          # actionlint, Formula ruby -c, shell -n, fmt --check,
-#                            # clippy, build, test --lib, suite deps,
+#                            # build budget, clippy, build, test --lib, suite deps,
 #                            # suite tsc --noEmit, bun test, node --test
 #   scripts/gate.sh --e2e    # ... then the e2e tier's HERMETIC selection: the
 #                            #     per-binary runner scripts/test-e2e.sh skipping
@@ -32,13 +32,29 @@
 #                            #     acceptance scans and the pinned-scale rescan
 #                            #     included), AND the opencode-suite boundary e2e
 #   scripts/gate.sh --reclaim
-#                            # NOT a gate run: remove the checkout's derived
-#                            #     build trees (the main checkout's target/ plus
-#                            #     the six src/<lib>/target roots), refusing when
-#                            #     the caller exported CARGO_TARGET_DIR
+#                            # the manual form of the build-budget reclaim: remove
+#                            #     the checkout's derived build trees (the main
+#                            #     checkout's target/ plus the six src/<lib>/target
+#                            #     roots), refusing when the caller exported
+#                            #     CARGO_TARGET_DIR
 #   scripts/gate.sh --reclaim --selftest
 #                            # the same removal against a throwaway tree under
 #                            #     the gitignored apg/.scratch/reclaim-selftest/
+#
+# BUILD BUDGET (the default, --e2e and --e2e-full run all include it)
+# Before the first compiling cargo step (`cargo clippy`) the gate measures the
+# checkout's derived build trees — the same reclaim set: the main checkout's
+# target/ plus the six src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/
+# target roots — and, when that output exceeds the budget, reclaims it
+# automatically through the same path as `--reclaim`, then continues. The
+# budget defaults to 10 GiB (10737418240 bytes) and is overridden only through
+# the environment variable APG_GATE_BUILD_BUDGET (a byte size: a plain integer
+# or a K/M/G binary suffix); there is no CLI flag. A non-empty invalid value
+# fails the gate closed, with a named error, before any build step. An exported
+# non-empty CARGO_TARGET_DIR still means an explicitly pointed target root: the
+# automatic step then does nothing and `--reclaim` refuses with a named error,
+# so nothing is deleted. `--reclaim` is the manual form of the same removal
+# path — not the only way it runs.
 #
 # E2E SELECTION (why --e2e excludes what it excludes)
 # Hermetic means the built `apg` binary alone: its bundled structural scanner
