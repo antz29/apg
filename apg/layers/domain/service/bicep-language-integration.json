@@ -5,5 +5,11 @@
   "body": "The capability that makes Bicep one scanned language of apg, with its language flag, stream prefix, file-edge kinds, incremental identity, dependency contract, build artefact and release packaging.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.bicep-frontend",
+      "properties": {}
+    }
+  ]
 }
