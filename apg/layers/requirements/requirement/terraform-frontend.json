@@ -6,6 +6,12 @@
   "properties": {
     "feature": "terraform-frontend"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-scan-integration",
+      "properties": {}
+    }
+  ],
   "in": []
 }
