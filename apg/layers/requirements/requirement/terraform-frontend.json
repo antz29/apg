@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-reference-facts",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-block-facts",
+      "properties": {}
     }
   ],
   "in": []
