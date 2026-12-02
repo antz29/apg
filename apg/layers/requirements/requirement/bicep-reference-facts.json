@@ -41,6 +41,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-func-calls",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-symbol-uses",
+      "properties": {}
     }
   ],
   "in": [
