@@ -291,6 +291,11 @@
       "kind": "contains",
       "target": "solution.component.terraform-driver",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.terraform-source-claim",
+      "properties": {}
     }
   ],
   "in": [
