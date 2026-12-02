@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-reference-unresolved",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-reference-facts",
+      "properties": {}
     }
   ],
   "in": [
