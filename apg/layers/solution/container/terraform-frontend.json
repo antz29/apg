@@ -1,0 +1,11 @@
+{
+  "layer": "solution",
+  "type": "container",
+  "name": "terraform-frontend",
+  "body": "The Terraform frontend artifact: build-time stable Rust 1.100.0 plus crates.io with zero C compiler, zero scan-time tools, and an engine pin of hcl-edit 0.10.0 for HCL native syntax, JSON syntax read by the HCL JSON mapping.",
+  "properties": {
+    "kind": "app"
+  },
+  "out": [],
+  "in": []
+}
