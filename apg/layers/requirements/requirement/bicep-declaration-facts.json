@@ -6,6 +6,12 @@
   "properties": {
     "feature": "bicep-frontend"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-duplicate-declaration",
+      "properties": {}
+    }
+  ],
   "in": []
 }
