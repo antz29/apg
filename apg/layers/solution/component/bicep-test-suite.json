@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "bicep-test-suite",
+  "body": "The Bicep test suites: unit and int tests beside the crate's sources, and e2e scans of fixture templates and parameter files in a per-crate integration crate.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
