@@ -14,6 +14,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-block-facts",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-lock-structs",
+      "properties": {}
     }
   ],
   "in": [
