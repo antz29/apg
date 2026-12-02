@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "solution.component.terraform-module-mapper",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.terraform-source-reader",
+      "properties": {}
     }
   ],
   "in": [
