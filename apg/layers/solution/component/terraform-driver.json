@@ -5,5 +5,11 @@
   "body": "The apg scan driver's Terraform arm: the terraform language id and stream prefix, frontend command, zero-tool preflight entry, ingestor Terraform file-edge kinds, incremental re-emission, and the root scan e2e.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
 }
