@@ -66,6 +66,11 @@
       "kind": "realises",
       "source": "solution.component.bicep-driver",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.bicep-build-artifact",
+      "properties": {}
     }
   ]
 }

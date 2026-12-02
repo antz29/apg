@@ -9,6 +9,11 @@
       "kind": "is-role",
       "target": "solution.role.pipeline-module",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.bicep-language-integration",
+      "properties": {}
     }
   ],
   "in": [
