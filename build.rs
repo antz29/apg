@@ -77,6 +77,7 @@ fn watch_frontend_sources() {
         "src/cobollib",
         "src/sqllib",
         "src/pslib",
+        "src/terraformlib",
     ];
     let mut stack: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
     while let Some(dir) = stack.pop() {
