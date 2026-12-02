@@ -14,6 +14,11 @@
       "kind": "realises",
       "target": "domain.service.bicep-conformance",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.bicepfrontend.tests.int",
+      "properties": {}
     }
   ],
   "in": [
