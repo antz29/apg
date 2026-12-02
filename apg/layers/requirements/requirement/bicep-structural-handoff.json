@@ -17,6 +17,11 @@
       "kind": "driven-by",
       "source": "domain.service.bicep-source-classification",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.structural-file-graphing",
+      "properties": {}
     }
   ]
 }

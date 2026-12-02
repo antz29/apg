@@ -84,6 +84,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-structural-handoff",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-structural-handoff",
+      "properties": {}
     }
   ],
   "in": [
