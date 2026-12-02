@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "nested-build-target-disjoint-from-the-outer-lock",
+  "body": "A build script's nested cargo build targets a directory under the checkout's target root that is neither the outer build's target root nor inside its profile directory, so the nested build never waits on the lock the outer build holds.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
