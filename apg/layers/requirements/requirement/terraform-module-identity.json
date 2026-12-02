@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-directory-module",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-test-file-module",
+      "properties": {}
     }
   ],
   "in": [
