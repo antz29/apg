@@ -34,6 +34,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-override-merge",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-path-normalisation",
+      "properties": {}
     }
   ],
   "in": [
