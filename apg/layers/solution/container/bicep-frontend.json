@@ -1,0 +1,11 @@
+{
+  "layer": "solution",
+  "type": "container",
+  "name": "bicep-frontend",
+  "body": "The Bicep frontend artifact: build-time stable Rust 1.100.0 plus crates.io with zero C compiler, zero scan-time tools, and an unset engine pin, its hand-written parser's ceiling set by the Bicep v0.49.2 published grammar.",
+  "properties": {
+    "kind": "app"
+  },
+  "out": [],
+  "in": []
+}
