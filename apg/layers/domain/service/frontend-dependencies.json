@@ -74,6 +74,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-engine-pin",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-scan-time-deps",
+      "properties": {}
     }
   ],
   "in": [
