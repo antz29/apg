@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-module-call-structs",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-provider-structs",
+      "properties": {}
     }
   ],
   "in": [
