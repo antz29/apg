@@ -19,6 +19,11 @@
       "kind": "implemented-by",
       "target": "rust.bicep_scan_e2e",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.bicep",
+      "properties": {}
     }
   ],
   "in": [
