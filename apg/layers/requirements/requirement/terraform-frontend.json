@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-scan-integration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-source-handling",
+      "properties": {}
     }
   ],
   "in": []
