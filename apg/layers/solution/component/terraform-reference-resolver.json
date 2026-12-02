@@ -14,6 +14,11 @@
       "kind": "realises",
       "target": "domain.service.terraform-reference-resolution",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.terraformfrontend.resolve",
+      "properties": {}
     }
   ],
   "in": [
