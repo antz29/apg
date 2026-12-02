@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-duplicate-declaration",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-resource-structs",
+      "properties": {}
     }
   ],
   "in": [
