@@ -69,6 +69,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.ps-structural-handoff",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-cache-prune",
+      "properties": {}
     }
   ],
   "in": [
