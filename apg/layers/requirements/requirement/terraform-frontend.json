@@ -43,6 +43,11 @@
       "kind": "requires",
       "source": "requirements.user.iac-codebase-owner",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.terraform-block-scanning",
+      "properties": {}
     }
   ]
 }
