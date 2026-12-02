@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "root-crate-build-completes-in-every-profile",
-  "body": "Every build of the root crate completes in every profile, because a build script's nested frontend build writes where its outer build's lock never covers.",
+  "body": "Every build of the root crate completes in every profile, because a build script's nested frontend build writes into a directory its outer build leaves unlocked.",
   "properties": {
     "feature": "repo-gate"
   },
