@@ -212,6 +212,11 @@
       "kind": "is-role",
       "source": "solution.component.bicep-fact-emitter",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.bicep-reference-resolver",
+      "properties": {}
     }
   ]
 }
