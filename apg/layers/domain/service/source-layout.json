@@ -104,6 +104,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.build-artifact-footprint-bounded-and-reclaimable",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.root-crate-build-completes-in-every-profile",
+      "properties": {}
     }
   ],
   "in": [
