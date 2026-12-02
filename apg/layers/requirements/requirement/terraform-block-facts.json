@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-local-structs",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-duplicate-declaration",
+      "properties": {}
     }
   ],
   "in": [
