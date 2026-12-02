@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "bicep-build-artifact",
+  "body": "The build-pipeline Bicep arm: the build.rs compile and staging of bicepfrontend, the apg-bicep formula, its Linux package and install.sh option, and its entry in the release set.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
