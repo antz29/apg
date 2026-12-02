@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-crash-reason",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-error-count",
+      "properties": {}
     }
   ],
   "in": [
