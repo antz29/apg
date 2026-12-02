@@ -832,9 +832,14 @@ derived from `git rev-parse --git-common-dir` (which names the main checkout's
 `.git` even from a linked worktree), so `target/<profile>/frontends` above is
 `<target-root>/<profile>/frontends`. The gate exports that root so its binary,
 `cargo build` and `cargo test --lib` write there, the e2e runner logs under it,
-and `build.rs` passes `--target-dir` at it to its six standalone-crate builds
+and `build.rs` passes `--target-dir`
+at `<target-root>/frontend-crates` to its six standalone-crate builds
 (`src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}`) — no build writes a
-worktree-local or crate-local `target/`.
+worktree-local or crate-local `target/`. That nested directory is the dedicated
+subdirectory the outer build never locks; `build.rs` resolves each
+standalone-crate frontend from `<target-root>/frontend-crates/release/<bin>`,
+and a structural guard fails the build when the nested target equals the outer
+target root or lies inside the outer profile dir.
 
 The test suite is split into three tiers (`global.constraint.test-tier-boundaries`):
 **unit** (exactly one unit) and **int** (2+ units) are pure in-memory tests that
