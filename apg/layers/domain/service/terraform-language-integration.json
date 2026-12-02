@@ -34,6 +34,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-packaging",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-id-prefix",
+      "properties": {}
     }
   ],
   "in": [
