@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "terraform-reference-resolver",
+  "body": "The Terraform reference resolver: traversal and meta-argument resolution, override merging, tfvars binding, and local, remote and dynamic module-source resolution with path normalisation.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
