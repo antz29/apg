@@ -1575,8 +1575,9 @@ mod unit {
     /// `code_identity` strips exactly ONE leading language root — every root in
     /// `LANGUAGE_ROOTS`, a bare FQN unchanged, and only a real `<root>.`
     /// boundary (so `rusty.main` is never mangled). `LANGUAGE_ROOTS` is the
-    /// complete `available_languages` vocabulary (twenty-three ids: the code/agent
-    /// ids including `cobol`, `sql` and `ps`, plus the structural streams, `md` included):
+    /// complete `available_languages` vocabulary (twenty-five ids: the code/agent
+    /// ids including `cobol`, `sql`, `ps`, `terraform` and `bicep`, plus the
+    /// structural streams, `md` included):
     /// `agent` is a member and `agent.<file-stem>` strips to the bare stem
     /// exactly once, and a structural root strips the same way.
     #[test]
@@ -1586,11 +1587,13 @@ mod unit {
                 && LANGUAGE_ROOTS.contains(&"cobol")
                 && LANGUAGE_ROOTS.contains(&"sql")
                 && LANGUAGE_ROOTS.contains(&"ps")
+                && LANGUAGE_ROOTS.contains(&"terraform")
+                && LANGUAGE_ROOTS.contains(&"bicep")
                 && LANGUAGE_ROOTS.contains(&"sh")
                 && LANGUAGE_ROOTS.contains(&"misc")
                 && LANGUAGE_ROOTS.contains(&"sln")
-                && LANGUAGE_ROOTS.len() == 23,
-            "LANGUAGE_ROOTS must carry the twenty-three available_languages ids: {LANGUAGE_ROOTS:?}"
+                && LANGUAGE_ROOTS.len() == 25,
+            "LANGUAGE_ROOTS must carry the twenty-five available_languages ids: {LANGUAGE_ROOTS:?}"
         );
         for root in LANGUAGE_ROOTS {
             assert_eq!(
