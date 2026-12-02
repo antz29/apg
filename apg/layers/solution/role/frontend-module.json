@@ -207,6 +207,11 @@
       "kind": "is-role",
       "source": "solution.component.bicep-declaration-scanner",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.bicep-fact-emitter",
+      "properties": {}
     }
   ]
 }
