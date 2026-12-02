@@ -9,6 +9,99 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.32.6
+
+Patch release: the release-profile build deadlock that blocked v0.32.5's build.
+**v0.32.5 was tagged but never published; it is superseded by v0.32.6 and its
+tag is left in place.** No v0.32.5 release was ever published, so nothing is
+being replaced or withdrawn.
+
+**Release-profile deadlock (D16).** `build.rs` nested the six standalone
+frontend-crate builds at the checkout's outer cargo target root, which the outer
+build holds locked for its whole run (build scripts included), so
+`cargo build --release` waited forever on its own parent's
+`<profile>/.cargo-build-lock`. The debug gate could not see it: the outer lock
+is the debug profile's and the nested builds were always `--release`, so the
+collision was release-only — the defect shipped unreleased in v0.32.5 and
+wedged its Linux release jobs.
+
+The nested builds now target `<checkout-root>/frontend-crates` — still under the
+checkout's one target root (so the one-target-root-per-checkout law holds) but
+outside the locked profile directory. `checkout_target_dir` (`build.rs`) is the
+single guarded derivation: it applies the pure
+`staging::nested_target_is_disjoint` predicate and aborts the build with a named
+message when the nested directory equals the outer target root or lies inside
+the outer profile dir. `frontend_crates_target_dir` is the consumer-only feeder,
+`frontend_artifact` resolves `<root>/frontend-crates/release/<bin>`, and the six
+`--target-dir` sites follow it. The predicate is unit-tested in the default
+`cargo test --lib` gate
+(`frontends::staging::tests::unit::nested_target_is_disjoint_refuses_the_outer_root_and_profile_dir`).
+
+**Docs.** AGENTS.md's target-root/dev-artifacts section and README describe the
+nested `<checkout-root>/frontend-crates` location and the structural guard, and
+record that no crate-local `src/<crate>/target` is written.
+
+**Verification.** A clean `cargo build --release` on the merge HEAD
+(`0af270235`) completes with no deadlock (4m07s): `release/frontends/` holds all
+twelve frontends and `frontend-crates/release/` the six standalone binaries,
+with no crate-local `release/` root; `scripts/gate.sh --e2e-full` is green.
+
+**No durable-spec model change.** No model change occurred, and no migration is
+required.
+
+**Known limitations (accepted).** D1–D16 are all closed — no `Open` item remains
+in `apg/.scratch/defects.md`. The only non-defect acceptances are the falsified
+dotted-FQN authoring slips D13 and D15 (the ingestor correctly pruned the
+dangling edges; no code fix) and D6 item 1, whose hermetic-selection exclusion is
+correct today. The following are accepted / out of scope for this patch release:
+
+- **The nested-target guard's firing has no automated test** — any
+  cargo-spawning test is e2e by the tier law and the gate adds no
+  release-profile step, so the structural guard plus its unit-tested predicate is
+  the debug-gate protection. Recorded as
+  `implementation.note.nested-build-guard-firing-is-e2e-only`.
+- **Rust-frontend macro-argument call extraction** — needs macro expansion in
+  the rust-analyzer-based frontend; belongs to a rust-frontend change-set.
+- **Scan-performance programme** (02 double ingest, 04/09 status walks, 11 Java
+  O(all), 12 whole-DB copy, 13 universe materialisation; 03/05/06/07/08
+  unreverified) — performance, not stability; a measured programme of its own,
+  not a patch release.
+- **U2 context budget; B1 backlog board; B2 conflict resolution; B3
+  git-out-of-shell** — features/design with no code yet; not defects.
+- **LadybugDB 0.22.3 rel-group mis-bind workaround** — external engine defect;
+  keep the predicate per
+  `implementation.note.seed-authored-digest-labels-pinned-workaround` until a
+  future engine fixes endpoint binding.
+- **Implementation-note limits (stability-adjacent)** — accepted with upgrade
+  conditions recorded: `freshness-five-read-only-opens`,
+  `freshness-facts-reads-extra-handles`,
+  `freshness-read-failure-omits-transient-terminal-kind`,
+  `contention-reachable-only-via-real-unreadable-db`,
+  `merge-rollback-reset-failure-leaves-landed`,
+  `merge-strength-opens-branch-db-under-spec-lock`,
+  `scratch-guard-join-has-no-timeout`, `inverse-hold-flock-inode-identity`,
+  `kill-write-pre-commit-only`, `registry-write-fails-init`,
+  `record-reproduces-language-modules-vacuity-and-misses`,
+  `real-scan-force-is-production-default-only`,
+  `rebuild-frontends-may-not-force-recompile`.
+- **`registry_merge_removes_the_project_row` has no `implemented-by`
+  claimant** — completeness, not a defect (the model requires uniqueness, not
+  mandatory coverage).
+- **Build budget candidate (3), incremental retention** (`CARGO_INCREMENTAL=0`
+  in the gate / pruning `target/debug/incremental`) — not adopted:
+  `incremental/` lives inside the target root, so `--reclaim` removes it
+  wholesale; disabling incremental would slow every gate run to save a small
+  share of the tree, and choosing "disable" over "prune" without a measurement
+  is an unmeasured policy call. Revisit in a measured build-performance
+  change-set.
+- **Terminal presence-probe failure keeps the `CONTENDED` verdict label**
+  (D3-adjacent asymmetry) — after D3 the snapshot-read arm names a terminal
+  read's cause with no contention label, while `staleness_line`'s `db_presence`
+  `Err` branch still prints `CONTENDED (database … unreadable: cause)`. The
+  probe has no retry machinery, so the label is the verdict category, and
+  `tests/git_e2e.rs` pins that line; revisit only if the two lines must read
+  identically.
+
 ## v0.32.5
 
 Patch release: the known-defect closure set (D1–D11), the automatic build-output
