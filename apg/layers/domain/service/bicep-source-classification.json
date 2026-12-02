@@ -4,7 +4,13 @@
   "name": "bicep-source-classification",
   "body": "The capability that claims Bicep files consistently across detection, incremental mapping and the structural scanner, and assigns each its code type from its path.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-auto-detection",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
