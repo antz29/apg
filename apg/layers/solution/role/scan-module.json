@@ -292,6 +292,11 @@
       "kind": "is-role",
       "source": "solution.component.bicep-source-claim",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.bicep-driver",
+      "properties": {}
     }
   ]
 }

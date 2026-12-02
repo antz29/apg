@@ -4,7 +4,13 @@
   "name": "bicep-driver",
   "body": "The apg scan driver's Bicep arm: the bicep language id and stream prefix, frontend command, zero-tool preflight entry, ingestor Bicep file-edge kinds, incremental re-emission, and the root scan e2e.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
