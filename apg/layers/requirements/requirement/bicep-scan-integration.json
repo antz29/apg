@@ -56,6 +56,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-language-ceiling",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-source-claim",
+      "properties": {}
     }
   ],
   "in": [
