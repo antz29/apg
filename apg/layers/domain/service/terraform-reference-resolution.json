@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-dynamic-module-source",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-meta-argument-references",
+      "properties": {}
     }
   ],
   "in": [
