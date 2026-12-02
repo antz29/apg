@@ -54,6 +54,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-remote-module-source",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-reference-uses",
+      "properties": {}
     }
   ],
   "in": [
