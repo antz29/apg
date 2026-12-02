@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "solution.component.bicep-reference-resolver",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.bicep-declaration-scanner",
+      "properties": {}
     }
   ],
   "in": [
