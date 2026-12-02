@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-resource-structs",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-test-structs",
+      "properties": {}
     }
   ],
   "in": [
