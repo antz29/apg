@@ -865,7 +865,8 @@ first failure: `actionlint` over `.github/workflows/*.yml` (skipped with a
 warning where the dev-machine tool is absent) → a per-file `ruby -c` over
 `Formula/*.rb` → the shell syntax check (`sh -n`/`bash -n` over `install.sh`
 and each `scripts/*.sh`, the shell chosen per file by its shebang) →
-`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` →
+`cargo fmt --check` → `build budget` (the automatic pre-build reclaim
+described below) → `cargo clippy --all-targets -- -D warnings` →
 `cargo build` → `cargo test --lib` (the fast unit+int default suite) → the
 `opencode-suite/node_modules` bootstrap from the committed
 `opencode-suite/bun.lock` (run when the directory is absent or lacks the
@@ -887,17 +888,24 @@ binaries (`splice_e2e`) capped lower, one log per binary under
 boundary e2e. It is run-only for every agent except `build-implementer`, which
 owns `scripts/**`.
 
-`scripts/gate.sh --reclaim` removes the checkout's derived build trees. It is an
-explicit opt-in — never part of the default, `--e2e` or `--e2e-full` step list —
-and the first real reclaim needs explicit user sign-off. The pinned predicate:
-`--reclaim` refuses, with a named error and nothing deleted, when
-`CARGO_TARGET_DIR` is exported and non-empty, and otherwise removes only the
-default-derived checkout target root — the main checkout's `target/`, resolved
-from `git rev-parse --git-common-dir` — plus the six
-`src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target` roots, so an
-explicitly pointed target root is never auto-reclaimed and no
-inside/outside-the-checkout path comparison is made. The tracked tree,
-`apg/layers/**` and the `apg/.trans` scan fact store stay untouched.
+`scripts/gate.sh --reclaim` removes the checkout's derived build trees — the
+main checkout's `target/`, resolved from `git rev-parse --git-common-dir`,
+plus the six `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target`
+roots — and is the manual form of the same path every gate run now takes:
+each default, `--e2e` and `--e2e-full` run carries a **build budget** step
+between `cargo fmt --check` and the first compiling cargo step (`cargo clippy
+--all-targets -- -D warnings`) that measures that same set (worktree-local
+targets out of scope) and, over budget, reclaims it through `--reclaim` and
+carries on — no human sign-off. The budget defaults to **10 GiB = 10737418240
+bytes** and is overridden only through `APG_GATE_BUILD_BUDGET` (a plain integer
+or a `K`/`M`/`G` binary suffix); a non-empty invalid value fails the gate
+closed with a named error before any build step, and there is no CLI flag. A
+cross-process lock spans measure and reclaim; an exported non-empty
+`CARGO_TARGET_DIR` still means an explicitly pointed target root, so the
+automatic step does nothing and `--reclaim` refuses with a named error and
+deletes nothing, and no inside/outside-the-checkout path comparison is made.
+The tracked tree, `apg/layers/**` and the `apg/.trans` scan fact store stay
+untouched.
 
 ## Project layout
 
