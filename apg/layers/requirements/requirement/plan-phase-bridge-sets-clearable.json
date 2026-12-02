@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-phase-bridge-sets-clearable",
+  "body": "The `apg_plan_add` tool replaces a plan phase's `Satisfies` and `Gates` sets from a supplied list, clears each from a supplied empty list, and leaves each unchanged when the list is omitted.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": []
+}
