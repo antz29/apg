@@ -281,6 +281,11 @@
       "kind": "contains",
       "target": "solution.component.bicep-driver",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.bicep-source-claim",
+      "properties": {}
     }
   ],
   "in": [
