@@ -6,7 +6,13 @@
   "properties": {
     "feature": "terraform-frontend"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-crash-reason",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
