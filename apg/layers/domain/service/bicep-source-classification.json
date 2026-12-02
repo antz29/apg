@@ -36,6 +36,11 @@
       "kind": "realises",
       "source": "solution.component.bicep-source-claim",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.language-claim-map",
+      "properties": {}
     }
   ]
 }
