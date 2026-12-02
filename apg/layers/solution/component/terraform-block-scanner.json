@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "terraform-block-scanner",
+  "body": "The Terraform block scanner: resource, data, variable, output, local, module and provider Structs, tfvars, test, run and lock-provider Structs, and duplicate-declaration handling.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
