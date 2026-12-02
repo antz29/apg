@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "bicep-fact-emitter",
+  "body": "The Bicep fact emitter and bicepfrontend entry point: the unified JSONL stream on stdout, and the syntax-error lines, diagnostics, error count and failure reason on stderr.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
