@@ -433,6 +433,7 @@ STEPS=(
   "ruby -c   (Formula/*.rb)"
   "shell -n   (install.sh, scripts/*.sh; by shebang)"
   "cargo fmt --check   (cargo fmt fixes)"
+  "build budget   (auto-reclaim when the checkout's build output exceeds APG_GATE_BUILD_BUDGET)"
   "cargo clippy --all-targets -- -D warnings"
   "cargo build"
   "cargo test --lib   (default suite: unit+int)"
@@ -508,6 +509,9 @@ done
 
 step
 cargo fmt --check
+
+step
+enforce_build_budget "$(reclaim_root)"
 
 step
 cargo clippy --all-targets -- -D warnings
