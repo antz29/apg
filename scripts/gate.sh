@@ -139,28 +139,70 @@ reclaim_remove() {
 # gitignored apg/.scratch/reclaim-selftest/, prove the refusal and the removal
 # against it, and leave the real checkout root untouched.
 reclaim_selftest() {
-  local scratch="$PWD/apg/.scratch/reclaim-selftest" crate path refusal dirty
+  local scratch="$PWD/apg/.scratch/reclaim-selftest" refusal dirty result holder stalepid
   printf 'reclaim selftest: scratch root %s\n' "$scratch"
 
-  rm -rf -- "$scratch"
-  mkdir -p "$scratch/target/debug/frontends" "$scratch/target/release/frontends" "$scratch/target/e2e-logs"
-  : >"$scratch/target/debug/frontends/probe"
-  : >"$scratch/target/e2e-logs/probe"
-  for crate in rustlib structlib pylib cobollib pslib agentlib; do
-    mkdir -p "$scratch/src/$crate/target"
-    : >"$scratch/src/$crate/target/probe"
-  done
+  # Repopulate the scratch checkout's derived build trees from nothing: the
+  # target/, frontend staging, e2e-log and six crate roots a real build leaves.
+  selftest_populate() {
+    local c
+    rm -rf -- "$scratch"
+    mkdir -p "$scratch/target/debug/frontends" "$scratch/target/release/frontends" "$scratch/target/e2e-logs"
+    : >"$scratch/target/debug/frontends/probe"
+    : >"$scratch/target/e2e-logs/probe"
+    for c in rustlib structlib pylib cobollib pslib agentlib; do
+      mkdir -p "$scratch/src/$c/target"
+      : >"$scratch/src/$c/target/probe"
+    done
+  }
+
+  # `du -sk` counts allocated blocks, so zero-byte probes measure 0 KiB and can
+  # never exceed a tiny budget: write real payload so an over-budget run is
+  # genuinely over the ceiling.
+  selftest_payload() {
+    local c
+    dd if=/dev/zero of="$scratch/target/debug/frontends/payload" bs=1024 count=64 2>/dev/null
+    for c in rustlib structlib pylib cobollib pslib agentlib; do
+      dd if=/dev/zero of="$scratch/src/$c/target/payload" bs=1024 count=4 2>/dev/null
+    done
+  }
 
   # Before any rm: every resolved path must sit under the scratch root.
-  while IFS= read -r path; do
-    case "$path" in
-      "$scratch"/*) ;;
-      *)
-        printf 'reclaim selftest: FAIL — resolved path %s is outside %s\n' "$path" "$scratch" >&2
+  selftest_assert_under() {
+    local p
+    while IFS= read -r p; do
+      case "$p" in
+        "$scratch"/*) ;;
+        *)
+          printf 'reclaim selftest: FAIL — resolved path %s is outside %s\n' "$p" "$scratch" >&2
+          return 1
+          ;;
+      esac
+    done < <(reclaim_paths "$scratch")
+  }
+
+  selftest_assert_gone() {
+    local p
+    while IFS= read -r p; do
+      [ ! -e "$p" ] || {
+        printf 'reclaim selftest: FAIL — %s: %s survived the reclaim\n' "$1" "$p" >&2
         return 1
-        ;;
-    esac
-  done < <(reclaim_paths "$scratch")
+      }
+    done < <(reclaim_paths "$scratch")
+  }
+
+  selftest_assert_present() {
+    local p
+    while IFS= read -r p; do
+      [ -e "$p" ] || {
+        printf 'reclaim selftest: FAIL — %s: %s was deleted\n' "$1" "$p" >&2
+        return 1
+      }
+    done < <(reclaim_paths "$scratch")
+  }
+
+  selftest_populate
+  selftest_assert_under
 
   # Point the identical reclaim code path at the scratch checkout, so no bug in
   # this self-test can reach the real checkout root.
@@ -182,21 +224,140 @@ reclaim_selftest() {
 
   # The real removal, over the scratch tree.
   reclaim
-  while IFS= read -r path; do
-    [ ! -e "$path" ] || {
-      printf 'reclaim selftest: FAIL — %s survived the reclaim\n' "$path" >&2
+  selftest_assert_gone "plain reclaim"
+
+  # 1. Over budget: a tiny valid budget auto-reclaims every scratch build path.
+  selftest_populate
+  selftest_payload
+  selftest_assert_under
+  CALLER_TARGET_DIR=
+  APG_GATE_BUILD_BUDGET=1K
+  if ! enforce_build_budget "$scratch"; then
+    printf 'reclaim selftest: FAIL — the over-budget run returned non-zero\n' >&2
+    return 1
+  fi
+  selftest_assert_gone "over-budget auto-reclaim"
+  printf 'reclaim selftest: PASS — over-budget auto-reclaim removed every scratch build path\n'
+
+  # 2. The critical-section lock is released after that run.
+  [ ! -e "$scratch/apg/.trans/build-budget.lock" ] || {
+    printf 'reclaim selftest: FAIL — the build-budget lock survived the auto-reclaim\n' >&2
+    return 1
+  }
+  printf 'reclaim selftest: PASS — the build-budget lock is absent after the auto-reclaim\n'
+
+  # 3a. A live foreign holder: the lock is held across measure and reclaim, so
+  #     the run refuses with the named error and deletes nothing.
+  selftest_populate
+  selftest_payload
+  selftest_assert_under
+  APG_GATE_BUILD_BUDGET=1K
+  sleep 30 &
+  holder=$!
+  mkdir -p "$scratch/apg/.trans/build-budget.lock"
+  printf '%s\n' "$holder" >"$scratch/apg/.trans/build-budget.lock/pid"
+  if ! result=$(enforce_build_budget "$scratch" 2>&1); then
+    case "$result" in
+      *"held by live pid $holder"*) ;;
+      *)
+        kill "$holder" 2>/dev/null || true
+        wait "$holder" 2>/dev/null || true
+        rm -rf -- "$scratch/apg/.trans/build-budget.lock"
+        printf 'reclaim selftest: FAIL — the live-holder refusal did not name pid %s: %s\n' "$holder" "$result" >&2
+        return 1
+        ;;
+    esac
+  else
+    kill "$holder" 2>/dev/null || true
+    wait "$holder" 2>/dev/null || true
+    rm -rf -- "$scratch/apg/.trans/build-budget.lock"
+    printf 'reclaim selftest: FAIL — a live foreign lock holder was not refused\n' >&2
+    return 1
+  fi
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  rm -rf -- "$scratch/apg/.trans/build-budget.lock"
+  selftest_assert_present "live-holder refusal"
+  printf 'reclaim selftest: PASS — live foreign lock holder %s refused the run and deleted nothing\n' "$holder"
+
+  # 3b. A stale holder (dead PID): the lock is broken and the paths reclaimed.
+  selftest_populate
+  selftest_payload
+  selftest_assert_under
+  APG_GATE_BUILD_BUDGET=1K
+  sh -c 'exit 0' &
+  stalepid=$!
+  wait "$stalepid" 2>/dev/null || true
+  mkdir -p "$scratch/apg/.trans/build-budget.lock"
+  printf '%s\n' "$stalepid" >"$scratch/apg/.trans/build-budget.lock/pid"
+  if ! enforce_build_budget "$scratch"; then
+    printf 'reclaim selftest: FAIL — a stale lock holder was not broken\n' >&2
+    return 1
+  fi
+  selftest_assert_gone "stale-holder reclaim"
+  [ ! -e "$scratch/apg/.trans/build-budget.lock" ] || {
+    printf 'reclaim selftest: FAIL — the broken stale lock was left behind\n' >&2
+    return 1
+  }
+  printf 'reclaim selftest: PASS — stale lock holder %s was broken and the paths reclaimed\n' "$stalepid"
+
+  # 4. Under budget: the run leaves every scratch build path intact.
+  selftest_populate
+  selftest_payload
+  selftest_assert_under
+  APG_GATE_BUILD_BUDGET=8000000000G
+  if ! enforce_build_budget "$scratch"; then
+    printf 'reclaim selftest: FAIL — the under-budget run returned non-zero\n' >&2
+    return 1
+  fi
+  selftest_assert_present "under-budget run"
+  printf 'reclaim selftest: PASS — under-budget run left every scratch build path intact\n'
+
+  # 5. Invalid APG_GATE_BUILD_BUDGET: fail closed, measure and delete nothing.
+  selftest_populate
+  selftest_payload
+  selftest_assert_under
+  APG_GATE_BUILD_BUDGET=1.5G
+  if result=$(enforce_build_budget "$scratch" 2>&1); then
+    printf 'reclaim selftest: FAIL — an invalid APG_GATE_BUILD_BUDGET did not fail closed\n' >&2
+    return 1
+  fi
+  case "$result" in
+    *"is not a byte size"*) ;;
+    *)
+      printf 'reclaim selftest: FAIL — the invalid-budget refusal did not name the value: %s\n' "$result" >&2
       return 1
-    }
-  done < <(reclaim_paths "$scratch")
+      ;;
+  esac
+  selftest_assert_present "invalid-budget refusal"
+  printf 'reclaim selftest: PASS — invalid APG_GATE_BUILD_BUDGET failed closed and deleted nothing\n'
+
+  # 6. Exported CARGO_TARGET_DIR: the enforce path refuses and deletes nothing.
+  selftest_populate
+  selftest_payload
+  selftest_assert_under
+  APG_GATE_BUILD_BUDGET=1K
+  CALLER_TARGET_DIR="$scratch/target"
+  if ! enforce_build_budget "$scratch"; then
+    CALLER_TARGET_DIR=
+    printf 'reclaim selftest: FAIL — the exported-target enforce path returned non-zero\n' >&2
+    return 1
+  fi
+  CALLER_TARGET_DIR=
+  selftest_assert_present "exported-target refusal"
+  printf 'reclaim selftest: PASS — exported CARGO_TARGET_DIR refused the enforce path and deleted nothing\n'
+
+  APG_GATE_BUILD_BUDGET=
+  CALLER_TARGET_DIR=
 
   # The tracked tree (git status --porcelain), the durable layers and the scan
   # fact store stay untouched.
   dirty=$(git status --porcelain -- apg/.scratch apg/layers apg/.trans)
   if [ -n "$dirty" ]; then
-    printf 'reclaim selftest: FAIL — the reclaim dirtied the tracked tree:\n%s\n' "$dirty" >&2
+    printf 'reclaim selftest: FAIL — the selftest dirtied the tracked tree:\n%s\n' "$dirty" >&2
     return 1
   fi
-  rmdir "$scratch" 2>/dev/null || true
+  rm -rf -- "$scratch"
 
   printf 'reclaim selftest: PASS\n'
 }
