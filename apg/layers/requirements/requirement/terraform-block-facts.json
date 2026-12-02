@@ -61,6 +61,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-unmatched-override",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-variable-output-structs",
+      "properties": {}
     }
   ],
   "in": [
