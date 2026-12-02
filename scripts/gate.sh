@@ -346,6 +346,25 @@ build_budget_lock() {
   done
 }
 
+# Release the build-budget lock held by THIS shell. The lock records the
+# acquiring shell's PID in its pid file; only that shell may remove it, so a
+# foreign or already-gone lock is left alone. Never fatal: a missing lock, a
+# missing pid file or another process's pid all return success, so cleanup
+# cannot fail the gate.
+build_budget_unlock() {
+  local root=${1:-} lock pid
+  [ -n "$root" ] || return 0
+  lock="$root/apg/.trans/build-budget.lock"
+  [ -d "$lock" ] || return 0
+  pid=
+  if [ -f "$lock/pid" ]; then
+    IFS= read -r pid <"$lock/pid" || pid=
+  fi
+  [ "$pid" = "$$" ] || return 0
+  rm -rf -- "$lock" 2>/dev/null || true
+  return 0
+}
+
 # The run's mode: no argument is the default gate, `--e2e` appends the hermetic
 # e2e selection, `--e2e-full` the complete one, and `--reclaim` removes the
 # checkout's derived build trees instead of running the gate. Any other mode is
@@ -408,6 +427,9 @@ skipped() { OUTCOME[cur]="skipped ($1)"; }
 # every step after it was not run. Re-exits with the original status.
 summary() {
   local rc=$1 i outcome
+  # Every exit path releases only this shell's build-budget lock; `rc` already
+  # holds the status, and `|| true` keeps cleanup from changing it.
+  build_budget_unlock "$(reclaim_root 2>/dev/null)" 2>/dev/null || true
   printf '\n=== gate summary ===\n'
   for i in "${!STEPS[@]}"; do
     if [ "$i" -lt "$cur" ]; then
