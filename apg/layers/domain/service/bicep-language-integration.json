@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-build-staging",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-incremental-edges",
+      "properties": {}
     }
   ],
   "in": [
