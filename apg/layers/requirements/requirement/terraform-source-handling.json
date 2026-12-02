@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "terraform-source-handling",
+  "body": "Each Terraform file is read through its text encoding and its native-syntax or JSON-syntax parse into facts located in that file, or into its File node alone when its parse fails.",
+  "properties": {
+    "feature": "terraform-frontend"
+  },
+  "out": [],
+  "in": []
+}
