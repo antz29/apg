@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "terraform-code-type",
+  "body": "A Terraform file is test under a test or tests segment or with a .tftest.hcl or .tofutest.hcl filename, generated under gen or generated, external under vendor or .terraform, and src otherwise.",
+  "properties": {
+    "feature": "terraform-frontend"
+  },
+  "out": [],
+  "in": []
+}
