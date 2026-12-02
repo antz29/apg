@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "terraform-source-claim",
-  "body": "The Terraform claim and classification arms: the claimed-suffix predicate, and the test, generated and external code-type segment and test-filename rules applied to Terraform-claimed files.",
+  "body": "The Terraform claim and classification arms: the claimed-suffix predicate, and the test, generated and external code-type segment and test-filename rules for Terraform-claimed files, both classification arms in the shared `src/classify.rs`.",
   "properties": {},
   "out": [
     {
