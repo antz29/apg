@@ -1,10 +1,12 @@
 // Unit tests for the plan-task listing Cypher and page verdict (`tasksQuery`
-// and `tasksPageNotice` in `opencode-suite/tools/apg_plan_tasks.ts`). Pure
-// string/row composition — no database, no subprocess — so plain `bun test`
-// runs them.
+// and `tasksPageNotice` in `opencode-suite/tools/apg_plan_tasks.ts`) and the
+// phase `--satisfies` forwarding (`appendSatisfies` in
+// `opencode-suite/tools/apg_plan_add.ts`). Pure string/row/argument
+// composition — no database, no subprocess — so plain `bun test` runs them.
 import { test, expect } from "bun:test"
 
 import { tasksQuery, tasksPageNotice } from "../tools/apg_plan_tasks.ts"
+import { appendSatisfies } from "../tools/apg_plan_add.ts"
 
 /// The single WHERE clause of the composed query, from ` WHERE ` to the
 /// `OPTIONAL MATCH` projection that follows it.
@@ -74,4 +76,25 @@ test("zero-match appears only for a status-filtered query, distinct from an empt
   expect(filtered.rows).toHaveLength(0)
   expect(filtered.notice).toBe("No tasks match status=done")
   expect(filtered.notice).not.toBe("No tasks in plan `proj`.")
+})
+
+test("a present-but-empty satisfies list emits the bare --satisfies flag so the CLI clears the phase's set", () => {
+  const cli = ["plan", "update", "proj", "phase", "1"]
+
+  appendSatisfies(cli, [])
+
+  // The bare flag is the CLI's supplied-empty marker: the last token is the
+  // flag itself, so no value argument follows it — and never `--satisfies ""`,
+  // which requirement validation refuses.
+  expect(cli.slice(-1)).toEqual(["--satisfies"])
+  expect(cli).not.toContain("")
+  expect(cli.filter((arg) => arg === "--satisfies")).toHaveLength(1)
+})
+
+test("a populated satisfies list emits --satisfies <name> once per entry, in order", () => {
+  const cli = ["plan", "update", "proj", "phase", "1"]
+
+  appendSatisfies(cli, ["first-req", "second-req"])
+
+  expect(cli.slice(-4)).toEqual(["--satisfies", "first-req", "--satisfies", "second-req"])
 })

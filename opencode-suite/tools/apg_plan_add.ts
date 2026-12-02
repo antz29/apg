@@ -41,7 +41,7 @@ function appendOperations(
  * as a bare `--satisfies` — the CLI's supplied-empty marker, which clears the
  * phase's Satisfies set — while an absent list emits nothing (set untouched).
  */
-function appendSatisfies(cli: string[], satisfies?: string[]) {
+export function appendSatisfies(cli: string[], satisfies?: string[]) {
   if (satisfies === undefined) return
   if (satisfies.length === 0) cli.push("--satisfies")
   else for (const s of satisfies) cli.push("--satisfies", s)
