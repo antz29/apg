@@ -56,6 +56,11 @@
       "kind": "realises",
       "source": "solution.component.structural-claiming",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.language-claim-map",
+      "properties": {}
     }
   ]
 }
