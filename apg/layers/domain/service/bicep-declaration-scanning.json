@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-child-resources",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-declaration-structs",
+      "properties": {}
     }
   ],
   "in": [
