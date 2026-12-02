@@ -4,7 +4,13 @@
   "name": "bicep-reference-resolution",
   "body": "The capability that resolves each Bicep symbol reference, func call, module path, using target, extends base and import source to a graph target in the scan, or to a categorised unresolved target.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-context-values",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
