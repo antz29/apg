@@ -6,7 +6,13 @@
   "properties": {
     "feature": "terraform-frontend"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-override-files",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
