@@ -34,6 +34,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.plan-tasks-status-filter-runs-before-the-limit",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-phase-bridge-sets-clearable",
+      "properties": {}
     }
   ],
   "in": [
