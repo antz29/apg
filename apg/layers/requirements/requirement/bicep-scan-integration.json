@@ -6,7 +6,13 @@
   "properties": {
     "feature": "bicep-frontend"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-build-deps",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
