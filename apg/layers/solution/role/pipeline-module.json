@@ -32,6 +32,11 @@
       "kind": "is-role",
       "source": "solution.component.structural-build-staging",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.terraform-build-artifact",
+      "properties": {}
     }
   ]
 }
