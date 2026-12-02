@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-error-count",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-line-spans",
+      "properties": {}
     }
   ],
   "in": [
