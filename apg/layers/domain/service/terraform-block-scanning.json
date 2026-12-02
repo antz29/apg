@@ -49,6 +49,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-resource-structs",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-variable-output-structs",
+      "properties": {}
     }
   ],
   "in": [
