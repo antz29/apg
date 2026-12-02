@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-test-file-module",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-tofu-shadowing",
+      "properties": {}
     }
   ],
   "in": [
