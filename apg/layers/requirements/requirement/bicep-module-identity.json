@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "bicep-module-identity",
+  "body": "Every Bicep template or parameter file is its own module, so each file is one deployment unit and one symbol scope.",
+  "properties": {
+    "feature": "bicep-frontend"
+  },
+  "out": [],
+  "in": []
+}
