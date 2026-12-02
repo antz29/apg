@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-auto-detection",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-build-deps",
+      "properties": {}
     }
   ],
   "in": [
