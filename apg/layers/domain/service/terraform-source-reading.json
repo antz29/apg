@@ -56,6 +56,11 @@
       "kind": "realises",
       "source": "solution.component.terraform-fact-emitter",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.terraform-source-reader",
+      "properties": {}
     }
   ]
 }
