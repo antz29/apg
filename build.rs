@@ -79,6 +79,7 @@ fn watch_frontend_sources() {
         "src/sqllib",
         "src/pslib",
         "src/terraformlib",
+        "src/biceplib",
     ];
     let mut stack: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
     while let Some(dir) = stack.pop() {
