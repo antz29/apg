@@ -11,6 +11,11 @@
       "kind": "is-role",
       "target": "solution.role.frontend-container",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.bicep-reference-resolver",
+      "properties": {}
     }
   ],
   "in": [
