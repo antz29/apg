@@ -8,6 +8,7 @@
 //! compiles unconditionally as a public module.
 
 pub mod artifacts;
+pub mod bicep;
 pub mod cache;
 pub mod classify;
 pub mod cleanup;
@@ -38,6 +39,7 @@ pub mod session;
 pub mod spec_lint;
 pub mod specs;
 pub mod splice;
+pub mod terraform;
 pub mod testutil;
 pub mod timing;
 pub mod version_gate;
