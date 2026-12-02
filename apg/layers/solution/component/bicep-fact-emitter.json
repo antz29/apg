@@ -29,6 +29,11 @@
       "kind": "implemented-by",
       "target": "rust.bicepfrontend.scan",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.bicepfrontend.diag",
+      "properties": {}
     }
   ],
   "in": [
