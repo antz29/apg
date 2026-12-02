@@ -4,7 +4,13 @@
   "name": "terraform-source-reading",
   "body": "The capability that reads a Terraform file through its text encoding and its native-syntax or JSON-syntax parse into facts located in that file, reporting each parse failure.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-crash-reason",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
