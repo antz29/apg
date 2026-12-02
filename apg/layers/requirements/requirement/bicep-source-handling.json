@@ -41,6 +41,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-valid-syntax-parse",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-newline-statements",
+      "properties": {}
     }
   ],
   "in": [
