@@ -19,6 +19,11 @@
       "kind": "implemented-by",
       "target": "rust.terraformfrontend.tests.unit",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.terraformfrontend.tests.int",
+      "properties": {}
     }
   ],
   "in": [
