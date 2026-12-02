@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-meta-argument-references",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-path-normalisation",
+      "properties": {}
     }
   ],
   "in": [
