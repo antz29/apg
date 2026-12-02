@@ -19,6 +19,11 @@
       "kind": "implemented-by",
       "target": "src/terraformlib/Cargo.toml",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/terraformlib/Cargo.lock",
+      "properties": {}
     }
   ],
   "in": [
