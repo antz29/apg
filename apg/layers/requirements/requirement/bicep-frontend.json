@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-scan-integration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-module-identity",
+      "properties": {}
     }
   ],
   "in": []
