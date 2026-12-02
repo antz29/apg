@@ -277,6 +277,11 @@
       "kind": "is-role",
       "source": "solution.component.review-record-lifecycle",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.terraform-driver",
+      "properties": {}
     }
   ]
 }
