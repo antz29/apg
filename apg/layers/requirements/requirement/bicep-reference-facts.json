@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-import-dependency",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-func-calls",
+      "properties": {}
     }
   ],
   "in": [
