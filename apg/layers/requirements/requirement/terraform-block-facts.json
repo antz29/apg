@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "terraform-block-facts",
+  "body": "The resource, data, variable, output, locals, module and provider blocks, variable-definition files, test files and lock-file providers of each Terraform module are graph units located in their files.",
+  "properties": {
+    "feature": "terraform-frontend"
+  },
+  "out": [],
+  "in": []
+}
