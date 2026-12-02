@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "terraform-build-artifact",
+  "body": "The build-pipeline Terraform arm: the build.rs compile and staging of terraformfrontend, the apg-terraform formula, its Linux package and install.sh option, and its entry in the release set.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
