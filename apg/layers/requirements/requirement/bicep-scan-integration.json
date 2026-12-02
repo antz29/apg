@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-build-deps",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-build-staging",
+      "properties": {}
     }
   ],
   "in": [
