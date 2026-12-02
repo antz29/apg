@@ -69,6 +69,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-unmatched-override",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-tfvars-binding",
+      "properties": {}
     }
   ],
   "in": [
