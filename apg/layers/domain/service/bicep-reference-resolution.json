@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-local-module-path",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-func-calls",
+      "properties": {}
     }
   ],
   "in": [
