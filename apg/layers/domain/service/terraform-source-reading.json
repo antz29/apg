@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-text-encoding",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-source-handling",
+      "properties": {}
     }
   ],
   "in": [
