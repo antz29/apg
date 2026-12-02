@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "domain.service.terraform-source-reading",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.terraform-reference-resolution",
+      "properties": {}
     }
   ],
   "in": [
