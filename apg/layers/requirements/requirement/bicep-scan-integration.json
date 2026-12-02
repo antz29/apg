@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-language-root",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-auto-detection",
+      "properties": {}
     }
   ],
   "in": [
