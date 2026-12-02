@@ -9,6 +9,106 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.32.5
+
+Patch release: the known-defect closure set (D1–D11), the automatic build-output
+budget, and the two plan-authoring set-clearing fixes (D12/D14). No open defect
+remains.
+
+**Known-defect closure (D1–D11).** Landed as `known-defect-closure` (`eef45b59e`).
+The plan-coverage rule keeps its "declared intent" reading — every changed spec
+claim needs a task, and the `dev-build-staging` → `src/frontends/staging.rs`
+ownership claim is re-declared by a no-code-change task rather than weakening
+coverage. The note-truth audit reconciled or removed every falsified
+implementation note it found (including the dead `db_recorded_scan_routed` read
+and its note) and established the note-reconciliation-on-code-change law plus
+the review checklist that enforces it. The scan preamble's `Contended` arm now
+names the snapshot read's cause and no longer labels a terminal read as
+contention. The unland-trigger and guarded-rebuild wording is corrected at every
+doc and shipped-prompt site (README, AGENTS.md, the navigator prompt and the
+`apg_project` tool description). A release known-limitations-ledger law and its
+release-runbook step now require every release entry to carry this section. The
+e2e-selection nit split landed without a gate edit, and the build-artifact
+footprint work removed the redundant `cargo check --all-targets` gate step,
+gave the checkout one shared target root (`scripts/target-root.sh` plus
+`build.rs --target-dir`), added the pinned `scripts/gate.sh --reclaim` mode with
+its scratch-only `--selftest`, and corrected README's gate description.
+
+**Automatic build-output budget.** Landed as `build-budget-d12` (`7e66243fe`).
+A `build budget` gate step now runs between `cargo fmt --check` and the first
+compiling cargo step. It measures the main-root set — `target/` plus the six
+`src/<crate>/target` roots — and, over the budget, reclaims that same set
+automatically and carries on. The budget defaults to 10 GiB (10737418240
+bytes) and is overridable only through `APG_GATE_BUILD_BUDGET` (a plain integer
+or a `K`/`M`/`G` binary suffix); a non-empty invalid value fails the gate closed
+before any build step, and there is no CLI flag. A portable `mkdir`/PID/stale
+lock spans the measure and the reclaim and is released on every exit. An
+unchanged exported `CARGO_TARGET_DIR` means the step does nothing and
+`--reclaim` refuses, so nothing is deleted.
+
+**Plan-authoring bridge-set clearing (D12, D14).** `apg_plan_add` now emits a
+bare `--satisfies` for a present-but-empty list (`build-budget-d12`), and the
+mirrored `--prereq` clear landed in `d14-prereq-clear` (`5f69ce0ea`) via
+`appendPrereq`. Together they complete the three-arm phase bridge-set contract:
+replace a set, clear it, or leave it unchanged. Each helper is covered by bun
+tests that import the real implementation, including the `undefined` no-op arm.
+
+**Durable spec.** The closure added the note-reconciliation-on-code-change and
+release-carries-the-known-limitations-ledger laws, and the plan-authoring fixes
+added `plan-phase-bridge-sets-clearable` and `plan-writer-agent`; spec lint is
+clean.
+
+**No durable-spec model change.** No model change occurred, and no migration is
+required.
+
+**Known limitations (accepted).** D1–D15 are all closed — no open defect
+remains. The only non-defect acceptances are the falsified dotted-FQN authoring
+slips D13 and D15 (the ingestor correctly pruned the dangling edges; no code
+fix) and D6 item 1, whose hermetic-selection exclusion is correct today. The
+following are accepted / out of scope for this bugfix release:
+
+- **Rust-frontend macro-argument call extraction** — needs macro expansion in
+  the rust-analyzer-based frontend; belongs to a rust-frontend change-set.
+- **Scan-performance programme** (02 double ingest, 04/09 status walks, 11 Java
+  O(all), 12 whole-DB copy, 13 universe materialisation; 03/05/06/07/08
+  unreverified) — performance, not stability; a measured programme of its own,
+  not a patch release.
+- **U2 context budget; B1 backlog board; B2 conflict resolution; B3
+  git-out-of-shell** — features/design with no code yet; not defects.
+- **LadybugDB 0.22.3 rel-group mis-bind workaround** — external engine defect;
+  keep the predicate per
+  `implementation.note.seed-authored-digest-labels-pinned-workaround` until a
+  future engine fixes endpoint binding.
+- **Implementation-note limits (stability-adjacent)** — accepted with upgrade
+  conditions recorded: `freshness-five-read-only-opens`,
+  `freshness-facts-reads-extra-handles`,
+  `freshness-read-failure-omits-transient-terminal-kind`,
+  `contention-reachable-only-via-real-unreadable-db`,
+  `merge-rollback-reset-failure-leaves-landed`,
+  `merge-strength-opens-branch-db-under-spec-lock`,
+  `scratch-guard-join-has-no-timeout`, `inverse-hold-flock-inode-identity`,
+  `kill-write-pre-commit-only`, `registry-write-fails-init`,
+  `record-reproduces-language-modules-vacuity-and-misses`,
+  `real-scan-force-is-production-default-only`,
+  `rebuild-frontends-may-not-force-recompile`.
+- **`registry_merge_removes_the_project_row` has no `implemented-by`
+  claimant** — completeness, not a defect (the model requires uniqueness, not
+  mandatory coverage).
+- **Build budget candidate (3), incremental retention** (`CARGO_INCREMENTAL=0`
+  in the gate / pruning `target/debug/incremental`) — not adopted:
+  `incremental/` lives inside the target root, so `--reclaim` removes it
+  wholesale; disabling incremental would slow every gate run to save a small
+  share of the tree, and choosing "disable" over "prune" without a measurement
+  is an unmeasured policy call. Revisit in a measured build-performance
+  change-set.
+- **Terminal presence-probe failure keeps the `CONTENDED` verdict label**
+  (D3-adjacent asymmetry) — after D3 the snapshot-read arm names a terminal
+  read's cause with no contention label, while `staleness_line`'s `db_presence`
+  `Err` branch still prints `CONTENDED (database … unreadable: cause)`. The
+  probe has no retry machinery, so the label is the verdict category, and
+  `tests/git_e2e.rs` pins that line; revisit only if the two lines must read
+  identically.
+
 ## v0.32.4
 
 Patch release: freshness names contention instead of a schema difference, a
