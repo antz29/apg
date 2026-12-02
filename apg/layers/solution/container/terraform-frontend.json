@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "solution.component.terraform-fact-emitter",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.terraform-test-suite",
+      "properties": {}
     }
   ],
   "in": [
