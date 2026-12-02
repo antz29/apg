@@ -24,6 +24,11 @@
       "kind": "implemented-by",
       "target": "rust.terraformfrontend.diag",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.terraformfrontend",
+      "properties": {}
     }
   ],
   "in": [
