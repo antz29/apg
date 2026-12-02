@@ -187,6 +187,11 @@
       "kind": "is-role",
       "source": "solution.component.terraform-block-scanner",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.terraform-source-reader",
+      "properties": {}
     }
   ]
 }
