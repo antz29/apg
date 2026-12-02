@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-missing-local-module",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-meta-argument-references",
+      "properties": {}
     }
   ],
   "in": [
