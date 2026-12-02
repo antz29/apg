@@ -202,6 +202,11 @@
       "kind": "is-role",
       "source": "solution.component.terraform-test-suite",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.bicep-declaration-scanner",
+      "properties": {}
     }
   ]
 }
