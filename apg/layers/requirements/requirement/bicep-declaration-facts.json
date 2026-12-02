@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-param-file-structs",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-import-structs",
+      "properties": {}
     }
   ],
   "in": []
