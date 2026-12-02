@@ -4,7 +4,13 @@
   "name": "terraform-test-suite",
   "body": "The Terraform test suites: unit and int tests beside the crate's sources, and e2e scans of fixture configurations in a per-crate integration crate.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.frontend-module",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
