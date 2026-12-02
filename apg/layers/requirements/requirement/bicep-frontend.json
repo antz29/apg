@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-verification",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-scan-integration",
+      "properties": {}
     }
   ],
   "in": []
