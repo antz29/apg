@@ -41,6 +41,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-local-module-source",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-reference-unresolved",
+      "properties": {}
     }
   ],
   "in": [
