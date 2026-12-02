@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-source-claim",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-code-type",
+      "properties": {}
     }
   ],
   "in": [
