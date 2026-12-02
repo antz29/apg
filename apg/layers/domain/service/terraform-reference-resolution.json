@@ -4,7 +4,13 @@
   "name": "terraform-reference-resolution",
   "body": "The capability that resolves each Terraform reference, meta-argument, override contribution and module source to a graph target in the scan, or to a categorised unresolved target.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-context-values",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
