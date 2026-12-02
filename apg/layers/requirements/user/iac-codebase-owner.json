@@ -9,6 +9,11 @@
       "kind": "requires",
       "target": "requirements.requirement.terraform-frontend",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.bicep-frontend",
+      "properties": {}
     }
   ],
   "in": []
