@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-duplicate-declaration",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-param-file-structs",
+      "properties": {}
     }
   ],
   "in": [
