@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-id-prefix",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-build-staging",
+      "properties": {}
     }
   ],
   "in": [
