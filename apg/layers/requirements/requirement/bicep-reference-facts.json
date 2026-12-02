@@ -56,6 +56,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-path-normalisation",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-using-dependency",
+      "properties": {}
     }
   ],
   "in": [
