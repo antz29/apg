@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-child-references",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-context-values",
+      "properties": {}
     }
   ],
   "in": []
