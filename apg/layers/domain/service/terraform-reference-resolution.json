@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-path-normalisation",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-reference-unresolved",
+      "properties": {}
     }
   ],
   "in": [
