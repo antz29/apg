@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-build-staging",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-engine-pin",
+      "properties": {}
     }
   ],
   "in": [
