@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-tfvars-binding",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-duplicate-declaration",
+      "properties": {}
     }
   ],
   "in": [
