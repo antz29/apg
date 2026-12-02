@@ -34,6 +34,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-language-ceiling",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-packaging",
+      "properties": {}
     }
   ],
   "in": [
