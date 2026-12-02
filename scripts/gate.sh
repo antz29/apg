@@ -261,6 +261,24 @@ build_budget() {
   printf '%s\n' "$((10#$digits * mult))"
 }
 
+# The derived build tree's total size in bytes: the reclaim_paths set summed
+# with a portable `du -sk` (KiB x 1024), a missing path counting as zero so a
+# first-ever build reads as under budget. An empty root is a zero-byte set.
+build_used_bytes() {
+  local root=${1:-} path kib total=0
+  if [ -z "$root" ]; then
+    printf '0\n'
+    return 0
+  fi
+  while IFS= read -r path; do
+    [ -e "$path" ] || continue
+    kib=$(du -sk "$path" 2>/dev/null) || kib=
+    kib=${kib%%[!0-9]*}
+    total=$((total + ${kib:-0} * 1024))
+  done < <(reclaim_paths "$root")
+  printf '%s\n' "$total"
+}
+
 # The run's mode: no argument is the default gate, `--e2e` appends the hermetic
 # e2e selection, `--e2e-full` the complete one, and `--reclaim` removes the
 # checkout's derived build trees instead of running the gate. Any other mode is
