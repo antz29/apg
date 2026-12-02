@@ -94,6 +94,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-scan-time-deps",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-build-deps",
+      "properties": {}
     }
   ],
   "in": [
