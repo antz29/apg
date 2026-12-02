@@ -51,6 +51,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-test-references",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-reference-uses",
+      "properties": {}
     }
   ],
   "in": [
