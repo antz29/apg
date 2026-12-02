@@ -182,6 +182,11 @@
       "kind": "is-role",
       "source": "solution.component.terraform-fact-emitter",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.terraform-block-scanner",
+      "properties": {}
     }
   ]
 }
