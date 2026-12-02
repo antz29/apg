@@ -71,6 +71,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-file-dependency-ingest",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-scan-time-deps",
+      "properties": {}
     }
   ],
   "in": [
