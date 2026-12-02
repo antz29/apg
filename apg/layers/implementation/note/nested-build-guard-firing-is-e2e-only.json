@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "nested-build-guard-firing-is-e2e-only",
+  "body": "The nested frontend build target is derived and guarded structurally at build time, and the guard's disjointness predicate — whether a nested target directory is disjoint from the outer target root and the outer profile directory — is a pure function whose unit tests run in the default `cargo test --lib` gate. Limit: the build-script firing of that guard stays structurally covered only, because driving it needs a real nested cargo spawn (e2e) and the gate adds no release-profile cargo step. Upgrade when a hermetic build-script test can drive the firing without spawning cargo.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
