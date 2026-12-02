@@ -81,6 +81,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-scan-language-flag",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-structural-handoff",
+      "properties": {}
     }
   ],
   "in": [
