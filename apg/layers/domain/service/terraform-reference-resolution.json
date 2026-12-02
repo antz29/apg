@@ -14,6 +14,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-local-module-source",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-missing-local-module",
+      "properties": {}
     }
   ],
   "in": [
