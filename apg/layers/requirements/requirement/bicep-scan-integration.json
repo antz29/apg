@@ -51,6 +51,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-scan-language-flag",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-language-ceiling",
+      "properties": {}
     }
   ],
   "in": [
