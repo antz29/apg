@@ -34,6 +34,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-import-structs",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-declaration-facts",
+      "properties": {}
     }
   ],
   "in": [
