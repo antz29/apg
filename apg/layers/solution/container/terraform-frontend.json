@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "solution.component.terraform-block-scanner",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.frontend-container",
+      "properties": {}
     }
   ],
   "in": [

@@ -67,6 +67,11 @@
       "kind": "is-role",
       "source": "solution.container.bicep-frontend",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.container.terraform-frontend",
+      "properties": {}
     }
   ]
 }
