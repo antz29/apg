@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "terraform-frontend",
+  "body": "A Terraform or OpenTofu source file's facts reach the program graph through the standalone terraformfrontend binary under the terraform language id, streamed in the unified JSONL schema.",
+  "properties": {
+    "feature": "terraform-frontend"
+  },
+  "out": [],
+  "in": []
+}
