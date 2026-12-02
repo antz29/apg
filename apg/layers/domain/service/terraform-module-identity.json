@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-tofu-shadowing",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-override-files",
+      "properties": {}
     }
   ],
   "in": [
