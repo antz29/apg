@@ -183,12 +183,12 @@ fn frontend_crates_target_dir() -> PathBuf {
     checkout_target_dir()
 }
 
-/// Resolve a standalone-crate frontend binary from the checkout's one target
-/// root: every crate build below runs `cargo build --release --target-dir
-/// <root>`, so the artifact always lands in `<root>/release/<bin>`. The caller
-/// keeps its own existence/skip check on the returned path.
+/// Resolve a standalone-crate frontend binary from the guarded nested target:
+/// every crate build below targets `<checkout-root>/frontend-crates`, so the
+/// artifact always lands in `<checkout-root>/frontend-crates/release/<bin>`.
+/// The caller keeps its own existence/skip check on the returned path.
 fn frontend_artifact(bin: &str) -> PathBuf {
-    checkout_target_dir().join("release").join(bin)
+    frontend_crates_target_dir().join("release").join(bin)
 }
 
 /// Whether this build must replace every standalone-crate frontend artifact
