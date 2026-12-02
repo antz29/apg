@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-auto-detection",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-code-type",
+      "properties": {}
     }
   ],
   "in": [
