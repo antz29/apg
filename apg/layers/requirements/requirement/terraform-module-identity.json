@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-override-files",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-directory-module",
+      "properties": {}
     }
   ],
   "in": [
