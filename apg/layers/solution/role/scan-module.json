@@ -282,6 +282,11 @@
       "kind": "is-role",
       "source": "solution.component.terraform-driver",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.terraform-source-claim",
+      "properties": {}
     }
   ]
 }

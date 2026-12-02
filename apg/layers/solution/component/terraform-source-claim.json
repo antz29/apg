@@ -4,7 +4,13 @@
   "name": "terraform-source-claim",
   "body": "The Terraform claim and classification arms: the claimed-suffix predicate, and the test, generated and external code-type segment and test-filename rules applied to Terraform-claimed files.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
