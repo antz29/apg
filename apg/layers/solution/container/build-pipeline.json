@@ -36,6 +36,11 @@
       "kind": "is-role",
       "target": "solution.role.pipeline-container",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.bicep-build-artifact",
+      "properties": {}
     }
   ],
   "in": [
