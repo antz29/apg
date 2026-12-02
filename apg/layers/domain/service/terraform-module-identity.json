@@ -4,7 +4,13 @@
   "name": "terraform-module-identity",
   "body": "The capability that assigns each Terraform file to exactly one directory module, places test files with the module they test, and applies OpenTofu shadowing and override-file ordering.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-tofu-shadowing",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
