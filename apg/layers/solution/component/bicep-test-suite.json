@@ -24,6 +24,11 @@
       "kind": "implemented-by",
       "target": "rust.bicepfrontend.tests.unit",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.biceplib_e2e",
+      "properties": {}
     }
   ],
   "in": [
