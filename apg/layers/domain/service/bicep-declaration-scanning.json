@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-frontend",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-module-identity",
+      "properties": {}
     }
   ],
   "in": [
