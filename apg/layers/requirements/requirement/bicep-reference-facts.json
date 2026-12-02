@@ -31,6 +31,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-local-module-path",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-import-dependency",
+      "properties": {}
     }
   ],
   "in": [
