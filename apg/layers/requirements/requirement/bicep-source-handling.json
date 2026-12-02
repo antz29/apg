@@ -6,7 +6,13 @@
   "properties": {
     "feature": "bicep-frontend"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-error-recovery",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
