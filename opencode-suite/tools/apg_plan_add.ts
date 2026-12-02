@@ -36,6 +36,17 @@ function appendOperations(
   return null
 }
 
+/**
+ * Append a phase's `--satisfies` flags. A present-but-empty list is forwarded
+ * as a bare `--satisfies` — the CLI's supplied-empty marker, which clears the
+ * phase's Satisfies set — while an absent list emits nothing (set untouched).
+ */
+function appendSatisfies(cli: string[], satisfies?: string[]) {
+  if (satisfies === undefined) return
+  if (satisfies.length === 0) cli.push("--satisfies")
+  else for (const s of satisfies) cli.push("--satisfies", s)
+}
+
 type ApgPlanAddInput = {
   action?: string
   project: string
@@ -204,7 +215,7 @@ export default Plugin.define({
               if (input.title) cli.push("--title", input.title)
               if (input.deliverable) cli.push("--deliverable", input.deliverable)
               for (const p of input.prereq ?? []) cli.push("--prereq", p)
-              for (const s of input.satisfies ?? []) cli.push("--satisfies", s)
+              appendSatisfies(cli, input.satisfies)
             } else if (kind === "task") {
               if (!input.phaseNumber || !input.taskNumber)
                 return { content: "Error: update task requires phaseNumber and taskNumber" }
@@ -234,7 +245,7 @@ export default Plugin.define({
             cli.push("phase", input.number, "--title", input.title)
             if (input.deliverable) cli.push("--deliverable", input.deliverable)
             for (const p of input.prereq ?? []) cli.push("--prereq", p)
-            for (const s of input.satisfies ?? []) cli.push("--satisfies", s)
+            appendSatisfies(cli, input.satisfies)
           } else if (kind === "task") {
             if (!input.phaseNumber || !input.taskNumber)
               return { content: "Error: task requires phaseNumber and taskNumber" }
