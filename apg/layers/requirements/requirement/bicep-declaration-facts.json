@@ -31,6 +31,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-declaration-structs",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-func-functions",
+      "properties": {}
     }
   ],
   "in": [
