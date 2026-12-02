@@ -66,6 +66,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-hcl-residual",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-scan-time-deps",
+      "properties": {}
     }
   ],
   "in": [
