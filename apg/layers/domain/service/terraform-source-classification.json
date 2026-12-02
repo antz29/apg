@@ -46,6 +46,11 @@
       "kind": "realises",
       "source": "solution.component.terraform-source-reader",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.terraform-source-claim",
+      "properties": {}
     }
   ]
 }
