@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-error-recovery",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-line-spans",
+      "properties": {}
     }
   ],
   "in": [
