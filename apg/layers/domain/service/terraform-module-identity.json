@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-test-file-module",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-module-identity",
+      "properties": {}
     }
   ],
   "in": [
