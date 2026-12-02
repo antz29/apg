@@ -24,6 +24,11 @@
       "kind": "implemented-by",
       "target": "rust.terraformfrontend.tests.int",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.terraformlib_e2e",
+      "properties": {}
     }
   ],
   "in": [
