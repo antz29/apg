@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-line-spans",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-valid-syntax-parse",
+      "properties": {}
     }
   ],
   "in": [
