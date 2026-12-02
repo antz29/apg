@@ -54,6 +54,11 @@
       "kind": "realises",
       "target": "domain.service.ps-source-classification",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.terraform-source-classification",
+      "properties": {}
     }
   ],
   "in": [
