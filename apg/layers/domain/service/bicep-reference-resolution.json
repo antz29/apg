@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-import-dependency",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-local-module-path",
+      "properties": {}
     }
   ],
   "in": [
