@@ -222,6 +222,45 @@ reclaim() {
   reclaim_remove "$root"
 }
 
+# --- build budget: the pre-build disk ceiling -------------------------------
+#
+# The first compiling step stops before it starts when the derived build tree
+# exceeds the budget, so a runaway target/ cannot silently fill the disk. The
+# budget is bytes: 10 GiB by default, overridable only through
+# APG_GATE_BUILD_BUDGET — a plain integer or a binary K/M/G suffix, either
+# case. A non-empty value that is not a byte size fails closed (a named error
+# and a non-zero return) rather than falling back to the default, so the caller
+# stops before any build step. There is deliberately no CLI flag, and
+# CARGO_TARGET_DIR is not a config surface.
+build_budget() {
+  local raw digits mult max
+  raw=${APG_GATE_BUILD_BUDGET:-}
+  if [ -z "$raw" ]; then
+    printf '%s\n' 10737418240
+    return 0
+  fi
+  case "$raw" in
+    *[kK]) digits=${raw%?}; mult=1024; max=9007199254740991 ;;
+    *[mM]) digits=${raw%?}; mult=1048576; max=8796093022207 ;;
+    *[gG]) digits=${raw%?}; mult=1073741824; max=8589934591 ;;
+    *) digits=$raw; mult=1; max=9223372036854775807 ;;
+  esac
+  case "$digits" in
+    '' | *[!0-9]*) digits= ;;
+  esac
+  # Leading zeros are legal but must not inflate the length-based overflow guard.
+  while [ "${digits#0}" != "$digits" ]; do digits=${digits#0}; done
+  if [ -z "$digits" ]; then
+    printf 'gate: APG_GATE_BUILD_BUDGET=%s is not a byte size (expected a positive integer, optionally with a K/M/G binary suffix)\n' "$raw" >&2
+    return 1
+  fi
+  if [ "${#digits}" -gt "${#max}" ] || { [ "${#digits}" -eq "${#max}" ] && [ "$digits" \> "$max" ]; }; then
+    printf 'gate: APG_GATE_BUILD_BUDGET=%s is out of range (the byte count overflows a 64-bit integer)\n' "$raw" >&2
+    return 1
+  fi
+  printf '%s\n' "$((10#$digits * mult))"
+}
+
 # The run's mode: no argument is the default gate, `--e2e` appends the hermetic
 # e2e selection, `--e2e-full` the complete one, and `--reclaim` removes the
 # checkout's derived build trees instead of running the gate. Any other mode is
