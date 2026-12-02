@@ -14,6 +14,11 @@
       "kind": "realises",
       "target": "domain.service.terraform-language-integration",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.terraform",
+      "properties": {}
     }
   ],
   "in": [
