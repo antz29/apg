@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-context-values",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-dynamic-module-source",
+      "properties": {}
     }
   ],
   "in": [
