@@ -14,6 +14,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-child-references",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-missing-local-path",
+      "properties": {}
     }
   ],
   "in": [
