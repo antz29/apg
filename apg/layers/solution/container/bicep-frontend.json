@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "solution.component.bicep-fact-emitter",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.bicep-source-reader",
+      "properties": {}
     }
   ],
   "in": [
