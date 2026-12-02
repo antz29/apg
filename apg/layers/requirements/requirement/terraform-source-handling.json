@@ -21,6 +21,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-line-spans",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-json-syntax",
+      "properties": {}
     }
   ],
   "in": [
