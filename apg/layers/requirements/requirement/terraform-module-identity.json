@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "terraform-module-identity",
+  "body": "Every Terraform file belongs to exactly one module, named by its configuration directory, so the blocks of one directory share one module scope.",
+  "properties": {
+    "feature": "terraform-frontend"
+  },
+  "out": [],
+  "in": []
+}
