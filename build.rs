@@ -143,12 +143,16 @@ fn stage_dir() -> PathBuf {
     stage_dir
 }
 
-/// The checkout's one cargo target root: an exported, non-empty
-/// `CARGO_TARGET_DIR`, else the outer build's own target root — the parent of
-/// the profile dir `OUT_DIR` lives under — so every worktree of a checkout
-/// shares one frontend build tree instead of a crate-local target/.
+/// The checkout's one cargo target root — an exported, non-empty
+/// `CARGO_TARGET_DIR`, else the outer build's own target root (the parent of
+/// the profile dir `OUT_DIR` lives under) — nests every standalone-crate
+/// frontend build under `<checkout-root>/frontend-crates`. That nested target
+/// is structurally guarded: the build aborts (rather than deadlocking on the
+/// outer target lock) when it is not disjoint from the outer target root or
+/// lies inside the outer profile dir cargo locks. Callers consume the guarded
+/// directory through `frontend_crates_target_dir`, not this derivation.
 fn checkout_target_dir() -> PathBuf {
-    match std::env::var_os("CARGO_TARGET_DIR") {
+    let root = match std::env::var_os("CARGO_TARGET_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         // <target>/<profile>/frontends -> <target>
         _ => stage_dir()
@@ -156,7 +160,27 @@ fn checkout_target_dir() -> PathBuf {
             .nth(2)
             .expect("OUT_DIR has unexpected shape")
             .to_path_buf(),
-    }
+    };
+    let profile_dir = stage_dir()
+        .parent()
+        .expect("OUT_DIR has unexpected shape")
+        .to_path_buf();
+    let nested = root.join("frontend-crates");
+    assert!(
+        staging::nested_target_is_disjoint(&nested, &root, &profile_dir),
+        "build.rs: nested frontend target {} is not disjoint from the outer cargo target root {} or lies inside the outer profile dir {}; it must be outside both so the nested builds never contend the outer target's lock",
+        nested.display(),
+        root.display(),
+        profile_dir.display(),
+    );
+    nested
+}
+
+/// The nested cargo target dir the six standalone-crate frontend builds use:
+/// the guarded `<checkout-root>/frontend-crates` directory `checkout_target_dir`
+/// derives and validates.
+fn frontend_crates_target_dir() -> PathBuf {
+    checkout_target_dir()
 }
 
 /// Resolve a standalone-crate frontend binary from the checkout's one target
