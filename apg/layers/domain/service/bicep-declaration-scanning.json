@@ -49,6 +49,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-param-file-structs",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-file-module",
+      "properties": {}
     }
   ],
   "in": [
