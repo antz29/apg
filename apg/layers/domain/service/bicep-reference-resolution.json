@@ -5,5 +5,11 @@
   "body": "The capability that resolves each Bicep symbol reference, func call, module path, using target, extends base and import source to a graph target in the scan, or to a categorised unresolved target.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.bicep-frontend",
+      "properties": {}
+    }
+  ]
 }
