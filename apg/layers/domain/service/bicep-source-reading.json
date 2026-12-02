@@ -61,6 +61,11 @@
       "kind": "realises",
       "source": "solution.component.bicep-source-reader",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.bicep-fact-emitter",
+      "properties": {}
     }
   ]
 }
