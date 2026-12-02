@@ -79,6 +79,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-hcl-residual",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-structural-handoff",
+      "properties": {}
     }
   ],
   "in": [
