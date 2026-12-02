@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-code-type",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-cache-prune",
+      "properties": {}
     }
   ],
   "in": [
