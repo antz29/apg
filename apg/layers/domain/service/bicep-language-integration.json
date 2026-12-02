@@ -4,7 +4,13 @@
   "name": "bicep-language-integration",
   "body": "The capability that makes Bicep one scanned language of apg, with its language flag, stream prefix, file-edge kinds, incremental identity, dependency contract, build artefact and release packaging.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-file-dependency-ingest",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
