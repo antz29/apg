@@ -14,6 +14,11 @@
       "kind": "realises",
       "target": "domain.service.bicep-source-classification",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.bicepfrontend.source.is_bicep_source",
+      "properties": {}
     }
   ],
   "in": [
