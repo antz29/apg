@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-duplicate-declaration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-lock-structs",
+      "properties": {}
     }
   ],
   "in": [
