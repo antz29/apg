@@ -84,6 +84,11 @@
       "kind": "contains",
       "target": "solution.container.terraform-frontend",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.container.bicep-frontend",
+      "properties": {}
     }
   ],
   "in": []
