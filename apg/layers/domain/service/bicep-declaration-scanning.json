@@ -4,7 +4,13 @@
   "name": "bicep-declaration-scanning",
   "body": "The capability that makes each Bicep file its own module and turns its declarations, child resources, imports and parameter-file statements into graph units located in that file.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-child-resources",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
