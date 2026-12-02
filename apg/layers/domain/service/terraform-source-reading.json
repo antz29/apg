@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-line-spans",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-parse-failure",
+      "properties": {}
     }
   ],
   "in": [
