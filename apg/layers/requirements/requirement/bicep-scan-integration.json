@@ -66,6 +66,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-structural-handoff",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-file-dependency-ingest",
+      "properties": {}
     }
   ],
   "in": [
