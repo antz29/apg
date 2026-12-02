@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "constraint",
   "name": "build-output-reclaimed-through-a-gate-mode",
-  "body": "The untracked build output a rebuild regenerates — target roots and per-profile frontend staging — is reclaimed through one documented gate mode that leaves the tracked tree and the shared fact store untouched.",
+  "body": "The gate automatically reclaims the untracked build output a rebuild regenerates ahead of its build steps when that output exceeds the build budget, via the manual mode's path, and leaves the tracked tree and the shared fact store untouched.",
   "properties": {},
   "out": [],
   "in": []
