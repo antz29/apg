@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "bicep-declaration-scanner",
+  "body": "The Bicep declaration scanner: file modules, keyword-named declaration Structs, func Functions, nested child-resource Structs, import Structs, parameter-file Structs and duplicate handling.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
