@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-meta-argument-references",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-override-merge",
+      "properties": {}
     }
   ],
   "in": [
