@@ -71,6 +71,11 @@
       "kind": "realises",
       "source": "solution.component.terraform-driver",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.language-registry",
+      "properties": {}
     }
   ]
 }

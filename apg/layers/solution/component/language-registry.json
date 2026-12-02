@@ -59,6 +59,11 @@
       "kind": "realises",
       "target": "domain.service.sql-language-integration",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.terraform-language-integration",
+      "properties": {}
     }
   ],
   "in": [
