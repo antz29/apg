@@ -49,6 +49,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-scan-time-deps",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-scan-language-flag",
+      "properties": {}
     }
   ],
   "in": [
