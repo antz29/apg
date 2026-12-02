@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-scan-integration",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-packaging",
+      "properties": {}
     }
   ],
   "in": [
