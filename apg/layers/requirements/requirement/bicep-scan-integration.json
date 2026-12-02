@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-incremental-edges",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-packaging",
+      "properties": {}
     }
   ],
   "in": [
