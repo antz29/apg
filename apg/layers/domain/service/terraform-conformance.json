@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "terraform-conformance",
+  "body": "The capability that proves the Terraform frontend against fixture configurations covering every claimed suffix, block kind, module source form and failure path.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
