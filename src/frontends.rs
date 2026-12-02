@@ -87,6 +87,12 @@ pub fn available_languages() -> Vec<String> {
         if dir.join("psfrontend").exists() {
             langs.push("ps".into());
         }
+        if dir.join("terraformfrontend").exists() {
+            langs.push("terraform".into());
+        }
+        if dir.join("bicepfrontend").exists() {
+            langs.push("bicep".into());
+        }
         if dir.join("java-classes").is_dir() {
             langs.push("java".into());
         }
