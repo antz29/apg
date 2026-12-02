@@ -5,5 +5,11 @@
   "body": "The Terraform module mapper: directory modules, test-file ownership through tests directories, .tofu shadowing of same-base-name files, and override-file recognition and ordering.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.terraform-frontend",
+      "properties": {}
+    }
+  ]
 }
