@@ -1,0 +1,11 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "terraform-frontend",
+  "body": "The Terraform and OpenTofu source-scanning subdomain: directory modules, their blocks, variable-definition, test and lock files, the references and module sources between them, and the scan settings that admit them.",
+  "properties": {
+    "attribute": "supporting"
+  },
+  "out": [],
+  "in": []
+}
