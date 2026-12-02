@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.bicep-declaration-facts",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.bicep-source-handling",
+      "properties": {}
     }
   ],
   "in": []
