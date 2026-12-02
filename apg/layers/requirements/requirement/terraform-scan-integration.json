@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-engine-pin",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-cache-prune",
+      "properties": {}
     }
   ],
   "in": [
