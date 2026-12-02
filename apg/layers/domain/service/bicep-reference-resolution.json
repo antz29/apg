@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-path-normalisation",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-symbol-uses",
+      "properties": {}
     }
   ],
   "in": [
