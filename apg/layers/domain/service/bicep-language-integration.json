@@ -71,6 +71,11 @@
       "kind": "realises",
       "source": "solution.component.bicep-build-artifact",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.language-registry",
+      "properties": {}
     }
   ]
 }

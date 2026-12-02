@@ -64,6 +64,11 @@
       "kind": "realises",
       "target": "domain.service.terraform-language-integration",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.bicep-language-integration",
+      "properties": {}
     }
   ],
   "in": [
