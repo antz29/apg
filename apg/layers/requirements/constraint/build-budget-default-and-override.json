@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "build-budget-default-and-override",
+  "body": "The build budget defaults to ten gigabytes and takes a byte-size override from the environment variable APG_GATE_BUILD_BUDGET, whose non-empty invalid value fails the gate with a named error before any build step.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
