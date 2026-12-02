@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-module-call-structs",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-provider-structs",
+      "properties": {}
     }
   ],
   "in": [
