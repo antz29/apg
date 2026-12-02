@@ -262,7 +262,7 @@ fn main() {
             .arg("--bin")
             .arg("agentfrontend")
             .arg("--target-dir")
-            .arg(checkout_target_dir())
+            .arg(frontend_crates_target_dir())
             .status()
             .expect("failed to run cargo build for src/agentlib");
         assert!(status.success(), "cargo build for src/agentlib failed");
@@ -440,7 +440,7 @@ fn stage_rust(stage_dir: &Path) -> Vec<String> {
         .arg("--bin")
         .arg("rustfrontend")
         .arg("--target-dir")
-        .arg(checkout_target_dir());
+        .arg(frontend_crates_target_dir());
     let rust_ok = cmd.status().is_ok_and(|s| s.success()) && rustfrontend.exists();
     if rust_ok {
         println!(
@@ -456,9 +456,8 @@ fn stage_rust(stage_dir: &Path) -> Vec<String> {
 
 /// Structural frontend (bundled scanner, standalone Rust crate, compiled in isolation).
 fn stage_struct(stage_dir: &Path) -> Vec<String> {
-    // Compile structlib with cargo into the checkout's one target root
-    // (`checkout_target_dir`: an exported `CARGO_TARGET_DIR` else the outer
-    // build's target root, shared across worktrees). ALWAYS `--release`,
+    // Compile structlib with cargo into the nested `<checkout-root>/frontend-crates`
+    // target (`frontend_crates_target_dir`). ALWAYS `--release`,
     // independent of the outer cargo profile, and staged into the ACTIVE outer
     // profile's frontends dir. structlib is a standalone, non-workspace crate
     // exactly like src/rustlib, so its lockfile stays independent of the root
@@ -481,7 +480,7 @@ fn stage_struct(stage_dir: &Path) -> Vec<String> {
         .arg("--bin")
         .arg("structfrontend")
         .arg("--target-dir")
-        .arg(checkout_target_dir());
+        .arg(frontend_crates_target_dir());
     let struct_ok = cmd.status().is_ok_and(|s| s.success()) && structfrontend.exists();
     if struct_ok {
         let staged = stage_dir.join("structfrontend");
@@ -514,9 +513,8 @@ fn stage_struct(stage_dir: &Path) -> Vec<String> {
 
 /// Python frontend (Astral ty engine, compiled in isolation).
 fn stage_py(stage_dir: &Path) -> Vec<String> {
-    // Compile pylib with cargo into the checkout's one target root
-    // (`checkout_target_dir`: an exported `CARGO_TARGET_DIR` else the outer
-    // build's target root, shared across worktrees). ALWAYS `--release`,
+    // Compile pylib with cargo into the nested `<checkout-root>/frontend-crates`
+    // target (`frontend_crates_target_dir`). ALWAYS `--release`,
     // independent of the outer cargo profile, and staged into the ACTIVE outer
     // profile's frontends dir. pylib is a standalone, non-workspace crate
     // exactly like src/rustlib and src/structlib, so its lockfile stays
@@ -537,7 +535,7 @@ fn stage_py(stage_dir: &Path) -> Vec<String> {
         .arg("--bin")
         .arg("pyfrontend")
         .arg("--target-dir")
-        .arg(checkout_target_dir());
+        .arg(frontend_crates_target_dir());
     let py_ok = cmd.status().is_ok_and(|s| s.success()) && pyfrontend.exists();
     if py_ok {
         println!("cargo:rustc-env=APG_FRONTEND_PY={}", pyfrontend.display());
@@ -550,9 +548,8 @@ fn stage_py(stage_dir: &Path) -> Vec<String> {
 
 /// COBOL frontend (standalone Rust crate, compiled in isolation).
 fn stage_cobol(stage_dir: &Path) -> Vec<String> {
-    // Compile cobollib with cargo into the checkout's one target root
-    // (`checkout_target_dir`: an exported `CARGO_TARGET_DIR` else the outer
-    // build's target root, shared across worktrees). ALWAYS `--release`,
+    // Compile cobollib with cargo into the nested `<checkout-root>/frontend-crates`
+    // target (`frontend_crates_target_dir`). ALWAYS `--release`,
     // independent of the outer cargo profile, and staged into the ACTIVE outer
     // profile's frontends dir (same rationale as pylib above). cobollib is a
     // standalone, non-workspace crate, so its lockfile stays independent of the
@@ -572,7 +569,7 @@ fn stage_cobol(stage_dir: &Path) -> Vec<String> {
         .arg("--bin")
         .arg("cobolfrontend")
         .arg("--target-dir")
-        .arg(checkout_target_dir());
+        .arg(frontend_crates_target_dir());
     let cobol_ok = cmd.status().is_ok_and(|s| s.success()) && cobolfrontend.exists();
     if cobol_ok {
         println!(
@@ -588,9 +585,9 @@ fn stage_cobol(stage_dir: &Path) -> Vec<String> {
 
 /// PowerShell frontend (standalone Rust crate, compiled in isolation).
 fn stage_ps(stage_dir: &Path) -> Vec<String> {
-    // Same shape as stage_cobol: always `--release` into the checkout's one
-    // target root (`checkout_target_dir`), staged into the active profile's
-    // frontends dir; skip on failure.
+    // Same shape as stage_cobol: always `--release` into the nested
+    // `<checkout-root>/frontend-crates` target (`frontend_crates_target_dir`),
+    // staged into the active profile's frontends dir; skip on failure.
     let psfrontend = frontend_artifact("psfrontend");
     if frontend_rebuild_requested() {
         let _ = std::fs::remove_file(&psfrontend);
@@ -604,7 +601,7 @@ fn stage_ps(stage_dir: &Path) -> Vec<String> {
         .arg("--bin")
         .arg("psfrontend")
         .arg("--target-dir")
-        .arg(checkout_target_dir());
+        .arg(frontend_crates_target_dir());
     let ps_ok = cmd.status().is_ok_and(|s| s.success()) && psfrontend.exists();
     if ps_ok {
         println!("cargo:rustc-env=APG_FRONTEND_PS={}", psfrontend.display());
