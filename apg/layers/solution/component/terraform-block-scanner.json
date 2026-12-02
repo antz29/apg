@@ -14,6 +14,11 @@
       "kind": "realises",
       "target": "domain.service.terraform-block-scanning",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.terraformfrontend.units",
+      "properties": {}
     }
   ],
   "in": [
