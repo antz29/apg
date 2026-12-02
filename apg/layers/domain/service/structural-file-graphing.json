@@ -74,6 +74,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-cache-prune",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-hcl-residual",
+      "properties": {}
     }
   ],
   "in": [
