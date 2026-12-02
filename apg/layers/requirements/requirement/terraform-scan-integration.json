@@ -76,6 +76,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-source-claim",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-scan-language-flag",
+      "properties": {}
     }
   ],
   "in": [
