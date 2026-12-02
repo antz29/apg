@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-missing-local-path",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-import-dependency",
+      "properties": {}
     }
   ],
   "in": [
