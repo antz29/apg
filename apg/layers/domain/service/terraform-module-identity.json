@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-module-identity",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-directory-module",
+      "properties": {}
     }
   ],
   "in": [
