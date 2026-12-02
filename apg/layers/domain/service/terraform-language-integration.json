@@ -66,6 +66,11 @@
       "kind": "realises",
       "source": "solution.component.terraform-build-artifact",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.terraform-driver",
+      "properties": {}
     }
   ]
 }
