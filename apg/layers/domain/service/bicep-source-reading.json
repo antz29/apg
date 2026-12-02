@@ -34,6 +34,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-newline-statements",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-error-report",
+      "properties": {}
     }
   ],
   "in": [
