@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-source-handling",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.bicep-newline-statements",
+      "properties": {}
     }
   ],
   "in": [
