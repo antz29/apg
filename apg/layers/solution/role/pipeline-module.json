@@ -37,6 +37,11 @@
       "kind": "is-role",
       "source": "solution.component.terraform-build-artifact",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.bicep-build-artifact",
+      "properties": {}
     }
   ]
 }
