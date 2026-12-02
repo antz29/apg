@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "build-budget-scope-and-lock",
+  "body": "The measured and reclaimed set is the main checkout's target root plus each frontend-crate target root, and a cross-process lock spans the measure-and-reclaim so concurrent gate runs cannot interleave.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
