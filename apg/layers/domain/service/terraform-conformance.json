@@ -4,7 +4,13 @@
   "name": "terraform-conformance",
   "body": "The capability that proves the Terraform frontend against fixture configurations covering every claimed suffix, block kind, module source form and failure path.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-fixture-coverage",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
