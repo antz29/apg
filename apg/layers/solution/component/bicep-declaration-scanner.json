@@ -14,6 +14,11 @@
       "kind": "realises",
       "target": "domain.service.bicep-declaration-scanning",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.bicepfrontend.units",
+      "properties": {}
     }
   ],
   "in": [
