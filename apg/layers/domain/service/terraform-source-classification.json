@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-source-claim",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-auto-detection",
+      "properties": {}
     }
   ],
   "in": [
