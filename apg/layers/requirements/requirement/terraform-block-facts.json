@@ -51,6 +51,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-tfvars-binding",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-tfvars-unresolved",
+      "properties": {}
     }
   ],
   "in": [
