@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "reclaim-shared-tree-automatic-deletion",
+  "body": "The gate's build-budget step now reclaims the real main-checkout build trees automatically: when the shared target/ plus the six src/<crate>/target roots exceed APG_GATE_BUILD_BUDGET (10 GiB default), it deletes them through the same path as --reclaim and continues — no sign-off, only a rebuild; --reclaim is the manual form, not the only way the path runs. An exported non-empty CARGO_TARGET_DIR still means the step does nothing and --reclaim refuses. --reclaim --selftest still overrides the root to a scratch tree (never the real checkout), now also exercises the budget and lock branches there, and ends by removing the whole scratch root with rm -rf, so a passing run leaves no src/<crate>/ skeleton; only a failed run leaves it for diagnosis until the next run repopulates it. Limit: the lock spans only the measure-and-reclaim, so a concurrent gate run or a bare cargo build in another worktree can have the shared tree deleted mid-build; upgrade when that must be safe (hold the lock across the build steps, or require confirmation).",
+  "properties": {},
+  "out": [],
+  "in": []
+}
