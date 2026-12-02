@@ -365,6 +365,41 @@ build_budget_unlock() {
   return 0
 }
 
+# The pre-build budget check, given the checkout root: refuse an explicitly
+# pointed target root, take the build-budget lock, measure the derived build
+# trees and, when they exceed the budget, reclaim them through the one existing
+# reclaim path (which re-resolves the root and re-checks the predicate) and
+# carry on. An under-budget or absent set is a no-op. A lock or budget failure
+# returns non-zero before any build (fail closed). The lock is released on every
+# return path here; the EXIT trap is only a second safety net.
+enforce_build_budget() {
+  local root=${1:-} budget used
+  if [ -n "$CALLER_TARGET_DIR" ]; then
+    return 0
+  fi
+  build_budget_lock "$root" || {
+    build_budget_unlock "$root"
+    return 1
+  }
+  budget=$(build_budget) || {
+    build_budget_unlock "$root"
+    return 1
+  }
+  used=$(build_used_bytes "$root") || {
+    build_budget_unlock "$root"
+    return 1
+  }
+  if [ "$used" -gt "$budget" ]; then
+    printf "gate: derived build trees hold %s bytes, over the %s-byte build budget — reclaiming the checkout's derived build trees\n" "$used" "$budget"
+    reclaim || {
+      build_budget_unlock "$root"
+      return 1
+    }
+  fi
+  build_budget_unlock "$root"
+  return 0
+}
+
 # The run's mode: no argument is the default gate, `--e2e` appends the hermetic
 # e2e selection, `--e2e-full` the complete one, and `--reclaim` removes the
 # checkout's derived build trees instead of running the gate. Any other mode is
