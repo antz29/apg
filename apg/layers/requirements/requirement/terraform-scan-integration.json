@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "terraform-scan-integration",
+  "body": "The apg scan admits Terraform as one language with its own claim, code types, language root, build artefact and packaging.",
+  "properties": {
+    "feature": "terraform-frontend"
+  },
+  "out": [],
+  "in": []
+}
