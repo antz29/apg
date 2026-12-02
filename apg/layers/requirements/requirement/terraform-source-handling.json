@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-parse-failure",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-text-encoding",
+      "properties": {}
     }
   ],
   "in": [
