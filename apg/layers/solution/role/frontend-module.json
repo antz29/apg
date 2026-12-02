@@ -192,6 +192,11 @@
       "kind": "is-role",
       "source": "solution.component.terraform-source-reader",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.terraform-module-mapper",
+      "properties": {}
     }
   ]
 }
