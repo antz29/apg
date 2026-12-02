@@ -26,6 +26,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-json-syntax",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-native-parse",
+      "properties": {}
     }
   ],
   "in": [
