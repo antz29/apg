@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-lock-structs",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.terraform-module-call-structs",
+      "properties": {}
     }
   ],
   "in": [
