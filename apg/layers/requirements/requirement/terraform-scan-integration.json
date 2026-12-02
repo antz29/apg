@@ -71,6 +71,11 @@
       "kind": "contains",
       "target": "requirements.requirement.terraform-scan-time-deps",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.terraform-source-claim",
+      "properties": {}
     }
   ],
   "in": [
