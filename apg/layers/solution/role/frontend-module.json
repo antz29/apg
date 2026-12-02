@@ -177,6 +177,11 @@
       "kind": "is-role",
       "source": "solution.component.terraform-reference-resolver",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.terraform-fact-emitter",
+      "properties": {}
     }
   ]
 }
