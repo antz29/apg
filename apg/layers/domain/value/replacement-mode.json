@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "replacement-mode",
+  "body": "The configured replacement shape — handover plus the engine's recent verbatim tail, or handover alone where the project's opencode config removes the tail.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
