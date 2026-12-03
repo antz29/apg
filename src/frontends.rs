@@ -255,21 +255,25 @@ const PY_DETECTOR_SKIP: &[&str] = &[
     "*.egg-info",
 ];
 
-/// True when extension `ext` (no leading dot) is one of `exts` (each with its
-/// leading dot). `case_insensitive` ignores letter case; otherwise it is exact.
+/// True when file name `name` ends with one of `exts` (each a dotted suffix —
+/// a single extension like `.tf` or a compound one like `.tf.json`, so plain
+/// `ends_with` covers both). `case_insensitive` compares the suffix ASCII
+/// case-insensitively; otherwise it must match exact-case.
 /// Only the C#, COBOL, SQL and PowerShell candidates pass
 /// `case_insensitive = true` (SQL: `.sql` in any letter case, like
 /// sqlfrontend's own discovery and `language_of`; PowerShell:
 /// `.ps1`/`.psm1`/`.psd1` in any letter case); every other language matches
 /// exact-case.
-fn ext_matches(ext: &str, exts: &[&str], case_insensitive: bool) -> bool {
-    let dotted = format!(".{ext}");
-    exts.iter().any(|x| {
-        if case_insensitive {
-            x.eq_ignore_ascii_case(&dotted)
-        } else {
-            *x == dotted
-        }
+fn ext_matches(name: &str, exts: &[&str], case_insensitive: bool) -> bool {
+    exts.iter().any(|ext| {
+        name.len() >= ext.len()
+            && name.get(name.len() - ext.len()..).is_some_and(|suffix| {
+                if case_insensitive {
+                    suffix.eq_ignore_ascii_case(ext)
+                } else {
+                    suffix == *ext
+                }
+            })
     })
 }
 
