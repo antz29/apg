@@ -49,6 +49,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-guard-degradation",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-section-preserved-by-init",
+      "properties": {}
     }
   ],
   "in": []
