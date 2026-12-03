@@ -3,12 +3,13 @@
 // (`opencode-suite/tools/apg_context.ts`).
 //
 // Runner: `bun test`. Every seam is faked — the session surface
-// (`session.context` / `session.get` / `model.list`) and the status action's
-// `ContextDeps` (`resolveWorktree` / `readConfig`) — so no live session, no
-// filesystem, no subprocess and no network runs. Phase 1 only: the fill
-// arithmetic, the threshold/hysteresis table, the policy parser, the handover
-// cap and `status`; the `handover`/`policy` actions and every hook arrive in
-// later phases.
+// (`session.context` / `session.get` / `session.compact` / `model.list`) and
+// the actions' `ContextDeps` (`resolveWorktree` / `readConfig` /
+// `writeHandover`) — so no live session, no filesystem, no subprocess and no
+// network runs. Phases 1–3: the fill arithmetic, the threshold/hysteresis
+// table, the policy parser, the handover validation and cap, the
+// status/policy/handover actions, the resume text and the `context` and
+// `compaction` hooks; phase 4's watchdog arrives later.
 import { describe, expect, test } from "bun:test"
 
 import type { ToolContext } from "../lib/apg.ts"
@@ -23,7 +24,10 @@ import {
   measureHandover,
   nextBucket,
   parseContextPolicy,
+  pendingHandover,
+  resumeText,
   totalTokens,
+  validateHandover,
   type ContextPolicy,
   type FillReading,
   type ModelLike,
@@ -31,12 +35,16 @@ import {
   type TokenUsageLike,
 } from "../lib/context_budget.ts"
 import {
+  applyCompactionHook,
   applyContextHook,
+  contextHandover,
   contextPolicy,
   contextStatus,
+  type CompactionHookEvent,
   type ContextDeps,
   type ContextHookEvent,
   type ContextSurface,
+  type HandoverReply,
 } from "../tools/apg_context.ts"
 
 /** The five-bucket usage of one assistant step; each omitted bucket defaults to 100. */
@@ -421,7 +429,7 @@ interface FakeSurfaceOptions {
 
 function fakeSurface(options: FakeSurfaceOptions = {}): {
   surface: ContextSurface
-  calls: { context: string[]; get: string[]; list: number }
+  calls: { context: string[]; get: string[]; list: number; compact: Array<{ sessionID: string; delivery?: string }> }
   /** Seams the hook must never touch; non-zero means a safety violation. */
   safety: { wait: number; permission: number }
 } {
@@ -434,7 +442,7 @@ function fakeSurface(options: FakeSurfaceOptions = {}): {
     contextFails = false,
     listFails = false,
   } = options
-  const calls = { context: [] as string[], get: [] as string[], list: 0 }
+  const calls = { context: [] as string[], get: [] as string[], list: 0, compact: [] as Array<{ sessionID: string; delivery?: string }> }
   const safety = { wait: 0, permission: 0 }
   const surface = {
     session: {
@@ -446,6 +454,10 @@ function fakeSurface(options: FakeSurfaceOptions = {}): {
       async get(input: { sessionID: string }) {
         calls.get.push(input.sessionID)
         return { model: sessionModel, parentID, location }
+      },
+      async compact(input: { sessionID: string; delivery?: "steer" | "queue" }) {
+        calls.compact.push({ ...input })
+        return {}
       },
       async wait() {
         safety.wait += 1
@@ -469,9 +481,9 @@ function fakeSurface(options: FakeSurfaceOptions = {}): {
 
 function fakeDeps(section: unknown, worktree = "/fake/worktree"): {
   deps: ContextDeps
-  calls: { resolve: string[]; config: string[] }
+  calls: { resolve: string[]; config: string[]; handover: Array<{ file: string; body: string }> }
 } {
-  const calls = { resolve: [] as string[], config: [] as string[] }
+  const calls = { resolve: [] as string[], config: [] as string[], handover: [] as Array<{ file: string; body: string }> }
   const deps: ContextDeps = {
     async resolveWorktree(_context, project) {
       calls.resolve.push(project)
@@ -480,6 +492,9 @@ function fakeDeps(section: unknown, worktree = "/fake/worktree"): {
     async readConfig(directory) {
       calls.config.push(directory)
       return section
+    },
+    async writeHandover(file, body) {
+      calls.handover.push({ file, body })
     },
   }
   return { deps, calls }
@@ -908,5 +923,207 @@ describe("per-step context hook: safety", () => {
     expect(scopedEvent.system).toHaveLength(0)
     expect(scoped.safety.wait).toBe(0)
     expect(scoped.safety.permission).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Phase 3: handover validation and its configured cap, the pending
+// record-then-clear lifecycle, the `compaction` hook, the `handover` action and
+// the resume text. The pending handover and handover-counter maps are
+// module-level, so every case uses a fresh unique session id; the durable write
+// (`writeHandover`) and the steer compaction (`session.compact`) are injected
+// spies, so nothing touches the filesystem or a live session.
+
+/** A state-descriptive body in the design §6.4 shape, well under the default cap. */
+const HANDOVER_BODY = [
+  "## Where we are",
+  "- project: proj-x",
+  "- branch: navigator-context-budget",
+  "- worktree: /fake/worktree",
+  "## Staged flow position",
+  "- stage: 8",
+  "- plan: navigator-context-budget",
+  "- phase: 3",
+  "## Next dispatch",
+  "- next task is navigator-context-budget/plan.phase-03.task-4.",
+].join("\n")
+
+/** The default policy (6000-char handover cap) parsed from an empty section. */
+const DEFAULT_HANDOVER_POLICY = parseContextPolicy({})
+
+/** Narrows a handover reply to its success shape, failing the case on a refusal. */
+function expectReply(reply: HandoverReply | { error: string }): HandoverReply {
+  if ("error" in reply) throw new Error(`unexpected handover refusal: ${reply.error}`)
+  return reply
+}
+
+describe("handover validation and the configured cap", () => {
+  test("a state-descriptive body under the cap is accepted with its measurement", () => {
+    expect(validateHandover(HANDOVER_BODY, DEFAULT_HANDOVER_POLICY)).toEqual({
+      valid: true,
+      chars: HANDOVER_BODY.length,
+      cap: 6000,
+      within: true,
+      reason: null,
+    })
+  })
+
+  test("an over-cap body is refused with a reason naming the cap", () => {
+    const validation = validateHandover("x".repeat(6001), DEFAULT_HANDOVER_POLICY)
+    expect(validation.valid).toBe(false)
+    expect(validation.within).toBe(false)
+    expect(validation.chars).toBe(6001)
+    expect(validation.cap).toBe(6000)
+    expect(validation.reason).toContain("6001")
+    expect(validation.reason).toContain("6000-char cap")
+  })
+
+  test("the configured cap replaces the default for both the measurement and the refusal", () => {
+    const policy = parseContextPolicy({ handover: { maxChars: 200 } })
+    expect(validateHandover("y".repeat(200), policy)).toEqual({
+      valid: true,
+      chars: 200,
+      cap: 200,
+      within: true,
+      reason: null,
+    })
+    const overCap = validateHandover("y".repeat(201), policy)
+    expect(overCap.valid).toBe(false)
+    expect(overCap.cap).toBe(200)
+    expect(overCap.within).toBe(false)
+    expect(overCap.reason).toContain("200-char cap")
+  })
+
+  test("an absent, empty, whitespace-only or malformed body is refused", () => {
+    expect(validateHandover(undefined, DEFAULT_HANDOVER_POLICY)).toEqual({
+      valid: false,
+      chars: 0,
+      cap: 6000,
+      within: true,
+      reason: "the handover body is absent",
+    })
+    expect(validateHandover(null, DEFAULT_HANDOVER_POLICY).reason).toBe("the handover body is absent")
+    // A non-string value is as absent as an omitted one.
+    expect(validateHandover(42 as unknown as string, DEFAULT_HANDOVER_POLICY).reason).toBe("the handover body is absent")
+    for (const body of ["", "  \n\t "]) {
+      const validation = validateHandover(body, DEFAULT_HANDOVER_POLICY)
+      expect(validation.valid).toBe(false)
+      expect(validation.reason).toBe("the handover body is empty")
+      expect(validation.chars).toBe(body.length)
+    }
+  })
+})
+
+describe("handover action (fake surface, write spy and compact spy)", () => {
+  test("a valid body writes the scratch copy, records the pending handover and queues one steer compaction", async () => {
+    const { surface, calls } = fakeSurface({})
+    const { deps, calls: depCalls } = fakeDeps({})
+    const sessionID = uniqueSession("handover")
+    const reply = expectReply(
+      await contextHandover(
+        surface,
+        { ...CONTEXT, sessionID },
+        "proj-x",
+        { body: HANDOVER_BODY, nextTask: "proj-x/plan.phase-03.task-4", nextAgent: "agent.implementer" },
+        deps,
+      ),
+    )
+
+    expect(reply.path).toBe("/fake/worktree/apg/.scratch/handover-proj-x-1.md")
+    expect(reply.chars).toBe(HANDOVER_BODY.length)
+    expect(reply.cap).toBe(6000)
+    expect(reply.note.length).toBeGreaterThan(0)
+    expect(reply.note).toContain("handover")
+    // The durable copy saw the same path and body the reply names.
+    expect(depCalls.handover).toEqual([{ file: reply.path, body: HANDOVER_BODY }])
+    // Exactly one steer compaction, for this session.
+    expect(calls.compact).toEqual([{ sessionID, delivery: "steer" }])
+  })
+
+  test("a refused body writes nothing, queues nothing and reports the reason", async () => {
+    const refusals: Array<{ input: { body?: string }; reason: string }> = [
+      { input: {}, reason: "the handover body is absent" },
+      { input: { body: "   " }, reason: "the handover body is empty" },
+      { input: { body: "x".repeat(6001) }, reason: "6000-char cap" },
+    ]
+    for (const { input, reason } of refusals) {
+      const { surface, calls } = fakeSurface({})
+      const { deps, calls: depCalls } = fakeDeps({})
+      const reply = await contextHandover(surface, { ...CONTEXT, sessionID: uniqueSession("refused") }, "proj-x", input, deps)
+      if (!("error" in reply)) throw new Error("expected a refusal")
+      expect(reply.error).toContain(reason)
+      expect(depCalls.handover).toHaveLength(0)
+      expect(calls.compact).toHaveLength(0)
+    }
+  })
+})
+
+describe("pending handover lifecycle and the compaction hook", () => {
+  test("the hook answers the session's pending handover, then clears it", async () => {
+    const sessionID = uniqueSession("pending")
+    const { surface } = fakeSurface({})
+    const { deps } = fakeDeps({})
+    expectReply(await contextHandover(surface, { ...CONTEXT, sessionID }, "proj-x", { body: HANDOVER_BODY }, deps))
+
+    const event: CompactionHookEvent = { sessionID }
+    await applyCompactionHook(event)
+    expect(event.result).toEqual({ summary: HANDOVER_BODY, metadata: { apg: "handover" } })
+    // No `native` summary: the guard supplies only the handover text.
+    expect(event.result?.native).toBeUndefined()
+
+    // The pending value was consumed: a second compaction leaves the engine's
+    // own summary in force.
+    const second: CompactionHookEvent = { sessionID }
+    await applyCompactionHook(second)
+    expect(second.result).toBeUndefined()
+  })
+
+  test("a compaction with no pending handover is left untouched and does not throw", async () => {
+    const event: CompactionHookEvent = { sessionID: uniqueSession("no-pending") }
+    await expect(applyCompactionHook(event)).resolves.toBeUndefined()
+    expect(event.result).toBeUndefined()
+
+    // Another session's pending handover is not answered either, and stays
+    // recorded for its own session's compaction.
+    const pendingSession = uniqueSession("other-pending")
+    const { surface } = fakeSurface({})
+    const { deps } = fakeDeps({})
+    expectReply(await contextHandover(surface, { ...CONTEXT, sessionID: pendingSession }, "proj-x", { body: HANDOVER_BODY }, deps))
+    const unrelated: CompactionHookEvent = { sessionID: uniqueSession("unrelated") }
+    await applyCompactionHook(unrelated)
+    expect(unrelated.result).toBeUndefined()
+    const own: CompactionHookEvent = { sessionID: pendingSession }
+    await applyCompactionHook(own)
+    expect(own.result?.summary).toBe(HANDOVER_BODY)
+  })
+})
+
+describe("resume text from the recorded position", () => {
+  const TASK = "proj-x/plan.phase-03.task-4"
+  const AGENT = "agent.implementer"
+
+  test("a task and agent position names both", () => {
+    expect(resumeText({ task: TASK, agent: AGENT })).toBe(`Resume: the next dispatch is ${AGENT} against ${TASK}.`)
+  })
+
+  test("a task-only or agent-only position names the present one", () => {
+    expect(resumeText({ task: TASK })).toBe(`Resume: the next task is ${TASK}.`)
+    expect(resumeText({ task: TASK })).not.toContain(AGENT)
+    expect(resumeText({ agent: AGENT })).toBe(`Resume: the next dispatch is to ${AGENT}.`)
+    expect(resumeText({ agent: AGENT })).not.toContain(TASK)
+  })
+
+  test("an empty position yields the generic resume sentence", () => {
+    expect(resumeText({})).toBe("Resume from the handover document.")
+    expect(resumeText(null)).toBe("Resume from the handover document.")
+    expect(resumeText(undefined)).toBe("Resume from the handover document.")
+  })
+
+  test("the recorded pending position resumes the next dispatch", () => {
+    const pending = pendingHandover(HANDOVER_BODY, { task: TASK, agent: AGENT })
+    expect(pending.body).toBe(HANDOVER_BODY)
+    expect(resumeText(pending.position)).toBe(resumeText({ task: TASK, agent: AGENT }))
+    expect(resumeText(pending.position)).toContain(TASK)
+    expect(resumeText(pending.position)).toContain(AGENT)
   })
 })
