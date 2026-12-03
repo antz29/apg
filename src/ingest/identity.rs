@@ -222,6 +222,9 @@ fn has_module_prefix(identities: &HashSet<String>, name: &str) -> bool {
 /// csharp is the other exception: a global-namespace type is declared with an
 /// empty parent and roots at the bare `csharp` Language id (`csharp.Alpha`,
 /// never `csharp..Alpha`), the same parent a namespace-less file hangs off.
+/// terraform also excepts: a declaration with no directory scope is at the
+/// repository root, whose module identity is empty, so its parent roots at the
+/// `terraform.` directory module (never the bare `terraform` Language id).
 /// PowerShell bypasses all of the above: psfrontend emits every scope parent as
 /// its identity key, rendered `ps.` + key verbatim — an empty parent is the
 /// root module `ps.`, and a root-level key `.build.ps1` renders `ps..build.ps1`.
@@ -240,6 +243,11 @@ pub(crate) fn rooted_scope(
     }
     if parent.is_empty() && language == "csharp" {
         return language.to_string();
+    }
+    if parent.is_empty() && language == "terraform" {
+        // A declaration with no directory scope is at the repository root, whose
+        // terraform module identity is empty and renders `terraform.`.
+        return root_module_fqn(language, "", base);
     }
     if parent.is_empty() && language != "cobol" {
         return String::new();
