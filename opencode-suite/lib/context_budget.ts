@@ -15,6 +15,19 @@ export type ReplaceMode = "handover-plus-tail" | "handover-only"
 /** The guard's reading of a measured fill against the policy thresholds. */
 export type ContextState = "unknown" | "ok" | "over-pause" | "over-hard"
 
+/** The threshold band a nudge belongs to; each band has one fixed wording. */
+export type NudgeBand = "pause" | "hard"
+
+/** The guard's latch across steps: `armed` and `paused` hold until re-arm. */
+export type FillBucket = "fresh" | "armed" | "paused"
+
+/** One step's hysteresis outcome: the latch and the band to nudge this step. */
+export interface BucketDecision {
+  bucket: FillBucket
+  /** The band whose fixed wording to push this step, or null for none. */
+  nudge: NudgeBand | null
+}
+
 /** The five token buckets of one assistant step. */
 export interface TokenUsageLike {
   input?: number | null
@@ -77,6 +90,23 @@ export interface HandoverSize {
   within: boolean
 }
 
+/** The JSON-serialisable effective policy a `policy` read returns. */
+export interface EffectivePolicyReport {
+  pauseAtPercent: number
+  hardAtPercent: number
+  rearmBelowPercent: number
+  floorTokens: number
+  basis: "limit.context"
+  enforce: Enforcement
+  agents: string[]
+  replaceMode: ReplaceMode
+  handover: HandoverPolicy
+  /** True when the section was absent or malformed, so the defaults are inert. */
+  inert: boolean
+  /** The loud warning(s) an inert parse emitted; empty for a valid section. */
+  warnings: string[]
+}
+
 /** Every default a missing `context` key takes. */
 export const CONTEXT_POLICY_DEFAULTS = {
   pauseAtPercent: 40,
@@ -92,6 +122,18 @@ export const CONTEXT_POLICY_DEFAULTS = {
 
 /** A fill with no known component. */
 export const UNKNOWN_FILL: FillReading = { used: null, limit: null, percent: null }
+
+/**
+ * The stable nudge wording, one constant per band. Neither string carries the
+ * live percentage or any per-step number: `system` is the request prefix, so a
+ * changing nudge would invalidate provider prompt-cache reuse. The text is
+ * byte-identical across the steps of one band and differs across bands.
+ */
+export const NUDGE_TEXT: Readonly<Record<NudgeBand, string>> = {
+  pause:
+    "Context budget: past the pause threshold — finish the current task at its next boundary, then write the handover before dispatching the next task.",
+  hard: "Context budget: past the hard threshold — write the handover now and continue only after the checkpoint.",
+}
 
 /** Sums the five token buckets, or `null` when any bucket is not a finite number. */
 export function totalTokens(tokens: TokenUsageLike | null | undefined): number | null {
@@ -252,6 +294,53 @@ export function measureHandover(body: string, policy: ContextPolicy): HandoverSi
   const chars = body.length
   const cap = policy.handover.maxChars
   return { chars, cap, within: chars <= cap }
+}
+
+/**
+ * Advances the guard's hysteresis latch one step. A fill at/over the pause
+ * threshold arms a fresh latch (`armed`), the hard threshold escalates it
+ * (`paused`), and a paused latch stays paused across the band; only a fill
+ * below the re-arm threshold returns to `fresh`. A transient dip above re-arm
+ * holds the latch, and an unknown reading (or one under the token floor) never
+ * arms. The returned `nudge` is the band whose fixed text to push this step
+ * (null for none), keyed to the current fill so a band's prefix is stable.
+ */
+export function nextBucket(previous: FillBucket, fill: FillReading, policy: ContextPolicy): BucketDecision {
+  const state = contextState(fill, policy)
+  if (state === "unknown") return { bucket: previous, nudge: null }
+  if (belowRearm(fill, policy)) return { bucket: "fresh", nudge: null }
+  if (state === "ok") return { bucket: previous, nudge: null }
+  const bucket: FillBucket = state === "over-hard" || previous === "paused" ? "paused" : "armed"
+  return { bucket, nudge: state === "over-hard" ? "hard" : "pause" }
+}
+
+/**
+ * Reserves a pushed nudge's own token cost from the outgoing output budget.
+ * With no nudge (`nudgeTokens <= 0`) the caller's `maxTokens` is returned
+ * unchanged. With a nudge the cost is subtracted but the result never drops
+ * below `floorTokens` and never exceeds `maxTokens`; a caller already below the
+ * floor therefore keeps its own value, never raised.
+ */
+export function clampMaxTokens(maxTokens: number, floorTokens: number, nudgeTokens: number): number {
+  if (nudgeTokens <= 0) return maxTokens
+  return Math.min(maxTokens, Math.max(floorTokens, maxTokens - nudgeTokens))
+}
+
+/** The effective-policy report a `policy` read returns: every key resolved, inert flag and warnings included. */
+export function effectivePolicyReport(policy: ContextPolicy): EffectivePolicyReport {
+  return {
+    pauseAtPercent: policy.pauseAtPercent,
+    hardAtPercent: policy.hardAtPercent,
+    rearmBelowPercent: policy.rearmBelowPercent,
+    floorTokens: policy.floorTokens,
+    basis: policy.basis,
+    enforce: policy.enforce,
+    agents: [...policy.agents],
+    replaceMode: policy.replaceMode,
+    handover: { ...policy.handover },
+    inert: policy.inert,
+    warnings: [...policy.warnings],
+  }
 }
 
 /** True for a plain JSON object, never an array or null. */
