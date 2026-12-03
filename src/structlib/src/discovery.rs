@@ -28,14 +28,66 @@ const EXCLUDED_DIRS: &[&str] = &["target", "node_modules", ".git", ".worktrees"]
 /// (`cs csx cshtml razor`), C++'s sources and headers
 /// (`cpp cc cxx c++ h hpp hh hxx tpp ipp`), and the unified JS/TS module
 /// variants (`ts tsx mts cts js jsx mjs cjs`), the COBOL frontend's
-/// (`cob cbl cobol cpy`), the SQL frontend's (`sql`), and the PowerShell
-/// frontend's (`ps1 psm1 psd1`). `.c` is deliberately absent —
-/// the C++ frontend does not claim it, so a tracked `.c` file falls to the
-/// residual `misc` stream.
+/// (`cob cbl cobol cpy`), the SQL frontend's (`sql`), the PowerShell
+/// frontend's (`ps1 psm1 psd1`), Terraform's native (`tf tfvars tofu`) and
+/// Bicep's (`bicep bicepparam`) extensions. The compound Terraform suffixes
+/// carry no distinct extension and are checked by name in [`stream_for_path`].
+/// `.c` is deliberately absent — the C++ frontend does not claim it, so a
+/// tracked `.c` file falls to the residual `misc` stream.
 const CODE_EXTENSIONS: &[&str] = &[
-    "rs", "go", "java", "cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "tpp", "ipp", "ts",
-    "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "cs", "csx", "cshtml", "razor", "py", "pyi",
-    "cob", "cbl", "cobol", "cpy", "sql", "ps1", "psm1", "psd1",
+    "rs",
+    "go",
+    "java",
+    "cpp",
+    "cc",
+    "cxx",
+    "c++",
+    "h",
+    "hpp",
+    "hh",
+    "hxx",
+    "tpp",
+    "ipp",
+    "ts",
+    "tsx",
+    "mts",
+    "cts",
+    "js",
+    "jsx",
+    "mjs",
+    "cjs",
+    "cs",
+    "csx",
+    "cshtml",
+    "razor",
+    "py",
+    "pyi",
+    "cob",
+    "cbl",
+    "cobol",
+    "cpy",
+    "sql",
+    "ps1",
+    "psm1",
+    "psd1",
+    "tf",
+    "tfvars",
+    "tofu",
+    "bicep",
+    "bicepparam",
+];
+
+/// Compound Terraform-claimed name suffixes a code frontend takes whole. They
+/// carry no distinguishing extension (`.tf.json` would otherwise be `json`,
+/// `.tftest.hcl`/`.terraform.lock.hcl` `misc`), so [`stream_for_path`] checks
+/// them by name before the extension map.
+const TERRAFORM_SUFFIXES: &[&str] = &[
+    ".tf.json",
+    ".tfvars.json",
+    ".tofu.json",
+    ".tftest.hcl",
+    ".tofutest.hcl",
+    ".terraform.lock.hcl",
 ];
 
 /// Reads the pinned `--targets` list: absolute source paths, one per line,
@@ -76,6 +128,12 @@ pub(crate) fn stream_for_path(path: &Path) -> Option<&'static str> {
         if CODE_EXTENSIONS.contains(&e) {
             return None;
         }
+    }
+
+    // The compound Terraform suffixes must beat both the filename-keyed formats
+    // and the extension map: a code frontend claims them whole.
+    if TERRAFORM_SUFFIXES.iter().any(|s| lower.ends_with(s)) {
+        return None;
     }
 
     // Filename-keyed formats first: Dockerfile/Makefile and the extension-less
