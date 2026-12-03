@@ -14,6 +14,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-budget-policy-configurable",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-context-check-at-task-boundary",
+      "properties": {}
     }
   ],
   "in": []
