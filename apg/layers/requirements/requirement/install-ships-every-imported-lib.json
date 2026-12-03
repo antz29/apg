@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "install-ships-every-imported-lib",
+  "body": "Every relative `../lib/<name>` import of a shipped plugin resolves to a library the suite ships and installs, and a unit test over the embedded plugin sources enforces that invariant.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
