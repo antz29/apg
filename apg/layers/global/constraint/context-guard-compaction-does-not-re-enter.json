@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-compaction-does-not-re-enter",
+  "body": "The guard admits a compaction only from a surface that the compaction's own model call cannot re-trigger, so no guard compaction re-enters the guard.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
