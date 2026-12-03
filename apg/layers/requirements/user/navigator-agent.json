@@ -499,6 +499,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-policy-visibility",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-section-preserved-by-init",
+      "properties": {}
     }
   ],
   "in": []
