@@ -1,0 +1,11 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "context-budget-measurement",
+  "body": "The navigator session's context reading: the newest assistant step's used tokens, the model's context limit and the percentage between them, or an explicitly unknown reading right after a compaction.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [],
+  "in": []
+}
