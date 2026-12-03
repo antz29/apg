@@ -49,6 +49,11 @@
       "kind": "realises",
       "target": "domain.service.scratch-surface",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.context-budget-guard",
+      "properties": {}
     }
   ],
   "in": [
