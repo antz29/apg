@@ -16,5 +16,19 @@
       "name": "test"
     }
   ],
+  "context": {
+    "pauseAtPercent": 40,
+    "hardAtPercent": 60,
+    "rearmBelowPercent": 10,
+    "floorTokens": 4000,
+    "basis": "limit.context",
+    "enforce": "watchdog",
+    "agents": ["codebase-navigator"],
+    "replaceMode": "handover-plus-tail",
+    "handover": {
+      "maxChars": 6000,
+      "scratch": true
+    }
+  },
   "version": "0.33.0"
 }
