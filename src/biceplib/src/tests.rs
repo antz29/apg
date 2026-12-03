@@ -11,6 +11,14 @@ fn parse_text(text: &str) -> parse::File {
     parse::parse(&source::decode_mapped(text.as_bytes()))
 }
 
+/// The named declarations of a parsed file, in order.
+fn decl_names(f: &parse::File) -> Vec<&str> {
+    f.decls
+        .iter()
+        .filter_map(|d| d.name.as_ref().map(|n| n.text.as_str()))
+        .collect()
+}
+
 /// A span as `(start, end, start_line, end_line)`: raw byte offsets, 1-based lines.
 fn at(s: &source::Span) -> (usize, usize, usize, usize) {
     (s.start, s.end, s.start_line, s.end_line)
@@ -281,13 +289,6 @@ mod unit {
                 message: "expected a string".into(),
             }]
         );
-    }
-
-    fn decl_names(f: &parse::File) -> Vec<&str> {
-        f.decls
-            .iter()
-            .filter_map(|d| d.name.as_ref().map(|n| n.text.as_str()))
-            .collect()
     }
 
     #[test]
