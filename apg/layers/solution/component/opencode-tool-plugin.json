@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "opencode-tool-plugin",
-  "body": "The suite's opencode-2.x tool plugins register one tool per file with a name, description, schema and executor, and the context-budget guard's plugin also registers its measurement, compaction and idle-watchdog hooks.",
+  "body": "The suite's opencode-2.x tool plugins register one tool per file with a name, description, schema and executor, and the context-budget plugin registers its measurement, compaction and idle-watchdog hooks from its shipped library.",
   "properties": {},
   "out": [
     {
