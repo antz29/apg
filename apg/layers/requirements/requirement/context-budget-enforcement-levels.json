@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-enforcement-levels",
+  "body": "The guard enforces at one of three levels — nudge prompts and leaves the pause to the navigator, watchdog acts when a session stops over the hard threshold without a handover, and interrupt stops the session there.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
