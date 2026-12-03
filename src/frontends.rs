@@ -352,8 +352,8 @@ pub fn auto_detect_languages(dir: &std::path::Path, available: &[String]) -> Vec
     // Every candidate shares the ONE generalised `has_extension` walker; each
     // names only the non-hidden directories it must not descend into
     // (`skip_set`), and the depth bound is explicit per candidate rather than a
-    // shared magic literal. Matching is exact-case except C#, COBOL, SQL and
-    // PowerShell.
+    // shared magic literal. Matching is exact-case except C#, COBOL, SQL,
+    // PowerShell, Terraform and Bicep.
     let candidates = vec![
         (
             "java",
@@ -415,6 +415,35 @@ pub fn auto_detect_languages(dir: &std::path::Path, available: &[String]) -> Vec
         (
             "ps",
             &[".ps1", ".psm1", ".psd1"],
+            5,
+            DEFAULT_DETECTOR_SKIP,
+            true,
+        ),
+        // Terraform claims its simple and compound suffixes in any letter case.
+        // The suffix list is exact, so a plain `.hcl` or a non-Terraform
+        // `.json` never matches. `.terraform.lock.hcl` is a dot-named FILE that
+        // the walker tests (dot-named directories are pruned).
+        (
+            "terraform",
+            &[
+                ".tf",
+                ".tfvars",
+                ".tf.json",
+                ".tfvars.json",
+                ".tofu",
+                ".tofu.json",
+                ".tftest.hcl",
+                ".tofutest.hcl",
+                ".terraform.lock.hcl",
+            ],
+            5,
+            DEFAULT_DETECTOR_SKIP,
+            true,
+        ),
+        // Bicep claims `.bicep`/`.bicepparam` in any letter case.
+        (
+            "bicep",
+            &[".bicep", ".bicepparam"],
             5,
             DEFAULT_DETECTOR_SKIP,
             true,
