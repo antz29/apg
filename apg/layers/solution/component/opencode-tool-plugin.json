@@ -204,6 +204,11 @@
       "kind": "realises",
       "target": "domain.service.context-budget-guard",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/tools/apg_context.ts",
+      "properties": {}
     }
   ],
   "in": [
