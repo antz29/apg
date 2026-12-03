@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-policy-defaults",
+  "body": "A missing policy key takes its default: pause 40 percent, hard 60, re-arm 10, a 4000-token floor, watchdog enforcement, the codebase-navigator alone, handover plus tail, and a 6000-character handover cap.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
