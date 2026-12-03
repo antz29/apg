@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "handover-is-state-descriptive",
+  "body": "A handover records where the work stands — project position, recent work, open items and the next dispatch — and never imperative procedure, so the agent's surviving instructions stay the only procedure.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
