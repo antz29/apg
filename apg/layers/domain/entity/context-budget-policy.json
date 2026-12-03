@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "domain.value.context-threshold-set",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.enforcement-level",
+      "properties": {}
     }
   ],
   "in": [
