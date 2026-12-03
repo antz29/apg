@@ -103,17 +103,92 @@ mod unit {
     }
 
     /// Only the COBOL candidate matches its
-    /// extensions in any letter case; every other language stays exact-case,
-    /// so `Main.JAVA` is not a java source.
+    /// suffixes in any letter case; every other language stays exact-case,
+    /// so `Thing.JAVA` is not a java source.
     #[test]
     fn ext_matches_is_case_insensitive_only_when_asked() {
         let cobol = [".cob", ".cbl", ".cobol", ".cpy"];
-        assert!(ext_matches("CBL", &cobol, true));
-        assert!(ext_matches("Cpy", &cobol, true));
-        assert!(!ext_matches("CBL", &cobol, false));
+        assert!(ext_matches("prog.CBL", &cobol, true));
+        assert!(ext_matches("copy.Cpy", &cobol, true));
+        assert!(!ext_matches("prog.CBL", &cobol, false));
         let java = [".java"];
-        assert!(ext_matches("java", &java, false));
-        assert!(!ext_matches("JAVA", &java, false));
+        assert!(ext_matches("Thing.java", &java, false));
+        assert!(!ext_matches("Thing.JAVA", &java, false));
+    }
+
+    /// Terraform's single and compound suffixes match a whole file name by
+    /// dot-suffix in any letter case, while a plain `.hcl`, a non-Terraform
+    /// `.json` and a near-miss suffix are rejected; Bicep's two suffixes match
+    /// the same way.
+    #[test]
+    fn ext_matches_covers_terraform_and_bicep_suffixes() {
+        let terraform = [
+            ".tf",
+            ".tfvars",
+            ".tf.json",
+            ".tfvars.json",
+            ".tofu",
+            ".tofu.json",
+            ".tftest.hcl",
+            ".tofutest.hcl",
+            ".terraform.lock.hcl",
+        ];
+        for (name, suffix) in [
+            ("main.tf", ".tf"),
+            ("prod.tfvars", ".tfvars"),
+            ("main.tofu", ".tofu"),
+        ] {
+            assert!(ext_matches(name, &[suffix], true), "{name} vs {suffix}");
+        }
+        for (name, suffix) in [
+            ("main.tf.json", ".tf.json"),
+            ("prod.tfvars.json", ".tfvars.json"),
+            ("main.tofu.json", ".tofu.json"),
+            ("x.tftest.hcl", ".tftest.hcl"),
+            ("x.tofutest.hcl", ".tofutest.hcl"),
+            (".terraform.lock.hcl", ".terraform.lock.hcl"),
+        ] {
+            assert!(ext_matches(name, &[suffix], true), "{name} vs {suffix}");
+        }
+        // Terraform is a case-insensitive candidate.
+        assert!(ext_matches("MAIN.TF", &terraform, true));
+        assert!(ext_matches("X.TFTEST.HCL", &terraform, true));
+        assert!(!ext_matches("MAIN.TF", &terraform, false));
+        assert!(!ext_matches("X.TFTEST.HCL", &terraform, false));
+        let bicep = [".bicep", ".bicepparam"];
+        assert!(ext_matches("main.bicep", &bicep, true));
+        assert!(ext_matches("prod.bicepparam", &bicep, true));
+        // The suffix list is exact: plain `.hcl`, a non-Terraform `.json` and
+        // a near-miss extension are all rejected.
+        assert!(!ext_matches("plain.hcl", &terraform, true));
+        assert!(!ext_matches("config.json", &[".tf.json"], true));
+        assert!(!ext_matches("x.tf.jsonc", &terraform, true));
+        assert!(!ext_matches("x.tftest.hclx", &terraform, true));
+    }
+
+    /// `terraform` and `bicep` each carry a distinct short opaque-id prefix
+    /// (`tf` / `bp`) so a merged `--language terraform,bicep` scan cannot
+    /// collide ids; neither shares another root's prefix nor the `x` fallback.
+    #[test]
+    fn id_prefix_for_terraform_and_bicep_are_distinct_and_non_fallback() {
+        let roots = crate::layers::LANGUAGE_ROOTS;
+        for (language, expected) in [("terraform", "tf"), ("bicep", "bp")] {
+            assert!(
+                roots.contains(&language),
+                "{language} is not a language root"
+            );
+            let prefix = id_prefix_for(language);
+            assert_eq!(prefix, expected);
+            assert!(prefix.len() <= 3, "{prefix:?} is not a short prefix");
+            assert_ne!(
+                prefix,
+                id_prefix_for("not-a-language"),
+                "{language} vs fallback"
+            );
+            for other in roots.iter().filter(|l| **l != language) {
+                assert_ne!(prefix, id_prefix_for(other), "{language} vs {other}");
+            }
+        }
     }
 
     /// `sql` is a language root whose `sq`
@@ -131,9 +206,9 @@ mod unit {
             assert_ne!(prefix, id_prefix_for(language), "sql vs {language}");
         }
         assert!(scan_time_tools("sql").is_empty());
-        assert!(ext_matches("SQL", &[".sql"], true));
-        assert!(ext_matches("Sql", &[".sql"], true));
-        assert!(!ext_matches("SQL", &[".sql"], false));
+        assert!(ext_matches("query.SQL", &[".sql"], true));
+        assert!(ext_matches("query.Sql", &[".sql"], true));
+        assert!(!ext_matches("query.SQL", &[".sql"], false));
     }
 
     /// `ps` is a language root whose
@@ -155,11 +230,11 @@ mod unit {
         assert!(scan_time_tools("ps").is_empty());
         assert!(!passes_targets_flag("ps", false));
         let ps = [".ps1", ".psm1", ".psd1"];
-        assert!(ext_matches("PS1", &ps, true));
-        assert!(ext_matches("Psm1", &ps, true));
-        assert!(ext_matches("psd1", &ps, true));
-        assert!(!ext_matches("ps", &ps, true));
-        assert!(!ext_matches("ps1xml", &ps, true));
+        assert!(ext_matches("script.PS1", &ps, true));
+        assert!(ext_matches("script.Psm1", &ps, true));
+        assert!(ext_matches("script.psd1", &ps, true));
+        assert!(!ext_matches("script.ps", &ps, true));
+        assert!(!ext_matches("script.ps1xml", &ps, true));
     }
 
     /// `sql` always carries `--targets` (its
