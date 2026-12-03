@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-never-blocks",
+  "body": "The context-budget guard never awaits the session's own idle wait from a hook and never asserts a permission from a hook, so no guard action can deadlock or park the execution that invoked it.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
