@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "context-handover-durable-and-checkpoint",
-  "body": "A handover persists as a markdown scratch file in the worktree's scratch directory and becomes the model-visible context at the guard's compaction, and every compaction the guard did not request keeps the engine's own summary.",
+  "body": "A handover persists as a markdown scratch file in the worktree's scratch directory and becomes the model-visible context at the guard's compaction, and every compaction outside the guard's request keeps the engine's own summary.",
   "properties": {
     "feature": "context-budget"
   },
