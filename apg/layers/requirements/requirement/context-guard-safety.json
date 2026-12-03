@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-guard-safety",
+  "body": "The guard confines each checkpoint to a compaction it requested and acts on a measured fill, so a guard fault or an unknown reading leaves the session running unguarded.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
