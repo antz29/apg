@@ -1,0 +1,11 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "handover-checkpoint",
+  "body": "The durable handover that becomes the navigator's model-visible context: a state description of where the work stands, its scratch-file copy, and the compaction that installs it.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [],
+  "in": []
+}
