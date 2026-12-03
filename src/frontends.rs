@@ -259,11 +259,12 @@ const PY_DETECTOR_SKIP: &[&str] = &[
 /// a single extension like `.tf` or a compound one like `.tf.json`, so plain
 /// `ends_with` covers both). `case_insensitive` compares the suffix ASCII
 /// case-insensitively; otherwise it must match exact-case.
-/// Only the C#, COBOL, SQL and PowerShell candidates pass
+/// Only the C#, COBOL, SQL, PowerShell, Terraform and Bicep candidates pass
 /// `case_insensitive = true` (SQL: `.sql` in any letter case, like
 /// sqlfrontend's own discovery and `language_of`; PowerShell:
-/// `.ps1`/`.psm1`/`.psd1` in any letter case); every other language matches
-/// exact-case.
+/// `.ps1`/`.psm1`/`.psd1` in any letter case; Terraform: its simple and
+/// compound suffixes in any letter case; Bicep: `.bicep`/`.bicepparam` in any
+/// letter case); every other language matches exact-case.
 fn ext_matches(name: &str, exts: &[&str], case_insensitive: bool) -> bool {
     exts.iter().any(|ext| {
         name.len() >= ext.len()
@@ -859,9 +860,10 @@ pub fn scan_time_tool_error(language: &str, tool: &str) -> String {
 /// Probes `PATH` for every tool `language`'s frontend needs and returns
 /// [`scan_time_tool_error`] for the first miss. This is the I/O unit (a real
 /// `PATH` probe); a tool-less language probes nothing and succeeds — the
-/// self-contained `cpp`/`csharp`/`py`/`agent`/`sql`/`ps` frontends and every structural
-/// stream id of the bundled scanner (`md`, `sh`, `yaml`, `json`, `toml`, `xml`,
-/// `dockerfile`, `makefile`, `ini`, `misc`) are all tool-less.
+/// self-contained `cpp`/`csharp`/`py`/`agent`/`sql`/`ps`/`terraform`/`bicep`
+/// frontends and every structural stream id of the bundled scanner (`md`,
+/// `sh`, `yaml`, `json`, `toml`, `xml`, `dockerfile`, `makefile`, `ini`,
+/// `misc`) are all tool-less.
 pub fn scan_time_preflight(language: &str) -> anyhow::Result<()> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     for &tool in scan_time_tools(language) {
