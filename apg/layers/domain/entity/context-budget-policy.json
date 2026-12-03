@@ -1,0 +1,11 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "context-budget-policy",
+  "body": "A project's configured context-budget policy: the thresholds, token floor, enforcement level, guarded agents, replacement mode and handover cap that decide when and how the guard acts.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [],
+  "in": []
+}
