@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "opencode-tool-plugin",
-  "body": "The suite's opencode-2.x tool plugins: one plugin per tool file, each registering its single tool with a name, description, schema, and executor closing over the plugin context.",
+  "body": "The suite's opencode-2.x tool plugins: one plugin per tool file, each registering its single tool with a name, description, schema and executor, and the context-budget guard's tool plus its measurement and compaction hooks.",
   "properties": {},
   "out": [
     {
