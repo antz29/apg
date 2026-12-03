@@ -43,7 +43,7 @@ import {
 import apgQuery from "../tools/apg_query.ts"
 import apgScan from "../tools/apg_scan.ts"
 import apgProject from "../tools/apg_project.ts"
-import { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
+import apgContext, { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
 
 /// A faked opencode 2.x tool-executor context — the V2 shape
 /// `{ agent, sessionID, messageID, id }` (no V1 `directory`/`worktree`) — plus
@@ -1509,6 +1509,70 @@ test.skipIf(!enabled)(
         "handover-proj-1.md",
         "handover-proj-2.md",
       ])
+    } finally {
+      fs.rmSync(fixture, { recursive: true, force: true })
+    }
+  },
+  15000,
+)
+
+// CONTEXT-BUDGET REGISTRATION, STRUCTURAL. `apg_context` is the suite plugin
+// that registers session hooks: the per-step `context` hook, the `compaction`
+// hook and the `experimental.idle` watchdog. Without a live opencode host the
+// registration is pinned structurally: a faked plugin context records every
+// `ctx.session.hook(name, cb)` beside the tool `editor.add` capture, and the
+// fake session is never drained. Registering `experimental.idle` is the
+// e2e-visible part of the pinned `@opencode/plugin@2.4.3` surface (a hook name
+// the host must accept); the two-visit behaviour itself stays in the unit/int
+// file (`tests/context_budget.test.ts`). No candidate binary, no live session,
+// scratch /tmp fixture only (`global.constraint.no-real-project-test`).
+test.skipIf(!enabled)(
+  "e2e: apg_context registers the apg_context tool and the context/compaction/experimental.idle hooks",
+  async () => {
+    // The default export IS the `Plugin.define` result (identity id + setup).
+    expect(apgContext.id).toBe("apg_context")
+    expect(typeof apgContext.setup).toBe("function")
+
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-context-registration-"))
+    try {
+      // A faked plugin context: `ctx.tool.transform` runs the editor callback and
+      // captures the added tool; `ctx.session.hook` records each registration.
+      type AddedTool = {
+        name?: string
+        execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+      }
+      const added: AddedTool[] = []
+      const editor = { add: (tool: AddedTool) => added.push(tool) }
+      const hooks: Array<{ name: string; cb: (...args: never[]) => unknown }> = []
+      let drained = 0
+      const spy = async () => {
+        drained += 1
+      }
+      const pluginCtx = {
+        location: { directory: fixture },
+        permission: { assert: async () => {} },
+        tool: { transform: async (fn: (editorApi: typeof editor) => void) => void fn(editor) },
+        session: {
+          hook: async (name: string, cb: (...args: never[]) => unknown) => {
+            hooks.push({ name, cb })
+          },
+          context: spy,
+          compact: spy,
+          synthetic: spy,
+          interrupt: spy,
+          get: spy,
+        },
+      }
+      await apgContext.setup(pluginCtx as never)
+
+      expect(added).toHaveLength(1)
+      expect(added[0].name).toBe("apg_context")
+      expect(typeof added[0].execute).toBe("function")
+
+      expect(hooks.map((hook) => hook.name)).toEqual(["context", "compaction", "experimental.idle"])
+      for (const hook of hooks) expect(typeof hook.cb).toBe("function")
+      // Registration alone never drives the fake session's spies.
+      expect(drained).toBe(0)
     } finally {
       fs.rmSync(fixture, { recursive: true, force: true })
     }
