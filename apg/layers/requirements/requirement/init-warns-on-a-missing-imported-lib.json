@@ -5,5 +5,11 @@
   "body": "apg init warns by name when a shipped plugin's relative `../lib/<name>` import names no shipped library, naming the plugin and the missing library while the install still completes.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.opencode-suite-install-v2",
+      "properties": {}
+    }
+  ]
 }

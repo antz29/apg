@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "requirements.requirement.install-ships-every-imported-lib",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.init-warns-on-a-missing-imported-lib",
+      "properties": {}
     }
   ],
   "in": [
