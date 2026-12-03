@@ -309,7 +309,7 @@ mod unit {
     /// requested value, so the operator can correct the selection.
     #[test]
     fn module_flag_honour_admits_shipped_and_refuses_unshipped() {
-        for shipped in ["go", "agent", "md"] {
+        for shipped in ["go", "agent", "md", "terraform", "bicep"] {
             assert!(
                 honours_module_flag(shipped),
                 "the shipped `{shipped}` frontend must honour --module"

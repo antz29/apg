@@ -754,7 +754,8 @@ pub fn scan_time_tools(language: &str) -> &'static [&'static str] {
 /// Whether `language`'s frontend applies `--module` as a subtree restriction.
 ///
 /// Every frontend apg ships honours the flag — the code frontends (`go`,
-/// `java`, `cpp`, `rust`, `ts`/`js`, `csharp`, `py`, `cobol`, `sql`, `ps`), the
+/// `java`, `cpp`, `rust`, `ts`/`js`, `csharp`, `py`, `cobol`, `sql`, `ps`,
+/// `terraform`, `bicep`), the
 /// agent-definition frontend, and the bundled structural scanner's every stream
 /// id (`md`, `sh`, `yaml`, `json`, `toml`, `xml`, `dockerfile`, `makefile`,
 /// `ini`, `sln`, `misc`) — and each restricts its scan to the named directory
@@ -776,6 +777,8 @@ pub fn honours_module_flag(language: &str) -> bool {
             | "cobol"
             | "sql"
             | "ps"
+            | "terraform"
+            | "bicep"
             | "agent"
     ) || classify::is_structural_language(language)
 }
