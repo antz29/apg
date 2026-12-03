@@ -16,6 +16,11 @@
       "kind": "contains",
       "target": "domain.entity.context-budget-measurement",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.context-budget-policy",
+      "properties": {}
     }
   ],
   "in": []
