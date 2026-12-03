@@ -161,6 +161,11 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
         "apg_spec_lint.ts",
         include_str!("../opencode-suite/tools/apg_spec_lint.ts"),
     ),
+    // The context-budget guard: the apg_context tool and its hooks.
+    (
+        "apg_context.ts",
+        include_str!("../opencode-suite/tools/apg_context.ts"),
+    ),
     // Filesystem scope tools.
     (
         "apg_rm.ts",
