@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-policy-fails-closed",
+  "body": "A malformed or unreadable `context` section leaves the guard inert and reports the fault, so a bad policy never silently becomes a different threshold.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
