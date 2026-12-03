@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-compacts-only-its-own",
+  "body": "The guard supplies a checkpoint summary only for a compaction it requested, and every engine, overflow and user-initiated compaction runs with the summary it would otherwise have.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
