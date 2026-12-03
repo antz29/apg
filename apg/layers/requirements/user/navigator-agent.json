@@ -469,6 +469,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-nudge-stability",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-status",
+      "properties": {}
     }
   ],
   "in": []
