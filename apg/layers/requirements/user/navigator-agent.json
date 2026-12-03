@@ -484,6 +484,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-budget-enforcement-levels",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-guard-safety",
+      "properties": {}
     }
   ],
   "in": []
