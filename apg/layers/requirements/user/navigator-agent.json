@@ -444,6 +444,11 @@
       "kind": "requires",
       "target": "requirements.requirement.merge-unlands-an-incomplete-or-stale-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-policy-configurable",
+      "properties": {}
     }
   ],
   "in": []
