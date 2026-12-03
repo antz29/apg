@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-status",
+  "body": "The codebase navigator reports its session's context fill — used tokens, the model's context limit and the derived percentage — from one suite call, matching opencode's own session gauge.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
