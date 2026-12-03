@@ -9,6 +9,15 @@
 /** The enforcement level a parsed policy resolves to. */
 export type Enforcement = "nudge" | "watchdog" | "interrupt"
 
+/**
+ * The enforcement levels, in escalation order. The design's `force` level is
+ * deliberately absent: it is never parsed, resolved or switched on.
+ */
+export const ENFORCEMENT_LEVELS = ["nudge", "watchdog", "interrupt"] as const satisfies readonly Enforcement[]
+
+/** The default enforcement: the stable nudge plus the idle watchdog. */
+export const DEFAULT_ENFORCEMENT: Enforcement = "watchdog"
+
 /** The replacement shape a parsed policy declares for a checkpoint. */
 export type ReplaceMode = "handover-plus-tail" | "handover-only"
 
@@ -178,6 +187,21 @@ export interface PendingHandover {
   position: HandoverPosition
 }
 
+/** The two-visit watchdog's per-session state: one instruction, then one checkpoint, then done. */
+export type WatchdogState = "initial" | "instructed" | "done"
+
+/** One idle-visit outcome: nothing, the handover instruction, or the checkpoint-plus-resume pair. */
+export type WatchdogAction = "none" | "admit-write-handover" | "queue-checkpoint-and-resume"
+
+/** The idle watchdog's decision for one visit, with the text to admit and the next state. */
+export interface WatchdogDecision {
+  action: WatchdogAction
+  /** The synthetic input to admit, or null when the visit admits nothing. */
+  admit: string | null
+  /** The state the next visit starts from. */
+  state: WatchdogState
+}
+
 /** Every default a missing `context` key takes. */
 export const CONTEXT_POLICY_DEFAULTS = {
   pauseAtPercent: 40,
@@ -205,6 +229,14 @@ export const NUDGE_TEXT: Readonly<Record<NudgeBand, string>> = {
     "Context budget: past the pause threshold — finish the current task at its next boundary, then write the handover before dispatching the next task.",
   hard: "Context budget: past the hard threshold — write the handover now and continue only after the checkpoint.",
 }
+
+/**
+ * The fixed instruction the idle watchdog admits on visit 1 (fill over threshold,
+ * no pending handover). Stable wording, like the nudge, and it names the tool
+ * action rather than carrying the percentage.
+ */
+export const WATCHDOG_WRITE_HANDOVER =
+  "Context budget: the session is stopping over the pause threshold without a handover — write the handover now with the apg_context handover action, then continue."
 
 /** Sums the five token buckets, or `null` when any bucket is not a finite number. */
 export function totalTokens(tokens: TokenUsageLike | null | undefined): number | null {
@@ -324,13 +356,18 @@ export function parseContextPolicy(section: unknown, warn: (message: string) => 
     rearmBelowPercent,
     floorTokens,
     basis: "limit.context",
-    enforce: enforce === undefined ? defaults.enforce : (enforce as Enforcement),
+    enforce: resolveEnforcement(enforce),
     agents: agents === undefined ? [...defaults.agents] : [...(agents as string[])],
     replaceMode: replaceMode === undefined ? defaults.replaceMode : (replaceMode as ReplaceMode),
     handover,
     inert: false,
     warnings: [],
   }
+}
+
+/** Resolves a raw or parsed value to one of the three levels; anything else takes the watchdog default. */
+export function resolveEnforcement(value: unknown): Enforcement {
+  return value === "nudge" || value === "watchdog" || value === "interrupt" ? value : DEFAULT_ENFORCEMENT
 }
 
 /** Builds the inert policy: defaults in force, one loud warning emitted. */
@@ -493,6 +530,46 @@ export function pendingHandover(body: string, position?: HandoverPosition): Pend
   return { body, position: { ...position } }
 }
 
+/**
+ * The idle watchdog's two-visit decision. Visit 1 (`initial`, fill at/over the
+ * pause threshold, no pending handover) admits the fixed write-handover
+ * instruction and moves to `instructed`. Visit 2 (`instructed`, a pending
+ * handover now present) admits the resume text and moves to `done`; the hook
+ * queues the checkpoint itself. Every other visit admits nothing: a fill under
+ * the threshold, an unknown fill, an inert policy, `enforce: "nudge"`, a
+ * completed loop, or an `instructed` visit whose handover never arrived. The
+ * state can therefore advance only initial → instructed → done, which bounds
+ * the loop to exactly one instruction admission then one checkpoint admission.
+ */
+export function watchdogDecision(
+  state: WatchdogState,
+  fill: FillReading,
+  handover: PendingHandover | null | undefined,
+  policy: ContextPolicy,
+): WatchdogDecision {
+  if (state === "done" || policy.inert || policy.enforce === "nudge") return { action: "none", admit: null, state }
+  if (!knownFill(fill)) return { action: "none", admit: null, state }
+  const level = contextState(fill, policy)
+  if (level !== "over-pause" && level !== "over-hard") return { action: "none", admit: null, state }
+  if (state === "initial") {
+    if (handover) return { action: "none", admit: null, state }
+    return { action: "admit-write-handover", admit: WATCHDOG_WRITE_HANDOVER, state: "instructed" }
+  }
+  if (!handover) return { action: "none", admit: null, state }
+  return { action: "queue-checkpoint-and-resume", admit: resumeText(handover.position), state: "done" }
+}
+
+/**
+ * True only when enforcement is `interrupt` and the known fill is at/over the
+ * hard threshold. Unknown fills and inert policies never trigger; an interrupt
+ * at another level is left to the nudge/watchdog path.
+ */
+export function shouldInterrupt(fill: FillReading, policy: ContextPolicy): boolean {
+  if (policy.inert || policy.enforce !== "interrupt") return false
+  if (!knownFill(fill)) return false
+  return contextState(fill, policy) === "over-hard"
+}
+
 /** The default re-derive pointers: the plan/review queries every handover starts from. */
 const HANDOVER_REDERIVE_DEFAULTS: readonly string[] = ["apg_plan_tasks", "apg_review", "apg_plan_phases"]
 
@@ -526,6 +603,18 @@ function nextDispatchLine(position: HandoverPosition | undefined): string | null
 /** True for a plain JSON object, never an array or null. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** True only when every fill component is a finite number, never on a null or `NaN` component. */
+function knownFill(fill: FillReading): fill is FillReading & { used: number; limit: number; percent: number } {
+  return (
+    fill.used !== null &&
+    fill.limit !== null &&
+    fill.percent !== null &&
+    Number.isFinite(fill.used) &&
+    Number.isFinite(fill.limit) &&
+    Number.isFinite(fill.percent)
+  )
 }
 
 /** Reads a bounded percentage, recording a problem for a present bad value. */
