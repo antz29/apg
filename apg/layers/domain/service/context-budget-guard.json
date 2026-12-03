@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-budget-status",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-policy-configurable",
+      "properties": {}
     }
   ],
   "in": []
