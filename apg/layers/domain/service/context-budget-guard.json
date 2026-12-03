@@ -4,6 +4,12 @@
   "name": "context-budget-guard",
   "body": "The capability that keeps a navigator session inside its context budget: it measures the fill, nudges at the pause threshold, installs a durable handover as the new context, and resumes the staged flow.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-status",
+      "properties": {}
+    }
+  ],
   "in": []
 }
