@@ -34,6 +34,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-nudge-stability",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-policy-visibility",
+      "properties": {}
     }
   ],
   "in": []
