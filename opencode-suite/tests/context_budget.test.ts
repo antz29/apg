@@ -6,10 +6,10 @@
 // (`session.context` / `session.get` / `session.compact` / `model.list`) and
 // the actions' `ContextDeps` (`resolveWorktree` / `readConfig` /
 // `writeHandover`) — so no live session, no filesystem, no subprocess and no
-// network runs. Phases 1–3: the fill arithmetic, the threshold/hysteresis
+// network runs. Phases 1–4: the fill arithmetic, the threshold/hysteresis
 // table, the policy parser, the handover validation and cap, the
-// status/policy/handover actions, the resume text and the `context` and
-// `compaction` hooks; phase 4's watchdog arrives later.
+// status/policy/handover actions, the resume text, the `context` and
+// `compaction` hooks, and the `experimental.idle` watchdog.
 import { describe, expect, test } from "bun:test"
 
 import type { ToolContext } from "../lib/apg.ts"
