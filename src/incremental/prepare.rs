@@ -270,7 +270,9 @@ pub struct Prepared {
     /// The re-emission target set (checkout-relative): changed files ∪ the
     /// reverse-dependency closure over the cached dep index ∪ overload peers
     /// ∪ every ps file when any ps file is targeted
-    /// ([`crate::ps::widen_targets`]).
+    /// ([`crate::ps::widen_targets`]) ∪ every terraform / bicep file when any
+    /// file of that language is targeted
+    /// ([`crate::terraform::widen_targets`] / [`crate::bicep::widen_targets`]).
     pub targets_rel: BTreeSet<String>,
     /// The changed files (checkout-relative).
     pub changed_rel: BTreeSet<String>,
@@ -612,6 +614,12 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
     // The ps stream is whole-tree too: any targeted ps file re-targets every
     // ps file in the manifest, so none is reused from cached facts.
     crate::ps::widen_targets(&mut targets_rel, &manifest);
+    // The terraform and bicep streams are whole-module/whole-tree too: a
+    // targeted file re-targets every file of that language in the manifest, so
+    // none is reused from cached facts (sibling namespaces, `override` files,
+    // `.tofu` shadowing, module-source edges).
+    crate::terraform::widen_targets(&mut targets_rel, &manifest);
+    crate::bicep::widen_targets(&mut targets_rel, &manifest);
 
     // A language whose scaffolding record cannot reconstruct exactly its
     // observed input set cannot be replayed when its frontend is skipped: a
