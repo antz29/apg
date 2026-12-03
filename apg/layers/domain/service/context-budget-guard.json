@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-resume-after-checkpoint",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-guard-degradation",
+      "properties": {}
     }
   ],
   "in": []
