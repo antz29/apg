@@ -209,6 +209,11 @@
       "kind": "implemented-by",
       "target": "opencode-suite/tools/apg_context.ts",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/lib/context_budget.ts",
+      "properties": {}
     }
   ],
   "in": [
