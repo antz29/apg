@@ -173,6 +173,36 @@ mod unit {
         }
     }
 
+    /// A Bicep file's code type follows directory segments,
+    /// case-insensitively; there is no test-filename marker, so only a
+    /// `test`/`tests` segment marks a test, `.terraform` (downloaded modules,
+    /// providers and state) is external, and a segment check never matches the
+    /// filename itself.
+    #[test]
+    fn bicep_code_type_follows_segments() {
+        for (p, want) in [
+            ("test/a.bicep", "test"),
+            ("Tests/b.bicep", "test"),
+            ("a/TEST/c.bicepparam", "test"),
+            ("gen/a.bicep", "generated"),
+            ("Generated/b.bicepparam", "generated"),
+            ("a/generated/c.bicep", "generated"),
+            ("vendor/a.bicep", "external"),
+            ("Third_Party/b.bicep", "external"),
+            ("thirdparty/c.bicepparam", "external"),
+            (".terraform/modules/m/main.bicep", "external"),
+            ("main.bicep", "src"),
+            ("prod.bicepparam", "src"),
+            ("test.bicep", "src"),
+            ("contest/a.bicep", "src"),
+            ("vendor.bicep", "src"),
+            ("TEST/a.BICEP", "test"),
+            ("Vendor/b.BICEP", "external"),
+        ] {
+            assert_eq!(builtin_code_type(p, "bicep"), want, "{p} must be {want}");
+        }
+    }
+
     /// With a config present, a STRUCTURAL
     /// record takes the config's structural `code_type` (default `config`)
     /// instead of falling through to `default`; `md` keeps its built-in
