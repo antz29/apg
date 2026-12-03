@@ -66,5 +66,11 @@
       "properties": {}
     }
   ],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.context-budget",
+      "properties": {}
+    }
+  ]
 }
