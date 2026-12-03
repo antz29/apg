@@ -489,6 +489,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-guard-safety",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-guard-degradation",
+      "properties": {}
     }
   ],
   "in": []
