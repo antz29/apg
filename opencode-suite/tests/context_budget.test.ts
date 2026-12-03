@@ -649,9 +649,8 @@ describe("status action (fake session, model and config deps)", () => {
 
 // ---------------------------------------------------------------------------
 // Phase 2: the per-step `context` hook and the `policy` action. The hook's
-// per-session caches (fill, hysteresis bucket, already-nudged band) are
-// module-level Maps, so every case uses a fresh unique session id — no case
-// ever inherits another's latch. The model catalogue is cached per
+// per-session caches (fill, hysteresis bucket) are module-level Maps, so every
+// case uses a fresh unique session id — no case ever inherits another's latch. The model catalogue is cached per
 // provider/model, so a fresh model id per case keeps the measurements honest.
 
 let sessionSeq = 0
@@ -709,28 +708,34 @@ describe("per-step context hook: stable nudge wording", () => {
     expect(texts[0]).not.toContain("47")
   })
 
-  test("one part per step, and the wording changes only when the band changes", async () => {
+  test("every in-band step pushes one fixed part, and the wording changes only when the band changes", async () => {
     const model = uniqueModel()
     const messages: Message[] = [stepAt(4500)]
     const { surface } = fakeSurface({ messages, models: [model.info] })
     const { deps } = fakeDeps({})
-    const { event, system } = hookEvent(uniqueSession("band"), model.ref)
+    const sessionID = uniqueSession("band")
 
-    await applyContextHook(surface, event, deps)
-    expect(system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
+    const first = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, first.event, deps)
+    expect(first.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
 
     messages[0] = stepAt(4700) // same pause band
-    await applyContextHook(surface, event, deps)
-    expect(system).toHaveLength(1) // no second part inside one band
-    expect(system[0].text).toBe(NUDGE_TEXT.pause)
+    const second = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, second.event, deps)
+    // The next in-band step re-pushes one identical fixed part, so the request
+    // prefix stays the same across the steps of the band.
+    expect(second.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
 
     messages[0] = stepAt(6500) // hard band
-    await applyContextHook(surface, event, deps)
-    expect(system).toHaveLength(2)
-    expect(system[1].text).toBe(NUDGE_TEXT.hard)
-    expect(system[1].text).not.toBe(NUDGE_TEXT.pause)
-    // At most one part added per step throughout.
-    expect(system.length).toBeLessThanOrEqual(2)
+    const third = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, third.event, deps)
+    expect(third.system.map((part) => part.text)).toEqual([NUDGE_TEXT.hard])
+    expect(third.system[0].text).not.toBe(NUDGE_TEXT.pause)
+
+    messages[0] = stepAt(3000) // below the band: no push
+    const calm = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, calm.event, deps)
+    expect(calm.system).toHaveLength(0)
   })
 })
 
@@ -752,35 +757,40 @@ describe("hysteresis decision (nextBucket)", () => {
 })
 
 describe("per-step context hook: hysteresis", () => {
-  test("arms at pause, holds through the band, re-arms only below 10 and not on a transient dip", async () => {
+  test("pushes the band's fixed part on every in-band step and nothing below the band", async () => {
     const model = uniqueModel()
     const messages: Message[] = [stepAt(4200)]
     const { surface } = fakeSurface({ messages, models: [model.info] })
     const { deps } = fakeDeps({})
-    const { event, system } = hookEvent(uniqueSession("hyst"), model.ref)
+    const sessionID = uniqueSession("hyst")
 
-    await applyContextHook(surface, event, deps)
-    expect(system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause]) // armed at 42%
+    const armed = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, armed.event, deps)
+    expect(armed.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause]) // armed at 42%
 
     messages[0] = stepAt(4500) // still in the pause band
-    await applyContextHook(surface, event, deps)
-    expect(system).toHaveLength(1)
+    const held = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, held.event, deps)
+    // Every in-band step re-pushes the same fixed part, one part this step.
+    expect(held.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
 
-    // A transient dip above the re-arm threshold does not re-arm...
+    // A dip above the re-arm threshold is below the band: no push.
     messages[0] = stepAt(2000) // 20%
-    await applyContextHook(surface, event, deps)
-    // ...so the return to the band pushes nothing new.
-    messages[0] = stepAt(4200)
-    await applyContextHook(surface, event, deps)
-    expect(system).toHaveLength(1)
+    const dip = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, dip.event, deps)
+    expect(dip.system).toHaveLength(0)
 
-    // Only falling below 10 re-arms, so the next band entry pushes again.
-    messages[0] = stepAt(500) // 5%
-    await applyContextHook(surface, event, deps)
+    // The return to the band pushes the pause text again (one part this step).
     messages[0] = stepAt(4200)
-    await applyContextHook(surface, event, deps)
-    expect(system).toHaveLength(2)
-    expect(system[1].text).toBe(NUDGE_TEXT.pause)
+    const back = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, back.event, deps)
+    expect(back.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
+
+    // Below the band it pushes nothing either.
+    messages[0] = stepAt(500) // 5%
+    const low = hookEvent(sessionID, model.ref)
+    await applyContextHook(surface, low.event, deps)
+    expect(low.system).toHaveLength(0)
   })
 })
 
@@ -826,7 +836,7 @@ describe("maxTokens clamp", () => {
     expect(calmEvent.system).toHaveLength(0)
     expect(calmEvent.options.maxTokens).toBe(8000)
 
-    // A second step inside the already-nudged band pushes nothing either.
+    // A second in-band step re-pushes the same fixed part and clamps again.
     const model = uniqueModel()
     const messages: Message[] = [stepAt(4500)]
     const { surface } = fakeSurface({ messages, models: [model.info] })
@@ -834,11 +844,14 @@ describe("maxTokens clamp", () => {
     const first = hookEvent(uniqueSession("calm-band"), model.ref, "codebase-navigator", 8000)
     await applyContextHook(surface, first.event, deps)
     expect(first.system).toHaveLength(1)
+    const cost = Math.ceil(NUDGE_TEXT.pause.length / 4)
+    expect(first.options.maxTokens).toBe(8000 - cost)
     messages[0] = stepAt(4700)
     const second = hookEvent(first.event.sessionID, model.ref, "codebase-navigator", 8000)
     await applyContextHook(surface, second.event, deps)
-    expect(second.system).toHaveLength(0)
-    expect(second.options.maxTokens).toBe(8000)
+    expect(second.system).toHaveLength(1)
+    expect(second.system[0].text).toBe(NUDGE_TEXT.pause)
+    expect(second.options.maxTokens).toBe(8000 - cost)
   })
 })
 

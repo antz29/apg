@@ -21,7 +21,6 @@ import {
   type FillReading,
   type HandoverPosition,
   type ModelLike,
-  type NudgeBand,
   type PendingHandover,
   type SessionMessageLike,
   type WatchdogState,
@@ -105,10 +104,9 @@ interface CachedFill {
   state: ContextState
 }
 
-/** The per-session caches: the last reading, the hysteresis latch and the band already nudged. */
+/** The per-session caches: the last reading and the hysteresis latch. */
 const sessionFills = new Map<string, CachedFill>()
 const sessionBuckets = new Map<string, FillBucket>()
-const sessionNudgedBand = new Map<string, NudgeBand>()
 
 /** This guard's pending handover per session, consumed by that session's next compaction. */
 const sessionHandovers = new Map<string, PendingHandover>()
@@ -237,9 +235,10 @@ export async function contextHandover(
 
 /**
  * The per-step `context` hook: for the primary session only, measures the fill,
- * caches it for `status`, appends one band-fixed nudge when the band arms, and
- * reserves the nudge's cost from the output budget. Swallows every fault so a
- * guard error never blocks the step.
+ * caches it for `status`, appends the band's fixed nudge on every step the band
+ * reports (one part per step, identical text within a band), and reserves the
+ * nudge's cost from the output budget. Swallows every fault so a guard error
+ * never blocks the step.
  */
 export async function applyContextHook(
   surface: ContextSurface,
@@ -258,11 +257,9 @@ export async function applyContextHook(
     const previous = sessionBuckets.get(event.sessionID) ?? "fresh"
     const decision = nextBucket(previous, fill, policy)
     sessionBuckets.set(event.sessionID, decision.bucket)
-    if (decision.bucket === "fresh") sessionNudgedBand.delete(event.sessionID)
-    if (decision.nudge !== null && sessionNudgedBand.get(event.sessionID) !== decision.nudge) {
+    if (decision.nudge !== null) {
       const text = NUDGE_TEXT[decision.nudge]
       event.system.push({ type: "text", text })
-      sessionNudgedBand.set(event.sessionID, decision.nudge)
       if (event.options && typeof event.options.maxTokens === "number") {
         event.options.maxTokens = clampMaxTokens(event.options.maxTokens, policy.floorTokens, nudgeTokenEstimate(text))
       }
