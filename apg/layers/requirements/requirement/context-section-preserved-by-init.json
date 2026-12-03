@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-section-preserved-by-init",
+  "body": "The `context` section survives `apg init`'s version rewrite intact, and the Rust classifier passes over it as an unrecognised section with code classification unchanged.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
