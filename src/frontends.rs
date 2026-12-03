@@ -277,21 +277,25 @@ fn ext_matches(name: &str, exts: &[&str], case_insensitive: bool) -> bool {
     })
 }
 
-/// True when `dir` holds, within `depth` directory levels, a file whose
-/// extension is one of `exts` (each with its leading dot), compared with
-/// `ext_matches`' `case_insensitive` rule.
+/// True when `dir` holds, within `depth` directory levels, a file whose name
+/// ends with one of `exts` (each a dotted suffix — `.tf` or a compound
+/// `.tf.json`), compared with `ext_matches`' `case_insensitive` rule. The file's
+/// whole name is passed, so a dot-named file (`.terraform.lock.hcl`) is tested
+/// like any other.
 ///
 /// `skip_set` names directories never descended into. Each entry is matched
 /// against a directory's file name: a literal entry (`target`, `vendor`, …)
 /// matches that exact name, and an entry containing glob metacharacters
 /// (`*.egg-info`) is matched as a glob against the name. The walker's
-/// unconditional hidden dot-name rule (`name.starts_with('.')`) stays in force
-/// in addition to the set, so callers pass only the non-hidden exclusions they
-/// need. The exclusion set — not `depth` — is the safety bound: an excluded
-/// dependency/generated tree is never entered.
+/// unconditional hidden dot-name rule (`name.starts_with('.')`) applies to
+/// directories only — a dot-named directory (`.terraform`, `.git`, …) is never
+/// entered at any depth, while a dot-named file is still tested — and it stays
+/// in force in addition to the set, so callers pass only the non-hidden
+/// exclusions they need. The exclusion set — not `depth` — is the safety
+/// bound: an excluded dependency/generated tree is never entered.
 ///
 /// SQL: a tree is detected by a `.sql` file in any letter case under the
-/// default skip set (`target`, `node_modules`), with the hidden dot-name rule
+/// default skip set (`target`, `node_modules`), with the hidden-directory rule
 /// still in force. Detection is a presence test only: the files sqlfrontend
 /// reads and emits are exactly the tracked `.sql`/`.sqlproj` paths of its
 /// `--targets` list (`sql_stream_targets`), so a gitignored `.sql` under `bin/`
@@ -313,20 +317,19 @@ pub fn has_extension(
     for entry in entries.flatten() {
         let p = entry.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with('.') {
-            continue;
-        }
         if p.is_dir() {
+            // Never descend into a dot-named directory (`.terraform`, `.git`, …)
+            // at any depth; a dot-named file is still tested below.
+            if name.starts_with('.') {
+                continue;
+            }
             if skip_set.iter().any(|s| classify::matches_glob(s, name)) {
                 continue;
             }
             if has_extension(&p, exts, depth - 1, skip_set, case_insensitive) {
                 return true;
             }
-        } else if p
-            .extension()
-            .is_some_and(|e| ext_matches(e.to_str().unwrap_or(""), exts, case_insensitive))
-        {
+        } else if ext_matches(name, exts, case_insensitive) {
             return true;
         }
     }
