@@ -4888,12 +4888,12 @@ mod e2e {
     fn readme_documents_release_version() {
         let readme =
             std::fs::read_to_string(format!("{}/README.md", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        // The README pins the 0.33.x line, not an exact patch, so patch releases
+        // The README pins the 0.34.x line, not an exact patch, so patch releases
         // don't require a README edit.
-        assert!(readme.contains("apg 0.33.x"), "README --version examples");
-        assert!(readme.contains("0.33.x"), "README tagged-release prose");
+        assert!(readme.contains("apg 0.34.x"), "README --version examples");
+        assert!(readme.contains("0.34.x"), "README tagged-release prose");
         assert!(
-            readme.contains("--version 0.33.x"),
+            readme.contains("--version 0.34.x"),
             "README Linux installer pin option"
         );
         // No stale release records: the previous release pins must be fully
@@ -4907,6 +4907,9 @@ mod e2e {
             "apg 0.11.x",
             "`0.11.x`",
             "--version 0.11.x",
+            "apg 0.33.x",
+            "`0.33.x`",
+            "--version 0.33.x",
         ] {
             assert!(
                 !readme.contains(stale),
