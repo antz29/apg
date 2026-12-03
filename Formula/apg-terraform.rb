@@ -8,13 +8,13 @@ class ApgTerraform < Formula
   desc "Terraform scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.30.0",
-      revision: "85b275f1707de9f9b8a93b741db20a2c0fd53e5b"
+      tag:      "v0.32.6",
+      revision: "b3043caf413cfa62222e7a7cfe287c9c35c2222f"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.30.0"
+    root_url "https://github.com/antz29/apg/releases/download/v0.32.6"
   end
 
   # A bottle sha256 is merged here by the bottle workflow once this formula is
