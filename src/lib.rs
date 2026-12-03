@@ -136,9 +136,9 @@ USAGE:
 
 SCAN OPTIONS:
   --language <lang>            Scanner language(s): java, go, cpp, rust, ts,
-                               csharp, py, cobol, sql, ps (comma-separated or
-                               repeated; auto-detected for every language
-                               present if omitted)
+                               csharp, py, cobol, sql, ps, terraform, bicep
+                               (comma-separated or repeated; auto-detected for
+                               every language present if omitted)
   --exclude-path <glob>       Exclude path patterns (repeatable)
   --module <dir>              Restrict the scan to this directory and its
                                subtree (repeatable): a relative value resolves
@@ -147,11 +147,11 @@ SCAN OPTIONS:
                                non-directory fails the scan with a named error.
                                Honoured by every frontend apg ships — the code
                                languages (java, go, cpp, rust, ts/js, csharp,
-                               py, cobol, sql, ps), the agent-definition
-                               frontend and every bundled structural stream
-                               (md, sh, yaml, json, toml, xml, dockerfile,
-                               makefile, ini, sln, misc). TypeScript selects
-                               whole npm packages: a value at or above a
+                               py, cobol, sql, ps, terraform, bicep), the
+                               agent-definition frontend and every bundled
+                               structural stream (md, sh, yaml, json, toml, xml,
+                               dockerfile, makefile, ini, sln, misc). TypeScript
+                               selects whole npm packages: a value at or above a
                                package root selects that package's subtree, a
                                value inside a package (e.g. packages/app/src)
                                selects nothing.
