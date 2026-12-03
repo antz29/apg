@@ -12,7 +12,10 @@ import {
   NUDGE_TEXT,
   parseContextPolicy,
   pendingHandover,
+  shouldInterrupt,
   validateHandover,
+  watchdogDecision,
+  type ContextPolicy,
   type ContextState,
   type FillBucket,
   type FillReading,
@@ -21,6 +24,7 @@ import {
   type NudgeBand,
   type PendingHandover,
   type SessionMessageLike,
+  type WatchdogState,
 } from "../lib/context_budget.ts"
 
 type ApgContextInput = { project: string; action: string; body?: string; nextTask?: string; nextAgent?: string }
@@ -48,9 +52,18 @@ export interface ContextSurface {
     context(input: { sessionID: string }): Promise<readonly MessageLike[]>
     get(
       input: { sessionID: string },
-    ): Promise<{ model?: ModelRefLike | null; parentID?: string | null; location?: { directory?: string } | null } | null | undefined>
+    ): Promise<{
+      model?: ModelRefLike | null
+      parentID?: string | null
+      agent?: string | null
+      location?: { directory?: string } | null
+    } | null | undefined>
     /** Queues a compaction; `delivery: "steer"` is promoted before the next prompt. */
     compact(input: { sessionID: string; delivery?: "steer" | "queue" }): Promise<unknown>
+    /** Admits input into the running execution; used by the idle watchdog. */
+    synthetic(input: { sessionID: string; text: string }): Promise<unknown>
+    /** Interrupts the running execution; lands after the hook returns, never mid-tool. */
+    interrupt(input: { sessionID: string; resume?: boolean }): Promise<unknown>
   }
   model: {
     list(input?: unknown): Promise<{ data?: readonly ModelLike[] }>
@@ -77,6 +90,13 @@ export interface CompactionHookEvent {
   result?: { summary: string; native?: unknown; metadata?: Record<string, unknown> }
 }
 
+/** The `experimental.idle` event the watchdog reads (a structural slice of `SessionIdle`). */
+export interface IdleHookEvent {
+  sessionID: string
+  /** Work still running when the session reached idle; informational only. */
+  background?: unknown
+}
+
 /** One measured fill cached per session, so `status` answers from the hook's same reading. */
 interface CachedFill {
   used: number | null
@@ -92,6 +112,9 @@ const sessionNudgedBand = new Map<string, NudgeBand>()
 
 /** This guard's pending handover per session, consumed by that session's next compaction. */
 const sessionHandovers = new Map<string, PendingHandover>()
+
+/** The idle watchdog's per-session two-visit state, bounded `initial` → `instructed` → `done`. */
+const sessionWatchdog = new Map<string, WatchdogState>()
 
 /** The per-session handover counter behind the durable copy's `-<n>` suffix, starting at 1. */
 const sessionHandoverCount = new Map<string, number>()
@@ -230,23 +253,22 @@ export async function applyContextHook(
     if (!directory) return
     const policy = parseContextPolicy(await deps.readConfig(directory))
     if (policy.agents.length > 0 && event.agent && !policy.agents.includes(event.agent)) return
-    const messages = await surface.session.context({ sessionID: event.sessionID })
-    const model = await resolveModel(surface, event.sessionID, messages, event.model, true)
-    const measured = measureFill(messages, model.info)
-    const fill: FillReading = measured.percent === null ? { used: null, limit: null, percent: null } : measured
-    sessionFills.set(event.sessionID, { used: fill.used, limit: fill.limit, percent: fill.percent, state: contextState(fill, policy) })
+    const fill = await measureSessionFill(surface, event.sessionID, policy, event.model)
     if (policy.inert) return
     const previous = sessionBuckets.get(event.sessionID) ?? "fresh"
     const decision = nextBucket(previous, fill, policy)
     sessionBuckets.set(event.sessionID, decision.bucket)
     if (decision.bucket === "fresh") sessionNudgedBand.delete(event.sessionID)
-    if (decision.nudge === null || sessionNudgedBand.get(event.sessionID) === decision.nudge) return
-    const text = NUDGE_TEXT[decision.nudge]
-    event.system.push({ type: "text", text })
-    sessionNudgedBand.set(event.sessionID, decision.nudge)
-    if (event.options && typeof event.options.maxTokens === "number") {
-      event.options.maxTokens = clampMaxTokens(event.options.maxTokens, policy.floorTokens, nudgeTokenEstimate(text))
+    if (decision.nudge !== null && sessionNudgedBand.get(event.sessionID) !== decision.nudge) {
+      const text = NUDGE_TEXT[decision.nudge]
+      event.system.push({ type: "text", text })
+      sessionNudgedBand.set(event.sessionID, decision.nudge)
+      if (event.options && typeof event.options.maxTokens === "number") {
+        event.options.maxTokens = clampMaxTokens(event.options.maxTokens, policy.floorTokens, nudgeTokenEstimate(text))
+      }
     }
+    // `interrupt` lands after the hook returns, never mid-tool; only that level acts.
+    if (shouldInterrupt(fill, policy)) await surface.session.interrupt({ sessionID: event.sessionID })
   } catch {
     // Never throw: a guard fault leaves the session running unguarded.
   }
@@ -268,12 +290,51 @@ export async function applyCompactionHook(event: CompactionHookEvent): Promise<v
   }
 }
 
+/**
+ * The `experimental.idle` watchdog: for the primary, in-scope session it admits
+ * the fixed write-handover instruction once, then queues the checkpoint and
+ * admits the resume once, and admits nothing after. A `nudge` policy or an
+ * unknown fill leaves the idle session alone, and no checkpoint is queued
+ * without a pending handover. Swallows every fault.
+ */
+export async function applyIdleHook(
+  surface: ContextSurface,
+  event: IdleHookEvent,
+  deps: ContextDeps = CONTEXT_DEPS,
+): Promise<void> {
+  try {
+    const session = await surface.session.get({ sessionID: event.sessionID })
+    if (!session || session.parentID) return
+    const directory = session.location?.directory
+    if (!directory) return
+    const policy = parseContextPolicy(await deps.readConfig(directory))
+    const agent = session.agent
+    if (agent && policy.agents.length > 0 && !policy.agents.includes(agent)) return
+    const fill = sessionFills.get(event.sessionID) ?? (await measureSessionFill(surface, event.sessionID, policy, session.model))
+    const state = sessionWatchdog.get(event.sessionID) ?? "initial"
+    const decision = watchdogDecision(state, fill, sessionHandovers.get(event.sessionID), policy)
+    // Persist first: a rejecting admit must never repeat the pair.
+    sessionWatchdog.set(event.sessionID, decision.state)
+    if (decision.action === "admit-write-handover" && decision.admit !== null) {
+      await surface.session.synthetic({ sessionID: event.sessionID, text: decision.admit })
+    } else if (decision.action === "queue-checkpoint-and-resume" && decision.admit !== null) {
+      // Compact first: the engine promotes the steered checkpoint ahead of the
+      // resume prompt admitted in this same visit.
+      await surface.session.compact({ sessionID: event.sessionID, delivery: "steer" })
+      await surface.session.synthetic({ sessionID: event.sessionID, text: decision.admit })
+    }
+  } catch {
+    // Never throw: a watchdog fault leaves the session running unguarded.
+  }
+}
+
 export default Plugin.define({
   id: "apg_context",
   async setup(ctx) {
     const surface = { session: ctx.session, model: ctx.model } as unknown as ContextSurface
     await ctx.session.hook("context", (event) => applyContextHook(surface, event as unknown as ContextHookEvent))
     await ctx.session.hook("compaction", (event) => applyCompactionHook(event as unknown as CompactionHookEvent))
+    await ctx.session.hook("experimental.idle", (event) => applyIdleHook(surface, event as unknown as IdleHookEvent))
     await ctx.tool.transform((editor) => {
       editor.add({
         name: "apg_context",
@@ -333,6 +394,25 @@ export default Plugin.define({
     })
   },
 })
+
+/**
+ * Measures a session's fill through the normal `session.context`/model path and
+ * caches it, so `status` and the idle watchdog answer from the same reading. An
+ * unknown component stays `unknown`, never zero.
+ */
+async function measureSessionFill(
+  surface: ContextSurface,
+  sessionID: string,
+  policy: ContextPolicy,
+  preferred?: ModelRefLike | null,
+): Promise<FillReading> {
+  const messages = await surface.session.context({ sessionID })
+  const model = await resolveModel(surface, sessionID, messages, preferred, true)
+  const measured = measureFill(messages, model.info)
+  const fill: FillReading = measured.percent === null ? { used: null, limit: null, percent: null } : measured
+  sessionFills.set(sessionID, { used: fill.used, limit: fill.limit, percent: fill.percent, state: contextState(fill, policy) })
+  return fill
+}
 
 /**
  * The session's model info: the step's model reference first, else the
