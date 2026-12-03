@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-guard-degradation",
+  "body": "An absent or malformed `context` section leaves the guard inert, and every scan and suite tool behaves identically with and without the section.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
