@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { readFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 
 import { resolveProjectWorktree, type ToolContext } from "../lib/apg.ts"
@@ -11,15 +11,19 @@ import {
   nextBucket,
   NUDGE_TEXT,
   parseContextPolicy,
+  pendingHandover,
+  validateHandover,
   type ContextState,
   type FillBucket,
   type FillReading,
+  type HandoverPosition,
   type ModelLike,
   type NudgeBand,
+  type PendingHandover,
   type SessionMessageLike,
 } from "../lib/context_budget.ts"
 
-type ApgContextInput = { project: string; action: string }
+type ApgContextInput = { project: string; action: string; body?: string; nextTask?: string; nextAgent?: string }
 
 /** The `status` reply: a measured fill against the parsed project policy. */
 export interface ContextStatus {
@@ -45,6 +49,8 @@ export interface ContextSurface {
     get(
       input: { sessionID: string },
     ): Promise<{ model?: ModelRefLike | null; parentID?: string | null; location?: { directory?: string } | null } | null | undefined>
+    /** Queues a compaction; `delivery: "steer"` is promoted before the next prompt. */
+    compact(input: { sessionID: string; delivery?: "steer" | "queue" }): Promise<unknown>
   }
   model: {
     list(input?: unknown): Promise<{ data?: readonly ModelLike[] }>
@@ -64,6 +70,13 @@ export interface ContextHookEvent {
   options: { maxTokens?: number } & Record<string, unknown>
 }
 
+/** The `compaction` event the guard may answer with a pending handover (a structural slice of `SessionCompaction`). */
+export interface CompactionHookEvent {
+  sessionID: string
+  /** The compaction result; when absent the engine summarizes the transcript. */
+  result?: { summary: string; native?: unknown; metadata?: Record<string, unknown> }
+}
+
 /** One measured fill cached per session, so `status` answers from the hook's same reading. */
 interface CachedFill {
   used: number | null
@@ -77,6 +90,12 @@ const sessionFills = new Map<string, CachedFill>()
 const sessionBuckets = new Map<string, FillBucket>()
 const sessionNudgedBand = new Map<string, NudgeBand>()
 
+/** This guard's pending handover per session, consumed by that session's next compaction. */
+const sessionHandovers = new Map<string, PendingHandover>()
+
+/** The per-session handover counter behind the durable copy's `-<n>` suffix, starting at 1. */
+const sessionHandoverCount = new Map<string, number>()
+
 /** The model catalogue is resolved once per provider/model; only hits are cached so a miss retries. */
 const modelInfoCache = new Map<string, ModelLike>()
 
@@ -88,16 +107,19 @@ function nudgeTokenEstimate(text: string): number {
   return Math.ceil(text.length / NUDGE_CHARS_PER_TOKEN)
 }
 
-/** The two seams the status and policy actions reach, injectable for the side-effect-free int tier. */
+/** The seams the actions reach, injectable for the side-effect-free int tier. */
 export interface ContextDeps {
   resolveWorktree(context: ToolContext, project: string): Promise<string>
   readConfig(worktree: string): Promise<unknown>
+  /** Writes the durable handover copy; optional so every existing fake stays assignable. */
+  writeHandover?(file: string, body: string): Promise<void>
 }
 
 /** The real seams: the suite's registered-project resolution and the worktree's `apg/config.json`. */
 export const CONTEXT_DEPS: ContextDeps = {
   resolveWorktree: resolveProjectWorktree,
   readConfig: readContextSection,
+  writeHandover: writeHandoverFile,
 }
 
 /**
@@ -137,6 +159,57 @@ export async function contextStatus(
 export async function contextPolicy(context: ToolContext, project: string, deps: ContextDeps = CONTEXT_DEPS) {
   const worktree = await deps.resolveWorktree(context, project)
   return effectivePolicyReport(parseContextPolicy(await deps.readConfig(worktree)))
+}
+
+/** The `handover` reply: the durable scratch path, the new-context note and the body's measurement. */
+export interface HandoverReply {
+  /** The absolute path of the durable copy under the worktree's `apg/.scratch/`. */
+  path: string
+  /** The note the agent resumes from; the checkpoint lands before the next prompt. */
+  note: string
+  chars: number
+  cap: number
+}
+
+/**
+ * The `handover` action: resolve the named project, validate the body against
+ * its policy's cap, write the durable copy under `apg/.scratch/`, record the
+ * pending handover for the caller's session, then queue one steer compaction.
+ * A refused body returns its reason before anything is written or queued.
+ */
+export async function contextHandover(
+  surface: ContextSurface,
+  context: ToolContext,
+  project: string,
+  input: { body?: string; nextTask?: string; nextAgent?: string } = {},
+  deps: ContextDeps = CONTEXT_DEPS,
+): Promise<HandoverReply | { error: string }> {
+  const worktree = await deps.resolveWorktree(context, project)
+  const policy = parseContextPolicy(await deps.readConfig(worktree))
+  const body = input.body
+  const validation = validateHandover(body, policy)
+  if (!validation.valid || typeof body !== "string") return { error: validation.reason ?? "the handover body is invalid" }
+
+  const index = (sessionHandoverCount.get(context.sessionID) ?? 0) + 1
+  sessionHandoverCount.set(context.sessionID, index)
+  const file = path.join(worktree, "apg", ".scratch", `handover-${project}-${index}.md`)
+  await (deps.writeHandover ?? writeHandoverFile)(file, body)
+
+  const position: HandoverPosition = {}
+  if (input.nextTask) position.task = input.nextTask
+  if (input.nextAgent) position.agent = input.nextAgent
+  sessionHandovers.set(context.sessionID, pendingHandover(body, position))
+
+  // Exactly one steer compaction per handover: this is the only queue site in
+  // the file, on the success path after the write and the pending record.
+  await surface.session.compact({ sessionID: context.sessionID, delivery: "steer" })
+
+  return {
+    path: file,
+    note: "Handover recorded. The checkpoint is applied before the next prompt; continue from the handover document and re-derive detail from the plan graph.",
+    chars: validation.chars,
+    cap: validation.cap,
+  }
 }
 
 /**
@@ -179,17 +252,34 @@ export async function applyContextHook(
   }
 }
 
+/**
+ * The `compaction` hook: answers a compaction with this guard's pending handover
+ * for that session, then clears it. Any other compaction is left untouched so
+ * the engine's own summary stands. Sets no `native` and never throws.
+ */
+export async function applyCompactionHook(event: CompactionHookEvent): Promise<void> {
+  try {
+    const pending = sessionHandovers.get(event.sessionID)
+    if (!pending) return
+    event.result = { summary: pending.body, metadata: { apg: "handover" } }
+    sessionHandovers.delete(event.sessionID)
+  } catch {
+    // Never throw: a fault leaves the engine's own compaction in force.
+  }
+}
+
 export default Plugin.define({
   id: "apg_context",
   async setup(ctx) {
     const surface = { session: ctx.session, model: ctx.model } as unknown as ContextSurface
     await ctx.session.hook("context", (event) => applyContextHook(surface, event as unknown as ContextHookEvent))
+    await ctx.session.hook("compaction", (event) => applyCompactionHook(event as unknown as CompactionHookEvent))
     await ctx.tool.transform((editor) => {
       editor.add({
         name: "apg_context",
         options: { codemode: false },
         description:
-          "Context-budget guard. `action=status` resolves the registered `project`, parses its `apg/config.json` `context` policy, measures the caller session's fill (used tokens, the model's context limit and the derived percentage) from opencode's own session messages, and returns `{ used, limit, percent, state, model, since }` as JSON — `state` is `ok`, `over-pause`, `over-hard` or `unknown`, and an unknown reading has null numbers, never zero. `since` is the measurement window's start: the last completed compaction, else the session start. `action=policy` returns the effective context policy as JSON — every resolved pause/hard/re-arm/floor threshold, enforcement, scope, replacement mode and handover cap, plus the inert flag and warnings. `handover` is not implemented yet. Pure read: no graph write, no compaction, no session wait.",
+          "Context-budget guard. `action=status` resolves the registered `project`, parses its `apg/config.json` `context` policy, measures the caller session's fill (used tokens, the model's context limit and the derived percentage) from opencode's own session messages, and returns `{ used, limit, percent, state, model, since }` as JSON — `state` is `ok`, `over-pause`, `over-hard` or `unknown`, and an unknown reading has null numbers, never zero. `since` is the measurement window's start: the last completed compaction, else the session start. `action=policy` returns the effective context policy as JSON — every resolved pause/hard/re-arm/floor threshold, enforcement, scope, replacement mode and handover cap, plus the inert flag and warnings. `action=handover` validates the `body` markdown against the policy's handover cap, writes the durable copy to `<worktree>/apg/.scratch/handover-<project>-<n>.md`, records the pending handover for the caller session, queues one steer compaction (the next compaction uses the body as its summary, tagged `apg: handover`) and returns the path plus the new-context note; optional `nextTask`/`nextAgent` record the resume position. `status` and `policy` are pure reads; no graph write, no session wait.",
         input: {
           type: "object",
           properties: {
@@ -197,7 +287,10 @@ export default Plugin.define({
               type: "string",
               description: "The registered project name (as recorded by `apg project start` / `apg init`). The tool resolves it to that project's worktree.",
             },
-            action: { type: "string", description: '"status" measures the fill; "policy" reports the effective context policy; "handover" is not implemented yet.' },
+            action: { type: "string", description: '"status" measures the fill; "policy" reports the effective context policy; "handover" persists a handover and queues the checkpoint.' },
+            body: { type: "string", description: 'The handover markdown for action="handover": descriptive state in the design shape, at or under the policy\'s handover cap.' },
+            nextTask: { type: "string", description: 'The next task id to resume from, e.g. "<plan>/plan.phase-03.task-2".' },
+            nextAgent: { type: "string", description: 'The agent FQN the next dispatch goes to, e.g. "agent.implementer".' },
           },
           required: ["project", "action"],
           additionalProperties: false,
@@ -218,8 +311,17 @@ export default Plugin.define({
             if (action === "policy") {
               return { content: JSON.stringify(await contextPolicy(merged, project), null, 2) }
             }
+            if (action === "handover") {
+              const result = await contextHandover(surface, merged, project, {
+                body: input.body,
+                nextTask: input.nextTask,
+                nextAgent: input.nextAgent,
+              })
+              if ("error" in result) return { content: `Error: ${result.error}` }
+              return { content: JSON.stringify(result, null, 2) }
+            }
             if (action !== "status") {
-              return { content: `Error: apg_context action "${action}" is not implemented yet; only "status" and "policy" are available.` }
+              return { content: `Error: apg_context action "${action}" is not implemented yet; only "status", "policy" and "handover" are available.` }
             }
             const status = await contextStatus(surface, merged, project)
             return { content: JSON.stringify(status, null, 2) }
@@ -289,6 +391,15 @@ function measurementStart(messages: readonly MessageLike[] | null | undefined): 
     if (message?.type === "compaction" && message.status === "completed" && message.id) return message.id
   }
   return messages[0]?.id ?? null
+}
+
+/**
+ * Writes the durable handover copy, creating the gitignored `.scratch` directory
+ * when absent. The default `ContextDeps.writeHandover` seam.
+ */
+async function writeHandoverFile(file: string, body: string): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, body, "utf8")
 }
 
 /**
