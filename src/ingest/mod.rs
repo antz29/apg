@@ -2173,6 +2173,9 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
                 || (graph.nodes[a].kind == NodeKind::Actor
                     && graph.nodes[b].kind == NodeKind::Service))
     });
+    // A Struct-to-File `uses` edge survives only for a file-dependency kind —
+    // a COBOL `copy`, a PowerShell `dot-source`/`import-module`, a Terraform
+    // `module-source`/`override` or a Bicep `module`/`using`/`extends`/`import`.
     graph.uses.retain(|(a, b)| {
         live.contains(a.as_str())
             && live.contains(b.as_str())
@@ -2186,7 +2189,12 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
                         .edge_properties
                         .get(&("uses", a.clone(), b.clone()))
                         .and_then(|p| p.get("kind"))
-                        .is_some_and(|k| k == "copy" || crate::ps::is_file_edge_kind(k))))
+                        .is_some_and(|k| {
+                            k == "copy"
+                                || crate::ps::is_file_edge_kind(k)
+                                || crate::terraform::is_file_edge_kind(k)
+                                || crate::bicep::is_file_edge_kind(k)
+                        })))
     });
     graph.unresolved_calls.retain(|(a, b, _)| {
         live.contains(a.as_str())
