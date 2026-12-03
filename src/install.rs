@@ -956,7 +956,7 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
         println!(
             "Initialized apg/ (config.json v{} + .trans/ + .worktrees/ + .scratch/); {} suite files + {} agents already up to date in {}",
             env!("CARGO_PKG_VERSION"),
-            SUITE_TOOLS.len() + 2,
+            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1,
             AGENTS.len(),
             opencode_dir.display()
         );
@@ -965,7 +965,7 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
             "Initialized apg/ (config.json v{} + .trans/ + .worktrees/ + .scratch/) and installed/updated {} of {} suite files + {} of {} agents in {}",
             env!("CARGO_PKG_VERSION"),
             suite_files,
-            SUITE_TOOLS.len() + 2,
+            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1,
             agents,
             AGENTS.len(),
             opencode_dir.display()
