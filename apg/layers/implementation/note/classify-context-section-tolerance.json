@@ -4,6 +4,12 @@
   "name": "classify-context-section-tolerance",
   "body": "The `unknown_context_section_cannot_change_code_type` test proves only that `ApgConfig` tolerates the unknown `context` key and that `classify_code_type` output is unchanged; it deliberately does not assert the payload's values, because the classify crate never parses that section (the `apg_context` plugin does). No upgrade is needed — this is the intended guarantee.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "src/classify/tests.rs",
+      "properties": {}
+    }
+  ],
   "in": []
 }
