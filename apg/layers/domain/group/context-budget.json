@@ -1,0 +1,11 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "context-budget",
+  "body": "The navigator's context-budget subdomain: the fill reading, the per-project threshold and enforcement policy, the durable handover that replaces the conversation, and the checkpoint that installs it.",
+  "properties": {
+    "attribute": "supporting"
+  },
+  "out": [],
+  "in": []
+}
