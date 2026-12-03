@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "apg-context-status-project-resolution",
+  "body": "`apg_context` `status` re-resolves the project worktree and re-reads `apg/config.json` on every call with no per-session cache, and reports `since` as the last completed compaction message id (else the first message id) rather than a wall-clock time. Upgrade by caching the resolved worktree and parsed policy per session when phase 2's per-step `context` hook shares the same policy, and derive a timestamp from the message's `time.created` if a display ever needs one.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
