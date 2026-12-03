@@ -14,8 +14,8 @@ class ApgRust < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.34.0"
-    rebuild 33
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "c288d97534bb3dd57992ba54cd7713682a9823c9fe03fe30402e3350cec12178"
+    rebuild 34
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "6cbd576abd1300a1008a545015a9e4f4f42cfecdab749d82886cb9f89692d999"
   end
 
   depends_on "rust" => :build
