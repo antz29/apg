@@ -259,6 +259,28 @@ fn terraform_code_type(path: &str) -> &'static str {
     "src"
 }
 
+/// Bicep: every comparison is case-insensitive (a mixed-case tree still claims
+/// its files); there is no Bicep test-filename marker, so only a `test`/`tests`
+/// segment marks a test, and a `.terraform` directory is external (downloaded
+/// modules, provider plugins and state — always a directory, so the
+/// directory-segment check covers it).
+fn bicep_code_type(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    let segments: Vec<&str> = lower.split('/').collect();
+    let (_, dirs) = segments.split_last().unwrap_or((&"", &[]));
+    let has_seg = |names: &[&str]| dirs.iter().any(|s| names.contains(s));
+    if has_seg(&["test", "tests"]) {
+        return "test";
+    }
+    if has_seg(&["gen", "generated"]) {
+        return "generated";
+    }
+    if has_seg(&["vendor", "third_party", "thirdparty", ".terraform"]) {
+        return "external";
+    }
+    "src"
+}
+
 fn builtin_code_type(path: &str, language: &str) -> &'static str {
     let segments: Vec<&str> = path.split('/').collect();
     let has_seg = |names: &[&str]| segments.iter().any(|s| names.contains(s));
@@ -329,6 +351,7 @@ fn builtin_code_type(path: &str, language: &str) -> &'static str {
         "sql" => sql_code_type(has_seg),
         "ps" => ps_code_type(path),
         "terraform" => terraform_code_type(path),
+        "bicep" => bicep_code_type(path),
         "ts" => {
             if filename_lower.ends_with("_test.ts")
                 || filename_lower.ends_with("_test.tsx")
