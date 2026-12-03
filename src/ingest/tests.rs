@@ -318,6 +318,69 @@ mod unit {
         assert_eq!(rooted_scope("cobol", "", &none, base), "cobol.");
     }
 
+    /// A Terraform module identity is its repo-relative directory (empty at the
+    /// repository root, `/`-separated when nested), so it roots verbatim under
+    /// `terraform` — `terraform.` is the root directory module, never the bare
+    /// Language id — and a root-level declaration's empty scope parent roots
+    /// there too. A Bicep module identity is the repo-relative file path, so it
+    /// roots as `bicep.<path>` and a file-scoped declaration keeps that parent.
+    /// Every other stream's empty-parent rendering is unchanged.
+    #[test]
+    fn terraform_directory_and_bicep_file_modules_root_under_their_language() {
+        let base = Path::new("/repo");
+        let none = HashMap::new();
+        // Terraform: one module per directory, the repo root's identity empty.
+        assert_eq!(root_module_fqn("terraform", "", base), "terraform.");
+        assert_eq!(
+            root_module_fqn("terraform", "/repo/infra", base),
+            "terraform.infra"
+        );
+        assert_eq!(
+            root_module_fqn("terraform", "infra/modules/net", base),
+            "terraform.infra/modules/net"
+        );
+        assert_eq!(rooted_scope("terraform", "", &none, base), "terraform.");
+        assert_eq!(
+            rooted_scope("terraform", "infra", &none, base),
+            "terraform.infra"
+        );
+        // Bicep: one module per file, the repo-relative file path as identity.
+        assert_eq!(
+            root_module_fqn("bicep", "main.bicep", base),
+            "bicep.main.bicep"
+        );
+        assert_eq!(
+            root_module_fqn("bicep", "modules/net.bicep", base),
+            "bicep.modules/net.bicep"
+        );
+        assert_eq!(
+            rooted_scope("bicep", "main.bicep", &none, base),
+            "bicep.main.bicep"
+        );
+        // Another language's empty parent is still empty (no regression).
+        assert_eq!(rooted_scope("rust", "", &none, base), "");
+    }
+
+    /// The terraform and bicep Struct-to-File `uses` kinds are exactly the
+    /// frontend-emitted file-edge kinds — the contract `ingest_records` /
+    /// `finalize_graph` gate the unrooted File-endpoint rule on. A symbol-edge
+    /// kind (`read`, `copy`) or no kind is not a file edge.
+    #[test]
+    fn terraform_and_bicep_file_edge_kinds_are_struct_to_file() {
+        for kind in ["module-source", "override"] {
+            assert!(crate::terraform::is_file_edge_kind(kind), "{kind}");
+        }
+        for kind in ["read", "copy", ""] {
+            assert!(!crate::terraform::is_file_edge_kind(kind), "{kind}");
+        }
+        for kind in ["module", "using", "extends", "import"] {
+            assert!(crate::bicep::is_file_edge_kind(kind), "{kind}");
+        }
+        for kind in ["read", "copy", ""] {
+            assert!(!crate::bicep::is_file_edge_kind(kind), "{kind}");
+        }
+    }
+
     /// A unique-form script scope renders
     /// `ps.` + key verbatim — its `//` is never collapsed.
     #[test]
