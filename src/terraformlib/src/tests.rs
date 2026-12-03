@@ -541,6 +541,20 @@ resource "aws_subnet" "s" {
     }
 
     #[test]
+    fn cross_file_references_resolve_within_one_module() {
+        let w = wire(&[
+            ("variables.tf", "variable \"region\" {}\n"),
+            (
+                "network.tf",
+                "resource \"aws_vpc\" \"main\" {\n  region = var.region\n}\n",
+            ),
+        ]);
+        assert_eq!(w.structs, ["aws_vpc.main", "var.region"]);
+        assert_eq!(w.uses, [pair("aws_vpc.main", "var.region")]);
+        assert!(w.unresolved.is_empty());
+    }
+
+    #[test]
     fn dynamic_iterators_by_label_and_by_attribute_draw_no_edges() {
         let w = wire(&[(
             "main.tf",
