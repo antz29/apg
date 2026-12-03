@@ -159,6 +159,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.init-survives-a-failed-manifest-write",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.install-ships-every-imported-lib",
+      "properties": {}
     }
   ],
   "in": [
