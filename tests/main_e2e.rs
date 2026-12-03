@@ -11005,6 +11005,67 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `auto_detect_languages`
+    /// detects `bicep` from `.bicep`/`.bicepparam` in any letter case, exactly
+    /// once for a tree holding both, never from a near-miss suffix, and only
+    /// when `bicep` is available (`available` is passed in, so no staged
+    /// bicepfrontend). `.bicep`/`.bicepparam` also route to the `bicep` stream
+    /// in `language_of`, never the structural `misc`/`md` residual.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir fs); run via cargo test-e2e"]
+    fn auto_detect_languages_detects_bicep_claim_only() {
+        let base = std::env::temp_dir().join(format!("apg-bicep-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let available = ["bicep".to_string()];
+        let tree_with = |name: &str, files: &[&str]| {
+            let tree = base.join(name);
+            for file in files {
+                let path = tree.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "// bicep\n").unwrap();
+            }
+            tree
+        };
+        for (name, file) in [("bicep", "main.bicep"), ("bicepparam", "prod.BICEPPARAM")] {
+            assert_eq!(
+                auto_detect_languages(&tree_with(name, &[file]), &available),
+                vec!["bicep".to_string()],
+                "a tree holding only {file} must detect bicep"
+            );
+        }
+        assert_eq!(
+            auto_detect_languages(
+                &tree_with("mixed", &["main.bicep", "prod.bicepparam"]),
+                &available
+            ),
+            vec!["bicep".to_string()],
+            "a tree holding both claimed suffixes must detect bicep exactly once"
+        );
+        assert!(
+            auto_detect_languages(&tree_with("unavailable", &["main.bicep"]), &[]).is_empty(),
+            "bicep must not be detected when it is not available"
+        );
+        assert!(
+            auto_detect_languages(
+                &tree_with("unrelated", &["plain.bicep.bak", "notes.md"]),
+                &available
+            )
+            .is_empty(),
+            "a tree holding only `plain.bicep.bak` and `notes.md` must detect nothing"
+        );
+        // The claim is a classification one too: both suffixes route to the
+        // `bicep` stream, never the structural `misc`/`md` residual.
+        assert_eq!(
+            apg::incremental::language::language_of("main.bicep"),
+            "bicep"
+        );
+        assert_eq!(
+            apg::incremental::language::language_of("prod.bicepparam"),
+            "bicep"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// An agent-definition scan (scratch /tmp repo, CANDIDATE
     /// binary only — `global.constraint.no-real-project-test`): a REAL scan of
     /// a checkout carrying agent definitions yields one tier-4 Agent node per
