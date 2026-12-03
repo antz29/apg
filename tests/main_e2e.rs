@@ -10955,6 +10955,56 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `auto_detect_languages`
+    /// detects `terraform` from each claimed simple and compound suffix in any
+    /// letter case (`.terraform.lock.hcl` is a dot-named FILE the walker tests),
+    /// never from a pruned `.terraform/` directory or a plain `.hcl` /
+    /// non-Terraform `.json`, and only when `terraform` is available
+    /// (`available` is passed in, so no staged terraformfrontend).
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir fs); run via cargo test-e2e"]
+    fn auto_detect_languages_detects_terraform_claim_only() {
+        let base = std::env::temp_dir().join(format!("apg-tf-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let available = ["terraform".to_string()];
+        let tree_with = |name: &str, file: &str| {
+            let tree = base.join(name);
+            let path = tree.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "# tf\n").unwrap();
+            tree
+        };
+        for (name, file) in [
+            ("tf", "main.tf"),
+            ("tfvars", "prod.tfvars"),
+            ("tf-json", "main.tf.json"),
+            ("tftest", "x.tftest.hcl"),
+            ("lock", ".terraform.lock.hcl"),
+            ("upper", "MAIN.TF"),
+        ] {
+            assert_eq!(
+                auto_detect_languages(&tree_with(name, file), &available),
+                vec!["terraform".to_string()],
+                "a tree holding only {file} must detect terraform"
+            );
+        }
+        for (name, file) in [
+            ("terraform-dir", ".terraform/providers/x.tf"),
+            ("plain-hcl", "plain.hcl"),
+            ("plain-json", "config.json"),
+        ] {
+            assert!(
+                auto_detect_languages(&tree_with(name, file), &available).is_empty(),
+                "a tree holding only {file} must detect nothing"
+            );
+        }
+        assert!(
+            auto_detect_languages(&tree_with("unavailable", "main.tf"), &[]).is_empty(),
+            "terraform must not be detected when it is not available"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// An agent-definition scan (scratch /tmp repo, CANDIDATE
     /// binary only — `global.constraint.no-real-project-test`): a REAL scan of
     /// a checkout carrying agent definitions yields one tier-4 Agent node per
