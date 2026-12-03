@@ -454,6 +454,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-handover-durable-and-checkpoint",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-context-check-at-task-boundary",
+      "properties": {}
     }
   ],
   "in": []
