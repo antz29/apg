@@ -6,7 +6,13 @@
   "properties": {
     "kind": "entity"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.context-fill",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
