@@ -107,6 +107,77 @@ export interface EffectivePolicyReport {
   warnings: string[]
 }
 
+/** The next task / next dispatch a handover resumes from (design §6.4). */
+export interface HandoverPosition {
+  /** The agent FQN the next dispatch goes to, e.g. `agent.implementer`. */
+  agent?: string
+  /** The next task id, e.g. `navigator-context-budget/plan.phase-03.task-2`. */
+  task?: string
+  /** One descriptive line of what the next dispatch does. */
+  intent?: string
+}
+
+/** Where the handover pins the repository. */
+export interface HandoverWhere {
+  project: string
+  branch: string
+  worktree: string
+  head: string
+  treeClean: boolean
+}
+
+/** The staged-flow position the handover records. */
+export interface HandoverFlow {
+  /** The staged-flow stage number, 1–9. */
+  stage: number
+  /** The plan project name. */
+  plan: string
+  /** The current plan phase number. */
+  phase: number
+  tasksDone: number
+  tasksTotal: number
+  /** The last completed task id, if any. */
+  lastTask?: string
+}
+
+/** The structured state a handover document records (design §6.4). */
+export interface HandoverState {
+  where: HandoverWhere
+  flow: HandoverFlow
+  /** 1–5 bullets of what happened since the last handover; commit shas and paths only. */
+  since?: readonly string[]
+  /** Pending Feedback FQNs, unresolved judgments and pending research. */
+  open?: readonly string[]
+  /** The next dispatch: agent + task + one descriptive line. */
+  next?: HandoverPosition
+  /** Query tools and scratch paths to re-derive detail from. */
+  rederive?: readonly string[]
+}
+
+/** A handover body validated against the policy's character cap. */
+export interface HandoverValidation {
+  /** True only for a non-empty body at or under the cap. */
+  valid: boolean
+  chars: number
+  cap: number
+  /** True when the measured length is at or under the cap. */
+  within: boolean
+  /** The refusal reason when invalid; null when valid. */
+  reason: string | null
+}
+
+/** A formatted handover document and its validation/measurement. */
+export interface HandoverDocument {
+  body: string
+  validation: HandoverValidation
+}
+
+/** The per-session pending handover: the formatted body plus the position it resumes from. */
+export interface PendingHandover {
+  body: string
+  position: HandoverPosition
+}
+
 /** Every default a missing `context` key takes. */
 export const CONTEXT_POLICY_DEFAULTS = {
   pauseAtPercent: 40,
@@ -341,6 +412,115 @@ export function effectivePolicyReport(policy: ContextPolicy): EffectivePolicyRep
     inert: policy.inert,
     warnings: [...policy.warnings],
   }
+}
+
+/**
+ * Validates a state-descriptive handover body against the policy's cap. Accepted
+ * only when present, non-empty and within `handover.maxChars`; a refusal carries
+ * a clear reason instead of throwing, so the tool can map it to an error string.
+ */
+export function validateHandover(body: string | null | undefined, policy: ContextPolicy): HandoverValidation {
+  const cap = policy.handover.maxChars
+  if (typeof body !== "string") {
+    return { valid: false, chars: 0, cap, within: true, reason: "the handover body is absent" }
+  }
+  const { chars, within } = measureHandover(body, policy)
+  if (body.trim().length === 0) {
+    return { valid: false, chars, cap, within, reason: "the handover body is empty" }
+  }
+  if (!within) {
+    return { valid: false, chars, cap, within, reason: `the handover body is ${chars} chars, over the ${cap}-char cap` }
+  }
+  return { valid: true, chars, cap, within, reason: null }
+}
+
+/**
+ * Formats the durable handover document in the design §6.4 shape from structured
+ * state: pointers, not prose, and descriptive state rather than imperative
+ * procedure. Empty optional sections are skipped and the body is validated
+ * against the policy cap by `validateHandover`.
+ */
+export function formatHandover(state: HandoverState, policy: ContextPolicy): HandoverDocument {
+  const { where, flow } = state
+  const sections = [
+    [
+      "## Where we are",
+      `- project: ${where.project}`,
+      `- branch: ${where.branch}`,
+      `- worktree: ${where.worktree}`,
+      `- HEAD: ${where.head}`,
+      `- tree: ${where.treeClean ? "clean" : "dirty"}`,
+    ].join("\n"),
+    [
+      "## Staged flow position",
+      `- stage: ${flow.stage}`,
+      `- plan: ${flow.plan}`,
+      `- phase: ${flow.phase}`,
+      `- tasks: ${flow.tasksDone}/${flow.tasksTotal} done`,
+      ...(flow.lastTask ? [`- last completed task: ${flow.lastTask}`] : []),
+    ].join("\n"),
+  ]
+
+  const since = bulletLines(state.since, 5)
+  if (since.length > 0) sections.push(["## Since the last handover", ...since].join("\n"))
+  const open = bulletLines(state.open)
+  if (open.length > 0) sections.push(["## Open items", ...open].join("\n"))
+  const next = nextDispatchLine(state.next)
+  if (next !== null) sections.push(["## Next dispatch", next].join("\n"))
+  const rederive = state.rederive && state.rederive.length > 0 ? state.rederive : HANDOVER_REDERIVE_DEFAULTS
+  sections.push(["## Re-derive from", ...bulletLines(rederive)].join("\n"))
+
+  const body = `${sections.join("\n\n")}\n`
+  return { body, validation: validateHandover(body, policy) }
+}
+
+/**
+ * Derives the resume instruction from a recorded next task / next dispatch
+ * position, naming the task id and agent so the post-checkpoint session resumes
+ * without re-reading the transcript. A pure function with no I/O.
+ */
+export function resumeText(position: HandoverPosition | null | undefined): string {
+  const task = position?.task?.trim()
+  const agent = position?.agent?.trim()
+  if (task && agent) return `Resume: the next dispatch is ${agent} against ${task}.`
+  if (task) return `Resume: the next task is ${task}.`
+  if (agent) return `Resume: the next dispatch is to ${agent}.`
+  return "Resume from the handover document."
+}
+
+/** Records a validated handover body and its resume position as the per-session pending value. */
+export function pendingHandover(body: string, position?: HandoverPosition): PendingHandover {
+  return { body, position: { ...position } }
+}
+
+/** The default re-derive pointers: the plan/review queries every handover starts from. */
+const HANDOVER_REDERIVE_DEFAULTS: readonly string[] = ["apg_plan_tasks", "apg_review", "apg_plan_phases"]
+
+/** Renders a trimmed bullet list, dropping blanks and keeping at most `limit`. */
+function bulletLines(values: readonly string[] | undefined, limit = Number.POSITIVE_INFINITY): string[] {
+  if (!values) return []
+  const lines: string[] = []
+  for (const value of values) {
+    const line = value.trim()
+    if (line.length === 0) continue
+    lines.push(`- ${line}`)
+    if (lines.length >= limit) break
+  }
+  return lines
+}
+
+/** Renders the next-dispatch section as descriptive state, or null when no dispatch is recorded. */
+function nextDispatchLine(position: HandoverPosition | undefined): string | null {
+  if (!position) return null
+  const task = position.task?.trim()
+  const agent = position.agent?.trim()
+  const intent = position.intent?.trim()
+  let line: string
+  if (task && agent) line = `next dispatch is ${agent} against ${task}.`
+  else if (task) line = `next task is ${task}.`
+  else if (agent) line = `next dispatch is to ${agent}.`
+  else return null
+  return intent ? `${line} ${intent}` : line
 }
 
 /** True for a plain JSON object, never an array or null. */
