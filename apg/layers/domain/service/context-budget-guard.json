@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-budget-policy-defaults",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-handover-durable-and-checkpoint",
+      "properties": {}
     }
   ],
   "in": []
