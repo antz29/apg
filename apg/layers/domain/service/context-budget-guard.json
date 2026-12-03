@@ -59,6 +59,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-budget-enforcement-levels",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-guard-safety",
+      "properties": {}
     }
   ],
   "in": []
