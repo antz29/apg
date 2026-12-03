@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "init-warns-on-a-missing-imported-lib",
-  "body": "apg init warns by name when a shipped plugin's relative `../lib/<name>` import names no shipped library, naming the plugin and the missing library, and the install completes.",
+  "body": "apg init reports every shipped plugin whose relative `../lib/<name>` import lacks a shipped counterpart as a named warning identifying the plugin and the library, and the install completes.",
   "properties": {},
   "out": [],
   "in": [
