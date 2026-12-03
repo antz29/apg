@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "boundary-idle-hook-host-proof",
+  "body": "The hook-registration boundary proof asserts the plugin-side hook names and shapes at `setup`; host-side acceptance of the `experimental.idle` name on a live opencode 2.4.3 host is unverifiable without that host. Upgrade when an in-process host harness (or a live-host e2e) exists.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
