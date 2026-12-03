@@ -14,7 +14,7 @@ use std::process::Command;
 /// the `[package] version` line on every release: the assertions below fail
 /// on any drift (manifest/lockfile/compiled constant ahead of or behind the
 /// advertised release), so a bump commit cannot silently skip it.
-const RELEASE_VERSION: &str = "0.32.6";
+const RELEASE_VERSION: &str = "0.33.0";
 
 /// The `version = "..."` declared directly under a Cargo.toml `[package]`
 /// header.
@@ -4888,17 +4888,31 @@ mod e2e {
     fn readme_documents_release_version() {
         let readme =
             std::fs::read_to_string(format!("{}/README.md", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        // The README pins the 0.32.x line, not an exact patch, so patch releases
+        // The README pins the 0.33.x line, not an exact patch, so patch releases
         // don't require a README edit.
-        assert!(readme.contains("apg 0.32.x"), "README --version examples");
-        assert!(readme.contains("0.32.x"), "README tagged-release prose");
+        assert!(readme.contains("apg 0.33.x"), "README --version examples");
+        assert!(readme.contains("0.33.x"), "README tagged-release prose");
         assert!(
-            readme.contains("--version 0.32.x"),
+            readme.contains("--version 0.33.x"),
             "README Linux installer pin option"
         );
-        // No stale release records: the previous versions must be fully replaced.
-        assert!(!readme.contains("0.10"), "README must not reference 0.10");
-        assert!(!readme.contains("0.11"), "README must not reference 0.11");
+        // No stale release records: the previous release pins must be fully
+        // replaced. Match the pin forms, not a bare substring — the frontend
+        // dependency-contract table legitimately names engine versions such as
+        // `hcl-edit =0.10.0`.
+        for stale in [
+            "apg 0.10.x",
+            "`0.10.x`",
+            "--version 0.10.x",
+            "apg 0.11.x",
+            "`0.11.x`",
+            "--version 0.11.x",
+        ] {
+            assert!(
+                !readme.contains(stale),
+                "README must not carry the stale release pin {stale}"
+            );
+        }
     }
 
     /// The committed `apg/config.json` must classify the test layout as
@@ -9455,10 +9469,11 @@ mod e2e {
         );
         // build.rs compiles rustlib with `--release` regardless of the outer
         // cargo profile, then stages it into the active profile's frontends
-        // dir. The artifact lands in `$CARGO_TARGET_DIR/release/` when that
+        // dir. Since the D16 fix the artifact lands in the nested
+        // `frontend-crates/release/` under `$CARGO_TARGET_DIR` when that
         // variable is set and non-empty (build.rs's `checkout_target_dir`),
-        // else in the checkout target root's `release/` — the parent of this
-        // test binary's profile dir, never a crate-local
+        // else under the checkout target root's `frontend-crates/release/` —
+        // the parent of this test binary's profile dir, never a crate-local
         // `src/rustlib/target/release/`.
         let profile_dir = apg::testutil::apg_bin()
             .parent()
@@ -9469,8 +9484,10 @@ mod e2e {
             .expect("the profile dir has a parent")
             .to_path_buf();
         let rustfrontend = match std::env::var("CARGO_TARGET_DIR") {
-            Ok(dir) if !dir.is_empty() => PathBuf::from(dir).join("release/rustfrontend"),
-            _ => checkout_target_dir.join("release/rustfrontend"),
+            Ok(dir) if !dir.is_empty() => {
+                PathBuf::from(dir).join("frontend-crates/release/rustfrontend")
+            }
+            _ => checkout_target_dir.join("frontend-crates/release/rustfrontend"),
         };
         assert!(
             rustfrontend.is_file(),

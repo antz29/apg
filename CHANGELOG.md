@@ -9,6 +9,163 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.33.0
+
+Minor release: the **Terraform** and **Bicep** frontends, and their wiring through
+the build, scan, ingest, packaging and documentation surfaces. Shipped as
+change-set `iac-frontends` (merged to main at `a5159b159`; 82 tasks across six
+phases, stage-9 reviews green, `apg plan verify` green).
+
+**Terraform frontend.** `src/terraformlib` is a standalone `terraformfrontend`
+binary built on `hcl-edit =0.10.0` (plus `serde`/`serde_json`, no C compiler).
+It is self-contained and never shells out, so it needs no tool on `PATH` at scan
+time. It claims `.tf`, `.tfvars`, `.tf.json`, `.tfvars.json`, `.tofu`,
+`.tofu.json`, `.tftest.hcl`, `.tofutest.hcl` and `.terraform.lock.hcl` in any
+letter case (plain `.hcl`/`.json` are not claimed), pruning `.terraform`. Module
+identity is the repo-relative directory — the repository root renders
+`terraform.`. Block Structs cover resource/data (two labels),
+variable/output/module/provider/check/run (one label) and the unlabelled block
+kinds, with tfvars and lock facts, duplicate declarations kept once and
+reported, newline recovery, and 1-based inclusive lines over raw byte offsets
+(BOM-aware, CRLF-as-one-break). Symbol and file-dependency resolution draws
+`module-source`/`override` edges to the unrooted repo-relative File FQN:
+local vs registry/git/absolute module sources, override-file merging on the base
+module, `tofu` shadowing of the same-base `.tf` family, unmatched overrides
+dropped and reported, and unresolved categories for computed sources, missing or
+escaping local paths, undeclared providers and dynamic iterators. Code type
+`terraform`; opaque-id prefix `tf`.
+
+**Bicep frontend.** `src/biceplib` is a standalone `bicepfrontend` binary with a
+hand-written parser (`serde`/`serde_json` only), self-contained and tool-less at
+scan time. It claims `.bicep` and `.bicepparam` in any letter case and models one
+module per file (`bicep.<repo-relative path>`). Declarations cover
+param/var/output/type/func/resource/module/using/extends/targetScope/extension/
+assert/test, child resources (`parent::child`) and imports, plus `.bicepparam`
+`using`. File edges `module`/`using`/`extends`/`import` target the unrooted
+repo-relative File FQN. Duplicate declarations keep the first and report, with
+newline/closer error recovery, 1-based inclusive lines over raw byte offsets
+(BOM-aware), registry-vs-missing-local module-path classification, and
+unresolved categories. Code type `bicep`; opaque-id prefix `bp`.
+
+**Integration.** `build.rs` stages, dispatches and watches both crates — now
+**eight** standalone crate builds, all nested under
+`<checkout-root>/frontend-crates` — and both are in the default
+`APG_BUILD_FRONTENDS`. `src/frontends.rs` gains detection, registry,
+empty `scan_time_tools`, `honours_module_flag` and `id_prefix_for` arms;
+`src/layers::LANGUAGE_ROOTS` now holds **25** ids (adding `terraform` and
+`bicep`). `src/classify.rs` classifies both languages (a `.terraform` directory
+is `external`), `src/incremental/language.rs` routes the new suffixes with the
+whole-stream widening, and `src/structlib/src/discovery.rs` hands both trees to
+their frontends and adds `.terraform` to `EXCLUDED_DIRS`. Ingest admits the six
+new Struct→File `uses` kinds (`module-source`/`override` and
+`module`/`using`/`extends`/`import`) and the empty root `terraform.` module; the
+projection rules version is **6**.
+
+**Packaging and docs.** New `Formula/apg-terraform.rb` and
+`Formula/apg-bicep.rb` join the split formulae (13 total), with the `scanner`
+caveats updated; `install.sh`, `.github/workflows/release.yml` (arm64 bottles and
+the `apg-terraform-linux-*`/`apg-bicep-linux-*` packages) and `scripts/gate.sh`
+(eight-crate budget/reclaim/selftest, and the hermetic excludes
+`terraform_scan_e2e`/`bicep_scan_e2e`) follow. `AGENTS.md` and `README.md`
+document the two frontends in the dependency-contract table, the scan usage and
+the language list.
+
+**Verification.** Observed before the merge (on the `iac-frontends` HEAD): the
+root default suite `cargo test --lib` 327/327; the `terraform_scan_e2e` suite
+7/7 and the `bicep_scan_e2e` suite 13/13; both `main_e2e` auto-detection cases
+green; the crate tiers Terraform unit+int 55/55 plus e2e 13/13, and Bicep
+unit+int 43/43 plus e2e 13/13. The release gate for this tag is
+`scripts/gate.sh --e2e-full` (the complete e2e selection, both scan suites
+included); its result is recorded in the release-session report.
+
+**No durable-spec model change.** The spec gained Terraform and Bicep
+requirements/domain/solution nodes, but no layer, node type or edge kind was
+added or changed, so no migration is required (`apg init` re-slices an empty
+migration range and writes no `### Migration` steps for this release).
+
+**Known limitations (accepted).** No `Open` item remains in
+`apg/.scratch/defects.md` — D1–D16 are `Fixed (verified)`, and the only
+non-defect acceptances recorded inside those sections are the falsified
+dotted-FQN authoring slips D13/D15 (the ingestor correctly pruned the dangling
+edges; no code fix) and D6 item 1 (its hermetic-selection exclusion is correct
+today). The following items are accepted / out of scope for this release:
+
+- **`terraformfrontend` accepts and ignores `--cache-dir` / `--cache-key`** —
+  the shared fact store owns caching; the flags are pinned in the frontend
+  hand-off for uniformity and carry no per-frontend state. Revisit if a
+  frontend ever needs its own cache.
+- **The Bicep parser discards the resource-typed param/output type text** — only
+  the literal type string is unmodelled (`Parser::typed`,
+  `src/biceplib/src/parse.rs`); the type's *reference* is still drawn and pinned
+  e2e. Add a `Decl` field if a requirement ever models the literal.
+- **Decorated declaration spans start at the first decorator (both crates)** —
+  the requirements pin 1-based inclusive lines and raw byte offsets, never the
+  keyword line; the enclosing unit is the decorated declaration. Change only if
+  a consumer needs the keyword line.
+- **Bare dotfile names (`.tf`, `.tfvars`, `.bicep`, …) are matched by the root
+  detector but declined by the frontends** — `Path::extension()` is `None` for a
+  dotfile, and claiming it would double-claim against the structural `misc`
+  stream. Shared with every sibling frontend; intentional and consistent across
+  full and incremental scans.
+- **A narrow `--targets` set would mis-retarget a dropped root-module Struct** —
+  the root `terraform.` module's Struct is dropped by the module-flag filter
+  before retargeting; unreachable under the whole-stream widening the incremental
+  path uses. Revisit only if per-file `--targets` scanning is exposed.
+- **`.json` module targets and `--targets` filtering are e2e-only** —
+  `scan::facts`/`retain` are private and the `.json` module probe is real I/O
+  (`root.join(path).is_file()`), which would make an int fixture e2e by the tier
+  law. Both cases are covered in the crate and root e2e tiers.
+- **`install_panic_hook` has no direct test** — ten lines of diagnostic glue;
+  its observable contract (the failure reason as the last stderr line) is pinned
+  end-to-end in both e2e suites.
+- **Rust-frontend edge fidelity in the two new crates' own sources** —
+  pre-existing rust-frontend resolution quirks with zero requirement impact (the
+  graph has no `Calls` edge from `rust.bicepfrontend.scan.run` to
+  `rust.bicepfrontend.diag.error_summary`, and `Units::default()` / `ident` are
+  recorded as `unknown` unresolved calls). Belongs to a rust-frontend
+  change-set; the crates' behaviour is pinned by tests.
+- **Rust-frontend macro-argument call extraction** — needs macro expansion in
+  the rust-analyzer-based frontend; belongs to a rust-frontend change-set.
+- **Scan-performance programme** (02 double ingest, 04/09 status walks, 11 Java
+  O(all), 12 whole-DB copy, 13 universe materialisation; 03/05/06/07/08
+  unreverified) — performance, not stability; a measured programme of its own,
+  not a release.
+- **U2 context budget; B1 backlog board; B2 conflict resolution; B3
+  git-out-of-shell** — features/design with no code yet; not defects.
+- **LadybugDB 0.22.3 rel-group mis-bind workaround** — external engine defect;
+  keep the predicate per
+  `implementation.note.seed-authored-digest-labels-pinned-workaround` until a
+  future engine fixes endpoint binding.
+- **Implementation-note limits (stability-adjacent)** — accepted with upgrade
+  conditions recorded: `freshness-five-read-only-opens`,
+  `freshness-facts-reads-extra-handles`,
+  `freshness-read-failure-omits-transient-terminal-kind`,
+  `contention-reachable-only-via-real-unreadable-db`,
+  `merge-rollback-reset-failure-leaves-landed`,
+  `merge-strength-opens-branch-db-under-spec-lock`,
+  `scratch-guard-join-has-no-timeout`, `inverse-hold-flock-inode-identity`,
+  `kill-write-pre-commit-only`, `registry-write-fails-init`,
+  `record-reproduces-language-modules-vacuity-and-misses`,
+  `real-scan-force-is-production-default-only`,
+  `rebuild-frontends-may-not-force-recompile`.
+- **`registry_merge_removes_the_project_row` has no `implemented-by`
+  claimant** — completeness, not a defect (the model requires uniqueness, not
+  mandatory coverage).
+- **Build budget candidate (3), incremental retention** (`CARGO_INCREMENTAL=0`
+  in the gate / pruning `target/debug/incremental`) — not adopted:
+  `incremental/` lives inside the target root, so `--reclaim` removes it
+  wholesale; disabling incremental would slow every gate run to save a small
+  share of the tree, and choosing "disable" over "prune" without a measurement
+  is an unmeasured policy call. Revisit in a measured build-performance
+  change-set.
+- **Terminal presence-probe failure keeps the `CONTENDED` verdict label**
+  (D3-adjacent asymmetry) — after D3 the snapshot-read arm names a terminal
+  read's cause with no contention label, while `staleness_line`'s `db_presence`
+  `Err` branch still prints `CONTENDED (database … unreadable: cause)`. The
+  probe has no retry machinery, so the label is the verdict category, and
+  `tests/git_e2e.rs` pins that line; revisit only if the two lines must read
+  identically.
+
 ## v0.32.6
 
 Patch release: the release-profile build deadlock that blocked v0.32.5's build.
