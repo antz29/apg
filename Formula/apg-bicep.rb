@@ -8,13 +8,13 @@ class ApgBicep < Formula
   desc "Bicep scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.32.6",
-      revision: "b3043caf413cfa62222e7a7cfe287c9c35c2222f"
+      tag:      "v0.33.0",
+      revision: "ee1b2e263920d54e593a97ff8c243eeaa50263f8"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.32.6"
+    root_url "https://github.com/antz29/apg/releases/download/v0.33.0"
   end
 
   # A bottle sha256 is merged here by the bottle workflow once this formula is

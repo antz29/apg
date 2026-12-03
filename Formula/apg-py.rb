@@ -9,14 +9,14 @@ class ApgPy < Formula
   desc "Python scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.32.6",
-      revision: "b3043caf413cfa62222e7a7cfe287c9c35c2222f"
+      tag:      "v0.33.0",
+      revision: "ee1b2e263920d54e593a97ff8c243eeaa50263f8"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.32.6"
-    rebuild 30
+    root_url "https://github.com/antz29/apg/releases/download/v0.33.0"
+    rebuild 31
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "80484c502d96c8c6c03d3057818b88ba2d4de84f3eeb2634ab9dff9cae50567f"
   end
 
