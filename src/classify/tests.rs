@@ -294,4 +294,96 @@ mod unit {
             "src"
         );
     }
+
+    /// A `context` section this crate does not declare (the navigator's
+    /// context-budget policy) must not be rejected or reinterpreted: `ApgConfig`
+    /// carries no `deny_unknown_fields`, so the config still loads with every
+    /// known section intact and `classify_code_type` returns the same
+    /// `code_type` for every kind of record, with or without the section.
+    #[test]
+    fn unknown_context_section_cannot_change_code_type() {
+        let base = r#"{
+            "default": "src",
+            "types": [
+                { "name": "test", "globs": ["**/tests.rs"] },
+                { "name": "external", "globs": ["vendor/**"] }
+            ],
+            "structural": { "include": [], "exclude": [], "code_type": "cfg" },
+            "cache": { "project-start": "auto" }
+        }"#;
+        let with_context = r#"{
+            "default": "src",
+            "types": [
+                { "name": "test", "globs": ["**/tests.rs"] },
+                { "name": "external", "globs": ["vendor/**"] }
+            ],
+            "structural": { "include": [], "exclude": [], "code_type": "cfg" },
+            "cache": { "project-start": "auto" },
+            "context": {
+                "pauseAtPercent": 40,
+                "hardAtPercent": 60,
+                "rearmBelowPercent": 10,
+                "floorTokens": 4000,
+                "enforce": "watchdog",
+                "agents": ["codebase-navigator"],
+                "replaceMode": "handover-plus-tail",
+                "handover": { "maxChars": 6000, "scratch": ".scratch" }
+            }
+        }"#;
+
+        let without: ApgConfig = serde_json::from_str(base).expect("the base config deserializes");
+        let with: ApgConfig = serde_json::from_str(with_context)
+            .expect("a config carrying the unknown context section deserializes");
+
+        // The unknown section is ignored, not folded into a known field.
+        assert_eq!(with.default, without.default);
+        assert_eq!(with.types.len(), without.types.len());
+        for (a, b) in with.types.iter().zip(&without.types) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.globs, b.globs);
+            assert_eq!(a.names, b.names);
+        }
+        assert_eq!(
+            with.structural.as_ref().and_then(|s| s.code_type.clone()),
+            without
+                .structural
+                .as_ref()
+                .and_then(|s| s.code_type.clone())
+        );
+        assert_eq!(
+            with.cache.as_ref().and_then(|c| c.project_start.clone()),
+            without.cache.as_ref().and_then(|c| c.project_start.clone())
+        );
+
+        for (path, fqn, language) in [
+            // A path matching a `types` glob.
+            ("src/tests.rs", "rust.apg.tests", "rust"),
+            // A code path matching no rule (config `default`).
+            ("src/main.rs", "rust.apg.main", "rust"),
+            // A `types` glob in a different rule.
+            ("vendor/lib.rs", "rust.lib", "rust"),
+            // A non-Markdown structural stream (configured structural type).
+            ("config.yml", "yaml.config.yml", "yaml"),
+            // Markdown keeps its built-in docs classification.
+            ("README.md", "md.README.md", "md"),
+            // An agent definition classifies like Markdown.
+            (
+                ".opencode/agents/codebase-navigator.md",
+                "agent.codebase-navigator",
+                "agent",
+            ),
+        ] {
+            assert_eq!(
+                classify_code_type(path, fqn, language, Some(&with)),
+                classify_code_type(path, fqn, language, Some(&without)),
+                "{path} ({language}) must classify identically with and without the context section"
+            );
+        }
+
+        // The built-in classifier is untouched for a config-free record.
+        assert_eq!(
+            classify_code_type("src/main.rs", "rust.apg.main", "rust", None),
+            "src"
+        );
+    }
 }
