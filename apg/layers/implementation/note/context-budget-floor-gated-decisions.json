@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "context-budget-floor-gated-decisions",
+  "body": "The watchdog and interrupt decisions use `contextState` (so `floorTokens` gates them) rather than a raw percentage comparison, keeping the watchdog/interrupt thresholds consistent with `nextBucket`/`contextState`; revisit only if the design wants floor-exempt interrupts.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
