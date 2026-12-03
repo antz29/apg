@@ -2276,13 +2276,13 @@ mod e2e {
 
         let (suite_files, agents, pruned) = install_suite(&dir).unwrap();
         // The two populations are counted separately: each fresh-install count
-        // matches its own population's total (`SUITE_TOOLS.len() + 2` suite
-        // files vs `AGENTS.len()` agents), so a mixed counter would fail one of
-        // these against the other's total.
+        // matches its own population's total (`SUITE_TOOLS.len() +
+        // SUITE_LIBS.len() + 1` suite files vs `AGENTS.len()` agents), so a
+        // mixed counter would fail one of these against the other's total.
         assert_eq!(
             suite_files,
-            SUITE_TOOLS.len() + 2,
-            "a fresh install writes every suite file (plugins + lib + guide)"
+            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1,
+            "a fresh install writes every suite file (plugins + libs + guide)"
         );
         assert_eq!(
             agents,
@@ -3109,7 +3109,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
     fn init_report_line_counts_suite_files_and_agents_separately() {
-        let suite_total = SUITE_TOOLS.len() + 2;
+        let suite_total = SUITE_TOOLS.len() + SUITE_LIBS.len() + 1;
         let agent_total = AGENTS.len();
 
         let base = std::env::temp_dir().join(format!("apg-init-report-{}", std::process::id()));
