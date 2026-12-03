@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "enforcement-level",
+  "body": "The configured escalation level — nudge, watchdog or interrupt — that decides what the guard does at the hard threshold.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
