@@ -7,19 +7,20 @@ use crate::config::{glob_match, StructuralScope};
 use crate::paths::{absolutize, repo_relative_identity};
 
 /// Directories never descended into: the git store, cargo/build output, the
-/// package manager's tree, and the project-worktree store (a nested checkout
-/// of the same repository). Generated trees (`gen`, `generated`, `dist`,
+/// package manager's tree, the project-worktree store (a nested checkout of the
+/// same repository), and Terraform's `.terraform` tree (its downloaded modules,
+/// provider plugins and state). Generated trees (`gen`, `generated`, `dist`,
 /// `build`, `out`) are deliberately NOT here: every accepted file stays in the
 /// graph and is filtered by `code_type`.
 ///
-/// `.git` and `.worktrees` also happen to be hidden, but the taxonomy does not
-/// prune hidden trees wholesale — `.github/`, `.cargo/` and the config dotfiles
-/// are claimed like any other authored content.
+/// `.git`, `.worktrees` and `.terraform` also happen to be hidden, but the
+/// taxonomy does not prune hidden trees wholesale — `.github/`, `.cargo/` and
+/// the config dotfiles are claimed like any other authored content.
 ///
 /// The walk additionally prunes a top-level `apg/` — the project layout itself
 /// (config, layers, transient state), not authored content — but only at the
 /// scan root: a nested `apg/` deeper in the tree is claimed like any directory.
-const EXCLUDED_DIRS: &[&str] = &["target", "node_modules", ".git", ".worktrees"];
+const EXCLUDED_DIRS: &[&str] = &["target", "node_modules", ".git", ".worktrees", ".terraform"];
 
 /// The code-frontend extensions the structural scanner never claims: a file a
 /// code frontend parses stays that frontend's. This is the UNION of every
