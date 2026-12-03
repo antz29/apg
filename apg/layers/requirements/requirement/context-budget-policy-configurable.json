@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-policy-configurable",
+  "body": "A project's `context` section in `apg/config.json` sets the pause, hard and re-arm percentages, the token floor, the enforcement level, the guarded agents, the replacement mode and the handover cap.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
