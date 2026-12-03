@@ -838,4 +838,25 @@ Patch only.
             "a mergeable JSON object must not be refused"
         );
     }
+
+    /// Every relative `../lib/<name>` import of every shipped plugin names a lib
+    /// in the shipped-lib manifest — the invariant `install_suite` only warns
+    /// about — and the guard fires for a synthetic undeclared import.
+    #[test]
+    fn every_suite_tool_lib_import_is_a_shipped_lib() {
+        assert!(
+            missing_suite_lib_imports(SUITE_TOOLS, SUITE_LIBS).is_empty(),
+            "every shipped plugin's ../lib import must name a shipped lib"
+        );
+
+        let missing = missing_suite_lib_imports(
+            &[("plugin.ts", "import { x } from \"../lib/missing.ts\"")],
+            &[("apg.ts", "")],
+        );
+        assert_eq!(
+            missing,
+            vec![("plugin.ts", "missing.ts")],
+            "the guard must report the undeclared import"
+        );
+    }
 }
