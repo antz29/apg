@@ -484,6 +484,11 @@ pub fn id_prefix_for(language: &str) -> &'static str {
         // from `x` (the unknown-id fallback) so a merged agent stream cannot
         // collide opaque ids.
         "agent" => "ag",
+        // Terraform and Bicep each get a distinct prefix, distinct from every
+        // other language's and from `x` (the unknown-id fallback), so a merged
+        // `--language terraform,bicep` scan cannot collide opaque ids.
+        "terraform" => "tf",
+        "bicep" => "bp",
         _ => "x",
     }
 }
