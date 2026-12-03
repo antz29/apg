@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-needs-no-opencode-change",
+  "body": "The guard runs inside the suite plugin and the project's `apg/config.json` alone, changing neither opencode's source nor its configuration and touching no other session.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
