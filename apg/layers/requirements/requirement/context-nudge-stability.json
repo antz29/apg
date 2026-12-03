@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-nudge-stability",
+  "body": "The pause nudge carries one fixed wording per threshold band, so the request prefix stays identical across the steps of that band.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
