@@ -34,8 +34,15 @@ pub const JSONL_SCHEMA_VERSION: &str = "1";
 /// .ps1/.psm1/.psd1 files are claimed by the ps stream rather than the
 /// structural misc stream, so a `4` projection lacks the ps file edges and
 /// holds misc units for PowerShell files (the cache-key token changes, older
-/// units miss and one correctness full scan re-records them).
-pub const PROJECTION_RULES_VERSION: &str = "5";
+/// units miss and one correctness full scan re-records them). v6: the
+/// Terraform and Bicep language roots plus their Struct→File `uses` kinds are
+/// admitted (`terraform` module-source/override; `bicep`
+/// module/using/extends/import) and their files are claimed by the ia/code
+/// streams rather than the structural misc/json streams, so a `5` projection
+/// lacks those roots/edges and holds misc/json units for Terraform/Bicep files
+/// (the cache-key token changes, older units miss and one correctness full
+/// scan re-records them).
+pub const PROJECTION_RULES_VERSION: &str = "6";
 
 /// The scan config identity folded into the global cache key: the exact set of
 /// languages, path excludes, and module restrictions a scan ran with, plus the
