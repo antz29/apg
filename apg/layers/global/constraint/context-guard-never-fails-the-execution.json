@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-never-fails-the-execution",
+  "body": "A guard surface returns normally on every path: a fault or an unavailable reading is caught, recorded in scratch, and treated as no guard, never rethrown into the execution as a failure.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
