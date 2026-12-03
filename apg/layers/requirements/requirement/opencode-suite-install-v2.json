@@ -31,6 +31,11 @@
       "kind": "contains",
       "target": "requirements.requirement.init-survives-a-failed-manifest-write",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.install-ships-every-imported-lib",
+      "properties": {}
     }
   ],
   "in": [
