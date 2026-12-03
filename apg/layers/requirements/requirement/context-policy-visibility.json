@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "context-policy-visibility",
-  "body": "A policy read reports the effective context-budget configuration and the replacement mode in force, so a project with a mis-set or partially defaulted policy is diagnosable.",
+  "body": "A policy read reports the effective context-budget configuration and the replacement mode the policy sets, so a project with a mis-set or partially defaulted policy is diagnosable.",
   "properties": {
     "feature": "context-budget"
   },
