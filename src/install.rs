@@ -186,6 +186,18 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
 /// opencode's plugin discovery).
 pub const APG_LIB: &str = include_str!("../opencode-suite/lib/apg.ts");
 
+/// Every library the shipped plugins import through a relative `../lib/<name>`
+/// specifier, installed by `apg init` under `~/.config/opencode/lib/` beside
+/// the plugins. Every shipped plugin's relative `../lib/…` import must have an
+/// entry here, or opencode will discard the plugin (init warns).
+pub const SUITE_LIBS: &[(&str, &str)] = &[
+    ("apg.ts", APG_LIB),
+    (
+        "context_budget.ts",
+        include_str!("../opencode-suite/lib/context_budget.ts"),
+    ),
+];
+
 pub const APG_UPGRADE_DOC: &str = r#"# apg layout upgrades — the `apg/config.json` version field
 
 This guide is installed by `apg init` at `~/.config/opencode/lib/apg-upgrade.md`;
@@ -506,8 +518,38 @@ fn merge_plugin_pin(existing_json: &str, embedded: &str) -> Option<String> {
     Some(merged)
 }
 
+/// Every `(tool, lib)` pair where a shipped plugin imports `../lib/<lib>` but
+/// `<name>` is not among `libs`' names — the import opencode would fail to
+/// resolve, discarding the plugin. Scans each tool's content for every
+/// `from "../lib/<name>"` specifier (the suite's double-quoted imports; a
+/// multi-line import still contains `from "../lib/`). Borrows both names from
+/// the inputs. `install_suite` calls it with `SUITE_TOOLS`/`SUITE_LIBS` and
+/// warns per pair (non-fatal).
+fn missing_suite_lib_imports<'a>(
+    tools: &'a [(&'a str, &'a str)],
+    libs: &[(&str, &str)],
+) -> Vec<(&'a str, &'a str)> {
+    const IMPORT_PREFIX: &str = "from \"../lib/";
+    let mut missing = Vec::new();
+    for &(tool, content) in tools {
+        let mut rest = content;
+        while let Some(i) = rest.find(IMPORT_PREFIX) {
+            let after = &rest[i + IMPORT_PREFIX.len()..];
+            let Some(end) = after.find('"') else {
+                break;
+            };
+            let lib = &after[..end];
+            if !libs.iter().any(|(name, _)| *name == lib) {
+                missing.push((tool, lib));
+            }
+            rest = &after[end + 1..];
+        }
+    }
+    missing
+}
+
 /// Installs (or updates) the apg suite into the V2 `opencode_dir` layout: every
-/// `SUITE_TOOLS` plugin file into `plugins/`, the shared lib + upgrade guide
+/// `SUITE_TOOLS` plugin file into `plugins/`, the shipped libs + upgrade guide
 /// into `lib/` (beside the plugins, outside opencode's plugin discovery), the
 /// nine distributed agents into `agents/`, and `package.json` at the root —
 /// each written only when missing or changed — then prunes stale apg-owned
@@ -563,12 +605,22 @@ pub fn install_suite(opencode_dir: &Path) -> anyhow::Result<(usize, usize, usize
             suite_files += 1;
         }
     }
-    // The shared lib + upgrade guide live in `lib/`, beside the plugins,
+    // The shipped libs + upgrade guide live in `lib/`, beside the plugins,
     // outside opencode's plugin discovery.
     let lib_dir = opencode_dir.join("lib");
     std::fs::create_dir_all(&lib_dir)?;
-    if write_if_changed(&lib_dir.join("apg.ts"), APG_LIB)? {
-        suite_files += 1;
+    for (name, content) in SUITE_LIBS {
+        if write_if_changed(&lib_dir.join(name), content)? {
+            suite_files += 1;
+        }
+    }
+    // A shipped plugin importing a `../lib/<name>` this suite does not ship is
+    // discarded by opencode: warn per pair, naming the plugin and the lib. Init
+    // still completes (non-fatal).
+    for (plugin, lib) in missing_suite_lib_imports(SUITE_TOOLS, SUITE_LIBS) {
+        eprintln!(
+            "warning: shipped plugin `{plugin}` imports `../lib/{lib}`, which this suite does not ship; opencode will discard the plugin — install a matching apg build"
+        );
     }
     // The upgrade guide the R10 gate's block text points at.
     // Best-effort with a warning: an unwritable ~/.config/opencode must not
