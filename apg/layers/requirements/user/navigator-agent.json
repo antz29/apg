@@ -474,6 +474,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-budget-status",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-resume-after-checkpoint",
+      "properties": {}
     }
   ],
   "in": []

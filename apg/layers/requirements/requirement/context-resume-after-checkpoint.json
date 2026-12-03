@@ -7,5 +7,11 @@
     "feature": "context-budget"
   },
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    }
+  ]
 }
