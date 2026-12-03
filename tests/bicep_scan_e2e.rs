@@ -1,8 +1,12 @@
-//! Phase-03 task-13 (e2e): `apg scan` over Bicep scratch repos, driven through
-//! the CANDIDATE binary — never the apg repo. Every fixture uses Azure
-//! (`Microsoft.Storage`) naming. Every test is `#[ignore]`d and runs through
-//! `cargo test-e2e`; the staged `bicepfrontend` is required (a missing
-//! frontend fails the scan, as the terraform e2e does).
+//! Phase-03 task-13 / phase-06 task-1 (e2e): `apg scan` over Bicep scratch
+//! repos, driven through the CANDIDATE binary — never the apg repo. Every
+//! fixture uses Azure (`Microsoft.Storage`) naming. The declarations cover the
+//! frontend's whole surface: imports, types, funcs, resources (`existing`,
+//! children, decorators, spreads, built-in context values), params (`typed`,
+//! resource-typed), vars (`typed`, lambda), outputs, modules (local, ARM,
+//! registry, missing), `using` (`none` and a path) and `extends`. Every test is
+//! `#[ignore]`d and runs through `cargo test-e2e`; the staged `bicepfrontend` is
+//! required (a missing frontend fails the scan, as the terraform e2e does).
 
 mod common;
 
@@ -37,6 +41,10 @@ const BICEP_FILES: &[&str] = &[
     "tests/smoke.bicep",
     "gen/gen.bicep",
     "vendor/v.bicep",
+    "conformance.bicep",
+    "dup.bicep",
+    "params/base.bicepparam",
+    "params/none.bicepparam",
 ];
 
 const MAIN_BICEP: &str = r#"import {skuName} from './shared/store.bicep'
@@ -107,9 +115,74 @@ const VENDOR_BICEP: &str = r#"resource v 'Microsoft.Network/virtualNetworks@2023
 const BROKEN_BICEP: &str =
     "resource broken 'Microsoft.Storage/storageAccounts@2023-01-01' = {\n  name: 'x'\n";
 
+/// The conformance surface in one file: a decorated resource-typed param, a
+/// spread of a var, a lambda var, a typed var, an `existing` resource, a child
+/// resource reached through `::`, built-in `az`/`resourceGroup()`/`deployment()`
+/// context values, a registry module and a missing local module.
+const CONFORMANCE_BICEP: &str = r#"@description('the storage account to reuse')
+param storage resource 'Microsoft.Storage/storageAccounts@2023-01-01'
+
+var commonTags = {
+  env: resourceGroup().name
+}
+
+var typedTags string = 'owner'
+
+var doubled = (n) => n * 2
+
+resource parent 'Microsoft.Web/serverfarms@2023-01-01' = {
+  name: 'plan'
+  location: resourceGroup().location
+  tags: {
+    ...commonTags
+    owner: deployment().name
+  }
+  resource child 'Microsoft.Web/sites/slots@2023-01-01' = {
+    name: 'slot'
+  }
+}
+
+resource existingRes 'Microsoft.Storage/storageAccounts@2023-01-01' existing = {
+  name: 'shared'
+}
+
+resource consumer 'Microsoft.Web/sites@2023-01-01' = {
+  name: 'web'
+  location: az.resourceGroup().location
+  properties: {
+    serverFarmId: parent::child
+  }
+}
+
+module reg 'br:mcr.microsoft.com/bicep/avm/res/storage:1.0.0' = {
+  name: 'reg'
+}
+
+module gone './gone.bicep' = {
+  name: 'gone'
+}
+
+output storageOutput resource 'Microsoft.Storage/storageAccounts@2023-01-01' = existingRes
+"#;
+
+/// A duplicate declaration: the first wins, the second is one stderr diagnostic.
+const DUP_BICEP: &str = r#"param dup string = 'first'
+param dup string = 'second'
+"#;
+
+const BASE_BICEPPARAM: &str = r#"param sku = 'Standard_LRS'
+"#;
+
+/// `using none` (no file edge) beside an `extends` of a local parameter file.
+const NONE_BICEPPARAM: &str = r#"using none
+extends './base.bicepparam'
+param location = 'westeurope'
+"#;
+
 /// The root-and-subdirectory Azure Bicep fixture: an import, a user-defined
 /// type, funcs with a call, a local and an ARM `.json` module target, a
-/// `.bicepparam` `using`, a syntax error, and `tests`/`gen`/`vendor` directories.
+/// `.bicepparam` `using`, a syntax error, `tests`/`gen`/`vendor` directories,
+/// and the phase-06 conformance file plus its duplicate and parameter files.
 fn bicep_fixture() -> Vec<(&'static str, &'static str)> {
     vec![
         ("main.bicep", MAIN_BICEP),
@@ -122,6 +195,10 @@ fn bicep_fixture() -> Vec<(&'static str, &'static str)> {
         ("tests/smoke.bicep", SMOKE_BICEP),
         ("gen/gen.bicep", GEN_BICEP),
         ("vendor/v.bicep", VENDOR_BICEP),
+        ("conformance.bicep", CONFORMANCE_BICEP),
+        ("dup.bicep", DUP_BICEP),
+        ("params/base.bicepparam", BASE_BICEPPARAM),
+        ("params/none.bicepparam", NONE_BICEPPARAM),
         ("apg/config.json", CONFIG_JSON),
         ("README.md", "# scratch\n"),
     ]
@@ -161,6 +238,52 @@ const EXPECTED_STRUCTS: &[(&str, &str)] = &[
     ),
     ("bicep.gen/gen.bicep.resource.g", "gen/gen.bicep"),
     ("bicep.vendor/v.bicep.resource.v", "vendor/v.bicep"),
+    ("bicep.conformance.bicep.param.storage", "conformance.bicep"),
+    (
+        "bicep.conformance.bicep.var.commonTags",
+        "conformance.bicep",
+    ),
+    ("bicep.conformance.bicep.var.typedTags", "conformance.bicep"),
+    ("bicep.conformance.bicep.var.doubled", "conformance.bicep"),
+    (
+        "bicep.conformance.bicep.resource.parent",
+        "conformance.bicep",
+    ),
+    (
+        "bicep.conformance.bicep.resource.parent.child",
+        "conformance.bicep",
+    ),
+    (
+        "bicep.conformance.bicep.resource.existingRes",
+        "conformance.bicep",
+    ),
+    (
+        "bicep.conformance.bicep.resource.consumer",
+        "conformance.bicep",
+    ),
+    ("bicep.conformance.bicep.module.reg", "conformance.bicep"),
+    ("bicep.conformance.bicep.module.gone", "conformance.bicep"),
+    (
+        "bicep.conformance.bicep.output.storageOutput",
+        "conformance.bicep",
+    ),
+    ("bicep.dup.bicep.param.dup", "dup.bicep"),
+    (
+        "bicep.params/base.bicepparam.param.sku",
+        "params/base.bicepparam",
+    ),
+    (
+        "bicep.params/none.bicepparam.using",
+        "params/none.bicepparam",
+    ),
+    (
+        "bicep.params/none.bicepparam.extends",
+        "params/none.bicepparam",
+    ),
+    (
+        "bicep.params/none.bicepparam.param.location",
+        "params/none.bicepparam",
+    ),
 ];
 
 /// Every expected Bicep Function as `(fqn, repo-relative path)`.
@@ -181,6 +304,10 @@ const MODULE_FILES: &[(&str, &str)] = &[
     ("bicep.tests/smoke.bicep", "tests/smoke.bicep"),
     ("bicep.gen/gen.bicep", "gen/gen.bicep"),
     ("bicep.vendor/v.bicep", "vendor/v.bicep"),
+    ("bicep.conformance.bicep", "conformance.bicep"),
+    ("bicep.dup.bicep", "dup.bicep"),
+    ("bicep.params/base.bicepparam", "params/base.bicepparam"),
+    ("bicep.params/none.bicepparam", "params/none.bicepparam"),
 ];
 
 /// Every Struct-to-Struct `uses` the fixture must produce: the import binds
@@ -214,6 +341,18 @@ const USES: &[(&str, &str)] = &[
     (
         "bicep.net.bicep.resource.vnet",
         "bicep.net.bicep.param.location",
+    ),
+    (
+        "bicep.conformance.bicep.resource.parent",
+        "bicep.conformance.bicep.var.commonTags",
+    ),
+    (
+        "bicep.conformance.bicep.resource.consumer",
+        "bicep.conformance.bicep.resource.parent.child",
+    ),
+    (
+        "bicep.conformance.bicep.output.storageOutput",
+        "bicep.conformance.bicep.resource.existingRes",
     ),
 ];
 
@@ -326,9 +465,10 @@ fn file_edges(dir: &Path) -> Vec<(String, String, String)> {
 
 /// The Struct-to-File Uses the fixture must produce: the import's module file,
 /// the root `module net` target, the `.bicepparam` `using` of `main.bicep`
-/// (`../` normalised against `params/`), and the ARM `.json` module target —
-/// its File comes from the always-on structural json stream, so it is present
-/// whatever `--language` selects.
+/// (`../` normalised against `params/`), the `extends` of `params/base.bicepparam`
+/// (`./` normalised against `params/`; `using none` draws none), and the ARM
+/// `.json` module target — its File comes from the always-on structural json
+/// stream, so it is present whatever `--language` selects.
 fn expected_file_edges() -> Vec<(String, String, String)> {
     let e =
         |s: &str, f: &str, k: &str| (s.to_string(), f.to_string(), format!(r#"{{"kind":"{k}"}}"#));
@@ -340,6 +480,11 @@ fn expected_file_edges() -> Vec<(String, String, String)> {
         ),
         e("bicep.main.bicep.module.net", "net.bicep", "module"),
         e("bicep.params/dev.bicepparam.using", "main.bicep", "using"),
+        e(
+            "bicep.params/none.bicepparam.extends",
+            "params/base.bicepparam",
+            "extends",
+        ),
         e(
             "bicep.legacy.bicep.module.arm",
             "arm/template.json",
@@ -354,6 +499,26 @@ fn expected_file_edges() -> Vec<(String, String, String)> {
 fn spliced(log: &str) -> bool {
     log.lines()
         .any(|l| l.contains("[load]") && l.trim_end().ends_with("full load skipped"))
+}
+
+/// The staged `bicepfrontend` the candidate spawns
+/// (`<profile>/frontends/bicepfrontend`), resolved from `testutil::apg_bin()`.
+/// Fails loudly naming the build when it is absent.
+fn bicep_frontend_bin() -> PathBuf {
+    let dir = common::apg_bin()
+        .parent()
+        .expect("apg binary has a parent")
+        .join("frontends");
+    let bin = ["bicepfrontend", "bicepfrontend.exe"]
+        .iter()
+        .map(|n| dir.join(n))
+        .find(|p| p.is_file());
+    bin.unwrap_or_else(|| {
+        panic!(
+            "bicepfrontend not staged in {} — build it first: cargo build",
+            dir.display()
+        )
+    })
 }
 
 /// A `.bicep`/`.bicepparam` File test on `v`, in any case.
@@ -841,9 +1006,9 @@ mod e2e {
         });
     }
 
-    /// The file-dependency edges (module, import, using) survive the full
-    /// scan, the branch seed, a spliced edit of the root file, and a `--force`
-    /// rebuild that reproduces the spliced graph.
+    /// The file-dependency edges (module, import, using, extends) survive the
+    /// full scan, the branch seed, a spliced edit of the root file, and a
+    /// `--force` rebuild that reproduces the spliced graph.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_full_and_spliced_builds() {
@@ -855,5 +1020,226 @@ mod e2e {
         p.step(&[("main.bicep", &touched)], |_, _| {
             assert_eq!(file_edges(&p.wt), want, "after a spliced root edit");
         });
+    }
+
+    /// The conformance surface: an `existing` resource, a child resource with
+    /// its `Contains` and `::` accessor `Uses`, a decorated resource-typed
+    /// `param`, a spread, a lambda, a typed `var`, and a resource-typed
+    /// `output` all render; built-in `az`/`resourceGroup()`/`deployment()`
+    /// context values draw no unresolved reference.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
+    fn conformance_declarations_and_context_values_render() {
+        let repo = bicep_repo("bicep-conformance", &bicep_fixture());
+        let (out, log) = scan(&repo, &["--language", LANG]);
+        assert!(out.status.success(), "scan: {log}");
+        let root = &repo.root;
+
+        let structs = pairs(
+            root,
+            "MATCH (n:Struct) WHERE n.fqn STARTS WITH 'bicep.' RETURN n.fqn, n.path",
+            "n.fqn",
+            "n.path",
+        );
+        for fqn in [
+            "bicep.conformance.bicep.param.storage",
+            "bicep.conformance.bicep.var.typedTags",
+            "bicep.conformance.bicep.var.doubled",
+            "bicep.conformance.bicep.resource.existingRes",
+            "bicep.conformance.bicep.resource.parent.child",
+            "bicep.conformance.bicep.output.storageOutput",
+        ] {
+            assert!(
+                structs.iter().any(|(f, _)| f == fqn),
+                "missing Struct {fqn}: {structs:#?}"
+            );
+        }
+
+        let contains = pairs(
+            root,
+            "MATCH (s:Struct)-[:Contains]->(c:Struct) RETURN s.fqn, c.fqn",
+            "s.fqn",
+            "c.fqn",
+        );
+        assert!(
+            contains.contains(&(
+                "bicep.conformance.bicep.resource.parent".to_string(),
+                "bicep.conformance.bicep.resource.parent.child".to_string()
+            )),
+            "the child resource hangs under its parent: {contains:#?}"
+        );
+
+        let uses = pairs(
+            root,
+            "MATCH (s:Struct)-[:Uses]->(t:Struct) WHERE s.fqn STARTS WITH 'bicep.' RETURN s.fqn, t.fqn",
+            "s.fqn",
+            "t.fqn",
+        );
+        for (s, t) in [
+            (
+                "bicep.conformance.bicep.resource.parent",
+                "bicep.conformance.bicep.var.commonTags",
+            ),
+            (
+                "bicep.conformance.bicep.resource.consumer",
+                "bicep.conformance.bicep.resource.parent.child",
+            ),
+            (
+                "bicep.conformance.bicep.output.storageOutput",
+                "bicep.conformance.bicep.resource.existingRes",
+            ),
+        ] {
+            assert!(
+                uses.iter().any(|(a, b)| (a.as_str(), b.as_str()) == (s, t)),
+                "missing Uses {s} -> {t}: {uses:#?}"
+            );
+        }
+
+        let targets = pairs(
+            root,
+            "MATCH (u:UnresolvedTarget) RETURN u.fqn, u.category",
+            "u.fqn",
+            "u.category",
+        );
+        for builtin in ["az", "resourceGroup", "deployment"] {
+            assert!(
+                !targets.iter().any(|(f, _)| f == builtin),
+                "built-in {builtin} must not be an unresolved target: {targets:#?}"
+            );
+        }
+    }
+
+    /// A registry module path is an `external` unresolved target named as
+    /// written; a missing local module path is an `unknown` one named by its
+    /// normalised repo-relative path.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
+    fn registry_and_missing_local_module_paths_classify_external_and_unknown() {
+        let repo = bicep_repo("bicep-registry", &bicep_fixture());
+        let (out, log) = scan(&repo, &["--language", LANG]);
+        assert!(out.status.success(), "scan: {log}");
+
+        let edges = pairs(
+            &repo.root,
+            "MATCH (s:Struct)-[:UnresolvedUse]->(u:UnresolvedTarget) WHERE s.fqn STARTS WITH 'bicep.' RETURN s.fqn, u.fqn",
+            "s.fqn",
+            "u.fqn",
+        );
+        assert!(
+            edges.contains(&(
+                "bicep.conformance.bicep.module.reg".to_string(),
+                "br:mcr.microsoft.com/bicep/avm/res/storage:1.0.0".to_string()
+            )),
+            "the registry module is unresolved as written: {edges:#?}"
+        );
+        assert!(
+            edges.contains(&(
+                "bicep.conformance.bicep.module.gone".to_string(),
+                "gone.bicep".to_string()
+            )),
+            "the missing local module is unresolved by its normalised path: {edges:#?}"
+        );
+
+        let categories = pairs(
+            &repo.root,
+            "MATCH (u:UnresolvedTarget) RETURN u.fqn, u.category",
+            "u.fqn",
+            "u.category",
+        );
+        assert!(
+            categories.contains(&(
+                "br:mcr.microsoft.com/bicep/avm/res/storage:1.0.0".to_string(),
+                "external".to_string()
+            )),
+            "{categories:#?}"
+        );
+        assert!(
+            categories.contains(&("gone.bicep".to_string(), "unknown".to_string())),
+            "{categories:#?}"
+        );
+    }
+
+    /// `using none` draws no file edge; the sibling `extends` draws its own to
+    /// the normalised local `.bicepparam` path.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
+    fn using_none_draws_no_file_edge_while_extends_draws_its_own() {
+        let repo = bicep_repo("bicep-using-none", &bicep_fixture());
+        let (out, log) = scan(&repo, &["--language", LANG]);
+        assert!(out.status.success(), "scan: {log}");
+        let edges = file_edges(&repo.root);
+        assert!(
+            edges.contains(&(
+                "bicep.params/none.bicepparam.extends".to_string(),
+                "params/base.bicepparam".to_string(),
+                r#"{"kind":"extends"}"#.to_string()
+            )),
+            "the extends keeps its file edge: {edges:#?}"
+        );
+        assert!(
+            !edges
+                .iter()
+                .any(|(s, _, _)| s == "bicep.params/none.bicepparam.using"),
+            "`using none` draws no file edge: {edges:#?}"
+        );
+    }
+
+    /// A duplicate declaration is one diagnostic on the frontend log and the
+    /// scan continues; only the first declaration is kept.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
+    fn duplicate_declaration_keeps_the_first_and_reports_a_diagnostic() {
+        let repo = bicep_repo("bicep-duplicate", &bicep_fixture());
+        let (out, log) = scan(&repo, &["--language", LANG]);
+        assert!(out.status.success(), "scan: {log}");
+
+        let kept = pairs(
+            &repo.root,
+            "MATCH (n:Struct) WHERE n.fqn = 'bicep.dup.bicep.param.dup' RETURN n.fqn, n.start_line",
+            "n.fqn",
+            "n.start_line",
+        );
+        assert_eq!(
+            kept,
+            vec![("bicep.dup.bicep.param.dup".to_string(), "1".to_string())],
+            "only the first declaration is kept"
+        );
+
+        let frontend_log = std::fs::read_to_string(repo.root.join("apg/.trans/apg-frontend.log"))
+            .expect("the scan writes apg/.trans/apg-frontend.log");
+        assert!(
+            frontend_log.contains("dup.bicep:2: duplicate declaration param.dup"),
+            "the duplicate is diagnosed: {frontend_log}"
+        );
+    }
+
+    /// A failing `bicepfrontend` run exits non-zero and its reason is the last
+    /// stderr line (the staged binary with no root argument).
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
+    fn frontend_failure_reports_its_reason_as_the_last_stderr_line() {
+        let bin = bicep_frontend_bin();
+        let out = std::process::Command::new(&bin)
+            .output()
+            .unwrap_or_else(|e| panic!("spawn {}: {e}", bin.display()));
+        assert!(
+            !out.status.success(),
+            "a failed run exits non-zero: {out:?}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "a failed run emits no facts: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let last = stderr.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with("bicepfrontend: "),
+            "the last stderr line carries the reason: {stderr}"
+        );
+        assert!(
+            last.contains("usage: bicepfrontend"),
+            "the reason names the usage: {stderr}"
+        );
     }
 }
