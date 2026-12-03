@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-installs-a-summary-not-history",
+  "body": "The guard installs a handover as a compaction summary and never edits, deletes or replays session history rows, so no guard checkpoint rewrites the transcript.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
