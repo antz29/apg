@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "context-guard-degradation",
-  "body": "An absent or malformed `context` section leaves the guard inert, and every scan and suite tool behaves identically whether the section is present or absent.",
+  "body": "An absent or malformed `context` section leaves the guard inert, and no scan or suite tool other than the guard's own surfaces behaves differently whether the section is present or absent.",
   "properties": {
     "feature": "context-budget"
   },
