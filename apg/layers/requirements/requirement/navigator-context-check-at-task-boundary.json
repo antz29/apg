@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-context-check-at-task-boundary",
+  "body": "The navigator reads its context fill at each task boundary, and at the pause threshold it finishes the current task, writes the handover, and dispatches the next task only after the checkpoint.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
