@@ -286,9 +286,9 @@ the read-only `apg_review`, make the fix or propose a wont-fix, and return an
   contract), `build.rs` (compiles and stages every frontend), root
   `Cargo.toml`/`Cargo.lock`, `rust-toolchain.toml`/`.cargo/config.toml` (pinned
   toolchain + `cargo test-unit`/`test-int`/`test-e2e` aliases), `install.sh`,
-  `Formula/**` (the `scanner` formula + ten per-language formulae: `apg-go`, `apg-java`,
+  `Formula/**` (the `scanner` formula + twelve per-language formulae: `apg-go`, `apg-java`,
   `apg-cpp`, `apg-rust`, `apg-ts`, `apg-csharp`, `apg-py`, `apg-cobol`,
-  `apg-sql`, `apg-ps`),
+  `apg-sql`, `apg-ps`, `apg-terraform`, `apg-bicep`),
   `.github/**`, and `AGENTS.md`.
 - **Not yours**: `src/**` (root crate → core implementer; frontends → their
   agents), `opencode-suite/**` (core implementer), `README.md`

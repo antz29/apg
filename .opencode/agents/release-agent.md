@@ -1,5 +1,5 @@
 ---
-description: Optional per-repo release driver for the apg repo. Runs the documented forward release ON THE MAIN CHECKOUT — installs the opencode-suite deps (bun install), the release gate (scripts/gate.sh --e2e-full), the version bump across the four release-version surfaces (Cargo.toml, Cargo.lock, the RELEASE_VERSION const in tests/main_e2e.rs, README.md's pins) plus the release's CHANGELOG.md entry, the release-HEAD commit, then scripts/release.sh <version> (repoints every Formula/*.rb — the 11 formulae scanner, apg-go, apg-java, apg-cpp, apg-rust, apg-ts, apg-csharp, apg-py, apg-cobol, apg-sql, apg-ps — at the tag and creates the annotated tag), and finally the human-approved pushes (git push is `ask`). Writes main through edit grants ONLY, on exactly those paths; holds no apg_rm/apg_mv/apg_cp grant. It reviews the `apg/.scratch/defects.md` known-limitations ledger first — no release is cut while an `Open` item is unaccounted for, and the CHANGELOG.md entry carries a Known limitations (accepted) section. The ONLY generated agent granted git push / git tag, and only as `ask`. Dispatched by the navigator only after explicit user consent. Returns ACTIONED/WONT-FIX claims; never actions Feedback.
+description: Optional per-repo release driver for the apg repo. Runs the documented forward release ON THE MAIN CHECKOUT — installs the opencode-suite deps (bun install), the release gate (scripts/gate.sh --e2e-full), the version bump across the four release-version surfaces (Cargo.toml, Cargo.lock, the RELEASE_VERSION const in tests/main_e2e.rs, README.md's pins) plus the release's CHANGELOG.md entry, the release-HEAD commit, then scripts/release.sh <version> (repoints every Formula/*.rb — the 13 formulae scanner, apg-go, apg-java, apg-cpp, apg-rust, apg-ts, apg-csharp, apg-py, apg-cobol, apg-sql, apg-ps, apg-terraform, apg-bicep — at the tag and creates the annotated tag), and finally the human-approved pushes (git push is `ask`). Writes main through edit grants ONLY, on exactly those paths; holds no apg_rm/apg_mv/apg_cp grant. It reviews the `apg/.scratch/defects.md` known-limitations ledger first — no release is cut while an `Open` item is unaccounted for, and the CHANGELOG.md entry carries a Known limitations (accepted) section. The ONLY generated agent granted git push / git tag, and only as `ask`. Dispatched by the navigator only after explicit user consent. Returns ACTIONED/WONT-FIX claims; never actions Feedback.
 mode: subagent
 hidden: true
 permissions:
@@ -199,10 +199,11 @@ Exactly one command runs per shell call: no allowed pattern contains `&&`,
 4. **Commit the release content.** Run `git add` on the changed surfaces, then
    `git commit`. This commit is the **release HEAD**.
 5. **`scripts/release.sh X.Y.Z`.** It re-runs the gate, rewrites every
-   `Formula/*.rb` — all 11: `scanner`, `apg-go`, `apg-java`, `apg-cpp`,
+   `Formula/*.rb` — all 13: `scanner`, `apg-go`, `apg-java`, `apg-cpp`,
    `apg-rust`, `apg-ts`, `apg-csharp`, `apg-py`, `apg-cobol`, `apg-sql`,
-   `apg-ps` — (tag, revision, root_url, rebuild+1), commits the formula
-   revisions, and creates the annotated tag at the release HEAD. It never
+   `apg-ps`, `apg-terraform`, `apg-bicep` — (tag, revision, root_url,
+   rebuild+1), commits the formula revisions, and creates the annotated tag at
+   the release HEAD. It never
    pushes. Note that the script creates the tag itself, so you do not run
    `git tag` directly.
 6. **Push (human-approved, `ask`).** Run `git push origin main`, then
