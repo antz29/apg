@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-acts-only-on-a-known-fill",
+  "body": "The guard acts only on a measured fill, so an unknown, unreadable or zero reading triggers no nudge, compaction or escalation.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
