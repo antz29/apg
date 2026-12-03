@@ -43,6 +43,7 @@ import {
 import apgQuery from "../tools/apg_query.ts"
 import apgScan from "../tools/apg_scan.ts"
 import apgProject from "../tools/apg_project.ts"
+import { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
 
 /// A faked opencode 2.x tool-executor context — the V2 shape
 /// `{ agent, sessionID, messageID, id }` (no V1 `directory`/`worktree`) — plus
@@ -1404,4 +1405,113 @@ test.skipIf(!enabled || !binary)(
     }
   },
   60000,
+)
+
+// CONTEXT-BUDGET HANDOVER, REAL I/O. `apg_context action=handover` is the one
+// place this suite writes a durable document: `contextHandover` resolves the
+// worktree, parses the `apg/config.json` `context` policy, validates the body
+// against its cap, writes `<worktree>/apg/.scratch/handover-<project>-<n>.md`
+// through its real `node:fs/promises` writer (the caller here omits
+// `writeHandover`, so the production fallback writes), and queues exactly one
+// steer compaction. The compaction-hook summary/no-op behaviour stays in the
+// unit/int file (`tests/context_budget.test.ts`); this tier proves the
+// worktree-rooted scratch path and the bytes on disk. Scratch /tmp fixture
+// only, never a real project (`global.constraint.no-real-project-test`).
+test.skipIf(!enabled)(
+  "e2e: apg_context handover writes the durable scratch document under the worktree and queues one steer compaction",
+  async () => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-handover-"))
+    fs.mkdirSync(path.join(fixture, "apg"), { recursive: true })
+    fs.writeFileSync(
+      path.join(fixture, "apg", "config.json"),
+      JSON.stringify({
+        version: "0.0.0",
+        context: {
+          pauseAtPercent: 40,
+          hardAtPercent: 60,
+          rearmBelowPercent: 10,
+          floorTokens: 4000,
+          enforce: "watchdog",
+          agents: ["codebase-navigator"],
+          replaceMode: "handover-plus-tail",
+          handover: { maxChars: 6000, scratch: true },
+        },
+      }),
+    )
+
+    // Only project resolution and the config read are shaped to the fixture; the
+    // real filesystem write stays the production default.
+    const deps = {
+      resolveWorktree: async () => fixture,
+      readConfig: async (worktree: string) =>
+        (JSON.parse(fs.readFileSync(path.join(worktree, "apg", "config.json"), "utf8")) as { context?: unknown })
+          .context,
+    }
+
+    const compactions: Array<{ sessionID: string; delivery?: "steer" | "queue" }> = []
+    const surface = {
+      session: {
+        compact: async (input: { sessionID: string; delivery?: "steer" | "queue" }) => {
+          compactions.push({ sessionID: input.sessionID, delivery: input.delivery })
+        },
+        context: async () => [],
+        get: async () => ({}),
+      },
+      model: { list: async () => ({ data: [] }) },
+    } as unknown as ContextSurface
+
+    const body = [
+      "## Where we are",
+      "- project: proj",
+      "- branch: navigator-context-budget",
+      "",
+      "## Staged flow position",
+      "- stage: 8, phase 3, task 4",
+      "",
+      "## Next dispatch",
+      "- agent.implementer against plan.phase-03.task-4",
+    ].join("\n")
+
+    try {
+      const reply = await contextHandover(
+        surface,
+        v2Context(fixture),
+        "proj",
+        { body, nextTask: "plan.phase-03.task-4", nextAgent: "agent.implementer" },
+        deps,
+      )
+      if ("error" in reply) throw new Error(`handover refused: ${reply.error}`)
+
+      expect(reply.path).toBe(path.join(fixture, "apg", ".scratch", "handover-proj-1.md"))
+      expect(existsSync(reply.path)).toBe(true)
+      expect(fs.readFileSync(reply.path, "utf8")).toBe(body)
+      expect(reply.note.length).toBeGreaterThan(0)
+      expect(compactions).toEqual([{ sessionID: "s1", delivery: "steer" }])
+
+      // A second handover lands the next ordinal; an over-cap body is refused
+      // and writes and queues nothing.
+      const second = await contextHandover(surface, v2Context(fixture), "proj", { body }, deps)
+      if ("error" in second) throw new Error(`handover refused: ${second.error}`)
+      expect(second.path).toBe(path.join(fixture, "apg", ".scratch", "handover-proj-2.md"))
+      expect(fs.readFileSync(second.path, "utf8")).toBe(body)
+
+      const refused = await contextHandover(
+        surface,
+        v2Context(fixture),
+        "proj",
+        { body: "x".repeat(6001) },
+        deps,
+      )
+      if (!("error" in refused)) throw new Error("expected the over-cap body to be refused")
+      expect(refused.error).toContain("6000-char cap")
+      expect(compactions).toHaveLength(2)
+      expect(fs.readdirSync(path.join(fixture, "apg", ".scratch")).sort()).toEqual([
+        "handover-proj-1.md",
+        "handover-proj-2.md",
+      ])
+    } finally {
+      fs.rmSync(fixture, { recursive: true, force: true })
+    }
+  },
+  15000,
 )
