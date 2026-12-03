@@ -1,4 +1,20 @@
 {
+  "context": {
+    "agents": [
+      "codebase-navigator"
+    ],
+    "basis": "limit.context",
+    "enforce": "watchdog",
+    "floorTokens": 4000,
+    "handover": {
+      "maxChars": 6000,
+      "scratch": true
+    },
+    "hardAtPercent": 60,
+    "pauseAtPercent": 40,
+    "rearmBelowPercent": 10,
+    "replaceMode": "handover-plus-tail"
+  },
   "default": "src",
   "types": [
     {
@@ -16,19 +32,5 @@
       "name": "test"
     }
   ],
-  "context": {
-    "pauseAtPercent": 40,
-    "hardAtPercent": 60,
-    "rearmBelowPercent": 10,
-    "floorTokens": 4000,
-    "basis": "limit.context",
-    "enforce": "watchdog",
-    "agents": ["codebase-navigator"],
-    "replaceMode": "handover-plus-tail",
-    "handover": {
-      "maxChars": 6000,
-      "scratch": true
-    }
-  },
-  "version": "0.33.0"
+  "version": "0.34.0"
 }
