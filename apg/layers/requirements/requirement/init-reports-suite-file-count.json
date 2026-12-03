@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "init-reports-suite-file-count",
-  "body": "apg init's success line reports the suite files it wrote or updated against the suite-file total, counting the tool plugins, the shared library, and the upgrade guide.",
+  "body": "apg init's success line reports the suite files it wrote or updated against the suite-file total, counting the tool plugins, every shipped library, and the upgrade guide.",
   "properties": {
     "feature": "init-install-report"
   },
