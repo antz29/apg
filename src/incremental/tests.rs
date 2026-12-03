@@ -398,3 +398,139 @@ mod unit {
         ));
     }
 }
+
+/// An in-memory manifest holding `paths` (OIDs irrelevant to widening).
+fn manifest_of(paths: &[&str]) -> crate::cache::Manifest {
+    crate::cache::Manifest {
+        root: String::new(),
+        entries: paths
+            .iter()
+            .map(|p| (p.to_string(), "oid".to_string()))
+            .collect(),
+    }
+}
+
+/// Owned target set from string literals.
+fn set_of(paths: &[&str]) -> BTreeSet<String> {
+    paths.iter().map(|p| p.to_string()).collect()
+}
+
+/// The manifest and terraform member list the `terraform::widen_targets` int
+/// tests share.
+const TERRAFORM_MANIFEST: &[&str] = &[
+    "main.tf",
+    "prod.tfvars",
+    "main.tf.json",
+    "prod.tfvars.json",
+    "main.tofu",
+    "main.tofu.json",
+    "x.tftest.hcl",
+    "x.tofutest.hcl",
+    ".terraform.lock.hcl",
+    "sub/net.tf",
+    "plain.hcl",
+    "config.json",
+    "main.go",
+];
+
+/// The manifest the `bicep::widen_targets` int tests share.
+const BICEP_MANIFEST: &[&str] = &[
+    "main.bicep",
+    "modules/net.bicep",
+    "prod.bicepparam",
+    "main.go",
+];
+
+mod int {
+    use super::*;
+
+    /// `terraform::widen_targets` (with the real `incremental::language_of`)
+    /// leaves a set holding no terraform file exactly as given, the empty set
+    /// included.
+    #[test]
+    fn terraform_widen_targets_leaves_a_terraform_free_set_unchanged() {
+        let manifest = manifest_of(TERRAFORM_MANIFEST);
+        for given in [set_of(&["a.go", "README.md"]), set_of(&[])] {
+            let mut targets = given.clone();
+            crate::terraform::widen_targets(&mut targets, &manifest);
+            assert_eq!(targets, given);
+        }
+    }
+
+    /// One terraform target widens to every manifest terraform file; non-terraform
+    /// targets (including `plain.hcl`, `config.json` and `main.go`) are never
+    /// added, and a deleted terraform path absent from the manifest is kept.
+    ///
+    /// Real scan-level spliced-vs-full graph parity is the e2e tier
+    /// (`tests/splice_e2e.rs` and the scan e2e binaries); this int test pins the
+    /// target-set condition that parity depends on — after widening, the set's
+    /// terraform members equal the full manifest terraform set.
+    #[test]
+    fn terraform_widen_targets_widens_one_terraform_file_to_every_manifest_terraform_file() {
+        let manifest = manifest_of(TERRAFORM_MANIFEST);
+        let terraform_files = [
+            "main.tf",
+            "prod.tfvars",
+            "main.tf.json",
+            "prod.tfvars.json",
+            "main.tofu",
+            "main.tofu.json",
+            "x.tftest.hcl",
+            "x.tofutest.hcl",
+            ".terraform.lock.hcl",
+            "sub/net.tf",
+        ];
+
+        let mut targets = set_of(&["a.go", "sub/net.tf"]);
+        crate::terraform::widen_targets(&mut targets, &manifest);
+        let mut want = set_of(&terraform_files);
+        want.insert("a.go".to_string());
+        assert_eq!(targets, want);
+
+        // The manifest's terraform files and the widened set's terraform members
+        // are exactly the same set (the spliced-vs-full parity condition).
+        let widened: BTreeSet<String> = targets
+            .iter()
+            .filter(|t| crate::incremental::language_of(t) == "terraform")
+            .cloned()
+            .collect();
+        let in_manifest: BTreeSet<String> = manifest
+            .entries
+            .keys()
+            .filter(|k| crate::incremental::language_of(k) == "terraform")
+            .cloned()
+            .collect();
+        assert_eq!(widened, in_manifest);
+
+        // A deleted terraform target absent from the manifest stays beside the
+        // widened manifest terraform files.
+        let mut targets = set_of(&["gone.tf"]);
+        crate::terraform::widen_targets(&mut targets, &manifest);
+        let mut want = set_of(&terraform_files);
+        want.insert("gone.tf".to_string());
+        assert_eq!(targets, want);
+    }
+
+    /// One bicep target widens to every manifest bicep file, adding no non-bicep
+    /// manifest file, and a bicep-free set is left untouched. Real scan-level
+    /// spliced-vs-full graph parity is the e2e tier (`tests/splice_e2e.rs` and
+    /// the scan e2e binaries); this int test pins the target-set condition it
+    /// depends on.
+    #[test]
+    fn bicep_widen_targets_widens_one_bicep_file_to_every_manifest_bicep_file() {
+        let manifest = manifest_of(BICEP_MANIFEST);
+
+        let mut targets = set_of(&["modules/net.bicep"]);
+        crate::bicep::widen_targets(&mut targets, &manifest);
+        assert_eq!(
+            targets,
+            set_of(&["main.bicep", "modules/net.bicep", "prod.bicepparam"])
+        );
+
+        for given in [set_of(&["main.go", "README.md"]), set_of(&[])] {
+            let mut targets = given.clone();
+            crate::bicep::widen_targets(&mut targets, &manifest);
+            assert_eq!(targets, given);
+        }
+    }
+}
