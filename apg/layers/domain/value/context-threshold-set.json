@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "context-threshold-set",
+  "body": "The pause, hard and re-arm percentages together with the token floor, deciding when the guard nudges, escalates and re-arms.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
