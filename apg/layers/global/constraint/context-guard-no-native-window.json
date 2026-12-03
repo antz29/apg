@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "context-guard-no-native-window",
+  "body": "The guard never installs a native message window as a checkpoint, so a handover never depends on a recorded provider and model identity and never vanishes on a model switch.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
