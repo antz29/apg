@@ -34,7 +34,7 @@
 #   scripts/gate.sh --reclaim
 #                            # the manual form of the build-budget reclaim: remove
 #                            #     the checkout's derived build trees (the main
-#                            #     checkout's target/ plus the six src/<lib>/target
+#                            #     checkout's target/ plus the eight src/<lib>/target
 #                            #     roots), refusing when the caller exported
 #                            #     CARGO_TARGET_DIR
 #   scripts/gate.sh --reclaim --selftest
@@ -44,8 +44,9 @@
 # BUILD BUDGET (the default, --e2e and --e2e-full run all include it)
 # Before the first compiling cargo step (`cargo clippy`) the gate measures the
 # checkout's derived build trees — the same reclaim set: the main checkout's
-# target/ plus the six src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/
-# target roots — and, when that output exceeds the budget, reclaims it
+# target/ plus the eight src/{rustlib,structlib,pylib,cobollib,pslib,agentlib,
+# terraformlib,biceplib}/target roots — and, when that output exceeds the
+# budget, reclaims it
 # automatically through the same path as `--reclaim`, then continues. The
 # budget defaults to 10 GiB (10737418240 bytes) and is overridden only through
 # the environment variable APG_GATE_BUILD_BUDGET (a byte size: a plain integer
@@ -117,7 +118,7 @@ CALLER_TARGET_DIR="${CARGO_TARGET_DIR:-}"
 # --- reclaim: remove the checkout's derived build trees ----------------------
 #
 # `cargo build` writes one target root per checkout — the main checkout's
-# target/, plus the six standalone crates' crate-local roots — and nothing
+# target/, plus the eight standalone crates' crate-local roots — and nothing
 # cleans it. `--reclaim` removes only those default-derived roots. The pinned
 # predicate: it refuses, with a named error and nothing deleted, when the
 # CALLER exported a non-empty CARGO_TARGET_DIR — an explicitly pointed target
@@ -134,10 +135,10 @@ reclaim_root() {
 }
 
 # The derived build trees of a checkout root, one per line: its target/ plus
-# the six standalone crates' crate-local roots.
+# the eight standalone crates' crate-local roots.
 reclaim_paths() {
   printf '%s\n' "$1/target"
-  for crate in rustlib structlib pylib cobollib pslib agentlib; do
+  for crate in rustlib structlib pylib cobollib pslib agentlib terraformlib biceplib; do
     printf '%s/src/%s/target\n' "$1" "$crate"
   done
 }
@@ -159,14 +160,14 @@ reclaim_selftest() {
   printf 'reclaim selftest: scratch root %s\n' "$scratch"
 
   # Repopulate the scratch checkout's derived build trees from nothing: the
-  # target/, frontend staging, e2e-log and six crate roots a real build leaves.
+  # target/, frontend staging, e2e-log and eight crate roots a real build leaves.
   selftest_populate() {
     local c
     rm -rf -- "$scratch"
     mkdir -p "$scratch/target/debug/frontends" "$scratch/target/release/frontends" "$scratch/target/e2e-logs"
     : >"$scratch/target/debug/frontends/probe"
     : >"$scratch/target/e2e-logs/probe"
-    for c in rustlib structlib pylib cobollib pslib agentlib; do
+    for c in rustlib structlib pylib cobollib pslib agentlib terraformlib biceplib; do
       mkdir -p "$scratch/src/$c/target"
       : >"$scratch/src/$c/target/probe"
     done
@@ -178,7 +179,7 @@ reclaim_selftest() {
   selftest_payload() {
     local c
     dd if=/dev/zero of="$scratch/target/debug/frontends/payload" bs=1024 count=64 2>/dev/null
-    for c in rustlib structlib pylib cobollib pslib agentlib; do
+    for c in rustlib structlib pylib cobollib pslib agentlib terraformlib biceplib; do
       dd if=/dev/zero of="$scratch/src/$c/target/payload" bs=1024 count=4 2>/dev/null
     done
   }
