@@ -71,6 +71,33 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The version write is a targeted field edit over the parsed object, not
+    /// a rewrite of the known fields: the whole JSON round-trips (a `context`
+    /// section included) and only `version` differs from the input.
+    #[test]
+    #[ignore = "e2e tier: real I/O (apg/config.json on disk); run via cargo test-e2e"]
+    fn ensure_config_version_preserves_a_context_section() {
+        let root = tmp_apg_root("context");
+        let original = r#"{"default":"src","types":[],"version":"0.10.3","context":{"pauseAtPercent":40,"hardAtPercent":60,"rearmBelowPercent":10,"floorTokens":4000,"enforce":"watchdog","agents":["codebase-navigator"],"replaceMode":"handover-plus-tail","handover":{"maxChars":6000}}}"#;
+        write_config(&root, original);
+        assert!(ensure_config_version(&root, "0.10.4").unwrap());
+        let out = std::fs::read_to_string(root.join("config.json")).unwrap();
+        let written: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(written["version"], "0.10.4");
+        // The context section round-trips verbatim, and the whole object equals
+        // the parsed input with exactly the one binary-managed field set.
+        let input: serde_json::Value = serde_json::from_str(original).unwrap();
+        assert_eq!(written["context"], input["context"], "context untouched");
+        let mut expected = input.clone();
+        expected["version"] = serde_json::Value::String("0.10.4".into());
+        assert_eq!(written, expected, "only the version field may change");
+        // Idempotent: a matching version leaves the bytes untouched.
+        assert!(!ensure_config_version(&root, "0.10.4").unwrap());
+        let again = std::fs::read_to_string(root.join("config.json")).unwrap();
+        assert_eq!(out, again);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     #[ignore = "e2e tier: real I/O (apg/config.json on disk); run via cargo test-e2e"]
     fn ensure_config_version_updates_a_stale_version() {
