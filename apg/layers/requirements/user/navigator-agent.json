@@ -479,6 +479,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-resume-after-checkpoint",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-enforcement-levels",
+      "properties": {}
     }
   ],
   "in": []
