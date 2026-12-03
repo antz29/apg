@@ -14,11 +14,14 @@ import { describe, expect, test } from "bun:test"
 import type { ToolContext } from "../lib/apg.ts"
 import {
   CONTEXT_POLICY_DEFAULTS,
+  NUDGE_TEXT,
   belowRearm,
+  clampMaxTokens,
   contextLimit,
   contextState,
   measureFill,
   measureHandover,
+  nextBucket,
   parseContextPolicy,
   totalTokens,
   type ContextPolicy,
@@ -27,7 +30,14 @@ import {
   type SessionMessageLike,
   type TokenUsageLike,
 } from "../lib/context_budget.ts"
-import { contextStatus, type ContextDeps, type ContextSurface } from "../tools/apg_context.ts"
+import {
+  applyContextHook,
+  contextPolicy,
+  contextStatus,
+  type ContextDeps,
+  type ContextHookEvent,
+  type ContextSurface,
+} from "../tools/apg_context.ts"
 
 /** The five-bucket usage of one assistant step; each omitted bucket defaults to 100. */
 function usage(buckets: { input?: number; output?: number; reasoning?: number; read?: number; write?: number } = {}): TokenUsageLike {
@@ -399,33 +409,62 @@ interface FakeSurfaceOptions {
   messages?: readonly Message[]
   sessionModel?: { id?: string; providerID?: string } | null
   models?: readonly ModelLike[]
+  /** The session's location directory the `context` hook reads the config through. */
+  location?: { directory?: string } | null
+  /** A set parentID marks a subagent session the hook must skip. */
+  parentID?: string | null
+  /** Make `session.context` reject, proving the hook swallows the fault. */
+  contextFails?: boolean
+  /** Make `model.list` reject, proving the hook swallows the fault. */
+  listFails?: boolean
 }
 
 function fakeSurface(options: FakeSurfaceOptions = {}): {
   surface: ContextSurface
   calls: { context: string[]; get: string[]; list: number }
+  /** Seams the hook must never touch; non-zero means a safety violation. */
+  safety: { wait: number; permission: number }
 } {
-  const { messages = [], sessionModel = null, models = [] } = options
+  const {
+    messages = [],
+    sessionModel = null,
+    models = [],
+    location = { directory: "/fake/worktree" },
+    parentID = null,
+    contextFails = false,
+    listFails = false,
+  } = options
   const calls = { context: [] as string[], get: [] as string[], list: 0 }
-  const surface: ContextSurface = {
+  const safety = { wait: 0, permission: 0 }
+  const surface = {
     session: {
-      async context(input) {
+      async context(input: { sessionID: string }) {
         calls.context.push(input.sessionID)
+        if (contextFails) throw new Error("session.context failed")
         return messages
       },
-      async get(input) {
+      async get(input: { sessionID: string }) {
         calls.get.push(input.sessionID)
-        return { model: sessionModel }
+        return { model: sessionModel, parentID, location }
+      },
+      async wait() {
+        safety.wait += 1
       },
     },
     model: {
       async list() {
         calls.list += 1
+        if (listFails) throw new Error("model.list failed")
         return { data: models }
       },
     },
-  }
-  return { surface, calls }
+    permission: {
+      async assert() {
+        safety.permission += 1
+      },
+    },
+  } as unknown as ContextSurface
+  return { surface, calls, safety }
 }
 
 function fakeDeps(section: unknown, worktree = "/fake/worktree"): {
@@ -548,5 +587,326 @@ describe("status action (fake session, model and config deps)", () => {
   test("status's since falls back to the first message id, else null", async () => {
     expect((await statusWith({}, { messages: [{ id: "first" }, { id: "second" }] })).status.since).toBe("first")
     expect((await statusWith({}, { messages: [] })).status.since).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Phase 2: the per-step `context` hook and the `policy` action. The hook's
+// per-session caches (fill, hysteresis bucket, already-nudged band) are
+// module-level Maps, so every case uses a fresh unique session id — no case
+// ever inherits another's latch. The model catalogue is cached per
+// provider/model, so a fresh model id per case keeps the measurements honest.
+
+let sessionSeq = 0
+let modelSeq = 0
+
+/** A unique session id, so the hook's per-session state never leaks between cases. */
+function uniqueSession(prefix: string): string {
+  sessionSeq += 1
+  return `${prefix}-${sessionSeq}`
+}
+
+/** A unique model (10 000-token window) and its catalogue entry. */
+function uniqueModel(): { ref: { id: string; providerID: string }; info: ModelLike } {
+  modelSeq += 1
+  const id = `model-${modelSeq}`
+  return { ref: { id, providerID: "prov" }, info: { id, providerID: "prov", limit: { context: 10000 } } }
+}
+
+/** One assistant step whose five-bucket total is `total` (so `total / 10000` percent). */
+function stepAt(total: number, id = "step"): Message {
+  return assistant(id, usage({ input: total - 400, output: 100, reasoning: 100, read: 100, write: 100 }))
+}
+
+/** A `ContextHookEvent` plus its observable `system` parts and `options`. */
+function hookEvent(
+  sessionID: string,
+  ref: { id?: string; providerID?: string },
+  agent = "codebase-navigator",
+  maxTokens?: number,
+): { event: ContextHookEvent; system: ContextHookEvent["system"]; options: ContextHookEvent["options"] } {
+  const system: ContextHookEvent["system"] = []
+  const options: ContextHookEvent["options"] = maxTokens === undefined ? {} : { maxTokens }
+  return { event: { sessionID, model: ref, agent, system, options }, system, options }
+}
+
+describe("per-step context hook: stable nudge wording", () => {
+  test("the pause nudge is one fixed text across steps and carries no percentage", async () => {
+    const texts: string[] = []
+    for (const total of [4500, 4700]) {
+      const model = uniqueModel()
+      const messages: Message[] = [stepAt(total)]
+      const { surface } = fakeSurface({ messages, models: [model.info] })
+      const { deps } = fakeDeps({})
+      const { event, system } = hookEvent(uniqueSession("stable"), model.ref)
+      await applyContextHook(surface, event, deps)
+      expect(system).toHaveLength(1)
+      texts.push(system[0].text)
+    }
+    // Byte-identical across the two steps of the same band...
+    expect(texts[0]).toBe(NUDGE_TEXT.pause)
+    expect(texts[1]).toBe(texts[0])
+    // ...and never interpolating the live percentage.
+    expect(texts[0]).not.toContain("%")
+    expect(texts[0]).not.toContain("45")
+    expect(texts[0]).not.toContain("47")
+  })
+
+  test("one part per step, and the wording changes only when the band changes", async () => {
+    const model = uniqueModel()
+    const messages: Message[] = [stepAt(4500)]
+    const { surface } = fakeSurface({ messages, models: [model.info] })
+    const { deps } = fakeDeps({})
+    const { event, system } = hookEvent(uniqueSession("band"), model.ref)
+
+    await applyContextHook(surface, event, deps)
+    expect(system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
+
+    messages[0] = stepAt(4700) // same pause band
+    await applyContextHook(surface, event, deps)
+    expect(system).toHaveLength(1) // no second part inside one band
+    expect(system[0].text).toBe(NUDGE_TEXT.pause)
+
+    messages[0] = stepAt(6500) // hard band
+    await applyContextHook(surface, event, deps)
+    expect(system).toHaveLength(2)
+    expect(system[1].text).toBe(NUDGE_TEXT.hard)
+    expect(system[1].text).not.toBe(NUDGE_TEXT.pause)
+    // At most one part added per step throughout.
+    expect(system.length).toBeLessThanOrEqual(2)
+  })
+})
+
+describe("hysteresis decision (nextBucket)", () => {
+  test("arms at the pause threshold and holds the latch through the band", () => {
+    expect(nextBucket("fresh", fill(4000, 40), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: "pause" })
+    expect(nextBucket("armed", fill(4500, 45), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: "pause" })
+    expect(nextBucket("armed", fill(6500, 65), DEFAULT_POLICY)).toEqual({ bucket: "paused", nudge: "hard" })
+    expect(nextBucket("paused", fill(4500, 45), DEFAULT_POLICY)).toEqual({ bucket: "paused", nudge: "pause" })
+    expect(nextBucket("fresh", fill(3000, 30), DEFAULT_POLICY)).toEqual({ bucket: "fresh", nudge: null })
+  })
+
+  test("re-arms only strictly below 10, and a transient dip above re-arm holds", () => {
+    expect(nextBucket("paused", fill(900, 9), DEFAULT_POLICY)).toEqual({ bucket: "fresh", nudge: null })
+    expect(nextBucket("armed", fill(2000, 20), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: null })
+    expect(nextBucket("armed", fill(4200, 42), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: "pause" })
+    expect(nextBucket("armed", fill(null, null), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: null })
+  })
+})
+
+describe("per-step context hook: hysteresis", () => {
+  test("arms at pause, holds through the band, re-arms only below 10 and not on a transient dip", async () => {
+    const model = uniqueModel()
+    const messages: Message[] = [stepAt(4200)]
+    const { surface } = fakeSurface({ messages, models: [model.info] })
+    const { deps } = fakeDeps({})
+    const { event, system } = hookEvent(uniqueSession("hyst"), model.ref)
+
+    await applyContextHook(surface, event, deps)
+    expect(system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause]) // armed at 42%
+
+    messages[0] = stepAt(4500) // still in the pause band
+    await applyContextHook(surface, event, deps)
+    expect(system).toHaveLength(1)
+
+    // A transient dip above the re-arm threshold does not re-arm...
+    messages[0] = stepAt(2000) // 20%
+    await applyContextHook(surface, event, deps)
+    // ...so the return to the band pushes nothing new.
+    messages[0] = stepAt(4200)
+    await applyContextHook(surface, event, deps)
+    expect(system).toHaveLength(1)
+
+    // Only falling below 10 re-arms, so the next band entry pushes again.
+    messages[0] = stepAt(500) // 5%
+    await applyContextHook(surface, event, deps)
+    messages[0] = stepAt(4200)
+    await applyContextHook(surface, event, deps)
+    expect(system).toHaveLength(2)
+    expect(system[1].text).toBe(NUDGE_TEXT.pause)
+  })
+})
+
+describe("maxTokens clamp", () => {
+  test("clampMaxTokens reserves the nudge cost, bounded by the floor and the caller's budget", () => {
+    expect(clampMaxTokens(8000, 4000, 100)).toBe(7900)
+    expect(clampMaxTokens(8000, 4000, 5000)).toBe(4000) // never below the floor
+    expect(clampMaxTokens(4500, 4000, 1000)).toBe(4000)
+    expect(clampMaxTokens(8000, 4000, 0)).toBe(8000) // no nudge
+    expect(clampMaxTokens(8000, 4000, -5)).toBe(8000)
+    expect(clampMaxTokens(3000, 4000, 100)).toBe(3000) // a caller below the floor keeps its own value
+    expect(clampMaxTokens(8000, 4000, 100)).toBeLessThanOrEqual(8000) // never above the caller's maxTokens
+  })
+
+  test("the hook clamps the outgoing budget by the pushed nudge's cost", async () => {
+    const model = uniqueModel()
+    const messages: Message[] = [stepAt(4500)]
+    const { surface } = fakeSurface({ messages, models: [model.info] })
+    const { deps } = fakeDeps({})
+    const { event, system } = hookEvent(uniqueSession("clamp"), model.ref, "codebase-navigator", 8000)
+
+    await applyContextHook(surface, event, deps)
+    expect(system).toHaveLength(1)
+    const cost = Math.ceil(NUDGE_TEXT.pause.length / 4)
+    expect(event.options.maxTokens).toBe(clampMaxTokens(8000, 4000, cost))
+    expect(event.options.maxTokens).toBe(8000 - cost)
+    expect(event.options.maxTokens).toBeGreaterThanOrEqual(4000)
+    expect(event.options.maxTokens).toBeLessThanOrEqual(8000)
+
+    // A caller already below the floor keeps its own budget.
+    const low = uniqueModel()
+    const lowEvent = hookEvent(uniqueSession("clamp-low"), low.ref, "codebase-navigator", 3000)
+    await applyContextHook(fakeSurface({ messages: [stepAt(4500)], models: [low.info] }).surface, lowEvent.event, deps)
+    expect(lowEvent.system).toHaveLength(1)
+    expect(lowEvent.options.maxTokens).toBe(3000)
+  })
+
+  test("the hook leaves maxTokens untouched when no nudge is pushed", async () => {
+    // A fill below the pause threshold pushes nothing.
+    const calm = uniqueModel()
+    const calmEvent = hookEvent(uniqueSession("calm"), calm.ref, "codebase-navigator", 8000)
+    await applyContextHook(fakeSurface({ messages: [stepAt(3000)], models: [calm.info] }).surface, calmEvent.event, fakeDeps({}).deps)
+    expect(calmEvent.system).toHaveLength(0)
+    expect(calmEvent.options.maxTokens).toBe(8000)
+
+    // A second step inside the already-nudged band pushes nothing either.
+    const model = uniqueModel()
+    const messages: Message[] = [stepAt(4500)]
+    const { surface } = fakeSurface({ messages, models: [model.info] })
+    const { deps } = fakeDeps({})
+    const first = hookEvent(uniqueSession("calm-band"), model.ref, "codebase-navigator", 8000)
+    await applyContextHook(surface, first.event, deps)
+    expect(first.system).toHaveLength(1)
+    messages[0] = stepAt(4700)
+    const second = hookEvent(first.event.sessionID, model.ref, "codebase-navigator", 8000)
+    await applyContextHook(surface, second.event, deps)
+    expect(second.system).toHaveLength(0)
+    expect(second.options.maxTokens).toBe(8000)
+  })
+})
+
+describe("policy action (fake resolution and config deps)", () => {
+  test("every key resolves to its default", async () => {
+    const { deps, calls } = fakeDeps({})
+    const report = await contextPolicy(CONTEXT, "proj-x", deps)
+    expect(report).toEqual({
+      ...CONTEXT_POLICY_DEFAULTS,
+      agents: [...CONTEXT_POLICY_DEFAULTS.agents],
+      handover: { ...CONTEXT_POLICY_DEFAULTS.handover },
+      inert: false,
+      warnings: [],
+    })
+    expect(calls.resolve).toEqual(["proj-x"])
+    expect(calls.config).toEqual(["/fake/worktree"])
+  })
+
+  test("an overridden key reports the override beside the defaults", async () => {
+    const { deps } = fakeDeps({ pauseAtPercent: 35, enforce: "nudge" })
+    const report = await contextPolicy(CONTEXT, "proj-x", deps)
+    expect(report.pauseAtPercent).toBe(35)
+    expect(report.enforce).toBe("nudge")
+    expect(report.hardAtPercent).toBe(60)
+    expect(report.rearmBelowPercent).toBe(10)
+    expect(report.floorTokens).toBe(4000)
+    expect(report.agents).toEqual(["codebase-navigator"])
+    expect(report.replaceMode).toBe("handover-plus-tail")
+    expect(report.inert).toBe(false)
+  })
+
+  test("the replacement mode is handover-plus-tail by default and handover-only when declared", async () => {
+    expect((await contextPolicy(CONTEXT, "proj-x", fakeDeps({}).deps)).replaceMode).toBe("handover-plus-tail")
+    expect((await contextPolicy(CONTEXT, "proj-x", fakeDeps({ replaceMode: "handover-only" }).deps)).replaceMode).toBe("handover-only")
+  })
+
+  test("an inert policy surfaces its warnings and defaults", async () => {
+    const malformed = await contextPolicy(CONTEXT, "proj-x", fakeDeps({ pauseAtPercent: "40" }).deps)
+    expect(malformed.inert).toBe(true)
+    expect(malformed.warnings).toHaveLength(1)
+    expect(malformed.warnings[0]).toContain("pauseAtPercent")
+    expect(malformed.pauseAtPercent).toBe(40)
+
+    const absent = await contextPolicy(CONTEXT, "proj-x", fakeDeps(undefined).deps)
+    expect(absent.inert).toBe(true)
+    expect(absent.warnings[0]).toContain("no `context` section")
+    expect(absent.pauseAtPercent).toBe(40)
+  })
+})
+
+describe("per-step context hook: safety", () => {
+  test("no model or an unknown fill pushes nothing", async () => {
+    // No model reference anywhere: the fill is unknown.
+    const messages: Message[] = [stepAt(4500)]
+    const { surface, safety } = fakeSurface({ messages })
+    const { deps } = fakeDeps({})
+    const { event, system } = hookEvent(uniqueSession("nomodel"), {})
+    await applyContextHook(surface, event, deps)
+    expect(system).toHaveLength(0)
+    expect(safety.wait).toBe(0)
+    expect(safety.permission).toBe(0)
+
+    // A resolved model but a partial usage: the fill is unknown, never zero.
+    const model = uniqueModel()
+    const partial: Message[] = [{ id: "u", type: "user" }, { id: "a", type: "assistant", model: model.ref, tokens: { input: 4500 } }]
+    const second = fakeSurface({ messages: partial, models: [model.info] })
+    const secondEvent = hookEvent(uniqueSession("unknown"), model.ref)
+    await applyContextHook(second.surface, secondEvent.event, deps)
+    expect(secondEvent.system).toHaveLength(0)
+    expect(second.safety.wait).toBe(0)
+    expect(second.safety.permission).toBe(0)
+  })
+
+  test("a malformed or absent context section is inert, pushes nothing, but caches the fill", async () => {
+    for (const section of [undefined, { pauseAtPercent: "40" }]) {
+      const model = uniqueModel()
+      const messages: Message[] = [stepAt(4500)]
+      const { surface } = fakeSurface({ messages, models: [model.info] })
+      const { deps } = fakeDeps(section)
+      const sessionID = uniqueSession("inert")
+      const { event, system } = hookEvent(sessionID, model.ref)
+      await applyContextHook(surface, event, deps)
+      expect(system).toHaveLength(0) // inert: no nudge
+
+      // The fill was cached before the inert return, so `status` answers from it
+      // even through a fresh surface with no messages of its own.
+      const empty = fakeSurface({})
+      const status = await contextStatus(empty.surface, { ...CONTEXT, sessionID }, "proj-x", fakeDeps({}).deps)
+      expect(status.used).toBe(4500)
+      expect(status.limit).toBe(10000)
+      expect(status.percent).toBe(45)
+      expect(status.state).toBe("over-pause")
+    }
+  })
+
+  test("a rejecting session.context or model.list never throws", async () => {
+    const { deps } = fakeDeps({})
+    const model = uniqueModel()
+    const failingContext = fakeSurface({ messages: [stepAt(4500)], models: [model.info], contextFails: true })
+    const contextEvent = hookEvent(uniqueSession("reject-context"), model.ref)
+    await expect(applyContextHook(failingContext.surface, contextEvent.event, deps)).resolves.toBeUndefined()
+    expect(contextEvent.system).toHaveLength(0)
+
+    const failingList = fakeSurface({ messages: [stepAt(4500)], models: [model.info], listFails: true })
+    const listEvent = hookEvent(uniqueSession("reject-list"), model.ref)
+    await expect(applyContextHook(failingList.surface, listEvent.event, deps)).resolves.toBeUndefined()
+    expect(listEvent.system).toHaveLength(0)
+    expect(failingList.safety.wait).toBe(0)
+    expect(failingList.safety.permission).toBe(0)
+  })
+
+  test("a subagent session or an out-of-scope agent pushes nothing", async () => {
+    const { deps } = fakeDeps({})
+    const model = uniqueModel()
+    const subagent = fakeSurface({ messages: [stepAt(4500)], models: [model.info], parentID: "parent-1" })
+    const subagentEvent = hookEvent(uniqueSession("subagent"), model.ref)
+    await applyContextHook(subagent.surface, subagentEvent.event, deps)
+    expect(subagentEvent.system).toHaveLength(0)
+    expect(subagent.calls.context).toHaveLength(0) // returned before reading the session
+
+    const scoped = fakeSurface({ messages: [stepAt(4500)], models: [model.info] })
+    const scopedEvent = hookEvent(uniqueSession("scope"), model.ref, "some-other-agent")
+    await applyContextHook(scoped.surface, scopedEvent.event, deps)
+    expect(scopedEvent.system).toHaveLength(0)
+    expect(scoped.safety.wait).toBe(0)
+    expect(scoped.safety.permission).toBe(0)
   })
 })
