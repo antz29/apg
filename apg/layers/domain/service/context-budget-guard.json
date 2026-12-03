@@ -54,6 +54,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-section-preserved-by-init",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-enforcement-levels",
+      "properties": {}
     }
   ],
   "in": []
