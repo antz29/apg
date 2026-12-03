@@ -449,6 +449,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-budget-policy-configurable",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-handover-durable-and-checkpoint",
+      "properties": {}
     }
   ],
   "in": []
