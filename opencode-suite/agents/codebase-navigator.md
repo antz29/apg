@@ -576,6 +576,15 @@ and fetch, then returns a single markdown result under `apg/.scratch/<subject>.m
   a repeatedly resumed session accumulates context until it breaks, so
   **isolation — not reuse — is the design**. Do not carry a `subagent_id` into a
   new or different task.
+### Task-boundary context check (pause and hand over)
+After each task's mark-done step (the Implementation flow's step 4 above), check the fill with
+`apg_context` `action=status`. When it is at or over the **pause threshold**, finish the current
+task, then write the handover with `apg_context` `action=handover` — **pointers, not prose**, in the
+design's shape: where we are, staged-flow position, since the last handover, open items, next
+dispatch, and re-derive from — and **dispatch the next task only after the checkpoint**. The
+handover records position and the next action, never procedure; the plan tasks, feedback and
+scratch files stay the detail, and you re-derive them after the checkpoint. The `## Report`
+discipline already carries that material, so this protocol adds **no second handover template**.
 ### Feedback routing (coordinator-mediated)
 You are the **coordinator**: every `Feedback` item belongs to the writer whose artifact it
 targets — a spec node → `spec-writer`; a plan/phase/task → `plan-writer`; a code artifact → the
