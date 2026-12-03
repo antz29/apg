@@ -16,7 +16,8 @@ pub const CPP_EXTENSIONS: &[&str] = &[
 /// granularity key for the fact store.
 ///
 /// The returned token is the **scan language id** (`go`, `java`, `rust`, `ts`,
-/// `csharp`, `py`, `cpp`, `sql`, `ps`, `agent`, `md`, and the bundled structural scanner's
+/// `csharp`, `py`, `cpp`, `sql`, `ps`, `terraform`, `bicep`, `agent`, `md`, and
+/// the bundled structural scanner's
 /// `sh`, `yaml`, `json`, `toml`, `xml`, `sln`, `dockerfile`, `makefile`, `ini`,
 /// `misc`) so it can be compared directly against the scan's detected/requested
 /// language ids — `apg.targets_for_language` filters the target set with
@@ -35,6 +36,14 @@ pub const CPP_EXTENSIONS: &[&str] = &[
 /// silently dropped before). The residual — an unknown extension, a dotfile,
 /// a fixture or a binary — is the `misc` stream, matching the scanner's
 /// residual, so every tracked file is graphed.
+///
+/// Terraform's claimed files (its simple and compound suffixes: `.tf`,
+/// `.tfvars`, `.tf.json`, `.tfvars.json`, `.tofu`, `.tofu.json`, `.tftest.hcl`,
+/// `.tofutest.hcl`, `.terraform.lock.hcl`) route to `terraform` and `.bicep` /
+/// `.bicepparam` to `bicep`, in any letter case. Anything under a `.terraform`
+/// directory — downloaded child modules, provider plugins and state — stays
+/// `misc`, and a plain `.hcl` stays `misc` while a non-Terraform `.json` stays
+/// `json`.
 pub fn language_of(rel: &str) -> &'static str {
     // A tracked `.opencode/agents/` definition is the agent frontend's claim,
     // not the structural `md` stream's: route it to `agent` ahead of the `.md`
@@ -58,6 +67,42 @@ pub fn language_of(rel: &str) -> &'static str {
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    // A `.terraform` directory holds downloaded child modules, provider plugins
+    // and state, never authored configuration, so every path under one stays in
+    // the residual `misc` stream (in any letter case) and reaches no language
+    // stream.
+    if rel
+        .split('/')
+        .any(|seg| seg.eq_ignore_ascii_case(".terraform"))
+    {
+        return "misc";
+    }
+    // Terraform and Bicep are claim-only streams with compound suffixes
+    // (`.tf.json`, `.tfvars.json`, `.terraform.lock.hcl`, …), so match the whole
+    // lowercased file name ahead of the extension map: otherwise `.tf.json`
+    // would fall through to `json` and `.terraform.lock.hcl` to `misc`.
+    if [
+        ".tf",
+        ".tfvars",
+        ".tf.json",
+        ".tfvars.json",
+        ".tofu",
+        ".tofu.json",
+        ".tftest.hcl",
+        ".tofutest.hcl",
+        ".terraform.lock.hcl",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+    {
+        return "terraform";
+    }
+    if [".bicep", ".bicepparam"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+    {
+        return "bicep";
+    }
     if name == "cargo.lock" {
         return "toml";
     }
