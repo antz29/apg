@@ -15,7 +15,10 @@ import { describe, expect, test } from "bun:test"
 import type { ToolContext } from "../lib/apg.ts"
 import {
   CONTEXT_POLICY_DEFAULTS,
+  DEFAULT_ENFORCEMENT,
+  ENFORCEMENT_LEVELS,
   NUDGE_TEXT,
+  WATCHDOG_WRITE_HANDOVER,
   belowRearm,
   clampMaxTokens,
   contextLimit,
@@ -25,9 +28,12 @@ import {
   nextBucket,
   parseContextPolicy,
   pendingHandover,
+  resolveEnforcement,
   resumeText,
+  shouldInterrupt,
   totalTokens,
   validateHandover,
+  watchdogDecision,
   type ContextPolicy,
   type FillReading,
   type ModelLike,
@@ -37,6 +43,7 @@ import {
 import {
   applyCompactionHook,
   applyContextHook,
+  applyIdleHook,
   contextHandover,
   contextPolicy,
   contextStatus,
@@ -421,15 +428,28 @@ interface FakeSurfaceOptions {
   location?: { directory?: string } | null
   /** A set parentID marks a subagent session the hook must skip. */
   parentID?: string | null
+  /** The session's agent id the idle watchdog checks against the policy scope. */
+  agent?: string | null
   /** Make `session.context` reject, proving the hook swallows the fault. */
   contextFails?: boolean
   /** Make `model.list` reject, proving the hook swallows the fault. */
   listFails?: boolean
+  /** Make `session.get` reject, proving the hook swallows the fault. */
+  getFails?: boolean
 }
 
 function fakeSurface(options: FakeSurfaceOptions = {}): {
   surface: ContextSurface
-  calls: { context: string[]; get: string[]; list: number; compact: Array<{ sessionID: string; delivery?: string }> }
+  calls: {
+    context: string[]
+    get: string[]
+    list: number
+    compact: Array<{ sessionID: string; delivery?: string }>
+    synthetic: Array<{ sessionID: string; text: string }>
+    interrupt: Array<{ sessionID: string; resume?: boolean }>
+    /** The interleaved order of compact/synthetic/interrupt, for the two-visit pair. */
+    sequence: string[]
+  }
   /** Seams the hook must never touch; non-zero means a safety violation. */
   safety: { wait: number; permission: number }
 } {
@@ -439,10 +459,20 @@ function fakeSurface(options: FakeSurfaceOptions = {}): {
     models = [],
     location = { directory: "/fake/worktree" },
     parentID = null,
+    agent = "codebase-navigator",
     contextFails = false,
     listFails = false,
+    getFails = false,
   } = options
-  const calls = { context: [] as string[], get: [] as string[], list: 0, compact: [] as Array<{ sessionID: string; delivery?: string }> }
+  const calls = {
+    context: [] as string[],
+    get: [] as string[],
+    list: 0,
+    compact: [] as Array<{ sessionID: string; delivery?: string }>,
+    synthetic: [] as Array<{ sessionID: string; text: string }>,
+    interrupt: [] as Array<{ sessionID: string; resume?: boolean }>,
+    sequence: [] as string[],
+  }
   const safety = { wait: 0, permission: 0 }
   const surface = {
     session: {
@@ -453,10 +483,22 @@ function fakeSurface(options: FakeSurfaceOptions = {}): {
       },
       async get(input: { sessionID: string }) {
         calls.get.push(input.sessionID)
-        return { model: sessionModel, parentID, location }
+        if (getFails) throw new Error("session.get failed")
+        return { model: sessionModel, parentID, agent, location }
       },
       async compact(input: { sessionID: string; delivery?: "steer" | "queue" }) {
         calls.compact.push({ ...input })
+        calls.sequence.push("compact")
+        return {}
+      },
+      async synthetic(input: { sessionID: string; text: string }) {
+        calls.synthetic.push({ ...input })
+        calls.sequence.push("synthetic")
+        return {}
+      },
+      async interrupt(input: { sessionID: string; resume?: boolean }) {
+        calls.interrupt.push({ ...input })
+        calls.sequence.push("interrupt")
         return {}
       },
       async wait() {
@@ -1125,5 +1167,329 @@ describe("resume text from the recorded position", () => {
     expect(resumeText(pending.position)).toBe(resumeText({ task: TASK, agent: AGENT }))
     expect(resumeText(pending.position)).toContain(TASK)
     expect(resumeText(pending.position)).toContain(AGENT)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Phase 4: the two-visit idle watchdog, interrupt enforcement and the phase-4
+// safety floor. The watchdog, fill, bucket and pending maps are module-level, so
+// every case uses a fresh unique session id; the synthetic and interrupt calls
+// are fake-surface spies, so no live session runs.
+
+const INTERRUPT_POLICY = parseContextPolicy({ enforce: "interrupt" })
+const NUDGE_POLICY = parseContextPolicy({ enforce: "nudge" })
+const INERT_POLICY = parseContextPolicy(undefined, () => {})
+
+describe("watchdog two-visit decision (library)", () => {
+  const POSITION = { task: "proj-x/plan.phase-04.task-3", agent: "agent.implementer" }
+  const PENDING = pendingHandover(HANDOVER_BODY, POSITION)
+
+  test("visit 1 over pause without a handover admits the write-handover instruction once", () => {
+    expect(watchdogDecision("initial", fill(4500, 45), null, DEFAULT_POLICY)).toEqual({
+      action: "admit-write-handover",
+      admit: WATCHDOG_WRITE_HANDOVER,
+      state: "instructed",
+    })
+    // The hard band admits the same fixed instruction, never a percentage.
+    expect(watchdogDecision("initial", fill(6500, 65), undefined, DEFAULT_POLICY)).toEqual({
+      action: "admit-write-handover",
+      admit: WATCHDOG_WRITE_HANDOVER,
+      state: "instructed",
+    })
+    // Already holding a handover: the instruction is not repeated.
+    expect(watchdogDecision("initial", fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
+      action: "none",
+      admit: null,
+      state: "initial",
+    })
+  })
+
+  test("visit 2 with a pending handover queues the checkpoint and admits the resume exactly once", () => {
+    expect(watchdogDecision("instructed", fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
+      action: "queue-checkpoint-and-resume",
+      admit: resumeText(POSITION),
+      state: "done",
+    })
+    // A completed loop never admits again, with or without the handover.
+    expect(watchdogDecision("done", fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({ action: "none", admit: null, state: "done" })
+    expect(watchdogDecision("done", fill(6500, 65), null, DEFAULT_POLICY)).toEqual({ action: "none", admit: null, state: "done" })
+    // An instructed visit whose handover never arrived advances nothing.
+    expect(watchdogDecision("instructed", fill(4500, 45), null, DEFAULT_POLICY)).toEqual({
+      action: "none",
+      admit: null,
+      state: "instructed",
+    })
+  })
+
+  test("the loop is bounded to one instruction then one checkpoint", () => {
+    const first = watchdogDecision("initial", fill(4500, 45), null, DEFAULT_POLICY)
+    const second = watchdogDecision(first.state, fill(4500, 45), PENDING, DEFAULT_POLICY)
+    const third = watchdogDecision(second.state, fill(4500, 45), PENDING, DEFAULT_POLICY)
+    expect([first.action, second.action, third.action]).toEqual(["admit-write-handover", "queue-checkpoint-and-resume", "none"])
+    expect([first.state, second.state, third.state]).toEqual(["instructed", "done", "done"])
+    expect(third.admit).toBeNull()
+  })
+
+  test("a fill under pause, an unknown fill, an inert policy or the nudge level admits nothing", () => {
+    for (const quiet of [fill(3000, 30), fill(null, null)]) {
+      expect(watchdogDecision("initial", quiet, null, DEFAULT_POLICY)).toEqual({ action: "none", admit: null, state: "initial" })
+    }
+    expect(watchdogDecision("initial", fill(4500, 45), null, INERT_POLICY)).toEqual({ action: "none", admit: null, state: "initial" })
+    // `nudge` adds nothing beyond the phase-2 per-step nudge.
+    expect(watchdogDecision("initial", fill(4500, 45), null, NUDGE_POLICY)).toEqual({ action: "none", admit: null, state: "initial" })
+    expect(watchdogDecision("instructed", fill(4500, 45), PENDING, NUDGE_POLICY)).toEqual({
+      action: "none",
+      admit: null,
+      state: "instructed",
+    })
+  })
+})
+
+describe("interrupt decision (library)", () => {
+  test("ENFORCEMENT_LEVELS is exactly nudge, watchdog, interrupt", () => {
+    expect([...ENFORCEMENT_LEVELS]).toEqual(["nudge", "watchdog", "interrupt"])
+    expect(ENFORCEMENT_LEVELS).toHaveLength(3)
+    expect(ENFORCEMENT_LEVELS).not.toContain("force")
+    expect(DEFAULT_ENFORCEMENT).toBe("watchdog")
+  })
+
+  test("resolveEnforcement maps each level and falls back to watchdog, never force", () => {
+    expect(resolveEnforcement("nudge")).toBe("nudge")
+    expect(resolveEnforcement("watchdog")).toBe("watchdog")
+    expect(resolveEnforcement("interrupt")).toBe("interrupt")
+    expect(resolveEnforcement("force")).toBe("watchdog")
+    expect(resolveEnforcement("INTERRUPT")).toBe("watchdog")
+    expect(resolveEnforcement(undefined)).toBe("watchdog")
+    expect(resolveEnforcement(null)).toBe("watchdog")
+    expect(resolveEnforcement(42)).toBe("watchdog")
+  })
+
+  test("shouldInterrupt is true only at/over hard under enforce interrupt", () => {
+    expect(shouldInterrupt(fill(6500, 65), INTERRUPT_POLICY)).toBe(true)
+    expect(shouldInterrupt(fill(6000, 60), INTERRUPT_POLICY)).toBe(true)
+    expect(shouldInterrupt(fill(10000, 100), INTERRUPT_POLICY)).toBe(true)
+    // Below the hard threshold, even when over pause.
+    expect(shouldInterrupt(fill(5900, 59), INTERRUPT_POLICY)).toBe(false)
+    expect(shouldInterrupt(fill(4500, 45), INTERRUPT_POLICY)).toBe(false)
+    // Any other enforcement level never interrupts.
+    expect(shouldInterrupt(fill(6500, 65), DEFAULT_POLICY)).toBe(false)
+    expect(shouldInterrupt(fill(6500, 65), NUDGE_POLICY)).toBe(false)
+    // An inert policy or an unknown fill never triggers.
+    expect(shouldInterrupt(fill(6500, 65), INERT_POLICY)).toBe(false)
+    expect(shouldInterrupt(fill(null, null), INTERRUPT_POLICY)).toBe(false)
+    expect(shouldInterrupt({ used: 6500, limit: null, percent: null }, INTERRUPT_POLICY)).toBe(false)
+  })
+})
+
+describe("experimental.idle watchdog hook (fake surface)", () => {
+  test("visit 1 over pause admits the write-handover instruction and never compacts", async () => {
+    const model = uniqueModel()
+    const { surface, calls, safety } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
+    const { deps } = fakeDeps({})
+    const sessionID = uniqueSession("idle-first")
+
+    await applyIdleHook(surface, { sessionID }, deps)
+    expect(calls.synthetic).toEqual([{ sessionID, text: WATCHDOG_WRITE_HANDOVER }])
+    expect(calls.compact).toHaveLength(0)
+    expect(calls.interrupt).toHaveLength(0)
+    expect(safety.wait).toBe(0)
+    expect(safety.permission).toBe(0)
+  })
+
+  test("visit 2 with a pending handover compacts, then admits the resume once", async () => {
+    const model = uniqueModel()
+    const { surface, calls } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
+    const { deps } = fakeDeps({})
+    const sessionID = uniqueSession("idle-second")
+    const position = { task: "proj-x/plan.phase-04.task-3", agent: "agent.implementer" }
+
+    await applyIdleHook(surface, { sessionID }, deps)
+    expect(calls.synthetic).toEqual([{ sessionID, text: WATCHDOG_WRITE_HANDOVER }])
+    expect(calls.compact).toHaveLength(0)
+
+    // The handover action records the pending value (and queues its own phase-3
+    // steer compaction); clear the spies so the idle visit is measured alone.
+    expectReply(
+      await contextHandover(
+        surface,
+        { ...CONTEXT, sessionID },
+        "proj-x",
+        { body: HANDOVER_BODY, nextTask: position.task, nextAgent: position.agent },
+        deps,
+      ),
+    )
+    calls.compact.length = 0
+    calls.synthetic.length = 0
+    calls.sequence.length = 0
+
+    await applyIdleHook(surface, { sessionID }, deps)
+    expect(calls.compact).toEqual([{ sessionID, delivery: "steer" }])
+    expect(calls.synthetic).toEqual([{ sessionID, text: resumeText(position) }])
+    // Compact first: the checkpoint is promoted ahead of the resume prompt.
+    expect(calls.sequence).toEqual(["compact", "synthetic"])
+
+    // A third visit admits nothing and never compacts: the loop is bounded.
+    await applyIdleHook(surface, { sessionID }, deps)
+    expect(calls.compact).toHaveLength(1)
+    expect(calls.synthetic).toHaveLength(1)
+  })
+
+  test("an instructed visit whose handover never arrived compacts nothing", async () => {
+    const model = uniqueModel()
+    const { surface, calls } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
+    const { deps } = fakeDeps({})
+    const sessionID = uniqueSession("idle-no-handover")
+
+    await applyIdleHook(surface, { sessionID }, deps)
+    await applyIdleHook(surface, { sessionID }, deps)
+    expect(calls.synthetic).toHaveLength(1)
+    expect(calls.compact).toHaveLength(0)
+  })
+
+  test("a nudge policy, an unknown fill or a fill under pause admits nothing", async () => {
+    const nudgeModel = uniqueModel()
+    const nudge = fakeSurface({ messages: [stepAt(4500)], sessionModel: nudgeModel.ref, models: [nudgeModel.info] })
+    await applyIdleHook(nudge.surface, { sessionID: uniqueSession("idle-nudge") }, fakeDeps({ enforce: "nudge" }).deps)
+    expect(nudge.calls.synthetic).toHaveLength(0)
+    expect(nudge.calls.compact).toHaveLength(0)
+
+    const unknown = fakeSurface({})
+    await applyIdleHook(unknown.surface, { sessionID: uniqueSession("idle-unknown") }, fakeDeps({}).deps)
+    expect(unknown.calls.synthetic).toHaveLength(0)
+    expect(unknown.calls.compact).toHaveLength(0)
+
+    const calmModel = uniqueModel()
+    const calm = fakeSurface({ messages: [stepAt(3000)], sessionModel: calmModel.ref, models: [calmModel.info] })
+    await applyIdleHook(calm.surface, { sessionID: uniqueSession("idle-calm") }, fakeDeps({}).deps)
+    expect(calm.calls.synthetic).toHaveLength(0)
+    expect(calm.calls.compact).toHaveLength(0)
+  })
+
+  test("the idle hook skips a subagent and an out-of-scope agent", async () => {
+    const model = uniqueModel()
+    const subagent = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info], parentID: "parent-1" })
+    await applyIdleHook(subagent.surface, { sessionID: uniqueSession("idle-subagent") }, fakeDeps({}).deps)
+    expect(subagent.calls.context).toHaveLength(0) // returned before measuring
+    expect(subagent.calls.synthetic).toHaveLength(0)
+
+    const scopedModel = uniqueModel()
+    const scoped = fakeSurface({ messages: [stepAt(4500)], sessionModel: scopedModel.ref, models: [scopedModel.info], agent: "some-other-agent" })
+    await applyIdleHook(scoped.surface, { sessionID: uniqueSession("idle-scope") }, fakeDeps({}).deps)
+    expect(scoped.calls.synthetic).toHaveLength(0)
+    expect(scoped.safety.wait).toBe(0)
+    expect(scoped.safety.permission).toBe(0)
+  })
+
+  test("the idle hook never throws on a rejecting seam or an unknown reading", async () => {
+    const model = uniqueModel()
+    const contextFails = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info], contextFails: true })
+    await expect(applyIdleHook(contextFails.surface, { sessionID: uniqueSession("idle-reject-context") }, fakeDeps({}).deps)).resolves.toBeUndefined()
+    expect(contextFails.calls.synthetic).toHaveLength(0)
+
+    const listFails = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info], listFails: true })
+    await expect(applyIdleHook(listFails.surface, { sessionID: uniqueSession("idle-reject-list") }, fakeDeps({}).deps)).resolves.toBeUndefined()
+    expect(listFails.calls.synthetic).toHaveLength(0)
+
+    const getFails = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info], getFails: true })
+    await expect(applyIdleHook(getFails.surface, { sessionID: uniqueSession("idle-reject-get") }, fakeDeps({}).deps)).resolves.toBeUndefined()
+    expect(getFails.calls.synthetic).toHaveLength(0)
+    expect(getFails.safety.wait).toBe(0)
+    expect(getFails.safety.permission).toBe(0)
+  })
+})
+
+describe("context hook interrupt enforcement (fake surface)", () => {
+  test("at/over hard under enforce interrupt interrupts exactly once and still nudges", async () => {
+    const model = uniqueModel()
+    const { surface, calls, safety } = fakeSurface({ messages: [stepAt(6500)], models: [model.info] })
+    const sessionID = uniqueSession("interrupt-hard")
+    const { event, system } = hookEvent(sessionID, model.ref)
+
+    await applyContextHook(surface, event, fakeDeps({ enforce: "interrupt" }).deps)
+    expect(system.map((part) => part.text)).toEqual([NUDGE_TEXT.hard])
+    expect(calls.interrupt).toEqual([{ sessionID }])
+    expect(safety.wait).toBe(0)
+    expect(safety.permission).toBe(0)
+
+    // Exactly at the hard threshold, a fresh session also interrupts.
+    const atHardModel = uniqueModel()
+    const atHard = fakeSurface({ messages: [stepAt(6000)], models: [atHardModel.info] })
+    const atHardSession = uniqueSession("interrupt-at-hard")
+    await applyContextHook(atHard.surface, hookEvent(atHardSession, atHardModel.ref).event, fakeDeps({ enforce: "interrupt" }).deps)
+    expect(atHard.calls.interrupt).toEqual([{ sessionID: atHardSession }])
+  })
+
+  test("nudge and watchdog levels, a below-hard fill, an unknown fill or an inert policy never interrupt", async () => {
+    // `nudge`: the phase-2 per-step nudge still fires, but nothing interrupts.
+    const nudgeModel = uniqueModel()
+    const nudge = fakeSurface({ messages: [stepAt(6500)], models: [nudgeModel.info] })
+    const nudgeEvent = hookEvent(uniqueSession("interrupt-nudge"), nudgeModel.ref)
+    await applyContextHook(nudge.surface, nudgeEvent.event, fakeDeps({ enforce: "nudge" }).deps)
+    expect(nudge.calls.interrupt).toHaveLength(0)
+    expect(nudgeEvent.system.map((part) => part.text)).toEqual([NUDGE_TEXT.hard])
+
+    // The default watchdog level.
+    const watchdogModel = uniqueModel()
+    const watchdog = fakeSurface({ messages: [stepAt(6500)], models: [watchdogModel.info] })
+    await applyContextHook(watchdog.surface, hookEvent(uniqueSession("interrupt-watchdog"), watchdogModel.ref).event, fakeDeps({}).deps)
+    expect(watchdog.calls.interrupt).toHaveLength(0)
+
+    // Interrupt policy but only over pause, below hard.
+    const pauseModel = uniqueModel()
+    const pause = fakeSurface({ messages: [stepAt(4500)], models: [pauseModel.info] })
+    const pauseEvent = hookEvent(uniqueSession("interrupt-pause"), pauseModel.ref)
+    await applyContextHook(pause.surface, pauseEvent.event, fakeDeps({ enforce: "interrupt" }).deps)
+    expect(pause.calls.interrupt).toHaveLength(0)
+    expect(pauseEvent.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
+
+    // An unknown fill (no model) under interrupt.
+    const unknown = fakeSurface({ messages: [stepAt(6500)] })
+    await applyContextHook(unknown.surface, hookEvent(uniqueSession("interrupt-unknown"), {}).event, fakeDeps({ enforce: "interrupt" }).deps)
+    expect(unknown.calls.interrupt).toHaveLength(0)
+
+    // An inert policy: the malformed section leaves the watchdog defaults inert.
+    const inertModel = uniqueModel()
+    const inert = fakeSurface({ messages: [stepAt(6500)], models: [inertModel.info] })
+    const inertEvent = hookEvent(uniqueSession("interrupt-inert"), inertModel.ref)
+    await applyContextHook(inert.surface, inertEvent.event, fakeDeps({ enforce: "interrupt", pauseAtPercent: "40" }).deps)
+    expect(inert.calls.interrupt).toHaveLength(0)
+    expect(inertEvent.system).toHaveLength(0)
+  })
+
+  test("a rejecting session.context or model.list never throws and never interrupts", async () => {
+    const model = uniqueModel()
+    const contextFails = fakeSurface({ messages: [stepAt(6500)], models: [model.info], contextFails: true })
+    const contextEvent = hookEvent(uniqueSession("interrupt-reject-context"), model.ref)
+    await expect(
+      applyContextHook(contextFails.surface, contextEvent.event, fakeDeps({ enforce: "interrupt" }).deps),
+    ).resolves.toBeUndefined()
+    expect(contextEvent.system).toHaveLength(0)
+    expect(contextFails.calls.interrupt).toHaveLength(0)
+
+    const listFails = fakeSurface({ messages: [stepAt(6500)], models: [model.info], listFails: true })
+    const listEvent = hookEvent(uniqueSession("interrupt-reject-list"), model.ref)
+    await expect(applyContextHook(listFails.surface, listEvent.event, fakeDeps({ enforce: "interrupt" }).deps)).resolves.toBeUndefined()
+    expect(listFails.calls.interrupt).toHaveLength(0)
+    expect(listFails.safety.wait).toBe(0)
+    expect(listFails.safety.permission).toBe(0)
+  })
+})
+
+describe("phase-4 hook safety floor", () => {
+  test("every hook swallows a fault and no hook awaits wait or calls permission.assert", async () => {
+    const { surface, calls, safety } = fakeSurface({ messages: [stepAt(6500)], contextFails: true })
+    await expect(
+      applyContextHook(surface, hookEvent(uniqueSession("fault-context"), {}).event, fakeDeps({ enforce: "interrupt" }).deps),
+    ).resolves.toBeUndefined()
+    await expect(applyIdleHook(surface, { sessionID: uniqueSession("fault-idle") }, fakeDeps({}).deps)).resolves.toBeUndefined()
+
+    const compaction: CompactionHookEvent = { sessionID: uniqueSession("fault-compaction") }
+    await expect(applyCompactionHook(compaction)).resolves.toBeUndefined()
+    expect(compaction.result).toBeUndefined()
+
+    expect(calls.interrupt).toHaveLength(0)
+    expect(calls.synthetic).toHaveLength(0)
+    expect(safety.wait).toBe(0)
+    expect(safety.permission).toBe(0)
   })
 })
