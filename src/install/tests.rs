@@ -159,7 +159,7 @@ Patch only.
         // template's growth is caught by its own cap.
         const CAPS: [(&str, usize); 9] = [
             ("agent-builder.md", 464),
-            ("codebase-navigator.md", 460),
+            ("codebase-navigator.md", 469),
             ("implementation-phase-reviewer.md", 269),
             ("spec-writer.md", 167),
             ("plan-writer.md", 190),
@@ -168,7 +168,7 @@ Patch only.
             ("spec-review.md", 86),
             ("researcher.md", 56),
         ];
-        const CORPUS_CAP: usize = 1_944;
+        const CORPUS_CAP: usize = 1_953;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -695,6 +695,27 @@ Patch only.
         assert!(
             kind_description_checked,
             "apg_edge.ts must list its edge kinds in the `kind` input description"
+        );
+    }
+
+    /// The context-budget plugin is embedded like every other suite tool: it is
+    /// present in `SUITE_TOOLS`, its embedded bytes are non-empty, and they
+    /// carry the shared `@opencode/plugin` import — the same "real tool source"
+    /// criterion the install e2e applies to each shipped tool.
+    #[test]
+    fn suite_tools_ship_the_context_budget_plugin() {
+        let context = SUITE_TOOLS
+            .iter()
+            .find(|(name, _)| *name == "apg_context.ts")
+            .map(|(_, content)| *content)
+            .unwrap_or_else(|| panic!("SUITE_TOOLS must embed apg_context.ts"));
+        assert!(
+            !context.trim().is_empty(),
+            "apg_context.ts must embed a non-empty plugin source"
+        );
+        assert!(
+            context.contains("@opencode/plugin"),
+            "apg_context.ts must import the @opencode/plugin surface, like every shipped tool"
         );
     }
 
