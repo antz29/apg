@@ -76,6 +76,11 @@
       "kind": "realises",
       "source": "solution.component.codebase-navigator-prompt",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.opencode-tool-plugin",
+      "properties": {}
     }
   ]
 }
