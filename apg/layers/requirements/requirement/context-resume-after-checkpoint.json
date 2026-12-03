@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "context-resume-after-checkpoint",
-  "body": "After the checkpoint the navigator continues at the next planned task from the position the handover records, without re-reading the replaced conversation.",
+  "body": "After the checkpoint the navigator continues at the next planned task from the position the handover records, re-reading none of the replaced conversation.",
   "properties": {
     "feature": "context-budget"
   },
