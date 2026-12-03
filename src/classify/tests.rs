@@ -136,6 +136,43 @@ mod unit {
         }
     }
 
+    /// A Terraform file's code type
+    /// follows directory segments and the `.tftest.hcl`/`.tofutest.hcl`
+    /// filename, case-insensitively; `.terraform` (downloaded modules,
+    /// providers and state) is external, and a segment check never matches the
+    /// filename itself.
+    #[test]
+    fn terraform_code_type_follows_segments_and_test_filenames() {
+        for (p, want) in [
+            ("x.tftest.hcl", "test"),
+            ("x.tofutest.hcl", "test"),
+            ("src/x/Mod.TFTEST.HCL", "test"),
+            ("test/a.tf", "test"),
+            ("Tests/b.tf", "test"),
+            ("a/TEST/c.tfvars", "test"),
+            ("gen/a.tf", "generated"),
+            ("Generated/b.tf.json", "generated"),
+            ("a/generated/c.tofu", "generated"),
+            ("vendor/a.tf", "external"),
+            ("Vendor/a.tf", "external"),
+            ("Third_Party/b.tf", "external"),
+            ("thirdparty/c.tfvars", "external"),
+            (".terraform/modules/m/main.tf", "external"),
+            ("main.tf", "src"),
+            ("a.tfvars", "src"),
+            ("src/x.tofu", "src"),
+            ("test.tf", "src"),
+            ("contest/a.tf", "src"),
+            ("vendor.tf", "src"),
+        ] {
+            assert_eq!(
+                builtin_code_type(p, "terraform"),
+                want,
+                "{p} must be {want}"
+            );
+        }
+    }
+
     /// With a config present, a STRUCTURAL
     /// record takes the config's structural `code_type` (default `config`)
     /// instead of falling through to `default`; `md` keeps its built-in
