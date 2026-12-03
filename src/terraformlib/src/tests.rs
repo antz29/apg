@@ -7,13 +7,25 @@ use crate::{module, parse, resolve, source, units};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-mod unit {
-    use crate::{diag, module, parse, source};
-    use std::path::{Path, PathBuf};
+fn decoded(text: &str) -> source::Decoded {
+    source::decode_mapped(text.as_bytes())
+}
 
-    fn decoded(text: &str) -> source::Decoded {
-        source::decode_mapped(text.as_bytes())
-    }
+fn paths(list: &[&str]) -> Vec<PathBuf> {
+    list.iter().map(PathBuf::from).collect()
+}
+
+fn native(text: &str) -> parse::Body {
+    parse::parse(Path::new("main.tf"), text).unwrap()
+}
+
+fn json(name: &str, text: &str) -> parse::Body {
+    parse::parse(Path::new(name), text).unwrap()
+}
+
+mod unit {
+    use super::*;
+    use crate::diag;
 
     #[test]
     fn source_claims_terraform_suffixes_in_any_case() {
@@ -129,10 +141,6 @@ mod unit {
         assert_eq!(module::rel(root, Path::new("/r/a/b.tf")), "a/b.tf");
     }
 
-    fn paths(list: &[&str]) -> Vec<PathBuf> {
-        list.iter().map(PathBuf::from).collect()
-    }
-
     #[test]
     fn modules_group_by_directory_and_test_tests_dir_belongs_to_parent() {
         let mods = module::modules(
@@ -189,10 +197,6 @@ mod unit {
         assert!(mods.is_empty());
     }
 
-    fn native(text: &str) -> parse::Body {
-        parse::parse(Path::new("main.tf"), text).unwrap()
-    }
-
     #[test]
     fn native_block_header_labels_and_literal_attribute() {
         let body = native("resource \"aws_vpc\" \"main\" {\n  name = \"plain\"\n  p = aws\n}\n");
@@ -247,10 +251,6 @@ mod unit {
         let err = parse::parse(Path::new("main.tf"), "a = 1\nb = = 2\n").unwrap_err();
         assert_eq!(err.line, 2);
         assert!(err.column >= 1);
-    }
-
-    fn json(name: &str, text: &str) -> parse::Body {
-        parse::parse(Path::new(name), text).unwrap()
     }
 
     #[test]
