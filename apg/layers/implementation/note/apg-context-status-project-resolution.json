@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "apg-context-status-project-resolution",
-  "body": "`apg_context` `status` re-resolves the project worktree and re-reads `apg/config.json` on every call with no per-session cache, and reports `since` as the last completed compaction message id (else the first message id) rather than a wall-clock time. Upgrade by caching the resolved worktree and parsed policy per session when phase 2's per-step `context` hook shares the same policy, and derive a timestamp from the message's `time.created` if a display ever needs one.",
+  "body": "`apg_context` `status` re-resolves the project worktree and re-reads `apg/config.json` on every call with no per-session cache, and reports `since` as the last completed compaction message id (else the first message id) rather than a wall-clock time. The per-step `context` hook resolves the policy from the session's `location.directory` (`apg/config.json`), not the registered-project lookup `status` uses, so a session whose cwd is outside the project root reads no policy and stays inert. The policy's `agents` scope is enforced only when `event.agent` is present; an absent agent bypasses the scope. Upgrade by caching the resolved worktree and parsed policy per session, deriving a timestamp from the message's `time.created` if a display needs one, binding the hook to the registered worktree explicitly if a session outside it must be guarded, and failing the `agents` scope closed once the pure tier no longer drives an agent-less event.",
   "properties": {},
   "out": [
     {
