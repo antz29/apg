@@ -132,6 +132,42 @@ mod unit {
         assert_eq!(language_of("fixtures/blob.bin"), "misc");
     }
 
+    /// Terraform and Bicep are claim-only streams: their simple and compound
+    /// suffixes route to `terraform`/`bicep` ahead of the extension map (so
+    /// `.tf.json` cannot fall to `json` and `.terraform.lock.hcl` cannot fall
+    /// to `misc`), a path under a `.terraform` directory stays residual, and a
+    /// plain `.hcl` / every other `.json` keeps its existing stream.
+    #[test]
+    fn language_of_maps_terraform_and_bicep() {
+        // Simple Terraform suffixes, in any letter case.
+        assert_eq!(language_of("main.tf"), "terraform");
+        assert_eq!(language_of("prod.tfvars"), "terraform");
+        assert_eq!(language_of("main.tofu"), "terraform");
+        assert_eq!(language_of("MAIN.TF"), "terraform");
+        // Compound suffixes must not fall through to `json`/`misc`.
+        assert_eq!(language_of("main.tf.json"), "terraform");
+        assert_eq!(language_of("prod.tfvars.json"), "terraform");
+        assert_eq!(language_of("main.tofu.json"), "terraform");
+        assert_eq!(language_of("x.tftest.hcl"), "terraform");
+        assert_eq!(language_of("x.tofutest.hcl"), "terraform");
+        assert_eq!(language_of(".terraform.lock.hcl"), "terraform");
+        assert_eq!(language_of("Prod.TFVARS.JSON"), "terraform");
+        assert_eq!(language_of("X.TFTEST.HCL"), "terraform");
+        // Bicep sources, in any letter case.
+        assert_eq!(language_of("main.bicep"), "bicep");
+        assert_eq!(language_of("prod.bicepparam"), "bicep");
+        assert_eq!(language_of("MAIN.BICEP"), "bicep");
+        // A `.terraform` directory holds downloaded modules, provider plugins
+        // and state, so everything under one stays residual...
+        assert_eq!(language_of(".terraform/modules/m/main.tf"), "misc");
+        assert_eq!(language_of(".terraform/providers/x"), "misc");
+        // ...while plain `.hcl` and every non-Terraform `.json` stay put.
+        assert_eq!(language_of("plain.hcl"), "misc");
+        assert_eq!(language_of("config.json"), "json");
+        assert_eq!(language_of("package.json"), "json");
+        assert_eq!(language_of("app.tf.jsonc"), "misc");
+    }
+
     #[test]
     fn function_params_flow_to_signatures() {
         let mut g = Graph::default();
