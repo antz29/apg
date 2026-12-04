@@ -267,6 +267,14 @@ pub fn project_start_at_with(
     // during walk-up discovery.
     let wt_apg = wt_dir.join(specs::LAYOUT);
     copy_trans_artifacts(&apg_root.join(specs::TRANS), &wt_apg.join(specs::TRANS))?;
+    // The branch was created at the post-self-heal HEAD, but main's copied scan
+    // was recorded before those commits, so the seed is born stale and the
+    // first durable write refuses. The self-heals touch no source: re-anchor
+    // the seeded scan row to the branch's HEAD/tree instead of paying a scan.
+    let state = git::git_state(&wt_dir);
+    if let Err(e) = git::reanchor_scan_meta(&wt_apg, &state) {
+        eprintln!("apg: warning: could not re-anchor the seeded branch scan_meta: {e:#}");
+    }
     // Materialise the worktree's toolchain cache from the main checkout's by
     // the policy resolved CLI > `APG_CACHE_COPY` > `apg/config.json`
     // `cache.project-start` > auto. A missing source cache or an existing
