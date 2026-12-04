@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "frontend-argv-ignore-paths-are-bare-tokens",
+  "body": "`spawn_frontend_args` appends the expanded `ignore_paths` as bare trailing argv tokens after the user excludes, relying on each frontend's existing bare `--exclude-path` parsing; a future frontend that accepts only explicit `--exclude-path <glob>` pairs must revisit this tail shape.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
