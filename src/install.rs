@@ -796,7 +796,9 @@ fn write_migration_guide(apg_dir: &Path, old_version: Option<&str>) {
 /// opencode apg tool suite + the nine
 /// distributed agents + the upgrade guide into `~/.config/opencode/`, scaffold the
 /// repo `.gitignore` for the apg layout entries (`apg/.trans/`,
-/// `apg/.worktrees/`, `apg/.scratch/`), and warn loudly about any project-local
+/// `apg/.worktrees/`, `apg/.scratch/`) and the `.gitattributes` merge-driver
+/// binding for `apg/layers/**` (with the repo-local driver command), and warn
+/// loudly about any project-local
 /// `.opencode/` files that duplicate the installed suite (never deletes
 /// anything).
 /// Project-specific implementer/reviewer agents are installed into the
@@ -986,6 +988,7 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     }
 
     scaffold_gitignore(&dir)?;
+    scaffold_merge_driver(&dir)?;
 
     let project_opencode = dir.join(".opencode");
     let dupes = duplicate_install_files(&project_opencode, &opencode_dir);
@@ -1056,6 +1059,46 @@ pub fn scaffold_gitignore(dir: &Path) -> anyhow::Result<bool> {
     }
     std::fs::write(&p, out)?;
     Ok(true)
+}
+
+/// The merge driver `apg init` registers for the durable spec node files: the
+/// name the `.gitattributes` binding and the repo-local driver command share.
+const MERGE_DRIVER_NAME: &str = "apg-durable-node";
+
+/// The command the repo-local `merge.<driver>.driver` config runs for a
+/// conflicted `apg/layers/**` file (git passes the base/ours/theirs paths).
+const MERGE_DRIVER_COMMAND: &str = "apg spec merge-driver %O %A %B";
+
+/// Ensures the repo `.gitattributes` binds `apg/layers/**` to the durable-spec
+/// merge driver and the repository's own config carries its command. Additive
+/// and idempotent: a missing binding line is appended (every other line left
+/// untouched) and `merge.<driver>.driver` is set only when absent (via
+/// [`git::config::ensure_repo_config_value`] — a user-changed command is never
+/// overwritten). No git CLI is shelled out to. The config half is skipped when
+/// `dir` is outside any git repository (the pre-git bootstrap `apg init`
+/// serves); the `.gitattributes` half is still written. Returns whether
+/// `.gitattributes` was modified.
+pub fn scaffold_merge_driver(dir: &Path) -> anyhow::Result<bool> {
+    let binding = format!("apg/layers/** merge={MERGE_DRIVER_NAME}");
+    let p = dir.join(".gitattributes");
+    let content = std::fs::read_to_string(&p).unwrap_or_default();
+    let present = content.lines().any(|l| l.trim() == binding);
+    let mut changed = false;
+    if !present {
+        let mut out = content;
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&binding);
+        out.push('\n');
+        std::fs::write(&p, out)?;
+        changed = true;
+    }
+    if let Ok(repo) = git2::Repository::discover(dir) {
+        let key = format!("merge.{MERGE_DRIVER_NAME}.driver");
+        git::config::ensure_repo_config_value(&repo, &key, MERGE_DRIVER_COMMAND)?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
