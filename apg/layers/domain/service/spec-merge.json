@@ -21,5 +21,11 @@
       "properties": {}
     }
   ],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.conflict-resolution",
+      "properties": {}
+    }
+  ]
 }
