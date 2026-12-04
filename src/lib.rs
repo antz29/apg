@@ -85,11 +85,12 @@ USAGE:
                               version + .trans/ + .worktrees/ + the
                               changelog-sliced migration-guide.md), scaffold the
                               repo .gitignore for the apg layout entries,
-                              install/update the opencode apg tool suite + nine
-                              distributed agents + the upgrade guide in
-                              ~/.config/opencode/, and warn loudly about project
-                              .opencode/ files that duplicate the installed
-                              suite (never deletes)
+                              install/update the opencode apg tool suite + ten
+                              distributed agents (including the conflict-resolver
+                              that works a dispatched apg/layers merge conflict)
+                              + the upgrade guide in ~/.config/opencode/, and warn
+                              loudly about project .opencode/ files that duplicate
+                              the installed suite (never deletes)
   apg scan [dir] [options]    Scan a project; writes apg/.trans/db.lbug
   apg query [--json] \"<cypher>\"  Run a read-only Cypher query against
                                apg/.trans/db.lbug (found by walking up from
@@ -182,9 +183,10 @@ fn print_help() {
 /// `scan`, `plan`, `review`, `spec`, `project`, `node`, `edge`), prints help
 /// for `--help`/no args, and turns a returned error into a non-zero exit. The
 /// binary embeds the apg opencode suite — the tool set (`SUITE_TOOLS`) and the
-/// nine distributed agents (`AGENTS`) delivered by `apg init` — whose prompts
-/// carry the coordinator-mediated feedback cycle: the owning writer returns an
-/// ACTIONED/WONT-FIX claim and the coordinator performs the shallow
+/// ten distributed agents (`AGENTS`, including the `conflict-resolver` that works
+/// a dispatched `apg/layers` merge conflict) delivered by `apg init` — whose
+/// prompts carry the coordinator-mediated feedback cycle: the owning writer
+/// returns an ACTIONED/WONT-FIX claim and the coordinator performs the shallow
 /// claim-vs-change consistency check and then actions the item.
 pub fn main() {
     let raw: Vec<String> = std::env::args().collect();
