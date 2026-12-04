@@ -4,6 +4,12 @@
   "name": "navigator-grant-pin-folds-per-action",
   "body": "The navigator grant pin folds permission rules per action rather than per (action, resource), so a resource-scoped deny on another resource of an apg_* tool would not revoke it; upgrade to a per-(action, resource) fold if the pin must assert resource-scoped grants.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.tests.unit.navigator_template_grants_every_suite_tool_its_instructions_invoke",
+      "properties": {}
+    }
+  ],
   "in": []
 }
