@@ -4,6 +4,12 @@
   "name": "matches-glob-reads-glob-syntax-not-gitignore",
   "body": "This matcher spans `/` with `*` and treats only `*` and `?` as special, so it reads a simple glob rather than gitignore syntax with anchoring, negation and a directory-only rule.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.classify.matches_glob",
+      "properties": {}
+    }
+  ],
   "in": []
 }
