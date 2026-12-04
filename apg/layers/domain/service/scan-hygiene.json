@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "scan-hygiene",
-  "body": "The capability that keeps toolchain-produced and tool-owned artifacts out of the graph, so graph identity stays a function of authored content alone.",
+  "body": "The capability that keeps toolchain-produced artifacts, the tool-owned layout and the paths the committed config's `ignore` patterns match out of the graph, so graph identity stays a function of authored content.",
   "properties": {},
   "out": [
     {
