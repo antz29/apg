@@ -34,6 +34,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.tool-owned-layout-excluded",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-excludes-matching-paths",
+      "properties": {}
     }
   ],
   "in": [
