@@ -9,6 +9,116 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.34.1
+
+Patch release: **`apg init` now ships every suite library its plugins import**,
+so the `apg_context` context-budget plugin loads on a fresh install. Shipped as a
+fix change-set merged to main at `9ac703b69` (`apg spec lint` clean and
+`apg plan verify` green before merge).
+
+**The installer ships every imported lib.** `src/install.rs` gained a `SUITE_LIBS`
+manifest (`apg.ts` and `context_budget.ts`) beside `SUITE_TOOLS`, and
+`install_suite` installs every listed lib next to the plugins. v0.34.0 shipped
+`plugins/apg_context.ts`, which imports `../lib/context_budget.ts`, without that
+lib, so opencode discarded the plugin and silently lost the context-budget tool
+and guard on fresh 0.34.0 installs.
+
+**Fail loud on a missing import.** A parameterised helper
+`missing_suite_lib_imports(tools, libs)` scans each shipped tool for
+`../lib/<name>` imports, and `apg init` prints one non-fatal named warning per
+plugin whose imported lib is not shipped — so a future tool/lib mismatch is
+reported rather than silently dropping the plugin.
+
+**Invariant test and count reconciliation.** A new pure unit test
+`install::tests::unit::every_suite_tool_lib_import_is_a_shipped_lib` pins that
+every shipped tool's `../lib/<name>` import resolves to a shipped lib. The two
+`tests/main_e2e.rs` init suite-file count pins were reconciled to count the
+tools + every shipped lib + the guide (`54b439ffd`, `9ac703b69`).
+
+**Verification.** The release gate `scripts/gate.sh --e2e-full` is green:
+`cargo test --lib` 330/330, suite 154 pass / 19 skip / 0 fail, `node --test`
+15/15, the complete e2e selection 28/28 binaries, and the opencode-suite
+boundary e2e 19/19.
+
+**No durable-spec model change.** The change-set touches durable-spec *content*
+(requirements/solution nodes), not the model: no layer, node type or edge kind
+was added or changed, so no migration is required (`apg init` re-slices an empty
+migration range and writes no `### Migration` steps for this release).
+
+**Known limitations (accepted).** No `Open` item remains in
+`apg/.scratch/defects.md` — D1–D17 are `Fixed (verified)`. The only non-defect
+acceptances recorded inside those sections remain the falsified dotted-FQN
+authoring slips D13/D15 (the ingestor correctly pruned the dangling edges; no
+code fix) and D6 item 1 (its hermetic-selection exclusion is correct today). The
+following items are accepted / out of scope for this release:
+
+- **Rust-frontend macro-argument call extraction** — needs macro expansion in the
+  rust-analyzer-based frontend; belongs to a rust-frontend change-set.
+- **Scan-performance programme** (02 double ingest, 04/09 status walks, 11 Java
+  O(all), 12 whole-DB copy, 13 universe materialisation; 03/05/06/07/08
+  unreverified) — performance, not stability; a measured programme of its own,
+  not a patch release.
+- **B1 backlog board; B2 conflict resolution; B3 git-out-of-shell** —
+  features/design with no code yet; not defects (U2 context budget was delivered
+  in v0.34.0).
+- **LadybugDB 0.22.3 rel-group mis-bind workaround** — external engine defect;
+  keep the predicate per
+  `implementation.note.seed-authored-digest-labels-pinned-workaround` until a
+  future engine fixes endpoint binding.
+- **Implementation-note limits (stability-adjacent)** — accepted with upgrade
+  conditions recorded: `freshness-five-read-only-opens`,
+  `freshness-facts-reads-extra-handles`,
+  `freshness-read-failure-omits-transient-terminal-kind`,
+  `contention-reachable-only-via-real-unreadable-db`,
+  `merge-rollback-reset-failure-leaves-landed`,
+  `merge-strength-opens-branch-db-under-spec-lock`,
+  `scratch-guard-join-has-no-timeout`, `inverse-hold-flock-inode-identity`,
+  `kill-write-pre-commit-only`, `registry-write-fails-init`,
+  `record-reproduces-language-modules-vacuity-and-misses`,
+  `real-scan-force-is-production-default-only`,
+  `rebuild-frontends-may-not-force-recompile`.
+- **`registry_merge_removes_the_project_row` has no `implemented-by`
+  claimant** — completeness, not a defect (the model requires uniqueness, not
+  mandatory coverage).
+- **Build budget candidate (3), incremental retention** (`CARGO_INCREMENTAL=0`
+  in the gate / pruning `target/debug/incremental`) — not adopted: `incremental/`
+  lives inside the target root, so `--reclaim` removes it wholesale; disabling
+  incremental would slow every gate run to save a small share of the tree, and
+  choosing "disable" over "prune" without a measurement is an unmeasured policy
+  call. Revisit in a measured build-performance change-set.
+- **Terminal presence-probe failure keeps the `CONTENDED` verdict label**
+  (D3-adjacent asymmetry) — after D3 the snapshot-read arm names a terminal
+  read's cause with no contention label, while `staleness_line`'s `db_presence`
+  `Err` branch still prints `CONTENDED (database … unreadable: cause)`. The probe
+  has no retry machinery, so the label is the verdict category, and
+  `tests/git_e2e.rs` pins that line; revisit only if the two lines must read
+  identically.
+- **`terraformfrontend` accepts and ignores `--cache-dir` / `--cache-key`** — the
+  shared fact store owns caching; the flags are pinned in the frontend hand-off
+  for uniformity and carry no per-frontend state.
+- **The Bicep parser discards the resource-typed param/output type text** — only
+  the literal type string is unmodelled; the type's *reference* is still drawn
+  and pinned e2e.
+- **Decorated declaration spans start at the first decorator (both Terraform and
+  Bicep crates)** — the requirements pin 1-based inclusive lines and raw byte
+  offsets, never the keyword line.
+- **Bare dotfile names (`.tf`, `.tfvars`, `.bicep`, …) are matched by the root
+  detector but declined by the frontends** — `Path::extension()` is `None` for a
+  dotfile, and claiming it would double-claim against the structural `misc`
+  stream; shared with every sibling frontend.
+- **A narrow `--targets` set would mis-retarget a dropped root-module Struct** —
+  unreachable under the whole-stream widening the incremental path uses; revisit
+  only if per-file `--targets` scanning is exposed.
+- **`.json` module targets and `--targets` filtering are e2e-only** —
+  `scan::facts`/`retain` are private and the `.json` module probe is real I/O, so
+  both are covered in the crate and root e2e tiers.
+- **`install_panic_hook` has no direct test** — ten lines of diagnostic glue
+  whose observable contract is pinned end-to-end in both e2e suites.
+- **Rust-frontend edge fidelity in the Terraform/Bicep crates' own sources** —
+  pre-existing rust-frontend resolution quirks with zero requirement impact
+  (missing `Calls` edge and `unknown` unresolved calls); belongs to a
+  rust-frontend change-set.
+
 ## v0.34.0
 
 Minor release: the **navigator context-budget guard**, shipped as change-set
