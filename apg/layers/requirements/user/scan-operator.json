@@ -39,6 +39,11 @@
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-excludes-matching-paths",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-pattern-placement-and-precedence",
+      "properties": {}
     }
   ],
   "in": []
