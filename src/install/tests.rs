@@ -971,12 +971,21 @@ Patch only.
             .unwrap_or_else(|| panic!("{NAME}: the frontmatter declares no `permissions:` key"));
         let rules = permission_rules(NAME, &frontmatter[permissions_at + 1..]);
 
-        // Granted = an action named by a rule whose effect is `allow` or `ask`;
-        // a `deny` (or absent) rule is not a grant.
-        let granted: Vec<&str> = rules
-            .iter()
-            .filter(|(_, _, effect)| matches!(unquote(effect), "allow" | "ask"))
-            .map(|(action, _, _)| unquote(action))
+        // Granted = an action whose last rule is `allow` or `ask`; the
+        // frontmatter resolves last-match-wins over its deny-by-default base.
+        let mut last_effect: Vec<(&str, &str)> = Vec::new();
+        for (action, _, effect) in &rules {
+            let action = unquote(action);
+            let effect = unquote(effect);
+            match last_effect.iter_mut().find(|(seen, _)| *seen == action) {
+                Some((_, slot)) => *slot = effect,
+                None => last_effect.push((action, effect)),
+            }
+        }
+        let granted: Vec<&str> = last_effect
+            .into_iter()
+            .filter(|(_, effect)| matches!(*effect, "allow" | "ask"))
+            .map(|(action, _)| action)
             .collect();
 
         // Invoked = every `apg_*` token in the body, split on anything that is
