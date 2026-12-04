@@ -83,10 +83,11 @@ pub fn classification_digest(config: Option<&ApgConfig>) -> String {
 
 /// The canonical rendering of [`ApgConfig`]'s graph-affecting fields: the
 /// `default` code type, the `types` rules in **declared order** (first-match
-/// wins), and the structural scope. Values are `\0`-separated so a value can
-/// never alias a field boundary. The rule order is preserved because it is
-/// significant; the inner list order is preserved too for a byte-stable
-/// rendering, though it does not change classification.
+/// wins), the structural scope, and the `ignore` list in declared order. Values
+/// are `\0`-separated so a value can never alias a field boundary. The rule
+/// order is preserved because it is significant; the inner list order is
+/// preserved too for a byte-stable rendering, though it does not change
+/// classification.
 fn classification_render(cfg: &ApgConfig) -> String {
     let mut out = String::from("default\0");
     out.push_str(&cfg.default);
@@ -110,6 +111,8 @@ fn classification_render(cfg: &ApgConfig) -> String {
         }
         None => out.push_str("none"),
     }
+    out.push_str("\0ignore\0");
+    out.push_str(&cfg.ignore.join("\0"));
     out
 }
 
