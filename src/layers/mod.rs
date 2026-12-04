@@ -33,12 +33,13 @@
 //! The cohesive groups live in submodules — the catalog itself ([`catalog`]),
 //! write-time validation ([`validate`]), the node-file schema and single-node
 //! writer ([`node_file`]), code-endpoint resolution ([`code_refs`]), the atomic
-//! write-through/orchestration path ([`write`]), and durable-tree ingestion
-//! ([`tree`]) — all re-exported here so `crate::layers::<name>` keeps
-//! resolving.
+//! write-through/orchestration path ([`write`]), durable-tree ingestion
+//! ([`tree`]), and the three-way node-file merge ([`merge`]) — all re-exported
+//! here so `crate::layers::<name>` keeps resolving.
 
 pub mod catalog;
 pub mod code_refs;
+pub mod merge;
 pub mod node_file;
 pub mod tree;
 pub mod validate;
@@ -46,6 +47,7 @@ pub mod write;
 
 pub use catalog::*;
 pub use code_refs::*;
+pub use merge::*;
 pub use node_file::*;
 pub use tree::*;
 pub use validate::*;
