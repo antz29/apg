@@ -59,6 +59,11 @@
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-change-invalidates-recorded-reuse",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-drops-tracked-paths",
+      "properties": {}
     }
   ],
   "in": []
