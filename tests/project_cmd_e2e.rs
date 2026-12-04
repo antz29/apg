@@ -1313,11 +1313,11 @@ mod e2e {
     use super::*;
 
     /// `apg project start` at a
-    /// freshly-scanned main copies main's `apg/.trans` into the branch
-    /// verbatim — the branch `db.lbug` is byte-identical to main's, its row
-    /// set equals a full scan's, and NO new frontend runs (the copied
-    /// `apg-frontend.log` still carries main's single frontend run and
-    /// nothing is appended).
+    /// freshly-scanned main copies main's `apg/.trans` into the branch — the
+    /// branch `db.lbug` carries main's scan with its `Scan` row re-anchored to
+    /// the branch HEAD, its row set equals a full scan's, and NO new frontend
+    /// runs (the copied `apg-frontend.log` still carries main's single frontend
+    /// run and nothing is appended).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn warm_cache_project_start_spawns_no_frontend_and_equals_a_full_scan() {
@@ -1338,7 +1338,6 @@ mod e2e {
             main_log.contains("running go frontend"),
             "the baseline full scan must spawn the go frontend: {main_log}"
         );
-        let main_db = std::fs::read(main_trans.join("db.lbug")).unwrap();
         let full_scan_records = graph_records(&repo_dir);
         assert!(
             !full_scan_records.is_empty(),
@@ -1361,13 +1360,11 @@ mod e2e {
             "the branch db.lbug must be seeded"
         );
 
-        // Byte-identical copy: the branch DB IS main's scan, and the copied
-        // log is unchanged — start appended nothing, so no new frontend ran.
-        assert_eq!(
-            std::fs::read(wt_trans.join("db.lbug")).unwrap(),
-            main_db,
-            "the branch db.lbug must be byte-identical to main's"
-        );
+        // The copied log is unchanged — start appended nothing, so no new
+        // frontend ran. The branch DB is a copy of main's scan except its
+        // `Scan` control row, which start re-anchors to the branch HEAD after
+        // the self-heal commits; the row-for-row equality below is the content
+        // check, and `graph_records` skips that control row.
         assert_eq!(
             std::fs::read_to_string(wt_trans.join("apg-frontend.log")).unwrap(),
             main_log,
@@ -1582,7 +1579,7 @@ mod e2e {
             "code/seed.scan.jsonl",
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
-        let main_sha = repo.commit_all("seed code");
+        repo.commit_all("seed code");
         // start seeds the branch from main's scan, so main must be scanned.
         start_scan(&repo.root).unwrap();
 
@@ -1590,14 +1587,16 @@ mod e2e {
         assert_eq!(wt, repo.project_worktree_dir("foo").canonicalize().unwrap());
         assert!(wt.is_dir());
 
-        // The branch exists, off the default branch (main), at main's tip.
+        // The branch exists, off the default branch (main), at main's
+        // post-self-heal tip: start commits the `.gitattributes` merge-driver
+        // binding on main before creating the branch.
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         let branch = main_repo
             .find_branch("foo", git2::BranchType::Local)
             .unwrap();
         assert!(!branch.is_head());
         let branch_commit = branch.get().peel_to_commit().unwrap();
-        assert_eq!(branch_commit.id().to_string(), main_sha);
+        assert_eq!(branch_commit.id().to_string(), repo.head_sha());
 
         // The worktree's HEAD is the project branch.
         let wt_repo = git2::Repository::open(&wt).unwrap();
@@ -1857,8 +1856,8 @@ mod e2e {
         assert!(ignore2.contains("apg/.scratch/"), "{ignore2}");
         assert_eq!(
             testutil::commit_count(&repo2.root),
-            before + 1,
-            "self-heal must commit the scaffold exactly once"
+            before + 2,
+            "self-heal must commit the .gitignore scaffold and the .gitattributes merge-driver binding"
         );
         assert!(repo2.is_clean(), "self-heal must commit the scaffold");
         assert!(wt2.join(specs::LAYOUT).join(specs::SCRATCH).is_dir());
@@ -1895,8 +1894,8 @@ mod e2e {
         );
         assert_eq!(
             testutil::commit_count(&repo.root),
-            before,
-            "the entry was already committed — start must commit nothing"
+            before + 1,
+            "the entry was already committed — start commits only the .gitattributes merge-driver binding"
         );
         assert!(
             repo.is_clean(),
@@ -1928,8 +1927,8 @@ mod e2e {
         assert!(ignore2.contains("apg/.scratch/"), "{ignore2}");
         assert_eq!(
             testutil::commit_count(&repo2.root),
-            before2 + 1,
-            "the scaffold must commit exactly once"
+            before2 + 2,
+            "the scaffold must commit the .gitignore scaffold and the .gitattributes merge-driver binding"
         );
         assert!(
             repo2.is_clean(),
@@ -2228,7 +2227,6 @@ mod e2e {
         drop(main_db);
         let main_db_bytes = std::fs::read(main_apg.join(specs::TRANS).join("db.lbug")).unwrap();
         let main_rows = graph_records(&repo.root);
-        let main_tip = repo.head_sha();
 
         // 1. start from main: one command yields worktree + branch + branch
         // DB. The worktree lives INSIDE main's apg/ (at
@@ -2238,6 +2236,10 @@ mod e2e {
         let wt_apg = wt.join(specs::LAYOUT);
         assert!(wt.is_dir());
         assert!(wt_apg.join(specs::TRANS).join("db.lbug").exists());
+        // Start's merge-driver self-heal commits `.gitattributes` on main, so
+        // the baseline for "in-worktree operations never move main" is the
+        // post-start tip.
+        let main_tip = repo.head_sha();
         let id_wt = git::repo_identity(&wt_apg).unwrap();
         assert!(id_wt.is_worktree);
         assert_eq!(id_wt.branch.as_deref(), Some("round-trip"));
@@ -2892,7 +2894,9 @@ mod e2e {
         );
         repo.commit_all("seed code");
 
-        // Main must carry a fresh scan: both starts seed from it.
+        // Main must carry a fresh scan: each start seeds from it. The first
+        // start's merge-driver self-heal commits `.gitattributes` on main, so
+        // main is re-scanned between the two starts.
         start_scan_locked(&repo.root).unwrap();
 
         // Refusal path first (AC-b): a merge of a project whose verify gate
@@ -2970,7 +2974,10 @@ mod e2e {
 
         // Success path (AC-a): a project with durable content + a minimal
         // plan (no planned nodes, no feedback) passes the verify gate, merges,
-        // rebuilds main, and then cleans up after itself.
+        // rebuilds main, and then cleans up after itself. Re-scan main first:
+        // the start above committed the `.gitattributes` self-heal on main,
+        // advancing it past the recorded scan.
+        start_scan_locked(&repo.root).unwrap();
         let wt = project_start_at(&repo.apg_root(), "test").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
@@ -3103,13 +3110,14 @@ mod e2e {
         );
         repo.commit_all("seed code");
 
-        // Main must carry a fresh scan: start seeds the branch from it, and
-        // the recorded scan anchors the pre-merge HEAD the rollback restores.
+        // Main must carry a fresh scan: start seeds the branch from it. The
+        // baseline for the rollback is main's tip after start (start may commit
+        // the `.gitattributes` merge-driver self-heal past the scan).
         start_scan_locked(&repo.root).unwrap();
-        let pre_merge = repo.head_sha();
 
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
+        let pre_merge = repo.head_sha();
 
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
@@ -3284,13 +3292,14 @@ mod e2e {
         );
         repo.commit_all("seed code");
 
-        // Main must carry a fresh scan: start seeds the branch from it, and
-        // the recorded scan anchors the pre-merge HEAD the rollback restores.
+        // Main must carry a fresh scan: start seeds the branch from it. The
+        // baseline for the rollback is main's tip after start (start may commit
+        // the `.gitattributes` merge-driver self-heal past the scan).
         start_scan_locked(&repo.root).unwrap();
-        let pre_merge = repo.head_sha();
 
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
+        let pre_merge = repo.head_sha();
 
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
@@ -3470,15 +3479,20 @@ mod e2e {
             "code/seed.scan.jsonl",
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
+        // The fixture already carries the merge-driver binding, so start's
+        // self-heal commits nothing and the scan stays fresh for main's HEAD —
+        // the pre-merge index this test expects to be KEPT.
+        repo.write(".gitattributes", "apg/layers/** merge=apg-durable-node\n");
         repo.commit_all("seed code");
 
-        // Main must carry a fresh scan: start seeds the branch from it, and the
-        // recorded scan anchors the pre-merge HEAD the rollback restores.
+        // Main must carry a fresh scan: start seeds the branch from it. The
+        // baseline for the rollback is main's tip after start (start may commit
+        // the `.gitattributes` merge-driver self-heal past the scan).
         start_scan_locked(&repo.root).unwrap();
-        let pre_merge = repo.head_sha();
 
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
+        let pre_merge = repo.head_sha();
 
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
@@ -3671,13 +3685,14 @@ mod e2e {
         );
         repo.commit_all("seed code");
 
-        // Main must carry a fresh scan: start seeds the branch from it, and
-        // the recorded scan anchors the pre-merge HEAD the rollback restores.
+        // Main must carry a fresh scan: start seeds the branch from it. The
+        // baseline for the rollback is main's tip after start (start may commit
+        // the `.gitattributes` merge-driver self-heal past the scan).
         start_scan_locked(&repo.root).unwrap();
-        let pre_merge = repo.head_sha();
 
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
+        let pre_merge = repo.head_sha();
 
         // A merge-strength-valid durable spec claiming the fixture's scanned
         // code + a verify-passing plan (no planned node, no feedback) so the
@@ -3878,13 +3893,14 @@ mod e2e {
         );
         repo.commit_all("seed code");
 
-        // Main must carry a fresh scan: start seeds the branch from it, and
-        // the recorded scan anchors the pre-merge HEAD the rollback restores.
+        // Main must carry a fresh scan: start seeds the branch from it. The
+        // baseline for the rollback is main's tip after start (start may commit
+        // the `.gitattributes` merge-driver self-heal past the scan).
         start_scan_locked(&repo.root).unwrap();
-        let pre_merge = repo.head_sha();
 
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
+        let pre_merge = repo.head_sha();
 
         // A merge-strength-valid durable spec claiming the fixture's scanned
         // code + a verify-passing plan (no planned node, no feedback) so the
@@ -4116,13 +4132,14 @@ mod e2e {
         );
         repo.commit_all("seed code");
 
-        // Main must carry a fresh scan: start seeds the branch from it, and
-        // the recorded scan anchors the pre-merge HEAD the rollback restores.
+        // Main must carry a fresh scan: start seeds the branch from it. The
+        // baseline for the rollback is main's tip after start (start may commit
+        // the `.gitattributes` merge-driver self-heal past the scan).
         start_scan_locked(&repo.root).unwrap();
-        let pre_merge = repo.head_sha();
 
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
+        let pre_merge = repo.head_sha();
 
         // A merge-strength-valid durable spec claiming the fixture's scanned
         // code + a verify-passing plan (no planned node, no feedback) so the
@@ -4327,15 +4344,20 @@ mod e2e {
             "code/seed.scan.jsonl",
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
+        // The fixture already carries the merge-driver binding, so start's
+        // self-heal commits nothing and the scan stays fresh for main's HEAD —
+        // the pre-merge index this test expects to be KEPT.
+        repo.write(".gitattributes", "apg/layers/** merge=apg-durable-node\n");
         repo.commit_all("seed code");
 
-        // Main must carry a fresh scan: start seeds the branch from it, and the
-        // recorded scan anchors the pre-merge HEAD the rollback restores.
+        // Main must carry a fresh scan: start seeds the branch from it. The
+        // baseline for the rollback is main's tip after start (start may commit
+        // the `.gitattributes` merge-driver self-heal past the scan).
         start_scan_locked(&repo.root).unwrap();
-        let pre_merge = repo.head_sha();
 
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
+        let pre_merge = repo.head_sha();
 
         // A merge-strength-valid durable spec claiming the fixture's scanned
         // code + a verify-passing plan (no planned node, no feedback) so the
@@ -5861,6 +5883,17 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
     fn project_start_seeds_fact_rows_so_the_worktree_first_scan_is_incremental() {
         let (base, repo_dir, home) = warm_scratch("seed-rows");
+
+        // A realised `apg init` repo already carries the merge-driver binding.
+        // Commit it before the scan so start's self-heal commits nothing and
+        // the seeded scan record's content key still matches the branch HEAD —
+        // the splice path this test pins.
+        std::fs::write(
+            repo_dir.join(".gitattributes"),
+            "apg/layers/** merge=apg-durable-node\n",
+        )
+        .unwrap();
+        warm_commit_all(&repo_dir, "add merge-driver binding");
 
         // (1) Cold full scan of main: records main's refs/manifest, scan record
         // and deps/signatures/overloads rows — and lands the `db.lbug` the
