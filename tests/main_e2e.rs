@@ -14663,12 +14663,13 @@ mod e2e {
     /// it prunes nothing. A scratch git repo's Go source declares `Alpha` in
     /// `a/a.go`; one open Feedback reviews it. `a/a.go` is deleted and three
     /// restricted scans run — `--module a` (a restricted full-scan fallback), a
-    /// blacklist token (the explicit restricted gate) and `--force --module a`
-    /// (a forced restricted scan, which must not widen the gate). Each leaves
-    /// the transient record set's item intact: `apg review list` still lists it
-    /// and the branch graph still carries its `Feedback` row. The `Reviews` edge
-    /// is projection-bound — it cannot exist once the scan's view no longer
-    /// carries the target node.
+    /// blacklist token (the explicit restricted gate), `--force --module a`
+    /// (a forced restricted scan, which must not widen the gate), a committed
+    /// config `ignore` list, and a committed config `structural` scope. Each
+    /// leaves the transient record set's item intact: `apg review list` still
+    /// lists it and the branch graph still carries its `Feedback` row. The
+    /// `Reviews` edge is projection-bound — it cannot exist once the scan's
+    /// view no longer carries the target node.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn restricted_scan_keeps_every_feedback_item() {
@@ -14839,6 +14840,56 @@ mod e2e {
         let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
         assert!(scan.status.success(), "--force --module a scan: {stderr}");
         assert_kept("--force --module a", &stderr, true);
+
+        // (4) A config `ignore` list narrows the scan: the whole-tree gate must
+        // not run. Ignoring `b/` really restricts the scan (its File node
+        // departs), proving the config reached the frontends, while the
+        // deleted target's record stays.
+        let config_path = wt.join("apg/config.json");
+        let mut config_value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        config_value["ignore"] = serde_json::json!(["b/"]);
+        std::fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&config_value).unwrap(),
+        )
+        .unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[config_path.as_path()],
+            &[],
+            "config: ignore b/",
+        )
+        .unwrap();
+        let scan = winb_run(&wt, &home, &["scan", "."]);
+        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
+        assert!(scan.status.success(), "config ignore scan: {stderr}");
+        assert_kept("config ignore", &stderr, true);
+
+        // (5) A config `structural` scope narrows the scan too: an active scope
+        // alone (no ignore list) keeps the whole-tree gate closed. The
+        // reviewed Go code is untouched, so `b/b.go` is visible again.
+        config_value["ignore"] = serde_json::json!([]);
+        config_value["structural"] = serde_json::json!({"exclude": ["**/*.json"]});
+        std::fs::write(
+            &config_path,
+            serde_json::to_string_pretty(&config_value).unwrap(),
+        )
+        .unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[config_path.as_path()],
+            &[],
+            "config: narrow structural scope",
+        )
+        .unwrap();
+        let scan = winb_run(&wt, &home, &["scan", "."]);
+        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
+        assert!(
+            scan.status.success(),
+            "config structural scope scan: {stderr}"
+        );
+        assert_kept("config structural scope", &stderr, false);
 
         let _ = std::fs::remove_dir_all(&base);
     }
