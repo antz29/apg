@@ -151,6 +151,11 @@
       "kind": "realises",
       "source": "solution.component.repo-agent-guide",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.conflict-resolver-prompt",
+      "properties": {}
     }
   ]
 }

@@ -4,7 +4,13 @@
   "name": "conflict-resolver-prompt",
   "body": "The distributed conflict-resolver template: explicit read and edit on the durable node files and their worktree mirrors, a denial of the transient store, and zero shell.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.agent-roster",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
