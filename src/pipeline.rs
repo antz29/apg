@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use lbug::{Connection, Database, SystemConfig};
 
+use crate::classify::gitignore::Gitignore;
 use crate::cleanup::{CleanupOptions, cleanup};
 use crate::logging::Log;
 use crate::progress::Progress;
@@ -86,6 +87,12 @@ pub(crate) fn run_pipeline_with(
     // `delta` the target-only delta graph, and everything else the full scan.
     let warm = input.is_some_and(|i| i.warm);
     let delta = !warm && input.is_some_and(|i| i.reuse.is_some());
+    // Build the config `ignore` matcher ONCE from the list this function already
+    // receives; an absent config or an empty list passes `None`, so a no-ignore
+    // scan parses nothing. Both ingest-assembly option sets below borrow it.
+    let ignore = config
+        .filter(|cfg| !cfg.ignore.is_empty())
+        .map(|cfg| Gitignore::parse(&cfg.ignore));
     // The incremental path's target-only spool, materialised here ONCE. It
     // survives the whole function because the full re-assembly fallback
     // replays it; the delta ingest only borrows it.
@@ -109,7 +116,7 @@ pub(crate) fn run_pipeline_with(
             language,
             config,
             base,
-            ignore: None,
+            ignore: ignore.as_ref(),
         };
         if warm {
             ingest::ingest_with_reuse(records, &opts, reuse.as_ref(), progress)
@@ -373,7 +380,7 @@ pub(crate) fn run_pipeline_with(
             language,
             config,
             base,
-            ignore: None,
+            ignore: ignore.as_ref(),
         };
         let (mut assembled, _) =
             ingest::ingest_with_reuse(delta_spool.iter().cloned(), &opts, Some(&reuse), None);
