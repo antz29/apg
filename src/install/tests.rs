@@ -153,6 +153,50 @@ Patch only.
             })
     }
 
+    /// The `permissions:` value as ordered `{action, resource, effect}`
+    /// rules: one `  - ` item, its keys at four spaces, in that order.
+    fn permission_rules<'a>(name: &str, block: &'a [&'a str]) -> Vec<(&'a str, &'a str, &'a str)> {
+        let mut items: Vec<Vec<&'a str>> = Vec::new();
+        for &line in block {
+            if line.trim().is_empty() {
+                continue;
+            }
+            assert!(
+                line.starts_with("  "),
+                "{name}: only the indented `permissions:` sequence may follow that key: {line:?}"
+            );
+            if let Some(rest) = line.strip_prefix("  - ") {
+                items.push(vec![rest]);
+            } else if let Some(rest) = line.strip_prefix("    ") {
+                items
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("{name}: permission key without a rule: {line:?}"))
+                    .push(rest);
+            } else {
+                panic!("{name}: malformed permission line: {line:?}");
+            }
+        }
+        assert!(
+            !items.is_empty(),
+            "{name}: `permissions:` declares no rules"
+        );
+        items
+            .into_iter()
+            .map(|item| {
+                assert_eq!(
+                    item.len(),
+                    3,
+                    "{name}: a permission rule is one {{action, resource, effect}} mapping: {item:?}"
+                );
+                (
+                    permission_value(name, &item, 0, "action:"),
+                    permission_value(name, &item, 1, "resource:"),
+                    permission_value(name, &item, 2, "effect:"),
+                )
+            })
+            .collect()
+    }
+
     /// The ten shipped agent templates share one prompt shape — a closed
     /// frontmatter block, then a body carrying exactly the fixed six-section
     /// skeleton. Pinned over the embedded `AGENTS` bytes, composed with the
@@ -206,55 +250,6 @@ Patch only.
                 .strip_prefix('"')
                 .and_then(|inner| inner.strip_suffix('"'))
                 .unwrap_or(value)
-        }
-
-        /// The `permissions:` value as ordered `{action, resource, effect}`
-        /// rules: one `  - ` item, its keys at four spaces, in that order.
-        fn permission_rules<'a>(
-            name: &str,
-            block: &'a [&'a str],
-        ) -> Vec<(&'a str, &'a str, &'a str)> {
-            let mut items: Vec<Vec<&'a str>> = Vec::new();
-            for &line in block {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                assert!(
-                    line.starts_with("  "),
-                    "{name}: only the indented `permissions:` sequence may follow that key: {line:?}"
-                );
-                if let Some(rest) = line.strip_prefix("  - ") {
-                    items.push(vec![rest]);
-                } else if let Some(rest) = line.strip_prefix("    ") {
-                    items
-                        .last_mut()
-                        .unwrap_or_else(|| {
-                            panic!("{name}: permission key without a rule: {line:?}")
-                        })
-                        .push(rest);
-                } else {
-                    panic!("{name}: malformed permission line: {line:?}");
-                }
-            }
-            assert!(
-                !items.is_empty(),
-                "{name}: `permissions:` declares no rules"
-            );
-            items
-                .into_iter()
-                .map(|item| {
-                    assert_eq!(
-                        item.len(),
-                        3,
-                        "{name}: a permission rule is one {{action, resource, effect}} mapping: {item:?}"
-                    );
-                    (
-                        permission_value(name, &item, 0, "action:"),
-                        permission_value(name, &item, 1, "resource:"),
-                        permission_value(name, &item, 2, "effect:"),
-                    )
-                })
-                .collect()
         }
 
         // The shipped corpus: the install table's templates, plus the tenth
