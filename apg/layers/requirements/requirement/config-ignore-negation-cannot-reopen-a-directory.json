@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-negation-cannot-reopen-a-directory",
+  "body": "A path beneath an excluded directory stays excluded whatever a later negated pattern says, matching gitignore's directory rule.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
