@@ -89,6 +89,11 @@
       "kind": "requires",
       "target": "requirements.requirement.merge-driver-registration-is-idempotent-and-additive",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-start-self-heal-keeps-the-seed-fresh",
+      "properties": {}
     }
   ],
   "in": []
