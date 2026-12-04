@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "matches-glob-reads-glob-syntax-not-gitignore",
+  "body": "This matcher spans `/` with `*` and treats only `*` and `?` as special, so it reads a simple glob rather than gitignore syntax with anchoring, negation and a directory-only rule.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
