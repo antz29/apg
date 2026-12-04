@@ -119,11 +119,12 @@ mirrors `apg/.worktrees/*/apg/.trans/**` and
 denies override the broad allow. The guard covers the transient plan, feedback,
 and database files as well as the durable node files; neither is read directly.
 
-The one exception is `migration-agent`: its documented `apg/layers/**` hand-edit
-exception requires it to read those node files, so it denies `apg/.trans/**` and
+The exceptions are `migration-agent` and `conflict-resolver`: each has a
+documented `apg/layers/**` hand-edit exception that requires it to read and edit
+those node files, so each denies `apg/.trans/**` and
 `apg/.worktrees/*/apg/.trans/**` for `read`, `glob`, and `grep` but carries no
-`apg/layers/**` denial, repo-local or worktree mirror. Every other distributed
-and generated agent carries the full guard above.
+`apg/layers/**` read or edit denial, repo-local or `apg/.worktrees/*/` mirror.
+Every other distributed and generated agent carries the full guard above.
 
 ## The shell allowlist
 
@@ -171,7 +172,7 @@ and which one an agent carries is part of its grant.
 The generated agents — every scaffolded `*-implementer` and the rest — and every
 distributed template but the researcher (`codebase-navigator`, `spec-writer`,
 `plan-writer`, `spec-review`, `plan-review`, `implementation-phase-reviewer`,
-`agent-builder`, `migration-agent`) carry exactly two rules:
+`agent-builder`, `migration-agent`, `conflict-resolver`) carry exactly two rules:
 `{resource: "*", effect: "deny"}`
 followed by `{resource: "/tmp/**", effect: "allow"}`. Every generated agent
 carries this shape, and for them a broader external grant is a regression, not
