@@ -7,5 +7,11 @@
     "feature": "conflict-resolution"
   },
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    }
+  ]
 }

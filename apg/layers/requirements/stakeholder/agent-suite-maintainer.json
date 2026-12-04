@@ -169,6 +169,11 @@
       "kind": "requires",
       "target": "requirements.requirement.init-survives-a-failed-manifest-write",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.conflict-resolver-agent-distributed",
+      "properties": {}
     }
   ],
   "in": []
