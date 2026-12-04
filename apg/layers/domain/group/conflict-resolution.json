@@ -11,6 +11,11 @@
       "kind": "contains",
       "target": "domain.service.spec-merge",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.conflict-resolution",
+      "properties": {}
     }
   ],
   "in": []
