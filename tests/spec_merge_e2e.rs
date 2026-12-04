@@ -1070,4 +1070,86 @@ mod e2e {
         remove(&repo);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// `apg project start` commits the `.gitattributes` self-heal: when the
+    /// `apg/layers/** merge=apg-durable-node` binding is missing, start writes
+    /// it, registers the repo-local driver command, and **commits** the
+    /// `.gitattributes` change — so the binding is in HEAD (not left as an
+    /// uncommitted modification) and the main checkout stays clean.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
+    fn project_start_commits_merge_driver_gitattributes_self_heal() {
+        const BINDING: &str = "apg/layers/** merge=apg-durable-node";
+        const COMMAND: &str = "apg spec merge-driver %O %A %B";
+        const UNRELATED_ATTRIBUTE: &str = "*.md text eol=lf";
+
+        // A main checkout whose committed `.gitattributes` lacks the binding.
+        let repo = Repo::new("merge-driver-self-heal");
+        std::fs::write(
+            repo.root.join(".gitattributes"),
+            format!("{UNRELATED_ATTRIBUTE}\n"),
+        )
+        .unwrap();
+        repo.commit_all("pre-existing .gitattributes");
+        assert!(
+            !std::fs::read_to_string(repo.root.join(".gitattributes"))
+                .unwrap()
+                .lines()
+                .any(|l| l.trim() == BINDING),
+            "the fixture must start without the merge-driver binding"
+        );
+
+        // Main must carry a current scan for start to seed the branch (a
+        // hermetic in-process scan — no frontend spawns).
+        scan_checkout(&repo.root).unwrap();
+        let before = repo.head_sha();
+
+        let out = ApgCommand::new(&["project", "start", "demo"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg project start failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+
+        // The self-heal is committed: HEAD advanced and its `.gitattributes`
+        // blob carries the binding beside the unrelated line.
+        let after = repo.head_sha();
+        assert_ne!(before, after, "the self-heal commit must advance HEAD");
+        let checkout = git2_repo(&repo);
+        let head_tree = checkout.head().unwrap().peel_to_tree().unwrap();
+        let entry = head_tree
+            .get_path(Path::new(".gitattributes"))
+            .expect("HEAD must contain .gitattributes");
+        let blob = checkout.find_blob(entry.id()).unwrap();
+        let head_attrs = std::str::from_utf8(blob.content()).unwrap();
+        assert!(
+            head_attrs.lines().any(|l| l.trim() == BINDING),
+            "the binding must be committed to HEAD: {head_attrs}"
+        );
+        assert!(
+            head_attrs.lines().any(|l| l.trim() == UNRELATED_ATTRIBUTE),
+            "the unrelated line must survive the self-heal: {head_attrs}"
+        );
+
+        // The repo-local driver command is registered.
+        assert_eq!(
+            checkout
+                .config()
+                .unwrap()
+                .get_string("merge.apg-durable-node.driver")
+                .unwrap(),
+            COMMAND
+        );
+
+        // The self-heal was committed, not left uncommitted: the tree is clean.
+        assert!(
+            repo.is_clean(),
+            "apg project start must leave the main checkout clean"
+        );
+
+        remove(&repo);
+    }
 }
