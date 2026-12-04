@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-composes-with-narrower-exclusions",
+  "body": "`ignore` is the repository-wide config exclusion, while `--exclude-path`, the positional FQN blacklist and `structural.exclude` stay narrower exclusions that add to it, so a path any of them excludes stays out.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
