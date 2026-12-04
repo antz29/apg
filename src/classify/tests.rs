@@ -1,6 +1,7 @@
 use super::*;
 
 mod unit {
+    use super::super::gitignore::Gitignore;
     use super::*;
 
     /// The shared build-output
@@ -387,5 +388,151 @@ mod unit {
             classify_code_type("src/main.rs", "rust.apg.main", "rust", None),
             "src"
         );
+    }
+
+    /// The gitignore `*`, `?` and `[...]` globs: `*` and `?` stop at `/`, a
+    /// class matches one member (ranges and a leading `!` negation included),
+    /// and a slash-free entry matches the final component at any depth.
+    #[test]
+    fn gitignore_star_question_and_class_globs_match() {
+        let star = Gitignore::parse(&["*.log"]);
+        assert!(star.is_ignored("x.log"));
+        assert!(star.is_ignored("deep/dir/x.log"));
+        assert!(!star.is_ignored("x.log.bak"));
+
+        let question = Gitignore::parse(&["file?.txt"]);
+        assert!(question.is_ignored("file1.txt"));
+        assert!(question.is_ignored("a/fileX.txt"));
+        assert!(!question.is_ignored("file12.txt"));
+
+        let class = Gitignore::parse(&["[abc].txt", "[0-9].dat", "[!abc].log"]);
+        assert!(class.is_ignored("a.txt"));
+        assert!(!class.is_ignored("d.txt"));
+        assert!(class.is_ignored("5.dat"));
+        assert!(!class.is_ignored("x.dat"));
+        assert!(class.is_ignored("d.log"));
+        assert!(!class.is_ignored("a.log"));
+    }
+
+    /// `**` spans directories only as a whole segment: a leading `**/` matches
+    /// zero or more leading directories, a trailing `**` everything beneath,
+    /// and an internal `**/` any run of intermediate directories.
+    #[test]
+    fn gitignore_double_star_spans_directories() {
+        let leading = Gitignore::parse(&["**/foo"]);
+        assert!(leading.is_ignored("foo"));
+        assert!(leading.is_ignored("a/b/foo"));
+        assert!(!leading.is_ignored("foobar"));
+
+        let trailing = Gitignore::parse(&["docs/**"]);
+        assert!(trailing.is_ignored("docs/a"));
+        assert!(trailing.is_ignored("docs/a/b.rs"));
+        assert!(!trailing.is_ignored("notdocs/a"));
+        // `docs/**` covers what lies beneath `docs/`, not `docs` itself.
+        assert!(!trailing.is_ignored("docs/"));
+
+        let internal = Gitignore::parse(&["a/**/b"]);
+        assert!(internal.is_ignored("a/b"));
+        assert!(internal.is_ignored("a/x/y/b"));
+        assert!(!internal.is_ignored("a/x/y/c"));
+    }
+
+    /// A trailing `/` makes an entry directory-only: it matches a directory
+    /// path (one carrying a trailing `/`, or a component of a deeper path) and
+    /// everything beneath, but the convention treats a path without a trailing
+    /// `/` as a file, so the bare name is not matched.
+    #[test]
+    fn gitignore_trailing_slash_matches_directories_only() {
+        let dir = Gitignore::parse(&["logs/"]);
+        assert!(dir.is_ignored("logs/"));
+        assert!(dir.is_ignored("logs/x.log"));
+        assert!(!dir.is_ignored("logs"));
+        // A slash-free directory entry still matches at any depth.
+        assert!(dir.is_ignored("a/logs/y.log"));
+    }
+
+    /// Negation: a leading `!` re-includes, and the last matching entry decides
+    /// whichever way it points.
+    #[test]
+    fn gitignore_negation_uses_the_last_match() {
+        let reinclude = Gitignore::parse(&["*.log", "!keep.log"]);
+        assert!(reinclude.is_ignored("x.log"));
+        assert!(!reinclude.is_ignored("keep.log"));
+        assert!(!reinclude.is_ignored("sub/keep.log"));
+
+        // A later non-negated entry wins over an earlier `!` entry.
+        let exclude = Gitignore::parse(&["!keep.log", "*.log"]);
+        assert!(exclude.is_ignored("keep.log"));
+
+        // A later negated entry wins over an earlier exclusion.
+        let last_negates = Gitignore::parse(&["keep.log", "!keep.log"]);
+        assert!(!last_negates.is_ignored("keep.log"));
+    }
+
+    /// A leading `/` anchors an entry to the identity base, while a slash-free
+    /// entry matches its final component at any depth.
+    #[test]
+    fn gitignore_leading_slash_anchors_and_slashless_matches_any_depth() {
+        let anchored = Gitignore::parse(&["/root.txt", "/docs/x"]);
+        assert!(anchored.is_ignored("root.txt"));
+        assert!(!anchored.is_ignored("sub/root.txt"));
+        assert!(anchored.is_ignored("docs/x"));
+        assert!(!anchored.is_ignored("sub/docs/x"));
+
+        let any_depth = Gitignore::parse(&["root.txt", "node_modules"]);
+        assert!(any_depth.is_ignored("root.txt"));
+        assert!(any_depth.is_ignored("sub/root.txt"));
+        assert!(any_depth.is_ignored("node_modules"));
+        assert!(any_depth.is_ignored("a/b/node_modules"));
+        assert!(!any_depth.is_ignored("a/node_modules_extra"));
+    }
+
+    /// An excluded directory stays excluded: a later negation naming a path
+    /// inside it cannot re-open the directory (nor anything beneath it).
+    #[test]
+    fn gitignore_excluded_directory_is_not_reopened() {
+        let gi = Gitignore::parse(&["build/", "!build/keep.rs"]);
+        assert!(gi.is_ignored("build/keep.rs"));
+        assert!(gi.is_ignored("build/sub/keep.rs"));
+        // The negation still applies outside the excluded directory.
+        assert!(!gi.is_ignored("keep.rs"));
+    }
+
+    /// A backslash escapes the next character: a literal `*`, a literal
+    /// leading `!` (not a negation), and an escaped trailing space.
+    #[test]
+    fn gitignore_backslash_escapes_next_character() {
+        let glob = Gitignore::parse(&["foo\\*bar"]);
+        assert!(glob.is_ignored("foo*bar"));
+        assert!(!glob.is_ignored("fooXbar"));
+
+        let bang = Gitignore::parse(&["\\!important"]);
+        assert!(bang.is_ignored("!important"));
+
+        let space = Gitignore::parse(&["trailing\\ "]);
+        assert!(space.is_ignored("trailing "));
+        assert!(!space.is_ignored("trailing"));
+    }
+
+    /// The additive `ignore` config key: an absent key deserializes to an empty
+    /// list that excludes nothing, and a present list round-trips into the
+    /// matcher. Pure `serde_json::from_str` — no filesystem.
+    #[test]
+    fn config_ignore_key_is_additive_and_round_trips() {
+        let absent: ApgConfig = serde_json::from_str(r#"{"default": "src", "types": []}"#)
+            .expect("a config without `ignore` deserializes");
+        assert!(absent.ignore.is_empty());
+        assert!(!Gitignore::parse(absent.ignore.as_slice()).is_ignored("target/x.rs"));
+
+        let present_json =
+            r#"{"default": "src", "types": [], "ignore": ["target/", "*.tmp", "!keep.tmp"]}"#;
+        let present: ApgConfig =
+            serde_json::from_str(present_json).expect("a config with `ignore` deserializes");
+        assert_eq!(present.ignore, ["target/", "*.tmp", "!keep.tmp"]);
+        let matcher = Gitignore::parse(present.ignore.as_slice());
+        assert!(matcher.is_ignored("target/debug/x"));
+        assert!(matcher.is_ignored("a.tmp"));
+        assert!(!matcher.is_ignored("keep.tmp"));
+        assert!(!matcher.is_ignored("src/main.rs"));
     }
 }
