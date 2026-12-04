@@ -4,6 +4,12 @@
   "name": "gitignore-module-dead-code-allow-until-wired",
   "body": "The gitignore module carries a module-level allow(dead_code) because it has no production caller until the phase-2 scan and ingest wiring lands; remove the attribute once is_blacklisted or the scan path consumes the matcher, so clippy -D warnings catches a genuinely unused item again.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.classify.gitignore",
+      "properties": {}
+    }
+  ],
   "in": []
 }
