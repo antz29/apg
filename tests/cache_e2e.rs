@@ -274,6 +274,66 @@ mod e2e {
             ..Default::default()
         });
         assert!(!store.has("go", "a.go", "oid-a", &inputs, &drifted));
+
+        // A config `ignore` change invalidates recorded reuse. The cache key
+        // folds the loaded config's classification digest, which renders the
+        // `ignore` list, so the unit recorded under one list is not reusable
+        // under a different list — its frontend must rerun rather than assemble
+        // from the recorded facts — while a rescan under the same list reuses.
+        // Load the two configs the way a scan does, from `apg/config.json`, so
+        // the `ignore` field and its rendering are exercised end to end.
+        let cfg_dir = dir.join("cfg");
+        let load_config = |name: &str, ignore: &[&str]| {
+            let root = cfg_dir.join(name);
+            std::fs::create_dir_all(root.join("apg")).unwrap();
+            let entries: Vec<String> = ignore.iter().map(|p| format!("\"{p}\"")).collect();
+            std::fs::write(
+                root.join("apg/config.json"),
+                format!(
+                    "{{\"default\":\"src\",\"types\":[],\"ignore\":[{}]}}",
+                    entries.join(",")
+                ),
+            )
+            .unwrap();
+            apg::classify::ApgConfig::load(&root)
+                .unwrap_or_else(|| panic!("the written {name} config loads"))
+        };
+        let key_for = |cfg: &apg::classify::ApgConfig| {
+            CacheKey::compute(&ScanConfigKey {
+                classification: classification_digest(Some(cfg)),
+                ..Default::default()
+            })
+        };
+        let ignore_a = key_for(&load_config("a", &["target/"]));
+        let ignore_b = key_for(&load_config("b", &["dist/"]));
+        assert!(
+            !ignore_a.matches(&ignore_b),
+            "a differing ignore list must change the scan cache key"
+        );
+
+        store.put(&frag, "/w", &ignore_a).unwrap();
+        store.save_index().unwrap();
+        // The same list reloaded ⇒ the same identity ⇒ reusable (the OID-only
+        // selection the incremental planner's rerun gate consults, plus the
+        // inputs-gated reuse).
+        let ignore_a_again = key_for(&load_config("a-again", &["target/"]));
+        assert!(store.has_unit("go", "a.go", "oid-a", &ignore_a_again));
+        assert!(store.has("go", "a.go", "oid-a", &inputs, &ignore_a_again));
+        assert!(
+            store
+                .reuse("go", "a.go", "oid-a", &inputs, &ignore_a_again)
+                .is_some()
+        );
+        // A different list ⇒ the facts recorded under the first list are not
+        // reused: the unit misses, so the planner promotes the file to a target
+        // and its frontend reruns instead of assembling from the recorded facts.
+        assert!(!store.has_unit("go", "a.go", "oid-a", &ignore_b));
+        assert!(!store.has("go", "a.go", "oid-a", &inputs, &ignore_b));
+        assert!(
+            store
+                .reuse("go", "a.go", "oid-a", &inputs, &ignore_b)
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
