@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.conflicted-layers-tree-surfaces-before-a-stale-graph",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.conflict-verbs-scope-the-default-branch",
+      "properties": {}
     }
   ],
   "in": []
