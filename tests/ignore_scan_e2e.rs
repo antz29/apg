@@ -221,6 +221,9 @@ mod e2e {
     /// Module, Struct, Function and Agent nodes on the code, structural and
     /// agent streams — module scaffolding included — while every kept sibling
     /// (the prefix sibling `skipdir2/` and the kept agent definition) survives.
+    /// A directory pattern matching the WHOLE agent tree (`.opencode/agents/`)
+    /// likewise leaves zero Module, File and Agent nodes for it, including no
+    /// empty path-less `agent..opencode/agents` module.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo, spawned apg/gofrontend/structfrontend/agentfrontend, db.lbug); run via cargo test-e2e"]
     fn ignored_tracked_paths_contribute_zero_nodes_and_kept_siblings_survive() {
@@ -309,6 +312,54 @@ mod e2e {
             "kept Agent must survive: {agents:#?}"
         );
 
+        // A directory pattern matching the WHOLE agent tree leaves ZERO Module,
+        // File and Agent nodes for it — the path-less `agent..opencode/agents`
+        // module identity drops too, so no empty module scaffolding survives —
+        // while the rest of the tree scans normally.
+        let tree_repo = scratch(
+            "ignore-agent-tree",
+            &ignore_fixture(),
+            &[".opencode/agents/"],
+        );
+        assert_ok(&scan(&tree_repo.root, &[]), "agent-tree scan");
+        let tree_root = &tree_repo.root;
+        let tree_files = column(tree_root, "MATCH (f:File) RETURN f.fqn");
+        let tree_modules = column(tree_root, "MATCH (m:Module) RETURN m.fqn");
+        let tree_agents = query_rows(tree_root, "MATCH (a:Agent) RETURN a.fqn, a.path");
+
+        assert!(
+            tree_agents.is_empty(),
+            "a whole-agent-tree ignore must yield ZERO Agent nodes: {tree_agents:#?}"
+        );
+        assert!(
+            !tree_files
+                .iter()
+                .any(|f| f.starts_with(".opencode/agents/")),
+            "no File may live under the ignored agent tree: {tree_files:#?}"
+        );
+        assert!(
+            !tree_modules.iter().any(|m| m == "agent..opencode/agents"),
+            "the ignored agent tree must leave no empty `agent..opencode/agents` module: \
+             {tree_modules:#?}"
+        );
+        assert!(
+            !tree_modules
+                .iter()
+                .any(|m| m.starts_with("agent..opencode/agents/")),
+            "no agent module may live under the ignored tree: {tree_modules:#?}"
+        );
+        // Everything outside the agent tree is untouched.
+        assert!(
+            tree_files.iter().any(|f| f == "main.go")
+                && tree_files.iter().any(|f| f == "keep/keep.go"),
+            "kept files outside the agent tree must survive: {tree_files:#?}"
+        );
+        assert!(
+            tree_modules.iter().any(|m| m == "go.scratch"),
+            "the kept Go module must survive: {tree_modules:#?}"
+        );
+
+        common::remove(&tree_repo);
         common::remove(&repo);
     }
 
