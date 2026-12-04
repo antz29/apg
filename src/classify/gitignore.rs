@@ -7,11 +7,6 @@
 //! the last matching pattern deciding. This module parses the grammar into the
 //! ordered pattern list and matches a path against it.
 
-// The parser and matcher join the scan in a later plan task; until then no
-// production caller reaches this private module, so the staged items stay
-// allow-listed. Every parsed field is read by `Gitignore::is_ignored`.
-#![allow(dead_code)]
-
 use std::collections::BTreeSet;
 use std::path::Path;
 

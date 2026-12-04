@@ -351,6 +351,21 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
 
     let config = classify::ApgConfig::load(&project_dir);
 
+    // The config `ignore` list is wired ONCE here: one matcher the three
+    // pre-ingest universes consult, and one tree walk turning the patterns into
+    // the concrete repo-relative paths every frontend's exclude tail carries.
+    // The expanded paths are deliberately NOT part of `ScanConfigKey` (whose
+    // excludes stay the user's `--exclude-path` values) — reuse identity is a
+    // later phase's concern.
+    let ignore = config
+        .as_ref()
+        .filter(|cfg| !cfg.ignore.is_empty())
+        .map(|cfg| classify::gitignore::Gitignore::parse(&cfg.ignore));
+    let ignore_paths = config
+        .as_ref()
+        .map(|cfg| classify::gitignore::expand_ignored_paths(&cfg.ignore, &identity_base))
+        .unwrap_or_default();
+
     // The scan config identity shared by the warm-cache probe and the
     // incremental preparation: the exact languages/excludes/modules this scan runs with,
     // plus the classification-config identity (`apg/config.json`) — the
@@ -565,7 +580,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 &project_dir,
                 &module_dirs,
                 &path_excludes,
-                &[],
+                &ignore_paths,
                 no_build_scripts,
                 multi,
                 &handoff,
@@ -606,7 +621,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                     language: &phase1_lang,
                     config: config.as_ref(),
                     base: Some(&identity_base),
-                    ignore: None,
+                    ignore: ignore.as_ref(),
                 },
                 None,
             );
@@ -743,7 +758,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 language: &cleanup_language,
                 config: config.as_ref(),
                 base: Some(&identity_base),
-                ignore: None,
+                ignore: ignore.as_ref(),
             },
             None,
         );
@@ -770,7 +785,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 language: &cleanup_language,
                 config: config.as_ref(),
                 base: Some(&identity_base),
-                ignore: None,
+                ignore: ignore.as_ref(),
             },
             None,
         );
