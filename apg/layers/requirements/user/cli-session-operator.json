@@ -79,6 +79,11 @@
       "kind": "requires",
       "target": "requirements.requirement.resolution-leaves-the-spec-lint-clean",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.merge-driver-registration-binds-path-and-command",
+      "properties": {}
     }
   ],
   "in": []
