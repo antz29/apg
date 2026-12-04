@@ -12,6 +12,9 @@
 // allow-listed. Every parsed field is read by `Gitignore::is_ignored`.
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
 /// One parsed gitignore entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pattern {
@@ -70,6 +73,77 @@ impl Gitignore {
             }
         }
         false
+    }
+}
+
+/// The directories no frontend scans, so the expansion never walks them: the
+/// git store, the project-worktree store, cargo/build output, the package
+/// manager's tree and Terraform's downloaded modules. The top-level `apg/`
+/// layout is pruned in [`walk_ignored`] because it is the project's own
+/// derived/durable state at the identity base, not authored content.
+const PRUNED_DIRS: &[&str] = &[".git", ".worktrees", "target", "node_modules", ".terraform"];
+
+/// Expands the `apg/config.json` `ignore` list into the concrete
+/// repository-relative paths it covers, sorted and deduplicated for a
+/// deterministic argv.
+///
+/// The walk starts at `identity_base` (the git toplevel, or the scan root
+/// outside a repository) and renders each path `/`-separated and
+/// repo-relative, the same identity as a `File` FQN. A matched directory is
+/// emitted with the matcher's trailing-`/` directory convention and is never
+/// descended, so nothing beneath it is emitted or re-opened — matching
+/// gitignore's directory rule; a matched file is emitted without one. The
+/// trailing `/` also keeps a substring-style `--exclude-path` consumer from
+/// matching a prefix sibling (`build/` does not match `build2/`). Symlinked
+/// entries are tested as files and never descended, so a cycle cannot hang the
+/// walk. An absent or comment-only list returns an empty set without touching
+/// the filesystem.
+pub fn expand_ignored_paths(ignore: &[String], identity_base: &Path) -> Vec<String> {
+    if ignore.is_empty() {
+        return Vec::new();
+    }
+    let matcher = Gitignore::parse(ignore);
+    if matcher.patterns.is_empty() {
+        return Vec::new();
+    }
+    let mut paths = BTreeSet::new();
+    walk_ignored(&matcher, identity_base, identity_base, &mut paths);
+    paths.into_iter().collect()
+}
+
+/// Recursively collects the concrete paths `matcher` covers below `dir`,
+/// pruning a matched directory and every never-scanned tree.
+fn walk_ignored(matcher: &Gitignore, base: &Path, dir: &Path, paths: &mut BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(rel) = path.strip_prefix(base) else {
+            continue;
+        };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        if !file_type.is_dir() {
+            // A symlink (to a directory or a file) is matched as a file and
+            // never descended, so the walk cannot cycle.
+            if matcher.is_ignored(&rel) {
+                paths.insert(rel);
+            }
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if PRUNED_DIRS.contains(&name.as_str()) || (dir == base && name == "apg") {
+            continue;
+        }
+        let identity = format!("{rel}/");
+        if matcher.is_ignored(&identity) {
+            paths.insert(identity);
+        } else {
+            walk_ignored(matcher, base, &path, paths);
+        }
     }
 }
 
