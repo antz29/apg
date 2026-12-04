@@ -54,6 +54,11 @@
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-applies-on-plain-scan-and-merge-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-change-invalidates-recorded-reuse",
+      "properties": {}
     }
   ],
   "in": []
