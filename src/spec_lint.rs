@@ -387,6 +387,15 @@ pub(crate) fn body_budget_errors(nodes: &[NodeFile]) -> Vec<String> {
 /// layer-scoped constraint).
 pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     let nodes = crate::layers::read_existing_nodes(apg_root)?;
+    Ok(lint_nodes(&nodes, tier))
+}
+
+/// The rule core shared by [`lint`] and [`lint_resolution_scoped`]: run the
+/// R3/R4, note-confinement, body-budget and shared mechanical validator rules
+/// plus the wording advisories over an already-read durable node set. Pure — no
+/// I/O — so the resolution-scoped entry can hand it the parseable subset of the
+/// tree. Returns `(errors, advisories)`.
+fn lint_nodes(nodes: &[NodeFile], tier: Option<Layer>) -> (Vec<String>, Vec<String>) {
     let mut errors: Vec<String> = Vec::new();
     let mut advisories: Vec<String> = Vec::new();
 
@@ -404,7 +413,7 @@ pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>
             .filter(|n| layer_of(&n.layer) <= scope)
             .cloned()
             .collect(),
-        None => nodes.clone(),
+        None => nodes.to_vec(),
     };
 
     // R3 — a node holds at most one note: count the notes detailing each target
@@ -462,7 +471,7 @@ pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>
     // (SPEC §8.2): a missing Component `implemented-by` claim is permitted; a
     // present one is validated. The full model is passed so an in-scope node's
     // upstream spine path resolves even under a single-tier scope.
-    errors.extend(model_errors(&nodes, tier, Context::Lint));
+    errors.extend(model_errors(nodes, tier, Context::Lint));
 
     // Advisories — tier-1-3 bodies a reviewer is likely to reject (R1/R5). The
     // shared [`tier_body_warning`] selection exempts a constraint: a negative
@@ -473,7 +482,86 @@ pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>
         }
     }
 
-    Ok((errors, advisories))
+    (errors, advisories)
+}
+
+/// The resolution-scoped spec lint — the `apg spec resolve` gate.
+///
+/// It is [`lint`] over the **parseable** durable node files only: every
+/// `apg/layers/<layer>/<type>/<name>.json` that deserializes as a [`NodeFile`]
+/// and whose `layer`/`type`/`name` fields match its path is included in the
+/// model (the same identity rule
+/// [`read_existing_nodes`](crate::layers::read_existing_nodes) enforces), while
+/// a file whose text carries git conflict-marker lines (`<<<<<<<`, `=======`,
+/// `>>>>>>>`) is an unresolved file the resolve verb is working among, so it is
+/// skipped **without error**. The shared rule helpers then run over the
+/// included set ([`lint_nodes`]) and only real violations are returned — a
+/// genuinely corrupt file with no marker line is still an error, exactly as
+/// plain [`lint`] reports it.
+///
+/// This is what lets a resolution land while other `apg/layers/**` files are
+/// still unmerged: the gate checks the model the resolution will leave, not the
+/// half-merged tree it is resolving. Returns the blocking errors only (the
+/// non-blocking wording advisories are plain lint's concern).
+pub fn lint_resolution_scoped(apg_root: &Path) -> anyhow::Result<Vec<String>> {
+    let nodes = read_parseable_nodes(apg_root)?;
+    Ok(lint_nodes(&nodes, None).0)
+}
+
+/// Read the parseable durable node files under `apg/layers/` — the walk of
+/// [`read_existing_nodes`](crate::layers::read_existing_nodes) with one
+/// difference: a file carrying git conflict markers is skipped, treated as an
+/// unresolved node file rather than a corrupt one.
+fn read_parseable_nodes(apg_root: &Path) -> anyhow::Result<Vec<NodeFile>> {
+    let mut nodes: Vec<NodeFile> = Vec::new();
+    for (layer_dir, types) in crate::layers::LAYERS_TREE {
+        for node_type in *types {
+            let dir = apg_root
+                .join(crate::layers::LAYERS_DIR)
+                .join(layer_dir)
+                .join(node_type);
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.extension().is_some_and(|e| e == "json") {
+                    continue;
+                }
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                if has_conflict_markers(&text) {
+                    continue;
+                }
+                let nf: NodeFile = serde_json::from_str(&text)
+                    .map_err(|e| anyhow::anyhow!("{}: bad node file: {e}", path.display()))?;
+                if nf.layer != *layer_dir || nf.node_type != *node_type || nf.name != name {
+                    anyhow::bail!(
+                        "node file {}: layer/type/name fields must match the path segments",
+                        path.display()
+                    );
+                }
+                nodes.push(nf);
+            }
+        }
+    }
+    nodes.sort_by(|a, b| (&a.layer, &a.node_type, &a.name).cmp(&(&b.layer, &b.node_type, &b.name)));
+    Ok(nodes)
+}
+
+/// Whether `text` carries a git conflict-marker line (`<<<<<<<`, `=======`, or
+/// `>>>>>>>` at column zero): a node file left unmerged by a merge or rebase.
+fn has_conflict_markers(text: &str) -> bool {
+    text.lines().any(|line| {
+        ["<<<<<<<", "=======", ">>>>>>>"]
+            .iter()
+            .any(|m| line.starts_with(*m))
+    })
 }
 
 /// `apg spec` — the argv handler for the `spec` subcommand: the read-only
