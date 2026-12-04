@@ -476,8 +476,9 @@ pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>
     Ok((errors, advisories))
 }
 
-/// `apg spec lint` — the argv handler for the `spec` subcommand. The only valid
-/// subcommand is `lint`: parse the optional `--tier` scope
+/// `apg spec` — the argv handler for the `spec` subcommand: the read-only
+/// `lint`, or git's node-file `merge-driver`. For `lint`: parse the optional
+/// `--tier` scope
 /// (`requirements`/`domain`/`solution`, the named tier plus every tier above
 /// it; omitted = all tiers, SPEC §9.4),
 /// resolve the layout root, run [`lint`], print the non-blocking advisories and
@@ -489,7 +490,9 @@ pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>
 /// (`rust.apg.main`).
 pub fn cmd_spec(args: &[String]) -> anyhow::Result<()> {
     let Some((sub, rest)) = args.split_first() else {
-        anyhow::bail!("usage: apg spec lint [--tier requirements|domain|solution]");
+        anyhow::bail!(
+            "usage: apg spec lint [--tier requirements|domain|solution] | merge-driver <base> <ours> <theirs>"
+        );
     };
     match sub.as_str() {
         "lint" => {
@@ -511,7 +514,8 @@ pub fn cmd_spec(args: &[String]) -> anyhow::Result<()> {
             }
             anyhow::bail!("spec lint found {} violation(s)", errors.len());
         }
-        other => anyhow::bail!("usage: apg spec lint (got `{other}`)"),
+        "merge-driver" => crate::spec_merge::cmd_merge_driver(rest),
+        other => anyhow::bail!("usage: apg spec lint | merge-driver (got `{other}`)"),
     }
 }
 
