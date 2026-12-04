@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.merge-driver-registration-binds-path-and-command",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.merge-driver-registration-is-idempotent-and-additive",
+      "properties": {}
     }
   ],
   "in": [
