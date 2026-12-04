@@ -224,7 +224,7 @@ apg --help
 In your project directory:
 
 ```sh
-apg init    # creates apg/ (committed config + gitignored .trans/), installs the opencode apg tool suite + nine agents
+apg init    # creates apg/ (committed config + gitignored .trans/), installs the opencode apg tool suite + ten agents
 apg scan    # scans the project, writes apg/.trans/db.lbug
 apg query "MATCH (m:Module) RETURN m.fqn LIMIT 10"
 ```
@@ -244,8 +244,8 @@ Sets up the project:
   naming the `@opencode/plugin` dependency — an existing manifest is merged to
   this binary's embedded plugin version (other entries preserved) — and re-runs
   `bun install` when the installed plugin version differs,
-- installs the **nine distributed agents** into `~/.config/opencode/agents/` —
-  the `codebase-navigator` plus eight, each with a one-line purpose:
+- installs the **ten distributed agents** into `~/.config/opencode/agents/` —
+  the `codebase-navigator` plus nine, each with a one-line purpose:
   - `codebase-navigator` — navigates the graph and dispatches the other agents.
   - `spec-writer` — authors the four-tier spec and spine as durable nodes.
   - `plan-writer` — turns a spec into a phased plan with tasks and planned nodes.
@@ -255,6 +255,7 @@ Sets up the project:
   - `agent-builder` — scaffolds a repo's implementer/reviewer agents.
   - `migration-agent` — rewrites `apg/layers/**` for a migration, then validates.
   - `researcher` — investigates one research question read-only and returns a markdown result in `apg/.scratch/`.
+  - `conflict-resolver` — resolves a git merge conflict in the durable spec node files under `apg/layers/**`, structurally merging base/ours/theirs into one canonical node file, then validating.
 
 `apg init` is a **main-checkout operation**: run it from the repo's main
 checkout, never inside a project worktree (`apg/.worktrees/<name>`) — it
