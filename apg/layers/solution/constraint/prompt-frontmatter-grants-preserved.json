@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "constraint",
   "name": "prompt-frontmatter-grants-preserved",
-  "body": "Sanctioned deltas are the agent-builder's env-prefixed shell rule, the navigator's migration-agent, researcher, and conflict-resolver subagent allows and scratch edits, researcher's grant set, and the guide's external-directory ask variant.",
+  "body": "Sanctioned deltas are the agent-builder's env-prefixed shell rule, the navigator's subagent allows, `apg_context` grant and scratch edits, researcher's grant set, and the guide's external-directory ask variant.",
   "properties": {},
   "out": [],
   "in": []
