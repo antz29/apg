@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "layer-merge-driver-is-structural",
+  "body": "A three-way merge of one durable node file, registered as the layers tree's git merge driver, unions each side's disjoint body and edge additions and reports a same-field body conflict instead of choosing a side.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
