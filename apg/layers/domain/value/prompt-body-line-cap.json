@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "prompt-body-line-cap",
-  "body": "The per-template body caps counted below the frontmatter, the researcher prompt's own cap, and one corpus total covering the nine templates.",
+  "body": "The per-template body caps counted below the frontmatter, the researcher prompt's own cap, and one corpus total covering the ten templates.",
   "properties": {},
   "out": [],
   "in": [
