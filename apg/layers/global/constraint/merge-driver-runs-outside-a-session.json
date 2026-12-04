@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "merge-driver-runs-outside-a-session",
+  "body": "The structural node-file merge driver never runs while any session holds a worktree's spec lock, because git invokes it as the merge writer ahead of any session's critical section.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
