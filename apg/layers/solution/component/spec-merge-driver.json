@@ -9,6 +9,11 @@
       "kind": "realises",
       "target": "domain.service.spec-merge",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
     }
   ],
   "in": [

@@ -297,6 +297,11 @@
       "kind": "is-role",
       "source": "solution.component.bicep-driver",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.spec-merge-driver",
+      "properties": {}
     }
   ]
 }
