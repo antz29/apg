@@ -140,9 +140,10 @@ Patch only.
         assert!(guide.contains("No migration required"), "{guide}");
     }
 
-    /// The nine shipped agent templates share one prompt shape — a closed
+    /// The ten shipped agent templates share one prompt shape — a closed
     /// frontmatter block, then a body carrying exactly the fixed six-section
-    /// skeleton. Pinned over the embedded `AGENTS` bytes alone.
+    /// skeleton. Pinned over the embedded `AGENTS` bytes, composed with the
+    /// tenth template's direct include until the install table ships it.
     #[test]
     fn shipped_agent_templates_carry_the_skeleton_and_body_budget() {
         const SKELETON: [&str; 5] = [
@@ -152,12 +153,18 @@ Patch only.
             "## Hard limits",
             "## Report",
         ];
+        // The tenth template, included directly so this pin covers it before
+        // the install table carries it; the corpus composed below
+        // de-duplicates it once `AGENTS` ships it, so the accounting is the
+        // same on both sides of that change.
+        const CONFLICT_RESOLVER: &str =
+            include_str!("../../opencode-suite/agents/conflict-resolver.md");
         // Each cap is the template's current body plus a small deliberate
         // margin, so a growth edit fails the cap and forces a re-pin rather
         // than silently eating slack. The corpus cap tracks the sum of these
         // caps plus 20: it flags aggregate re-pinning, while a single
         // template's growth is caught by its own cap.
-        const CAPS: [(&str, usize); 9] = [
+        const CAPS: [(&str, usize); 10] = [
             ("agent-builder.md", 464),
             ("codebase-navigator.md", 469),
             ("implementation-phase-reviewer.md", 269),
@@ -167,8 +174,9 @@ Patch only.
             ("migration-agent.md", 95),
             ("spec-review.md", 86),
             ("researcher.md", 56),
+            ("conflict-resolver.md", 80),
         ];
-        const CORPUS_CAP: usize = 1_953;
+        const CORPUS_CAP: usize = 2_033;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -249,10 +257,19 @@ Patch only.
                 })
         }
 
+        // The shipped corpus: the install table's templates, plus the tenth
+        // template's direct include while `AGENTS` does not carry it yet.
+        let mut corpus: Vec<(&str, &str)> = AGENTS.to_vec();
+        if !corpus
+            .iter()
+            .any(|(name, _)| *name == "conflict-resolver.md")
+        {
+            corpus.push(("conflict-resolver.md", CONFLICT_RESOLVER));
+        }
         assert_eq!(
-            AGENTS.len(),
+            corpus.len(),
             CAPS.len(),
-            "the shipped corpus is exactly the nine capped templates"
+            "the shipped corpus is exactly the ten capped templates"
         );
         // The prune roster must mirror the installed one: `apg init` deletes a
         // `KNOWN_AGENT_FILES` name `AGENTS` no longer ships, so a stale name
@@ -260,7 +277,7 @@ Patch only.
         assert_eq!(
             KNOWN_AGENT_FILES.len(),
             AGENTS.len(),
-            "KNOWN_AGENT_FILES and AGENTS are both the nine shipped agents"
+            "KNOWN_AGENT_FILES and AGENTS ship the same roster"
         );
         for &(name, _) in AGENTS {
             assert!(
@@ -275,7 +292,7 @@ Patch only.
             );
         }
         let mut total = 0;
-        for &(name, content) in AGENTS {
+        for &(name, content) in &corpus {
             let cap = CAPS
                 .iter()
                 .find(|(template, _)| *template == name)
@@ -427,6 +444,57 @@ Patch only.
                 );
             }
 
+            // The conflict-resolver is the second read-and-edit exception
+            // (beside the migration-agent): explicit read and edit on the
+            // durable node files and their worktree mirrors, the transient
+            // store denied, and zero shell.
+            if name == "conflict-resolver.md" {
+                let granted = |action: &str, resource: &str, effect: &str| {
+                    rules.iter().any(|(a, r, e)| {
+                        unquote(a) == action && unquote(r) == resource && unquote(e) == effect
+                    })
+                };
+                assert!(
+                    granted("edit", "*", "deny"),
+                    "{name}: edit opens with a deny-all `*` rule"
+                );
+                for resource in ["apg/layers/**", "apg/.worktrees/*/apg/layers/**"] {
+                    assert!(
+                        granted("read", resource, "allow"),
+                        "{name}: an explicit read allow on {resource}"
+                    );
+                    assert!(
+                        granted("edit", resource, "allow"),
+                        "{name}: an explicit edit allow on {resource}"
+                    );
+                }
+                for action in ["read", "glob", "grep"] {
+                    for resource in ["apg/.trans/**", "apg/.worktrees/*/apg/.trans/**"] {
+                        assert!(
+                            granted(action, resource, "deny"),
+                            "{name}: a {action} deny on {resource}"
+                        );
+                    }
+                }
+                assert_eq!(
+                    shell.len(),
+                    1,
+                    "{name}: zero shell — the deny-all `*` rule alone"
+                );
+                assert!(
+                    !rules
+                        .iter()
+                        .any(|(a, _, e)| matches!(unquote(a), "apg_node" | "apg_edge")
+                            && unquote(e) == "allow"),
+                    "{name}: the durable write is a hand edit, not apg_node/apg_edge"
+                );
+                assert!(
+                    granted("external_directory", "*", "deny")
+                        && granted("external_directory", "/tmp/**", "allow"),
+                    "{name}: the two-rule external_directory shape"
+                );
+            }
+
             // The retired edge-kind vocabulary, matched as backticked kind
             // tokens so the English verb "drives" never false-positives.
             for token in ["`drives`", "`realised-by`", "`depends-on`"] {
@@ -445,7 +513,7 @@ Patch only.
         }
         assert!(
             total <= CORPUS_CAP,
-            "the nine bodies total {total} lines, over the {CORPUS_CAP}-line corpus cap"
+            "the ten bodies total {total} lines, over the {CORPUS_CAP}-line corpus cap"
         );
     }
 
