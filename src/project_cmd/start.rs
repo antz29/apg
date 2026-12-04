@@ -231,6 +231,19 @@ pub fn project_start_at_with(
         }
     }
 
+    // Merge-driver self-heal (R9 sibling of the gitignore one above): bind
+    // `apg/layers/**` to the durable-spec merge driver and register its command
+    // repo-locally, then commit the `.gitattributes` change so a dropped
+    // binding never leaves the main checkout dirty. Idempotent — returns false
+    // when the binding is already present.
+    if crate::install::scaffold_merge_driver(&identity.main_root)? {
+        git::commit_file(
+            &identity.main_root,
+            &identity.main_root.join(".gitattributes"),
+            "apg: scaffold .gitattributes merge-driver binding for the durable spec",
+        )?;
+    }
+
     // Create branch + worktree (git2 only; the worktree's own HEAD is set to
     // the new branch and the branch tree is checked out into it). libgit2's
     // worktree add creates the branch itself (like `git worktree add <path>`
