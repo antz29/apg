@@ -2521,4 +2521,285 @@ mod unit {
             "the requirements scope does not supply service realisation: {requirements:?}"
         );
     }
+
+    // -----------------------------------------------------------------------
+    // The three-way node-file merge (`layers::merge`) — pure structural union
+    // -----------------------------------------------------------------------
+
+    /// Disjoint changes from both sides are unioned: a body only one side
+    /// touched, a property only one side added, and an edge each side added on
+    /// its own all survive.
+    #[test]
+    fn disjoint_changes_from_both_sides_are_unioned() {
+        let mut base = node("solution", "component", "order-handler");
+        base.properties
+            .insert("kind".to_string(), "app".to_string());
+        base.out.push(out_edge("realises", "domain.service.base"));
+        base.in_edges.push(in_edge("is-role", "solution.role.base"));
+
+        let mut ours = base.clone();
+        ours.body = "the ours prose".to_string();
+        ours.properties.insert("ours".to_string(), "1".to_string());
+        ours.out.push(out_edge("realises", "domain.service.ours"));
+
+        let mut theirs = base.clone();
+        theirs
+            .properties
+            .insert("theirs".to_string(), "2".to_string());
+        theirs
+            .out
+            .push(out_edge("realises", "domain.service.theirs"));
+        theirs
+            .in_edges
+            .push(in_edge("is-role", "solution.role.theirs"));
+
+        let MergeOutcome::Merged(merged) = merge(&base, &ours, &theirs) else {
+            panic!("disjoint changes must merge");
+        };
+
+        assert_eq!(merged.body, "the ours prose");
+        assert_eq!(
+            merged.properties,
+            BTreeMap::from([
+                ("kind".to_string(), "app".to_string()),
+                ("ours".to_string(), "1".to_string()),
+                ("theirs".to_string(), "2".to_string()),
+            ])
+        );
+        assert_eq!(
+            merged.out,
+            vec![
+                out_edge("realises", "domain.service.base"),
+                out_edge("realises", "domain.service.ours"),
+                out_edge("realises", "domain.service.theirs"),
+            ]
+        );
+        assert_eq!(
+            merged.in_edges,
+            vec![
+                in_edge("is-role", "solution.role.base"),
+                in_edge("is-role", "solution.role.theirs"),
+            ]
+        );
+        assert_eq!(merged.layer, "solution");
+        assert_eq!(merged.node_type, "component");
+        assert_eq!(merged.name, "order-handler");
+    }
+
+    /// A field changed on one side only takes that side, from either
+    /// direction, and a field both sides changed identically keeps the common
+    /// value.
+    #[test]
+    fn a_one_sided_change_wins_and_identical_changes_agree() {
+        let base = node("requirements", "requirement", "place-order");
+        let mut ours = base.clone();
+        ours.body = "changed prose".to_string();
+
+        let MergeOutcome::Merged(merged) = merge(&base, &ours, &base) else {
+            panic!("a one-sided body change must merge");
+        };
+        assert_eq!(merged.body, "changed prose");
+
+        let MergeOutcome::Merged(merged) = merge(&base, &base, &ours) else {
+            panic!("a one-sided body change must merge from either side");
+        };
+        assert_eq!(merged.body, "changed prose");
+
+        let MergeOutcome::Merged(merged) = merge(&base, &ours, &ours) else {
+            panic!("identical body changes must agree");
+        };
+        assert_eq!(merged.body, "changed prose");
+    }
+
+    /// A body changed on both sides to different values is reported, never
+    /// chosen.
+    #[test]
+    fn a_same_field_body_conflict_is_reported_not_chosen() {
+        let base = node("requirements", "requirement", "place-order");
+        let mut ours = base.clone();
+        ours.body = "left".to_string();
+        let mut theirs = base.clone();
+        theirs.body = "right".to_string();
+
+        assert_eq!(
+            merge(&base, &ours, &theirs),
+            MergeOutcome::Conflict(vec!["body".to_string()])
+        );
+    }
+
+    /// A property key changed on both sides to different values is reported by
+    /// key, never chosen; an identical change agrees and a one-sided addition
+    /// wins.
+    #[test]
+    fn a_same_key_property_conflict_is_reported_not_chosen() {
+        let mut base = node("domain", "entity", "order");
+        base.properties
+            .insert("kind".to_string(), "entity".to_string());
+        let mut ours = base.clone();
+        ours.properties
+            .insert("kind".to_string(), "event".to_string());
+        ours.properties.insert("ours".to_string(), "1".to_string());
+        let mut theirs = base.clone();
+        theirs
+            .properties
+            .insert("kind".to_string(), "event".to_string());
+
+        let MergeOutcome::Merged(merged) = merge(&base, &ours, &theirs) else {
+            panic!("an identical property change must agree");
+        };
+        assert_eq!(merged.properties["kind"], "event");
+        assert_eq!(merged.properties["ours"], "1");
+
+        theirs
+            .properties
+            .insert("kind".to_string(), "value".to_string());
+        assert_eq!(
+            merge(&base, &ours, &theirs),
+            MergeOutcome::Conflict(vec!["properties.kind".to_string()])
+        );
+    }
+
+    /// The identity (`layer`/`type`/`name`) must agree across all three sides;
+    /// a renamed or retyped side is a conflict.
+    #[test]
+    fn identity_disagreement_is_a_conflict() {
+        let base = node("solution", "component", "order-handler");
+
+        let mut renamed = base.clone();
+        renamed.name = "renamed".to_string();
+        assert_eq!(
+            merge(&base, &base, &renamed),
+            MergeOutcome::Conflict(vec!["name".to_string()])
+        );
+
+        let mut retyped = base.clone();
+        retyped.node_type = "container".to_string();
+        assert_eq!(
+            merge(&base, &base, &retyped),
+            MergeOutcome::Conflict(vec!["type".to_string()])
+        );
+    }
+
+    /// Edges are keyed by `(kind, endpoint)`: the same kind with distinct
+    /// endpoints and the same endpoint with distinct kinds are separate edges
+    /// that all survive, while the same key on both sides unites into one.
+    #[test]
+    fn edges_are_keyed_by_kind_and_endpoint_and_unite() {
+        let base = node("solution", "container", "api-container");
+
+        let mut ours = base.clone();
+        ours.out.push(out_edge("calls", "domain.service.a"));
+        ours.out.push(out_edge("uses", "domain.service.a"));
+
+        let mut theirs = base.clone();
+        theirs.out.push(out_edge("calls", "domain.service.b"));
+        theirs.out.push(out_edge("calls", "domain.service.a"));
+
+        let MergeOutcome::Merged(merged) = merge(&base, &ours, &theirs) else {
+            panic!("distinct edge keys must unite");
+        };
+        assert_eq!(
+            merged.out,
+            vec![
+                out_edge("calls", "domain.service.a"),
+                out_edge("calls", "domain.service.b"),
+                out_edge("uses", "domain.service.a"),
+            ]
+        );
+    }
+
+    /// Two different property sets on the same edge key are a conflict, and the
+    /// field label names the edge by kind and endpoint (out and in alike).
+    #[test]
+    fn an_edge_property_conflict_names_the_edge_by_kind_and_endpoint() {
+        let base = node("solution", "container", "api-container");
+
+        let mut ours = base.clone();
+        let mut left = out_edge("calls", "domain.service.a");
+        left.properties
+            .insert("flavor".to_string(), "left".to_string());
+        ours.out.push(left);
+        let mut theirs = base.clone();
+        let mut right = out_edge("calls", "domain.service.a");
+        right
+            .properties
+            .insert("flavor".to_string(), "right".to_string());
+        theirs.out.push(right);
+
+        assert_eq!(
+            merge(&base, &ours, &theirs),
+            MergeOutcome::Conflict(vec!["out.calls->domain.service.a".to_string()])
+        );
+
+        let mut ours_in = base.clone();
+        let mut left = in_edge("is-role", "solution.role.ops");
+        left.properties
+            .insert("flavor".to_string(), "left".to_string());
+        ours_in.in_edges.push(left);
+        let mut theirs_in = base.clone();
+        let mut right = in_edge("is-role", "solution.role.ops");
+        right
+            .properties
+            .insert("flavor".to_string(), "right".to_string());
+        theirs_in.in_edges.push(right);
+
+        assert_eq!(
+            merge(&base, &ours_in, &theirs_in),
+            MergeOutcome::Conflict(vec!["in.is-role<-solution.role.ops".to_string()])
+        );
+    }
+
+    /// The merged node is canonical: the same three-way change supplied in a
+    /// different input order serializes byte-identically, edges in
+    /// `(kind, endpoint)` order and properties in key order.
+    #[test]
+    fn the_merged_node_is_canonical() {
+        let mut base = node("solution", "component", "order-handler");
+        base.out.push(out_edge("realises", "domain.service.b"));
+        base.out.push(out_edge("calls", "domain.service.a"));
+        base.properties.insert("z".to_string(), "last".to_string());
+        base.properties.insert("a".to_string(), "first".to_string());
+
+        let mut ours = base.clone();
+        ours.out.push(out_edge("uses", "domain.entity.order"));
+        ours.properties
+            .insert("m".to_string(), "middle".to_string());
+
+        // The same fixture with every backing order reversed/rebuilt.
+        let mut scrambled_base = base.clone();
+        scrambled_base.out.reverse();
+        scrambled_base.properties = BTreeMap::from([
+            ("a".to_string(), "first".to_string()),
+            ("z".to_string(), "last".to_string()),
+        ]);
+        let mut scrambled_ours = ours.clone();
+        scrambled_ours.out.reverse();
+
+        let MergeOutcome::Merged(merged) = merge(&base, &ours, &base) else {
+            panic!("canonical fixture must merge");
+        };
+        let MergeOutcome::Merged(scrambled) =
+            merge(&scrambled_base, &scrambled_ours, &scrambled_base)
+        else {
+            panic!("scrambled canonical fixture must merge");
+        };
+        assert_eq!(merged, scrambled);
+        assert_eq!(
+            serde_json::to_string(&merged).expect("a node file always serializes"),
+            serde_json::to_string(&scrambled).expect("a node file always serializes")
+        );
+
+        assert_eq!(
+            merged.out,
+            vec![
+                out_edge("calls", "domain.service.a"),
+                out_edge("realises", "domain.service.b"),
+                out_edge("uses", "domain.entity.order"),
+            ]
+        );
+        assert_eq!(
+            merged.properties.keys().collect::<Vec<_>>(),
+            vec!["a", "m", "z"]
+        );
+    }
 }
