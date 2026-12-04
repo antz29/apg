@@ -4,6 +4,12 @@
   "name": "spec-merge",
   "body": "The capability that three-way merges durable node files: parses base, ours, and theirs, unions disjoint additions, serialises the canonical node-file form, and reports a same-field conflict instead of guessing.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.merge-driver-never-lands-an-invalid-node-file",
+      "properties": {}
+    }
+  ],
   "in": []
 }
