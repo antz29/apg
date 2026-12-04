@@ -69,6 +69,11 @@
       "kind": "requires",
       "target": "requirements.requirement.merge-driver-serialises-canonically",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.conflict-verbs-scope-the-default-branch",
+      "properties": {}
     }
   ],
   "in": []
