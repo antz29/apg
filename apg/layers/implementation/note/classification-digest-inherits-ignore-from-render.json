@@ -4,6 +4,12 @@
   "name": "classification-digest-inherits-ignore-from-render",
   "body": "`classification_digest` folds the ignore list only through `classification_render` (its sole renderer); a second render path that bypasses `classification_render` must append its own ignore segment, or a changed list would reuse facts recorded under another list.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.cache.manifest.classification_digest",
+      "properties": {}
+    }
+  ],
   "in": []
 }
