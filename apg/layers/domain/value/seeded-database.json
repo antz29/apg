@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "seeded-database",
-  "body": "The branch database a project start copies verbatim from main's current scan.",
+  "body": "The branch database a project start copies from main's current scan, with its recorded HEAD and content key reconciled to the branch's HEAD and tree.",
   "properties": {},
   "out": [],
   "in": [
