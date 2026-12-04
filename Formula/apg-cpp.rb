@@ -6,14 +6,14 @@ class ApgCpp < Formula
   desc "C++ scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.34.0",
-      revision: "678d90e863991f05b16b5cb4dc70f5ac2f5adb9e"
+      tag:      "v0.34.1",
+      revision: "e692c8a1038c5cd710a8059b185178750af41fcc"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.34.0"
-    rebuild 34
+    root_url "https://github.com/antz29/apg/releases/download/v0.34.1"
+    rebuild 35
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "200df4d729062a1e61881f7323f84b0e485e21bd0b473642f6189abde4e329d1"
   end
 
