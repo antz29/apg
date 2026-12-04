@@ -29,6 +29,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.spec_merge",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.spec_merge.cmd_merge_driver",
+      "properties": {}
     }
   ],
   "in": [
