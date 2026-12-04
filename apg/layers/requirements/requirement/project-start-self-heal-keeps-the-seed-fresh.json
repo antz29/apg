@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "project-start-self-heal-keeps-the-seed-fresh",
-  "body": "A project start that commits a layout self-heal on the main checkout leaves the seeded branch graph fresh for the branch's HEAD, so the first durable write passes the freshness gate.",
+  "body": "A project start that commits a `.gitignore` or merge-driver self-heal on the main checkout leaves the seeded branch graph fresh for the branch's HEAD, so the first durable write passes the freshness gate.",
   "properties": {
     "feature": "conflict-resolution"
   },
