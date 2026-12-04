@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "merge-driver-registration-is-idempotent-and-additive",
+  "body": "Registration writes only a missing `.gitattributes` binding or git-config driver command and leaves every other `.gitattributes` line and git-config value untouched; `apg project start` commits the self-heal.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
