@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "navigator-grant-pin-folds-per-action",
+  "body": "The navigator grant pin folds permission rules per action rather than per (action, resource), so a resource-scoped deny on another resource of an apg_* tool would not revoke it; upgrade to a per-(action, resource) fold if the pin must assert resource-scoped grants.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
