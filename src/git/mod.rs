@@ -44,12 +44,14 @@
 //!    never-touch-default-branch law lives in [`delete_branch`].
 
 pub mod commit;
+pub mod config;
 pub mod identity;
 pub mod ignore;
 pub mod state;
 pub mod time;
 
 pub use commit::*;
+pub use config::*;
 pub use identity::*;
 pub use ignore::*;
 pub use state::*;
