@@ -307,6 +307,11 @@
       "kind": "is-role",
       "source": "solution.component.spec-conflict-surface",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.merge-driver-registration",
+      "properties": {}
     }
   ]
 }
