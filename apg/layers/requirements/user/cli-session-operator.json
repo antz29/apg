@@ -49,6 +49,11 @@
       "kind": "requires",
       "target": "requirements.requirement.durable-write-leaves-graph-fresh",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.merge-driver-never-lands-an-invalid-node-file",
+      "properties": {}
     }
   ],
   "in": []
