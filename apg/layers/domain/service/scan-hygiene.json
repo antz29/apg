@@ -49,6 +49,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.config-ignore-pattern-placement-and-precedence",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-negation-cannot-reopen-a-directory",
+      "properties": {}
     }
   ],
   "in": [
