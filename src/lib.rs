@@ -118,10 +118,32 @@ USAGE:
                               git worktree list
   apg review <sub> …          Writer↔reviewer feedback cycle:
                               add/action/resolve/reject/list
-  apg spec <sub> …            Deterministic, read-only durable-spec lint:
+  apg spec <sub> …            Durable-spec lint and git merge tooling:
                               lint — report the R3/R4 rule violations and
                               the shared structural validator set as errors,
-                              plus the non-blocking tier-1-3 wording advisories
+                              plus the non-blocking tier-1-3 wording advisories;
+                              merge-driver <base> <ours> <theirs> — the
+                              three-way driver apg init (and project start's
+                              self-heal) binds apg/layers/** to in
+                              .gitattributes, registering the repo-local
+                              `apg spec merge-driver %O %A %B`; git runs it per
+                              conflicted node file, merging and canonically
+                              writing the validated node — a conflicting field
+                              or invalid result exits non-zero and leaves the
+                              path conflicted;
+                              conflicts — report each unmerged apg/layers/**
+                              file with its base, ours and theirs stages
+                              ((absent) for an add/add conflict); graph reads
+                              refuse while the tree is unmerged;
+                              resolve <fqn> [--side base|ours|theirs]
+                              [--field body|properties.<key>=<side>]...
+                              [--edge out|in:<kind>:<other>=<side>]... —
+                              resolve one conflicted file from the chosen
+                              stage (default ours) or per body/property/edge,
+                              validate, then write and stage it (clearing its
+                              conflict) without committing; the
+                              conflict-scoped carve-out that works on the
+                              default branch where apg node/edge refuse
   apg node <sub> …            Durable node-file model mutations:
                               add/update/rm (type-as-argument, writes apg/layers;
                               the name is identity and is never updatable)

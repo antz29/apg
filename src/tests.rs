@@ -84,6 +84,37 @@ mod unit {
             review_block.contains("add/action/resolve/reject/list"),
             "the apg review verbs must be unchanged: {review_block}"
         );
+        // The `apg spec` block names the three shipped conflict verbs
+        // alongside `lint`: git's merge driver, the unmerged-file report, and
+        // the conflict-scoped resolve (with its real --side/--field/--edge
+        // flags).
+        let spec_block = help
+            .lines()
+            .skip_while(|l| !l.contains("apg spec <sub>"))
+            .take_while(|l| !l.contains("apg node <sub>"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            spec_block.contains("merge-driver <base> <ours> <theirs>"),
+            "the spec block names the merge driver: {spec_block}"
+        );
+        assert!(
+            spec_block.contains("apg spec merge-driver %O %A %B"),
+            "the spec block names the registered merge-driver command: {spec_block}"
+        );
+        assert!(
+            spec_block.contains("conflicts — report each unmerged apg/layers/**"),
+            "the spec block names the conflicts report: {spec_block}"
+        );
+        assert!(
+            spec_block.contains("resolve <fqn> [--side base|ours|theirs]"),
+            "the spec block names the resolve verb and its --side flag: {spec_block}"
+        );
+        assert!(
+            spec_block.contains("[--field body|properties.<key>=<side>]...")
+                && spec_block.contains("[--edge out|in:<kind>:<other>=<side>]..."),
+            "the spec block names the resolve --field and --edge flags: {spec_block}"
+        );
         // scan-force phase-01 task-3: the SCAN OPTIONS block documents `--force`
         // as the from-scratch rebuild that discards the database (`db.lbug`)
         // and re-runs every frontend (never a warm/incremental fact reuse); the
