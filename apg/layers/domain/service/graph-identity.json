@@ -109,6 +109,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-language-root",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-change-invalidates-recorded-reuse",
+      "properties": {}
     }
   ],
   "in": [
