@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-key-is-additive",
+  "body": "The `ignore` key is additive and optional: an absent key excludes nothing, and a binary that predates it parses the config and scans unchanged.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
