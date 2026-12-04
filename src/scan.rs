@@ -849,12 +849,20 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // deliberately not consulted, so a delta, a `--force` scan and every
     // full-scan fallback prune alike from `incremental.departed_fqns` (never the
     // shared `removed_fqns`), while any `--module`/`--exclude-path`/blacklist
-    // restriction prunes nothing. The scan root must also BE the identity base
+    // restriction, a config `ignore` list, or an active structural scope narrows
+    // the tree and prunes nothing. The scan root must also BE the identity base
     // (the git toplevel, or the scan root outside a repo), so a departed FQN is
     // a real departure and not a path-identity mismatch.
+    let config_narrowed = config.as_ref().is_some_and(|cfg| {
+        !cfg.ignore.is_empty()
+            || cfg.structural.as_ref().is_some_and(|scope| {
+                !scope.include.is_empty() || !scope.exclude.is_empty() || scope.code_type.is_some()
+            })
+    });
     let whole_tree = module_dirs.is_empty()
         && path_excludes.is_empty()
         && blacklist.is_empty()
+        && !config_narrowed
         && std::fs::canonicalize(&project_dir)
             .is_ok_and(|root| root == crate::git::repo_rel(&project_dir));
     let mut pruned_feedback = 0usize;
