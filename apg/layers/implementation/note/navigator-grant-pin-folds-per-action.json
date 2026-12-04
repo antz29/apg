@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "navigator-grant-pin-folds-per-action",
-  "body": "The navigator grant pin folds permission rules per action rather than per (action, resource), so a resource-scoped deny on another resource of an apg_* tool would not revoke it; upgrade to a per-(action, resource) fold if the pin must assert resource-scoped grants.",
+  "body": "The navigator grant pin folds permission rules per exact action, not per (action, resource): a resource-scoped deny-after-allow on a named tool over-revokes (the pin fails closed), while the unmodelled false-green is a rule whose action is not the exact tool name — the catch-all `*` deny — which a reorder can leave last, denying every call under last-match-wins while the pin stays green. Upgrade to a per-(action, resource) fold plus pattern-aware action matching only if the pin must model last-match-wins over non-exact actions and resources.",
   "properties": {},
   "out": [
     {
