@@ -59,6 +59,11 @@
       "kind": "requires",
       "target": "requirements.requirement.layer-merge-driver-is-structural",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.merge-driver-runs-outside-the-session-lock",
+      "properties": {}
     }
   ],
   "in": []
