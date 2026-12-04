@@ -69,6 +69,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.config-ignore-key-is-additive",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-scan-equals-deletion-scan",
+      "properties": {}
     }
   ],
   "in": [
