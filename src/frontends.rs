@@ -889,6 +889,7 @@ pub fn spawn_frontend(
     project_dir: &Path,
     module_dirs: &[String],
     path_excludes: &[String],
+    ignore_paths: &[String],
     no_build_scripts: bool,
     multi: bool,
     handoff: &FrontendHandoff,
@@ -902,6 +903,7 @@ pub fn spawn_frontend(
         project_dir,
         module_dirs,
         path_excludes,
+        ignore_paths,
         no_build_scripts,
         multi,
         handoff,
@@ -916,6 +918,11 @@ pub fn spawn_frontend(
 /// [`spawn_frontend`] plus `cobol_args` (the `-std=` and `--copy-path` argv
 /// fragment from `cobol::...`), appended only when `lang` is `cobol`.
 ///
+/// `ignore_paths` are the concrete repo-relative paths the config `ignore`
+/// matcher expanded; each is appended to the same trailing exclude tail as the
+/// user `path_excludes` (every frontend parses bare trailing excludes), so an
+/// ignored file or directory is never emitted by its stream.
+///
 /// A requested `--module` selection the language's frontend cannot honour
 /// fails here — before the argv is built and before any spawn — with the
 /// language and every requested value named ([`module_flag_error`]), so the
@@ -926,6 +933,7 @@ pub fn spawn_frontend_args(
     project_dir: &Path,
     module_dirs: &[String],
     path_excludes: &[String],
+    ignore_paths: &[String],
     no_build_scripts: bool,
     multi: bool,
     handoff: &FrontendHandoff,
@@ -1000,6 +1008,7 @@ pub fn spawn_frontend_args(
     }
     child
         .args(path_excludes)
+        .args(ignore_paths)
         .stdin(Stdio::null())
         .stdout(Stdio::from(spool_file.try_clone().unwrap()))
         .stderr(Stdio::from(stderr_file.try_clone().unwrap()));

@@ -565,6 +565,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 &project_dir,
                 &module_dirs,
                 &path_excludes,
+                &[],
                 no_build_scripts,
                 multi,
                 &handoff,
