@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "merge-driver-serialises-canonically",
+  "body": "The driver writes each merged node file byte-identically to the node-file writer, in the deterministic layer/type/name order the tree ingester relies on.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
