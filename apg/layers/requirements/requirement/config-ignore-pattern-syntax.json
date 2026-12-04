@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-pattern-syntax",
+  "body": "Each `ignore` entry is a gitignore pattern: a blank line or `#` comment matches nothing, `*`, `?`, `[...]` and `**` match as gitignore defines, a trailing `/` matches directories alone, and a leading `!` negates.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
