@@ -64,6 +64,11 @@
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-drops-tracked-paths",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-scan-equals-deletion-scan",
+      "properties": {}
     }
   ],
   "in": []
