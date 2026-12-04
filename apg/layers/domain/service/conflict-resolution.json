@@ -14,6 +14,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.conflict-verbs-scope-the-default-branch",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.resolution-leaves-the-spec-lint-clean",
+      "properties": {}
     }
   ],
   "in": [
