@@ -7,19 +7,23 @@
 //! built `apg` binary as a separate process: a disjoint union lands through the
 //! canonical node-file writer, a same-field conflict and a validator-rejected
 //! result both leave the path untouched (the non-zero exit git turns into a
-//! conflicted path), and an add/add merge handles git's empty `%O`. The last two
+//! conflicted path), and an add/add merge handles git's empty `%O`. Later
 //! scenarios start from a real conflicted merge: `apg spec conflicts` reports
-//! each unmerged `apg/layers/**` path's base/ours/theirs stages, and `apg query`
-//! refuses with that same report while the tree is unmerged. Every test
-//! is `#[ignore]`d and runs through `cargo test-e2e`.
+//! each unmerged `apg/layers/**` path's base/ours/theirs stages, `apg query`
+//! refuses with that same report while the tree is unmerged, `apg spec resolve`
+//! lands a chosen side/field/edge while other files stay unmerged (the
+//! resolution-scoped lint skips conflict-marker files), and `apg node`/`apg
+//! edge` still refuse on the default branch. Every test is `#[ignore]`d and
+//! runs through `cargo test-e2e`.
 
 mod common;
 
 use std::path::Path;
 use std::process::Output;
 
-use apg::layers::{NodeFile, write_node};
-use apg::testutil::{ApgCommand, Repo, git2_repo, in_edge, node, out_edge};
+use apg::layers::{LAYERS_DIR, NodeFile, write_node};
+use apg::specs;
+use apg::testutil::{ApgCommand, Repo, git2_repo, in_edge, node, out_edge, valid_model};
 
 /// Writes `node` as JSON to `path`. The driver parses all three inputs; only
 /// `%A` has to sit at its real `apg/layers` path.
@@ -92,6 +96,105 @@ fn conflicted_layer_repo(tag: &str) -> (Repo, String) {
         "the fixture must leave git's conflict markers in the working file: {worktree}"
     );
     (repo, path.to_string())
+}
+
+/// Seeds `nodes` under `apg/layers/**` through the pure single-file writer —
+/// the fixture builder for a complete model the resolution-scoped lint gates a
+/// resolution against (no database or `write_project` validation involved).
+fn seed_nodes(apg_root: &Path, nodes: &[NodeFile]) {
+    for node in nodes {
+        write_node(apg_root, node).unwrap();
+    }
+}
+
+/// A `global` constraint whose body and `owner` metadata differ on each side, so
+/// every conflicted file rewrites the same line and git reports a conflict. A
+/// constraint carries no cardinality obligation, so a tree which still skips
+/// one conflicted constraint stays lint-clean for the resolution gate.
+fn conflicted_constraint(name: &str) -> (NodeFile, NodeFile, NodeFile) {
+    let mut base = node("global", "constraint", name);
+    base.body = "base prose".to_string();
+    let mut ours = base.clone();
+    ours.body = "ours prose".to_string();
+    ours.properties
+        .insert("owner".to_string(), "ours".to_string());
+    let mut theirs = base.clone();
+    theirs.body = "theirs prose".to_string();
+    theirs
+        .properties
+        .insert("owner".to_string(), "theirs".to_string());
+    (base, ours, theirs)
+}
+
+/// A scratch repo left in a genuine unmerged state over one or more
+/// `apg/layers/**` node files: `seed` plus each triple's base file is the base
+/// commit, then `main` and a `theirs` branch each rewrite every triple's file,
+/// so a real `Repository::merge` leaves the base/ours/theirs stages in the index
+/// and git's conflict markers in every working file. Returns the repo and each
+/// conflicted repo-relative path (in triple order).
+fn conflicted_nodes_repo(
+    tag: &str,
+    seed: &[NodeFile],
+    triples: &[(NodeFile, NodeFile, NodeFile)],
+) -> (Repo, Vec<String>) {
+    let repo = Repo::new(tag);
+    let apg_root = repo.apg_root();
+    let paths: Vec<String> = triples
+        .iter()
+        .map(|(base, _, _)| {
+            format!(
+                "{}/{LAYERS_DIR}/{}/{}/{}.json",
+                specs::LAYOUT,
+                base.layer,
+                base.node_type,
+                base.name
+            )
+        })
+        .collect();
+    seed_nodes(&apg_root, seed);
+    for (base, _, _) in triples {
+        write_node(&apg_root, base).unwrap();
+    }
+    repo.commit_all("base");
+
+    let git = git2_repo(&repo);
+    let base = git.head().unwrap().peel_to_commit().unwrap();
+    git.branch("theirs", &base, false).unwrap();
+
+    for (_, ours, _) in triples {
+        write_node(&apg_root, ours).unwrap();
+    }
+    repo.commit_all("ours");
+
+    git.set_head("refs/heads/theirs").unwrap();
+    git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    for (_, _, theirs) in triples {
+        write_node(&apg_root, theirs).unwrap();
+    }
+    repo.commit_all("theirs");
+
+    git.set_head("refs/heads/main").unwrap();
+    git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    let theirs = git.find_reference("refs/heads/theirs").unwrap();
+    let theirs = git.reference_to_annotated_commit(&theirs).unwrap();
+    git.merge(&[&theirs], None, None).unwrap();
+
+    let index = git.index().unwrap();
+    assert_eq!(
+        index.conflicts().unwrap().count(),
+        triples.len(),
+        "the fixture must leave every node file unmerged"
+    );
+    for path in &paths {
+        let worktree = std::fs::read_to_string(repo.root.join(path)).unwrap();
+        assert!(
+            worktree.contains("<<<<<<<"),
+            "the fixture must leave git's conflict markers in `{path}`: {worktree}"
+        );
+    }
+    (repo, paths)
 }
 
 /// e2e tier -- real I/O: every test here writes node files under a scratch
@@ -397,6 +500,342 @@ mod e2e {
         assert!(
             err.contains("db.lbug"),
             "the read falls through to the missing database: {err}"
+        );
+    }
+
+    /// Resolving one node file succeeds on the default branch while another
+    /// `apg/layers/**` file is still unmerged: the resolution-scoped lint skips
+    /// the other conflict-marker file rather than failing on it. The chosen side
+    /// lands through the canonical writer and is staged (its conflict stages
+    /// cleared), the other file is still reported by `apg spec conflicts`, and
+    /// once it is resolved too the tree passes `apg spec lint`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn resolve_one_unmerged_file_lands_while_another_stays_conflicted() {
+        let alpha = conflicted_constraint("alpha");
+        let beta = conflicted_constraint("beta");
+        let (repo, paths) =
+            conflicted_nodes_repo("resolve-side", &[], &[alpha.clone(), beta.clone()]);
+        let (alpha_path, beta_path) = (&paths[0], &paths[1]);
+
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "global.constraint.alpha",
+            "--side",
+            "theirs",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            out.status.success(),
+            "resolving one file must succeed while another stays unmerged: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+
+        let text = std::fs::read_to_string(repo.root.join(alpha_path)).unwrap();
+        let written: NodeFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(written, alpha.2, "the chosen side must land");
+        assert_eq!(
+            text,
+            serde_json::to_string_pretty(&alpha.2).unwrap(),
+            "the resolution must land through the canonical node-file writer"
+        );
+
+        let index = git2_repo(&repo).index().unwrap();
+        assert!(
+            index.get_path(Path::new(alpha_path), 0).is_some(),
+            "the resolved file must be staged"
+        );
+        for stage in 1..=3 {
+            assert!(
+                index.get_path(Path::new(alpha_path), stage).is_none(),
+                "the resolved file must clear its conflict stages"
+            );
+        }
+
+        let out = ApgCommand::new(&["spec", "conflicts"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "the report must succeed: {}",
+            stderr(&out)
+        );
+        let report = stdout(&out);
+        assert!(
+            report.contains("1 unmerged durable node file(s)"),
+            "the report must count only the still-unmerged file: {report}"
+        );
+        assert!(
+            !report.contains(alpha_path),
+            "the resolved file must no longer be reported: {report}"
+        );
+        assert!(
+            report.contains(beta_path),
+            "the other file must still be reported: {report}"
+        );
+        assert!(
+            std::fs::read_to_string(repo.root.join(beta_path))
+                .unwrap()
+                .contains("<<<<<<<"),
+            "the other file must stay conflicted on disk"
+        );
+
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "global.constraint.beta",
+            "--side",
+            "ours",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            out.status.success(),
+            "the remaining file must resolve once the other is done: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let text = std::fs::read_to_string(repo.root.join(beta_path)).unwrap();
+        assert_eq!(serde_json::from_str::<NodeFile>(&text).unwrap(), beta.1);
+
+        let out = ApgCommand::new(&["spec", "lint"]).cwd(&repo.root).output();
+        assert!(
+            out.status.success(),
+            "the resolved tree must pass the spec lint: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+    }
+
+    /// Field resolutions land exactly as chosen: each `--field body=<side>` and
+    /// `--field properties.<key>=<side>` replaces that one dimension of the
+    /// chosen side, the resolved tree passes the spec lint, and the untouched
+    /// other unmerged file never blocks the gate.
+    #[test]
+    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn resolve_field_choices_land_and_leave_the_tree_lint_clean() {
+        let alpha = conflicted_constraint("alpha");
+        let beta = conflicted_constraint("beta");
+        let (repo, paths) =
+            conflicted_nodes_repo("resolve-field", &[], &[alpha.clone(), beta.clone()]);
+        let (alpha_path, beta_path) = (&paths[0], &paths[1]);
+
+        // `--side theirs`, then one property replaced from `ours`.
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "global.constraint.alpha",
+            "--side",
+            "theirs",
+            "--field",
+            "properties.owner=ours",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            out.status.success(),
+            "a field resolution must land: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let mut expected = alpha.2.clone();
+        expected
+            .properties
+            .insert("owner".to_string(), "ours".to_string());
+        let text = std::fs::read_to_string(repo.root.join(alpha_path)).unwrap();
+        assert_eq!(serde_json::from_str::<NodeFile>(&text).unwrap(), expected);
+
+        // `--side ours`, then the body replaced from `theirs`.
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "global.constraint.beta",
+            "--side",
+            "ours",
+            "--field",
+            "body=theirs",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            out.status.success(),
+            "a body field resolution must land: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let mut expected = beta.1.clone();
+        expected.body = "theirs prose".to_string();
+        let text = std::fs::read_to_string(repo.root.join(beta_path)).unwrap();
+        assert_eq!(serde_json::from_str::<NodeFile>(&text).unwrap(), expected);
+
+        let out = ApgCommand::new(&["spec", "lint"]).cwd(&repo.root).output();
+        assert!(
+            out.status.success(),
+            "the resolved tree must pass the spec lint: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+    }
+
+    /// An edge resolution lands exactly as chosen while a second `apg/layers/**`
+    /// file stays unmerged: the service file resolves from `ours` with the
+    /// `driven-by` edge taken from `theirs`, the resolution-scoped lint gates it
+    /// against the complete model (the still-conflicted constraint is skipped),
+    /// and resolving that constraint too leaves the tree passing the spec lint.
+    #[test]
+    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn resolve_edge_choice_lands_and_leaves_the_tree_lint_clean() {
+        let model = valid_model();
+        let mut service_base = model
+            .iter()
+            .find(|n| n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            .unwrap()
+            .clone();
+        service_base.body = "base prose".to_string();
+        let mut service_ours = service_base.clone();
+        service_ours.body = "ours prose".to_string();
+        service_ours
+            .out
+            .retain(|e| !(e.kind == "driven-by" && e.target == "requirements.requirement.refund"));
+        let mut service_theirs = service_base.clone();
+        service_theirs.body = "theirs prose".to_string();
+        // The rest of the complete model seeds the resolution gate; the service
+        // file itself is the base of the first conflict.
+        let seeded: Vec<NodeFile> = model
+            .into_iter()
+            .filter(|n| {
+                !(n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            })
+            .collect();
+
+        let guard = conflicted_constraint("guard");
+        let (repo, paths) = conflicted_nodes_repo(
+            "resolve-edge",
+            &seeded,
+            &[
+                (service_base, service_ours.clone(), service_theirs),
+                guard.clone(),
+            ],
+        );
+        let (service_path, guard_path) = (&paths[0], &paths[1]);
+
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "domain.service.place-order",
+            "--side",
+            "ours",
+            "--edge",
+            "out:driven-by:requirements.requirement.refund=theirs",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            out.status.success(),
+            "an edge resolution must land: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+
+        let mut expected = service_ours.clone();
+        expected
+            .out
+            .push(out_edge("driven-by", "requirements.requirement.refund"));
+        let text = std::fs::read_to_string(repo.root.join(service_path)).unwrap();
+        let written: NodeFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(written, expected);
+        assert!(
+            written
+                .out
+                .iter()
+                .any(|e| e.kind == "driven-by" && e.target == "requirements.requirement.refund"),
+            "the chosen edge from `theirs` must be applied"
+        );
+
+        let out = ApgCommand::new(&["spec", "conflicts"])
+            .cwd(&repo.root)
+            .output();
+        let report = stdout(&out);
+        assert!(
+            !report.contains(service_path) && report.contains(guard_path),
+            "only the still-conflicted constraint must be reported: {report}"
+        );
+
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "global.constraint.guard",
+            "--side",
+            "theirs",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            out.status.success(),
+            "the remaining file must resolve: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+
+        let out = ApgCommand::new(&["spec", "lint"]).cwd(&repo.root).output();
+        assert!(
+            out.status.success(),
+            "the resolved tree must pass the spec lint: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+    }
+
+    /// `apg node` and `apg edge` still refuse on the default branch — the
+    /// conflict-scoped `apg spec resolve` carve-out does not open the ordinary
+    /// durable mutation surface there.
+    #[test]
+    #[ignore = "e2e tier: real I/O (git index in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn node_and_edge_mutations_still_refuse_on_the_default_branch() {
+        let repo = Repo::new("resolve-default-branch-refusal");
+        let refusal = "default branch is never a mutation place";
+
+        let out = ApgCommand::new(&[
+            "node",
+            "add",
+            "global",
+            "constraint",
+            "sample",
+            "--body",
+            "prose",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            !out.status.success(),
+            "`apg node add` must refuse on the default branch"
+        );
+        assert!(
+            stderr(&out).contains(refusal),
+            "the node refusal must name the default branch: {}",
+            stderr(&out)
+        );
+
+        let out = ApgCommand::new(&[
+            "edge",
+            "add",
+            "driven-by",
+            "domain.service.svc",
+            "requirements.requirement.req",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            !out.status.success(),
+            "`apg edge add` must refuse on the default branch"
+        );
+        assert!(
+            stderr(&out).contains(refusal),
+            "the edge refusal must name the default branch: {}",
+            stderr(&out)
         );
     }
 }
