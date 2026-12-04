@@ -140,6 +140,19 @@ Patch only.
         assert!(guide.contains("No migration required"), "{guide}");
     }
 
+    fn permission_value<'a>(name: &str, rule: &[&'a str], index: usize, key: &str) -> &'a str {
+        rule[index]
+            .strip_prefix(key)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name}: permission rule `{key}` missing or empty: {:?}",
+                    rule[index]
+                )
+            })
+    }
+
     /// The ten shipped agent templates share one prompt shape — a closed
     /// frontmatter block, then a body carrying exactly the fixed six-section
     /// skeleton. Pinned over the embedded `AGENTS` bytes, composed with the
@@ -242,19 +255,6 @@ Patch only.
                     )
                 })
                 .collect()
-        }
-
-        fn permission_value<'a>(name: &str, rule: &[&'a str], index: usize, key: &str) -> &'a str {
-            rule[index]
-                .strip_prefix(key)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{name}: permission rule `{key}` missing or empty: {:?}",
-                        rule[index]
-                    )
-                })
         }
 
         // The shipped corpus: the install table's templates, plus the tenth
