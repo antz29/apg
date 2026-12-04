@@ -4480,6 +4480,7 @@ mod e2e {
             "release-agent",
             "migration-agent",
             "researcher",
+            "conflict-resolver",
         ] {
             expected.push(("subagent", agent, "allow"));
         }
@@ -4760,7 +4761,7 @@ mod e2e {
     /// Every distributed agent template states the suite's
     /// project binding — a required registered project name, no `directory` or
     /// other path selector, and the `apg project claim` verb for an ownerless
-    /// project. The nine template names are asserted present in the embedded
+    /// project. The ten template names are asserted present in the embedded
     /// `AGENTS` set, and the three needles are pinned as literals per prompt.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
@@ -4783,6 +4784,7 @@ mod e2e {
             "agent-builder.md",
             "migration-agent.md",
             "researcher.md",
+            "conflict-resolver.md",
         ] {
             let prompt = agent(name);
             for needle in [
