@@ -76,6 +76,11 @@
       "kind": "is-role",
       "target": "solution.role.suite-container",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.conflict-resolver-prompt",
+      "properties": {}
     }
   ],
   "in": [
