@@ -302,6 +302,11 @@
       "kind": "is-role",
       "source": "solution.component.spec-merge-driver",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.spec-conflict-surface",
+      "properties": {}
     }
   ]
 }
