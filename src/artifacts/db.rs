@@ -423,6 +423,7 @@ pub fn open_project_db(
     worktree: &Path,
     read_only: bool,
 ) -> anyhow::Result<Database> {
+    crate::spec_conflict::refuse_if_unmerged(worktree)?;
     let db_path = worktree
         .join(specs::LAYOUT)
         .join(specs::TRANS)
@@ -458,6 +459,7 @@ fn is_checkpoint_recovery_error(err: &anyhow::Error) -> bool {
 
 impl ArtifactDb {
     pub fn open(apg_root: &Path) -> anyhow::Result<ArtifactDb> {
+        crate::spec_conflict::refuse_if_unmerged(apg_root)?;
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
         if !db_path.exists() {
             anyhow::bail!(
@@ -481,6 +483,7 @@ impl ArtifactDb {
     /// any other failure is returned at once, and the last recovery error is
     /// returned after the bound.
     pub fn open_read_only(apg_root: &Path) -> anyhow::Result<ArtifactDb> {
+        crate::spec_conflict::refuse_if_unmerged(apg_root)?;
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
         if !db_path.exists() {
             anyhow::bail!(
