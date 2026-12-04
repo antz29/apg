@@ -124,6 +124,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.freshness-separates-unreadable-database-from-schema-difference",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-start-self-heal-keeps-the-seed-fresh",
+      "properties": {}
     }
   ],
   "in": [
