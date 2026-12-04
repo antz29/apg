@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "gitignore-is-ignored-directory-trailing-slash",
+  "body": "`Gitignore::is_ignored` treats a path without a trailing slash as a file, so a directory-only pattern (one ending in slash) cannot match it; callers must pass directory and module identities with a trailing slash. Upgrade to an explicit is_dir argument if a call site makes this convention error-prone.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
