@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "scan-hygiene",
-  "body": "The boundary between the source a scan ingests and the artifacts it leaves out: the scanner's caches, generated test mains, build outputs, and the tool-owned `apg/` layout, excluded so graph identity follows authored content alone.",
+  "body": "The boundary between the source a scan ingests and what it leaves out: scanner caches, generated test mains, build outputs, the tool-owned `apg/` layout, and the committed config's `ignore` patterns.",
   "properties": {
     "attribute": "supporting"
   },
