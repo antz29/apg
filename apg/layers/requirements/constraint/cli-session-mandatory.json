@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "constraint",
   "name": "cli-session-mandatory",
-  "body": "A durable node-file mutation is written and committed only in a per-invocation session's write critical section, the session the sole writer on the durable-mutation surface, other writers — the merge driver's git-mediated writes — serialised on the worktree's spec lock.",
+  "body": "A durable node-file mutation is written and committed only in a per-invocation session's write critical section, the session the sole durable-mutation writer, while the merge driver's git-mediated writes serialise on the worktree's spec lock.",
   "properties": {},
   "out": [],
   "in": []
