@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "conflict-resolver-agent-distributed",
+  "body": "A distributed conflict-resolver agent holds explicit read and edit on the durable node files and their worktree mirrors, holds no shell, and appears in the ten-agent install table, prune list, and dispatch allowlist.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
