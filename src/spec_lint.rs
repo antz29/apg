@@ -477,7 +477,8 @@ pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>
 }
 
 /// `apg spec` — the argv handler for the `spec` subcommand: the read-only
-/// `lint`, or git's node-file `merge-driver`. For `lint`: parse the optional
+/// `lint`, git's node-file `merge-driver`, or the unmerged durable-node-file
+/// `conflicts` report. For `lint`: parse the optional
 /// `--tier` scope
 /// (`requirements`/`domain`/`solution`, the named tier plus every tier above
 /// it; omitted = all tiers, SPEC §9.4),
@@ -491,7 +492,7 @@ pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>
 pub fn cmd_spec(args: &[String]) -> anyhow::Result<()> {
     let Some((sub, rest)) = args.split_first() else {
         anyhow::bail!(
-            "usage: apg spec lint [--tier requirements|domain|solution] | merge-driver <base> <ours> <theirs>"
+            "usage: apg spec lint [--tier requirements|domain|solution] | merge-driver <base> <ours> <theirs> | conflicts"
         );
     };
     match sub.as_str() {
@@ -515,7 +516,8 @@ pub fn cmd_spec(args: &[String]) -> anyhow::Result<()> {
             anyhow::bail!("spec lint found {} violation(s)", errors.len());
         }
         "merge-driver" => crate::spec_merge::cmd_merge_driver(rest),
-        other => anyhow::bail!("usage: apg spec lint | merge-driver (got `{other}`)"),
+        "conflicts" => crate::spec_conflict::cmd_conflicts(),
+        other => anyhow::bail!("usage: apg spec lint | merge-driver | conflicts (got `{other}`)"),
     }
 }
 
