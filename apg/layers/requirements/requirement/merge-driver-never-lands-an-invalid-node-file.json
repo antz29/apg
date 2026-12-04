@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "merge-driver-never-lands-an-invalid-node-file",
+  "body": "The merge driver writes a node file only when the merged result passes the durable-spec validator, and it exits non-zero on a conflict or invalid result so git leaves the path conflicted.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
