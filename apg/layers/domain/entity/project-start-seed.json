@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "project-start-seed",
-  "body": "The seed of a project branch's program graph: a verbatim copy of the main checkout's current scan, valid in place because file and module identity are repository-relative.",
+  "body": "The seed of a project branch's program graph: the main checkout's scan copied into the branch, whose graph identities are repo-relative, with its recorded HEAD and content key reconciled to the branch's HEAD and tree.",
   "properties": {
     "kind": "entity"
   },
