@@ -642,6 +642,29 @@ with every tier above it, including each coverage rule whose supplying tier is
 in scope; omitted, it checks all tiers. Change-set delta coverage is not a lint
 rule — that is the `apg plan verify` gate.
 
+`apg spec` also carries git's durable-spec merge tooling.
+`apg spec merge-driver <base> <ours> <theirs>` is the three-way merge driver
+that `apg init` (and `apg project start`'s self-heal) binds `apg/layers/**` to
+in `.gitattributes`, registering the command `apg spec merge-driver %O %A %B`
+repo-locally; git invokes it per conflicted node file, it merges base/ours/
+theirs, validates the result with the same per-node and per-out-edge validators
+as the write path, and writes it canonically — a conflicting field or an
+invalid result exits non-zero and leaves the path conflicted rather than
+landing a bad node file. `apg spec conflicts` prints each unmerged
+`apg/layers/**` file with its `base`, `ours` and `theirs` stages (`(absent)` for
+an add/add conflict's missing base), and every graph read refuses while the
+tree is unmerged, naming the same report. `apg spec resolve <fqn>
+[--side base|ours|theirs] [--field body|properties.<key>=<side>]...
+[--edge out|in:<kind>:<other>=<side>]...` resolves one conflicted file: it
+starts from `--side` (default `ours`), replaces each named body/property/edge
+with the chosen stage's value (a property or edge that stage lacks is removed),
+validates the node, runs the resolution-scoped lint over the tree with the
+resolution applied, and restores the conflicted file and refuses on a real
+violation; on success it writes the canonical node file and stages it in the
+index (clearing its conflict stages) without committing. This is the
+conflict-scoped carve-out that works on the default branch, where the ordinary
+`apg node`/`apg edge` mutations still refuse.
+
 ### Sessions (per-invocation, read-only by default)
 
 Every database access goes through a **per-invocation session**: each `apg`
