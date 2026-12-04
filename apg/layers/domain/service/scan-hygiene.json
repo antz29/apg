@@ -59,6 +59,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.config-ignore-applies-on-plain-scan-and-merge-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-drops-tracked-paths",
+      "properties": {}
     }
   ],
   "in": [
