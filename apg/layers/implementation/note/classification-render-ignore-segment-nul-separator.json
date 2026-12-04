@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "classification-render-ignore-segment-nul-separator",
+  "body": "`classification_render` delimits the ignore entries with the file's existing NUL value separator, so a gitignore pattern containing a literal NUL byte would alias an entry boundary; normal config cannot express that usefully, so upgrade only if config patterns ever admit NUL.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
