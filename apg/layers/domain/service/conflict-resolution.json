@@ -4,6 +4,12 @@
   "name": "conflict-resolution",
   "body": "The capability that surfaces and resolves an unmerged durable-spec tree: reports each conflicted file, exposes the parsed sides, and applies a chosen resolution in a worktree and on the default branch.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.conflicted-layers-tree-surfaces-before-a-stale-graph",
+      "properties": {}
+    }
+  ],
   "in": []
 }
