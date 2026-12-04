@@ -29,6 +29,11 @@
       "kind": "requires",
       "target": "requirements.requirement.module-flag-restricts-the-scan-subtree",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-pattern-syntax",
+      "properties": {}
     }
   ],
   "in": []
