@@ -23,7 +23,9 @@ use std::process::Output;
 
 use apg::layers::{LAYERS_DIR, NodeFile, write_node};
 use apg::specs;
-use apg::testutil::{ApgCommand, Repo, git2_repo, in_edge, node, out_edge, valid_model};
+use apg::testutil::{
+    ApgCommand, Repo, git2_repo, in_edge, node, out_edge, remove, scan_checkout, valid_model,
+};
 
 /// Writes `node` as JSON to `path`. The driver parses all three inputs; only
 /// `%A` has to sit at its real `apg/layers` path.
@@ -837,5 +839,112 @@ mod e2e {
             "the edge refusal must name the default branch: {}",
             stderr(&out)
         );
+    }
+
+    /// `apg init` and `apg project start` both register the durable-spec merge
+    /// driver: the `.gitattributes` binding `apg/layers/** merge=apg-durable-node`
+    /// plus the repo-local `merge.apg-durable-node.driver` command. Registration
+    /// is additive — unrelated `.gitattributes` lines and unrelated git-config
+    /// values are left exactly as they were.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
+    fn merge_driver_registration_writes_both_git_pieces() {
+        const BINDING: &str = "apg/layers/** merge=apg-durable-node";
+        const COMMAND: &str = "apg spec merge-driver %O %A %B";
+        const UNRELATED_ATTRIBUTE: &str = "*.md text eol=lf";
+
+        let attrs =
+            |repo: &Repo| std::fs::read_to_string(repo.root.join(".gitattributes")).unwrap();
+        let driver = |repo: &Repo| {
+            git2_repo(repo)
+                .config()
+                .unwrap()
+                .get_string("merge.apg-durable-node.driver")
+                .unwrap()
+        };
+
+        // `apg init` on a repo whose `.gitattributes` already carries an
+        // unrelated line and whose config carries an unrelated merge driver.
+        let repo = Repo::new("merge-driver-init");
+        std::fs::write(
+            repo.root.join(".gitattributes"),
+            format!("{UNRELATED_ATTRIBUTE}\n"),
+        )
+        .unwrap();
+        repo.commit_all("pre-existing .gitattributes");
+        git2_repo(&repo)
+            .config()
+            .unwrap()
+            .set_str("merge.other-driver.driver", "keep-me")
+            .unwrap();
+
+        // An isolated HOME with the plugin dependency dir pre-created keeps
+        // `apg init`'s suite install off the network (no `bun install`).
+        let home = std::env::temp_dir().join(format!("apg-merge-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let out = ApgCommand::new(&["init", "."])
+            .cwd(&repo.root)
+            .env("HOME", home.to_str().unwrap())
+            .output();
+        assert!(
+            out.status.success(),
+            "apg init failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+
+        let text = attrs(&repo);
+        assert!(
+            text.lines().any(|l| l.trim() == BINDING),
+            "apg init must bind apg/layers/** to the merge driver: {text}"
+        );
+        assert!(
+            text.lines().any(|l| l.trim() == UNRELATED_ATTRIBUTE),
+            "the unrelated .gitattributes line must be left intact: {text}"
+        );
+        assert_eq!(driver(&repo), COMMAND);
+        let config = git2_repo(&repo).config().unwrap();
+        assert_eq!(
+            config.get_string("merge.other-driver.driver").unwrap(),
+            "keep-me",
+            "an unrelated merge driver's command must be left intact"
+        );
+        assert_eq!(
+            config.get_string("user.name").unwrap(),
+            "apg test",
+            "an unrelated git-config value must be left intact"
+        );
+        drop(config);
+        remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+
+        // `apg project start` writes the same two pieces when both are absent,
+        // on a main checkout carrying a current scan (a hermetic in-process one
+        // — no frontend spawns).
+        let repo = Repo::new("merge-driver-start");
+        assert!(
+            !repo.root.join(".gitattributes").exists(),
+            "the fixture must start with no .gitattributes"
+        );
+        scan_checkout(&repo.root).unwrap();
+        let out = ApgCommand::new(&["project", "start", "demo"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg project start failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+
+        let text = attrs(&repo);
+        assert!(
+            text.lines().any(|l| l.trim() == BINDING),
+            "apg project start must bind apg/layers/** to the merge driver: {text}"
+        );
+        assert_eq!(driver(&repo), COMMAND);
+        remove(&repo);
     }
 }
