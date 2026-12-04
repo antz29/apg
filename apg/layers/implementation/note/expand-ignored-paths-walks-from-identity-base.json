@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "expand-ignored-paths-walks-from-identity-base",
-  "body": "`expand_ignored_paths` walks from the identity base (git toplevel, or scan root outside a repo), so a subdirectory scan enumerates matched paths across the whole checkout; paths outside a frontend's scan root are inert, but pass the scan root itself if that over-walk ever becomes costly. It emits a directory identity with a trailing slash and a file identity without one.",
+  "body": "`expand_ignored_paths` walks from the identity base (git toplevel, or scan root outside a repo), so a subdirectory scan enumerates matched paths across the whole checkout, and the returned identities are toplevel-relative while a subdirectory scan's frontends receive paths relative to that scan root — an ignore pattern on a tree scanned via a subdirectory is therefore not guaranteed to match as the frontend sees it. Upgrade when subdirectory-scan ignore semantics matter, or when frontends gain a real repo-relative exclude contract. It emits a directory identity with a trailing slash and a file identity without one.",
   "properties": {},
   "out": [
     {
