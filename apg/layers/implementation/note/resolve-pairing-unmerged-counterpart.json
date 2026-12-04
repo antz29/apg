@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "resolve-pairing-unmerged-counterpart",
+  "body": "apg spec resolve cannot check in/out edge pairing when the counterpart node file is itself unmerged (conflict markers, skipped by the walk) or absent; that mismatch can still surface at the next scan. Upgrade when the gate can read merged-stage counterparts.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
