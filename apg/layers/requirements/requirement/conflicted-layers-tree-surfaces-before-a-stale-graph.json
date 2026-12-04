@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "conflicted-layers-tree-surfaces-before-a-stale-graph",
+  "body": "A tool reports an unmerged durable node-file tree before any graph read tool serves the pre-merge database for that repository.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
