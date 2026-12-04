@@ -4,6 +4,12 @@
   "name": "merge-driver-registration",
   "body": "The capability that registers the node-file merge driver in a project: the `.gitattributes` path-to-driver line for `apg/layers/**` and the repo-local git-config driver command, written by `apg init` and `apg project start`.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.merge-driver-registration-binds-path-and-command",
+      "properties": {}
+    }
+  ],
   "in": []
 }
