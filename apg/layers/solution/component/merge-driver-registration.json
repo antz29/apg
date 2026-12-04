@@ -4,7 +4,13 @@
   "name": "merge-driver-registration",
   "body": "Registration writes the project's `.gitattributes` path-to-driver binding and repo-local git-config driver command through libgit2, idempotently from `apg init` and `apg project start`, and `apg project start` commits the self-heal.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.merge-driver-registration",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
