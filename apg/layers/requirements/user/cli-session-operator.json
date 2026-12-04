@@ -64,6 +64,11 @@
       "kind": "requires",
       "target": "requirements.requirement.merge-driver-runs-outside-the-session-lock",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.merge-driver-serialises-canonically",
+      "properties": {}
     }
   ],
   "in": []
