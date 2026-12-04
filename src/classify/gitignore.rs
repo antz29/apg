@@ -5,11 +5,11 @@
 //! The `apg/config.json` `ignore` list is one root-level ignore file: its
 //! entries are matched against repository-relative paths in declared order,
 //! the last matching pattern deciding. This module parses the grammar into the
-//! ordered pattern list the matcher consumes.
+//! ordered pattern list and matches a path against it.
 
-// The parsed pattern list has no reader yet: the matcher (`is_ignored`) and
-// its scan wiring land in later plan tasks; the allow keeps the staged grammar
-// compiling green until then.
+// The parser and matcher join the scan in a later plan task; until then no
+// production caller reaches this private module, so the staged items stay
+// allow-listed. Every parsed field is read by `Gitignore::is_ignored`.
 #![allow(dead_code)]
 
 /// One parsed gitignore entry.
@@ -45,6 +45,32 @@ impl Gitignore {
             .collect();
         Gitignore { patterns }
     }
+
+    /// True when `path` — a repository-relative path, never absolute — is
+    /// excluded. A slash-free entry matches at any depth, an anchored one
+    /// from the identity base, and the last matching entry decides. A trailing
+    /// `/` marks `path` a directory (a module or an observed directory), so a
+    /// directory-only entry can match it; without one the path is treated as a
+    /// file. A directory an entry excludes stays excluded whatever a later
+    /// negated entry says, as does everything beneath it.
+    pub fn is_ignored(&self, path: &str) -> bool {
+        let is_dir = path.ends_with('/');
+        let components: Vec<&str> = path.split('/').filter(|c| !c.is_empty()).collect();
+        for i in 0..components.len() {
+            let prefix = components[..=i].join("/");
+            // Every component but the last is a directory by construction.
+            let prefix_is_dir = i + 1 < components.len() || is_dir;
+            let verdict = self
+                .patterns
+                .iter()
+                .rev()
+                .find(|pattern| pattern.matches(&prefix, prefix_is_dir));
+            if verdict.is_some_and(|pattern| !pattern.negated) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl Pattern {
@@ -76,6 +102,128 @@ impl Pattern {
             dir_only,
             anchored,
         })
+    }
+
+    /// True when this entry matches `path` (a whole prefix of the caller's
+    /// path, never a bare component). A directory-only entry matches only a
+    /// directory, and a slash-free entry matches only the final component.
+    fn matches(&self, path: &str, is_dir: bool) -> bool {
+        if self.dir_only && !is_dir {
+            return false;
+        }
+        let pattern: Vec<char> = self.glob.chars().collect();
+        if self.anchored {
+            let text: Vec<char> = path.chars().collect();
+            glob_match(&pattern, &text, true)
+        } else {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let text: Vec<char> = name.chars().collect();
+            glob_match(&pattern, &text, true)
+        }
+    }
+}
+
+/// Matches one gitignore glob body against a path. `*` and `?` stop at `/`, a
+/// `**` spanning directories only as a whole path segment (a leading or
+/// internal `**/` matches zero or more directories, a trailing `**` everything
+/// beneath, any other asterisk run acting as a regular `*`), `[...]` classes
+/// and a backslash escaping the next character follow gitignore.
+fn glob_match(pattern: &[char], text: &[char], at_segment_start: bool) -> bool {
+    let Some(&head) = pattern.first() else {
+        return text.is_empty();
+    };
+    match head {
+        '\\' => {
+            let (literal, width) = match pattern.get(1) {
+                Some(&literal) => (literal, 2),
+                None => ('\\', 1),
+            };
+            text.first() == Some(&literal)
+                && glob_match(&pattern[width..], &text[1..], literal == '/')
+        }
+        '?' => {
+            matches!(text.first(), Some(&c) if c != '/')
+                && glob_match(&pattern[1..], &text[1..], false)
+        }
+        '[' => match text.first() {
+            Some(&c) => match match_class(pattern, c) {
+                Some((span, true)) => glob_match(&pattern[span..], &text[1..], false),
+                Some((_, false)) => false,
+                None => c == '[' && glob_match(&pattern[1..], &text[1..], false),
+            },
+            None => false,
+        },
+        '*' => {
+            let stars = pattern.iter().take_while(|c| **c == '*').count();
+            let after = &pattern[stars..];
+            if at_segment_start && stars >= 2 && after.first() == Some(&'/') {
+                // A `**/` segment spans zero or more leading directories.
+                let rest = &after[1..];
+                glob_match(rest, text, true)
+                    || text
+                        .iter()
+                        .enumerate()
+                        .any(|(i, c)| *c == '/' && glob_match(pattern, &text[i + 1..], true))
+            } else if at_segment_start && stars >= 2 && after.is_empty() {
+                // A trailing `**` segment matches everything beneath, `/`
+                // included.
+                true
+            } else {
+                // `*` (and any other asterisk run) matches a run without `/`.
+                glob_match(after, text, false)
+                    || (0..text.len())
+                        .take_while(|i| text[*i] != '/')
+                        .any(|i| glob_match(after, &text[i + 1..], false))
+            }
+        }
+        literal => {
+            text.first() == Some(&literal) && glob_match(&pattern[1..], &text[1..], literal == '/')
+        }
+    }
+}
+
+/// Matches the `[...]` class at the head of `pattern` against `c`. Returns the
+/// number of pattern characters the class spans and whether it matched; a
+/// class never matches `/`, and `None` means it is unterminated (gitignore
+/// then reads the `[` literally).
+fn match_class(pattern: &[char], c: char) -> Option<(usize, bool)> {
+    let mut i = 1;
+    let negated = pattern.get(i) == Some(&'!');
+    if negated {
+        i += 1;
+    }
+    let mut matched = false;
+    let mut members = 0;
+    while i < pattern.len() {
+        // A `]` with no member yet is itself a member, as in `[]]`.
+        if pattern[i] == ']' && members > 0 {
+            let hit = matched && c != '/';
+            return Some((i + 1, if c == '/' { false } else { hit != negated }));
+        }
+        let (low, next) = class_char(pattern, i);
+        i = next;
+        members += 1;
+        let (high, next) =
+            if pattern.get(i) == Some(&'-') && pattern.get(i + 1).is_some_and(|c| *c != ']') {
+                class_char(pattern, i + 1)
+            } else {
+                (low, i)
+            };
+        i = next;
+        if c >= low && c <= high {
+            matched = true;
+        }
+    }
+    None
+}
+
+/// Reads the member character at `pattern[i]`, honouring a backslash escape,
+/// and returns it with the index just past it.
+fn class_char(pattern: &[char], i: usize) -> (char, usize) {
+    match (pattern.get(i), pattern.get(i + 1)) {
+        (Some('\\'), Some(&escaped)) => (escaped, i + 2),
+        (Some(&member), _) => (member, i + 1),
+        (None, _) => ('\0', i),
     }
 }
 
