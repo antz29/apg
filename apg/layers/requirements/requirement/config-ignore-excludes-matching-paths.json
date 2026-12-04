@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-excludes-matching-paths",
+  "body": "`apg/config.json`'s committed `ignore` patterns exclude matching paths from every code and structural stream, so an ignored file or directory contributes zero File, Module, Struct, Function and Agent nodes.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
