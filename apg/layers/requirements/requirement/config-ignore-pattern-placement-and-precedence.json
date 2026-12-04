@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-pattern-placement-and-precedence",
+  "body": "A pattern lacking a slash matches at any depth, a leading `/` anchors it at the identity base, the list is one root-level ignore file matched against repository-relative paths, and the last matching pattern decides.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
