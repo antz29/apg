@@ -4,7 +4,13 @@
   "name": "spec-merge-driver",
   "body": "The structural merge driver: the apg spec merge-driver command over git's merge machinery and the pure three-way merge core that unions disjoint node-file additions and reports a same-field conflict.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.spec-merge",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
