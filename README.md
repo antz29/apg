@@ -725,6 +725,7 @@ present. For Rust: `test` = `*_test.rs` or a `test`/`tests` path segment;
     { "name": "generated", "globs": ["**/*.pb.go", "**/gen/**"] },
     { "name": "external", "globs": ["vendor/**"] }
   ],
+  "ignore": ["dist/**"],
   "structural": {
     "include": ["docs/**", "src/**"],
     "exclude": ["**/*.min.js"],
@@ -747,6 +748,20 @@ frontends don't claim is graphed. Structural records take the `code_type`
 `config` unless `code_type` overrides it — except Markdown (`md`), which keeps
 the built-in `docs` classification; a matching `types` rule still takes
 precedence over this structural fallback.
+
+The optional **`ignore`** list excludes matching paths from the whole scan. It
+is an array of gitignore-format patterns matched against repository-relative
+paths, applied as one root-level ignore file: `*`, `?`, `[...]` and `**` globs,
+a trailing `/` matching directories only, a leading `!` negating an earlier
+entry, a leading `/` anchoring to the repository root, and a slash-free entry
+matching at any depth. The last matching entry wins, and a directory an entry
+excludes cannot be re-opened by a later `!` entry. Matching files and
+directories — the module scaffolding of a matched directory included — are
+dropped from every code, structural and agent stream (git-tracked paths
+included) on a plain `apg scan` and on the main rebuild after `apg project
+merge`. The key is additive: an absent key excludes nothing. It composes with
+`--exclude-path`, the positional FQN blacklist and `structural.exclude`, each of
+which stays a narrower exclusion that adds to it.
 
 ### Cache materialisation at project start
 
