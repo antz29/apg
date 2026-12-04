@@ -922,4 +922,100 @@ Patch only.
             "the guard must report the undeclared import"
         );
     }
+
+    /// The navigator's instructions and its frontmatter grants describe the
+    /// same tool set: every `apg_*` tool the body invokes has a permission rule
+    /// of effect `allow` or `ask` (an `ask` grant counts — `apg_scan` is
+    /// deliberately `ask`, with only a `deny` or an absent rule ungranted). The
+    /// forbidden filesystem mutators and the two mark-done assertions the
+    /// resumed implementer owns are excluded. The D18 case (`apg_context`,
+    /// named in the body and granted in the frontmatter) is asserted present on
+    /// both sides so the pin cannot pass vacuously.
+    #[test]
+    fn navigator_template_grants_every_suite_tool_its_instructions_invoke() {
+        const NAME: &str = "codebase-navigator.md";
+        let content = AGENTS
+            .iter()
+            .find(|(name, _)| *name == NAME)
+            .map(|(_, content)| *content)
+            .unwrap_or_else(|| panic!("{NAME}: not in the AGENTS install table"));
+
+        fn unquote(value: &str) -> &str {
+            value
+                .strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .unwrap_or(value)
+        }
+
+        // The closed frontmatter ends at the second `---` fence; the body (the
+        // instructions) is everything after it.
+        let lines: Vec<&str> = content
+            .strip_suffix('\n')
+            .unwrap_or(content)
+            .split('\n')
+            .collect();
+        assert_eq!(lines[0], "---", "{NAME}: the frontmatter opens on line 1");
+        let close = lines
+            .iter()
+            .skip(1)
+            .position(|line| *line == "---")
+            .map(|index| index + 1)
+            .unwrap_or_else(|| panic!("{NAME}: the frontmatter is never closed by `---`"));
+        let frontmatter = &lines[1..close];
+        let body = &lines[close + 1..];
+
+        // The `permissions:` sequence is the frontmatter's last top-level key.
+        let permissions_at = frontmatter
+            .iter()
+            .position(|line| *line == "permissions:")
+            .unwrap_or_else(|| panic!("{NAME}: the frontmatter declares no `permissions:` key"));
+        let rules = permission_rules(NAME, &frontmatter[permissions_at + 1..]);
+
+        // Granted = an action named by a rule whose effect is `allow` or `ask`;
+        // a `deny` (or absent) rule is not a grant.
+        let granted: Vec<&str> = rules
+            .iter()
+            .filter(|(_, _, effect)| matches!(unquote(effect), "allow" | "ask"))
+            .map(|(action, _, _)| unquote(action))
+            .collect();
+
+        // Invoked = every `apg_*` token in the body, split on anything that is
+        // not ASCII alphanumeric or `_` (so `apg_plan*` tokenizes to `apg_plan`).
+        let invoked: Vec<&str> = body
+            .iter()
+            .copied()
+            .flat_map(|line| line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
+            .filter(|token| token.starts_with("apg_"))
+            .collect();
+
+        // The tools the navigator deliberately does not hold: the forbidden
+        // filesystem mutators, and the two mark-done assertions that belong to
+        // the resumed implementer (granted in `.opencode/agents/implementer.md`).
+        const EXCEPTIONS: [&str; 5] = [
+            "apg_rm",
+            "apg_mv",
+            "apg_cp",
+            "apg_plan_done",
+            "apg_plan_undone",
+        ];
+        for &tool in &invoked {
+            if EXCEPTIONS.contains(&tool) {
+                continue;
+            }
+            assert!(
+                granted.contains(&tool),
+                "{NAME}: the instructions invoke `{tool}`, but no `allow`/`ask` rule grants it"
+            );
+        }
+
+        // The D18 case must be genuinely exercised on both sides.
+        assert!(
+            invoked.contains(&"apg_context"),
+            "{NAME}: the body no longer names `apg_context`; the D18 pin is vacuous"
+        );
+        assert!(
+            granted.contains(&"apg_context"),
+            "{NAME}: the body names `apg_context`, but the frontmatter does not grant it"
+        );
+    }
 }
