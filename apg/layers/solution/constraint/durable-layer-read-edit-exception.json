@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "durable-layer-read-edit-exception",
+  "body": "The migration-agent read-guard exception extends to the conflict-resolver template: read and edit on the durable node files and their worktree mirrors, with the transient store denied.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
