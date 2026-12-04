@@ -414,6 +414,39 @@ mod unit {
         assert!(!class.is_ignored("a.log"));
     }
 
+    /// Blank lines and `#` comments carry no pattern: `Pattern::parse` drops
+    /// them, so a list of only those entries is the empty matcher, and a
+    /// commented-out entry never excludes anything.
+    #[test]
+    fn gitignore_blank_lines_and_comments_are_dropped() {
+        let comments = Gitignore::parse(&["", "   ", "# a comment", "#*.log"]);
+        assert_eq!(comments, Gitignore::default());
+        assert!(!comments.is_ignored("x.log"));
+        assert!(!comments.is_ignored("#.log"));
+
+        let commented_out = Gitignore::parse(&["# build/", "", "build/"]);
+        assert_eq!(commented_out, Gitignore::parse(&["build/"]));
+        assert!(commented_out.is_ignored("build/x.rs"));
+    }
+
+    /// A single-segment `*`/`?` wildcard never crosses `/`, even in an
+    /// anchored entry, while a slash-free entry still matches its final
+    /// component at any depth.
+    #[test]
+    fn gitignore_single_segment_wildcards_stop_at_slash() {
+        let star = Gitignore::parse(&["/a*b"]);
+        assert!(star.is_ignored("axb"));
+        assert!(!star.is_ignored("a/b"));
+        assert!(!star.is_ignored("a/x/b"));
+
+        let question = Gitignore::parse(&["/a?b"]);
+        assert!(question.is_ignored("axb"));
+        assert!(!question.is_ignored("a/b"));
+
+        // The slash-free form still matches the final component at any depth.
+        assert!(Gitignore::parse(&["x*y"]).is_ignored("deep/dir/xay"));
+    }
+
     /// `**` spans directories only as a whole segment: a leading `**/` matches
     /// zero or more leading directories, a trailing `**` everything beneath,
     /// and an internal `**/` any run of intermediate directories.
