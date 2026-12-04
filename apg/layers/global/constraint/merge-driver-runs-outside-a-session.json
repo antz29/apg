@@ -2,7 +2,7 @@
   "layer": "global",
   "type": "constraint",
   "name": "merge-driver-runs-outside-a-session",
-  "body": "The structural node-file merge driver never runs while any session holds a worktree's spec lock, because git invokes it as the merge writer ahead of any session's critical section.",
+  "body": "The structural node-file merge driver never runs while any session holds a worktree's spec lock, because it takes that worktree's `apg/.trans/specs.lock` flock around its node-file write, so its write never overlaps a session's write critical section; git's merge machinery invokes it through the registered `.gitattributes` driver during `git merge`, `git pull` and `git rebase`, never through the binary's own libgit2 operations such as `apg project merge`.",
   "properties": {},
   "out": [],
   "in": []
