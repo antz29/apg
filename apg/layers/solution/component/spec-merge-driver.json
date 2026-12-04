@@ -19,6 +19,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.layers.merge",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.layers.merge.merge",
+      "properties": {}
     }
   ],
   "in": [
