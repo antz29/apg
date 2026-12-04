@@ -9,6 +9,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.merge-driver-never-lands-an-invalid-node-file",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.layer-merge-driver-is-structural",
+      "properties": {}
     }
   ],
   "in": []
