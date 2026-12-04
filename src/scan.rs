@@ -354,9 +354,10 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // The config `ignore` list is wired ONCE here: one matcher the three
     // pre-ingest universes consult, and one tree walk turning the patterns into
     // the concrete repo-relative paths every frontend's exclude tail carries.
-    // The expanded paths are deliberately NOT part of `ScanConfigKey` (whose
-    // excludes stay the user's `--exclude-path` values) — reuse identity is a
-    // later phase's concern.
+    // The ignore patterns also fold into the reuse identity via the
+    // classification digest (`classification_digest` → `ScanConfigKey` /
+    // `CacheKey`); the expanded paths do not enter `ScanConfigKey.excludes`,
+    // which stays the user's `--exclude-path` values.
     let ignore = config
         .as_ref()
         .filter(|cfg| !cfg.ignore.is_empty())
