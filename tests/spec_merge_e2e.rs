@@ -947,4 +947,127 @@ mod e2e {
         assert_eq!(driver(&repo), COMMAND);
         remove(&repo);
     }
+
+    /// Registration is idempotent and additive: a second `apg init` and a
+    /// subsequent `apg project start` append no duplicate `.gitattributes`
+    /// binding, leave every other line intact, and never overwrite an existing
+    /// `merge.apg-durable-node.driver` — the user's own command survives.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
+    fn merge_driver_registration_is_idempotent_and_additive() {
+        const BINDING: &str = "apg/layers/** merge=apg-durable-node";
+        const CUSTOM_COMMAND: &str = "custom-merge-command %O %A %B";
+        const ATTRIBUTE_A: &str = "*.md text eol=lf";
+        const ATTRIBUTE_B: &str = "*.png binary";
+
+        let attrs =
+            |repo: &Repo| std::fs::read_to_string(repo.root.join(".gitattributes")).unwrap();
+        let driver = |repo: &Repo| {
+            git2_repo(repo)
+                .config()
+                .unwrap()
+                .get_string("merge.apg-durable-node.driver")
+                .unwrap()
+        };
+
+        // A repo whose `.gitattributes` carries two unrelated lines and whose
+        // config already carries a *user-chosen* driver command.
+        let repo = Repo::new("merge-driver-idempotent");
+        std::fs::write(
+            repo.root.join(".gitattributes"),
+            format!("{ATTRIBUTE_A}\n{ATTRIBUTE_B}\n"),
+        )
+        .unwrap();
+        repo.commit_all("pre-existing .gitattributes");
+        {
+            let mut config = git2_repo(&repo).config().unwrap();
+            config
+                .set_str("merge.apg-durable-node.driver", CUSTOM_COMMAND)
+                .unwrap();
+            config
+                .set_str("merge.other-driver.driver", "keep-me")
+                .unwrap();
+        }
+
+        // An isolated HOME with the plugin dependency dir pre-created keeps
+        // each `apg init`'s suite install off the network (no `bun install`).
+        let home = std::env::temp_dir().join(format!("apg-merge-idem-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let init = || {
+            ApgCommand::new(&["init", "."])
+                .cwd(&repo.root)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+
+        // First registration: the binding is appended exactly once, the two
+        // unrelated lines survive, and the pre-existing driver command is not
+        // overwritten.
+        let out = init();
+        assert!(
+            out.status.success(),
+            "first apg init failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let after_first = attrs(&repo);
+        assert_eq!(
+            after_first.lines().filter(|l| l.trim() == BINDING).count(),
+            1,
+            "apg init must append exactly one binding line: {after_first}"
+        );
+        for line in [ATTRIBUTE_A, ATTRIBUTE_B] {
+            assert!(
+                after_first.lines().any(|l| l.trim() == line),
+                "the unrelated .gitattributes line `{line}` must be left intact: {after_first}"
+            );
+        }
+        assert_eq!(
+            driver(&repo),
+            CUSTOM_COMMAND,
+            "an existing merge.<driver>.driver command must never be overwritten"
+        );
+
+        // Second registration run: no duplicate binding, nothing reordered, and
+        // the config value is still untouched.
+        let out = init();
+        assert!(
+            out.status.success(),
+            "second apg init failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert_eq!(
+            attrs(&repo),
+            after_first,
+            "a second apg init must not append a duplicate binding or touch another line"
+        );
+        assert_eq!(driver(&repo), CUSTOM_COMMAND);
+
+        // `apg project start` shares the same additive registration path: on a
+        // clean main checkout whose binding is already present it is a no-op —
+        // no duplicate line, no config rewrite.
+        repo.commit_all("register the merge driver");
+        scan_checkout(&repo.root).unwrap();
+        let out = ApgCommand::new(&["project", "start", "demo"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg project start failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert_eq!(
+            attrs(&repo),
+            after_first,
+            "apg project start must not append a duplicate binding"
+        );
+        assert_eq!(driver(&repo), CUSTOM_COMMAND);
+
+        remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
