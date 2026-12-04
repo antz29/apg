@@ -199,8 +199,7 @@ Patch only.
 
     /// The ten shipped agent templates share one prompt shape — a closed
     /// frontmatter block, then a body carrying exactly the fixed six-section
-    /// skeleton. Pinned over the embedded `AGENTS` bytes, composed with the
-    /// tenth template's direct include until the install table ships it.
+    /// skeleton. Pinned over the embedded `AGENTS` bytes.
     #[test]
     fn shipped_agent_templates_carry_the_skeleton_and_body_budget() {
         const SKELETON: [&str; 5] = [
@@ -210,12 +209,6 @@ Patch only.
             "## Hard limits",
             "## Report",
         ];
-        // The tenth template, included directly so this pin covers it before
-        // the install table carries it; the corpus composed below
-        // de-duplicates it once `AGENTS` ships it, so the accounting is the
-        // same on both sides of that change.
-        const CONFLICT_RESOLVER: &str =
-            include_str!("../../opencode-suite/agents/conflict-resolver.md");
         // Each cap is the template's current body plus a small deliberate
         // margin, so a growth edit fails the cap and forces a re-pin rather
         // than silently eating slack. The corpus cap tracks the sum of these
@@ -252,17 +245,8 @@ Patch only.
                 .unwrap_or(value)
         }
 
-        // The shipped corpus: the install table's templates, plus the tenth
-        // template's direct include while `AGENTS` does not carry it yet.
-        let mut corpus: Vec<(&str, &str)> = AGENTS.to_vec();
-        if !corpus
-            .iter()
-            .any(|(name, _)| *name == "conflict-resolver.md")
-        {
-            corpus.push(("conflict-resolver.md", CONFLICT_RESOLVER));
-        }
         assert_eq!(
-            corpus.len(),
+            AGENTS.len(),
             CAPS.len(),
             "the shipped corpus is exactly the ten capped templates"
         );
@@ -287,7 +271,7 @@ Patch only.
             );
         }
         let mut total = 0;
-        for &(name, content) in &corpus {
+        for &(name, content) in AGENTS {
             let cap = CAPS
                 .iter()
                 .find(|(template, _)| *template == name)
