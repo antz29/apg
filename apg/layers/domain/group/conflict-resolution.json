@@ -1,0 +1,11 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "conflict-resolution",
+  "body": "The resolution of an unmerged durable-spec tree: the structural three-way merge of node files, the parsed base/ours/theirs view, and the conflict-scoped resolutions that work in a worktree and on the default branch.",
+  "properties": {
+    "attribute": "supporting"
+  },
+  "out": [],
+  "in": []
+}
