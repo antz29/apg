@@ -967,6 +967,117 @@ mod e2e {
         }
     }
 
+    /// A resolution that leaves a **real** model violation refuses and restores
+    /// the conflicted file: `ours` drops every `driven-by` edge, so the service
+    /// it resolves to is driven by no Requirement (the §3.4 cardinality) and the
+    /// resolution-scoped lint rejects the tree. The working file comes back
+    /// byte-for-byte with its conflict markers, the index keeps stages 1..3, and
+    /// nothing is staged.
+    #[test]
+    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn resolve_leaving_a_real_violation_refuses_and_restores_the_conflict() {
+        let model = valid_model();
+        let mut service_base = model
+            .iter()
+            .find(|n| n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            .unwrap()
+            .clone();
+        service_base.body = "base prose".to_string();
+        let mut service_ours = service_base.clone();
+        service_ours.body = "ours prose".to_string();
+        service_ours.out.retain(|e| e.kind != "driven-by");
+        let mut service_theirs = service_base.clone();
+        service_theirs.body = "theirs prose".to_string();
+
+        let seeded: Vec<NodeFile> = model
+            .into_iter()
+            .filter(|n| {
+                !(n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            })
+            .collect();
+
+        let (repo, paths) = conflicted_nodes_repo(
+            "resolve-real-violation",
+            &seeded,
+            &[(service_base, service_ours, service_theirs)],
+        );
+        let service_path = &paths[0];
+        let before = std::fs::read_to_string(repo.root.join(service_path)).unwrap();
+        assert!(
+            before.contains("<<<<<<<"),
+            "the fixture must leave the service file conflicted"
+        );
+
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "domain.service.place-order",
+            "--side",
+            "ours",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            !out.status.success(),
+            "a resolution leaving a real violation must refuse: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let err = stderr(&out);
+        assert!(
+            err.contains("driven-by") && err.contains("was not landed"),
+            "the refusal must name the violated cardinality and that nothing landed: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.root.join(service_path)).unwrap(),
+            before,
+            "a refused resolution must restore the conflicted file byte-for-byte"
+        );
+
+        let index = git2_repo(&repo).index().unwrap();
+        for stage in 1..=3 {
+            assert!(
+                index.get_path(Path::new(service_path), stage).is_some(),
+                "a refused resolution must leave the conflict stage {stage} in the index"
+            );
+        }
+        assert!(
+            index.get_path(Path::new(service_path), 0).is_none(),
+            "a refused resolution must stage nothing"
+        );
+    }
+
+    /// The resolution-scoped lint still rejects a **genuinely corrupt** node file
+    /// with no conflict-marker line — the marker skip is a scoping carve-out, not
+    /// a blanket "ignore anything unparseable". The same corrupt bytes wrapped in
+    /// markers are an unresolved file, skipped without error.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch apg/layers tree under /tmp); run via cargo test-e2e"]
+    fn resolution_scoped_lint_errors_on_a_corrupt_non_marker_file() {
+        let repo = Repo::new("resolution-scoped-corrupt");
+        let rel = format!("{}/{LAYERS_DIR}/domain/service/corrupt.json", specs::LAYOUT);
+        repo.write(&rel, "{ not a node file");
+
+        let err = apg::spec_lint::lint_resolution_scoped(&repo.apg_root())
+            .expect_err("a corrupt non-marker file must be an error");
+        let message = err.to_string();
+        assert!(
+            message.contains("corrupt.json") && message.contains("bad node file"),
+            "the error must name the corrupt file: {message}"
+        );
+
+        repo.write(
+            &rel,
+            "<<<<<<< ours\n{ not a node file\n=======\n{ still not\n>>>>>>> theirs\n",
+        );
+        let errors = apg::spec_lint::lint_resolution_scoped(&repo.apg_root())
+            .expect("a conflict-marker file is an unresolved file, not a corrupt one");
+        assert!(
+            errors.is_empty(),
+            "a conflict-marker file must be skipped without error: {errors:?}"
+        );
+    }
+
     /// `apg node` and `apg edge` still refuse on the default branch — the
     /// conflict-scoped `apg spec resolve` carve-out does not open the ordinary
     /// durable mutation surface there.
