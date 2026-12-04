@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "is-blacklisted-treats-pathless-module-identity-as-path",
+  "body": "The widened path-less arm applies the config-ignore matcher to every non-empty `<language>.<identity>` module identity as if it were a repo-relative path, so a code-language module identity that is not a path (Go `github.com/org/repo`, Rust package `apg`) can match a broad ignore pattern; upgrade to an explicit path-identity-language predicate if a code module is ever falsely dropped.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
