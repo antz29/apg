@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-scan-equals-deletion-scan",
+  "body": "A scan with ignore patterns emits the nodes and edges of a scan of the same tree with every matched path deleted, so an ignored path is indistinguishable from an absent one.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
