@@ -69,6 +69,11 @@
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-scan-equals-deletion-scan",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-composes-with-narrower-exclusions",
+      "properties": {}
     }
   ],
   "in": []
