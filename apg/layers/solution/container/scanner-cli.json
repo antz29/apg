@@ -306,6 +306,11 @@
       "kind": "contains",
       "target": "solution.component.spec-conflict-surface",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.merge-driver-registration",
+      "properties": {}
     }
   ],
   "in": [

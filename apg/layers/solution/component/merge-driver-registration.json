@@ -5,5 +5,11 @@
   "body": "Registration writes the project's `.gitattributes` path-to-driver binding and repo-local git-config driver command through libgit2, idempotently from `apg init` and `apg project start`, and `apg project start` commits the self-heal.",
   "properties": {},
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
 }
