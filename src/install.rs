@@ -281,11 +281,12 @@ a repo never created by `apg init` has no versioned layout at all.
 const CODEBASE_NAVIGATOR_AGENT: &str =
     include_str!("../opencode-suite/agents/codebase-navigator.md");
 
-/// The nine distributed agents that `apg init` installs into
-/// `~/.config/opencode/agents/` (SPEC R13/R15): the navigator plus the eight
-/// spec/plan/review/builder/research/migration agents — including the
-/// `implementation-phase-reviewer` and the hidden read-only `researcher` that
-/// settles escalated questions — single-sourced from the repo's
+/// The ten distributed agents that `apg init` installs into
+/// `~/.config/opencode/agents/` (SPEC R13/R15): the navigator plus the nine
+/// spec/plan/review/builder/research/migration/conflict-resolution agents —
+/// including the `implementation-phase-reviewer`, the hidden read-only
+/// `researcher` that settles escalated questions, and the `conflict-resolver`
+/// that works a dispatched merge conflict — single-sourced from the repo's
 /// `opencode-suite/agents/`.
 pub const AGENTS: &[(&str, &str)] = &[
     ("codebase-navigator.md", CODEBASE_NAVIGATOR_AGENT),
@@ -321,9 +322,13 @@ pub const AGENTS: &[(&str, &str)] = &[
         "researcher.md",
         include_str!("../opencode-suite/agents/researcher.md"),
     ),
+    (
+        "conflict-resolver.md",
+        include_str!("../opencode-suite/agents/conflict-resolver.md"),
+    ),
 ];
 
-/// The nine distributed agent filenames — the apg-owned names in
+/// The ten distributed agent filenames — the apg-owned names in
 /// `~/.config/opencode/agents/`. `apg init` prunes any of these that a newer release
 /// dropped from the suite (a user's own same-named agent is the accepted edge).
 const KNOWN_AGENT_FILES: &[&str] = &[
@@ -336,6 +341,7 @@ const KNOWN_AGENT_FILES: &[&str] = &[
     "agent-builder.md",
     "migration-agent.md",
     "researcher.md",
+    "conflict-resolver.md",
 ];
 
 /// The committed changelog at the repo root, embedded so the binary carries the
@@ -551,7 +557,7 @@ fn missing_suite_lib_imports<'a>(
 /// Installs (or updates) the apg suite into the V2 `opencode_dir` layout: every
 /// `SUITE_TOOLS` plugin file into `plugins/`, the shipped libs + upgrade guide
 /// into `lib/` (beside the plugins, outside opencode's plugin discovery), the
-/// nine distributed agents into `agents/`, and `package.json` at the root —
+/// ten distributed agents into `agents/`, and `package.json` at the root —
 /// each written only when missing or changed — then prunes stale apg-owned
 /// files. Returns `(suite files written/updated, agents written/updated, files
 /// pruned)` — the two populations counted separately. `cmd_init` calls it
