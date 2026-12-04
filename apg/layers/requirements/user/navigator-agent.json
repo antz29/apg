@@ -504,6 +504,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-section-preserved-by-init",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.conflicted-layers-tree-surfaces-before-a-stale-graph",
+      "properties": {}
     }
   ],
   "in": []
