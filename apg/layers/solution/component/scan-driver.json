@@ -159,6 +159,11 @@
       "kind": "implemented-by",
       "target": "rust.main_e2e.e2e.delta_scan_readout_distinguishes_run_from_database_total",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.cache.manifest.classification_digest",
+      "properties": {}
     }
   ],
   "in": [
