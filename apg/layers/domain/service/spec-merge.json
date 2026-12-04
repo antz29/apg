@@ -14,6 +14,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.layer-merge-driver-is-structural",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.merge-driver-serialises-canonically",
+      "properties": {}
     }
   ],
   "in": []
