@@ -2,7 +2,7 @@
   "layer": "global",
   "type": "constraint",
   "name": "conflict-scope-is-the-main-write-carve-out",
-  "body": "On the default branch only the conflict-scoped resolution verbs write the durable node files; every other durable mutation stays worktree-only and the ordinary node and edge mutations keep refusing there.",
+  "body": "On the default branch the conflict-scoped resolution verbs are the only permitted durable mutations, every other durable mutation stays worktree-only and the ordinary node and edge mutations keep refusing there, and the layers tree's git merge driver writes merged node files there through git's three-way merge outside that durable-mutation surface.",
   "properties": {},
   "out": [],
   "in": []
