@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "prompt-corpus-body-budget",
-  "body": "The nine agent template bodies stay within their own line caps and at or under one corpus total, with every normative rule kept, redundancy merged, and one example per rule family.",
+  "body": "The ten agent template bodies stay within their own line caps and at or under one corpus total, with every normative rule kept, redundancy merged, and one example per rule family.",
   "properties": {
     "feature": "agent-prompt-clarity"
   },
