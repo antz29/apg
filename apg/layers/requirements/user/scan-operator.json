@@ -74,6 +74,11 @@
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-composes-with-narrower-exclusions",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-key-is-additive",
+      "properties": {}
     }
   ],
   "in": []
