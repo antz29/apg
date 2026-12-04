@@ -1,3 +1,5 @@
+mod gitignore;
+
 use std::path::Path;
 
 /// A user-defined code type rule: match a path by glob, or a node by name
