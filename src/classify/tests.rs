@@ -218,6 +218,7 @@ mod unit {
             types: Vec::new(),
             structural: Some(StructuralScope::default()),
             cache: None,
+            ignore: vec![],
         };
         for lang in [
             "sh",
@@ -263,6 +264,7 @@ mod unit {
                 code_type: Some("cfg".to_string()),
             }),
             cache: None,
+            ignore: vec![],
         };
         assert_eq!(
             classify_code_type("ci.yml", "yaml.ci.yml", "yaml", Some(&custom)),

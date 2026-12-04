@@ -58,6 +58,11 @@ pub struct ApgConfig {
     /// The cache section (see [`CacheSection`]); `None` means absent.
     #[serde(default)]
     pub cache: Option<CacheSection>,
+    /// The optional `ignore` list: gitignore-format patterns matched against
+    /// repository-relative paths. Additive — an absent key is an empty list,
+    /// so a config without it excludes nothing and scans unchanged.
+    #[serde(default)]
+    pub ignore: Vec<String>,
 }
 
 fn default_code_type() -> String {
