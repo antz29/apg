@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "conflict-verbs-scope-the-default-branch",
+  "body": "The conflict verbs inspect a node file's parsed base, ours, and theirs and apply a chosen resolution on the default branch, while the ordinary node and edge mutations keep refusing there.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
