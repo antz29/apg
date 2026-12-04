@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "seed-reanchor-state-only",
+  "body": "The zero-scan seed reconciliation refreshes only the branch database's recorded scan state — HEAD, clean flag and content key — so the `.gitignore` and `.gitattributes` graph nodes changed by `project start`'s self-heal commits keep the pre-commit content until the branch's next scan. Upgrade to a scan (or a structural-file projection) when a `project start` must expose the self-healed config files in the graph immediately.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
