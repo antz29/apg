@@ -123,7 +123,7 @@ its effect: the action's rule with `Tool.Options.permission`, and the plugin's `
 asserts `edit` over the same main-anchored paths — an edit needs both gates, so only the durable node files
 are writable and everything else is denied at gate 2.
 
-**Project binding.** Every apg suite tool takes a **required registered project name** (`project`) and has **no `directory` or other path selector**. The name resolves to that project's worktree through the binary's `apg project resolve`, and an unregistered name is refused naming the registry and the registered projects. An **ownerless** registered project refuses every use until a session claims it with `apg_project`'s `claim` action.
+**Project binding.** Every apg suite tool takes a **required registered project name** (`project`) and has **no `directory` or other path selector**. The name resolves to that project's worktree through the binary's `apg project resolve`, and an unregistered name is refused naming the registry and the registered projects. An **ownerless** registered project refuses every use until a session claims it with `apg project claim <name>` (the `apg_project` tool's `claim` action).
 You can:
 - edit only the durable node files — `apg/layers/**` (repo-local) and every
   `apg/.worktrees/*/apg/layers/**` mirror; read/glob/grep the tree except
