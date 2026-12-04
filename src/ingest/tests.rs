@@ -1008,6 +1008,91 @@ mod unit {
             &opts
         ));
         assert!(!is_blacklisted("misc.src/apg", None, "misc", &opts));
+
+        // The config `ignore` matcher drops a path-carrying record whose
+        // repo-relative path it covers — on a code stream and on a structural
+        // stream alike — and a directory pattern drops everything beneath it.
+        use crate::classify::gitignore::Gitignore;
+        let ignore = Gitignore::parse(&["generated/", "*.log", "docs/private"]);
+        let ignore_opts = IngestOptions {
+            blacklist: &[],
+            language: "misc",
+            config: None,
+            base: None,
+            ignore: Some(&ignore),
+        };
+        assert!(is_blacklisted(
+            "rust.generated.out",
+            Some("generated/out.rs"),
+            "rust",
+            &ignore_opts
+        ));
+        assert!(is_blacklisted(
+            "misc.generated.out",
+            Some("generated/out.json"),
+            "misc",
+            &ignore_opts
+        ));
+        // A slash-free file pattern matches at any depth.
+        assert!(is_blacklisted(
+            "misc.build.app.log",
+            Some("build/app.log"),
+            "misc",
+            &ignore_opts
+        ));
+        assert!(is_blacklisted(
+            "rust.generated.a.b.c",
+            Some("generated/a/b/c.rs"),
+            "rust",
+            &ignore_opts
+        ));
+        // A path-less structural module identity is a repo-relative tree in
+        // disguise: its trailing-`/` form is matched too.
+        assert!(is_blacklisted("misc.generated", None, "misc", &ignore_opts));
+        assert!(is_blacklisted(
+            "misc.generated/deep",
+            None,
+            "misc",
+            &ignore_opts
+        ));
+        assert!(is_blacklisted(
+            "misc.docs/private",
+            None,
+            "misc",
+            &ignore_opts
+        ));
+        // A non-matched path survives, and a prefix sibling whose path merely
+        // begins with a matched path is not covered.
+        assert!(!is_blacklisted(
+            "rust.src.lib",
+            Some("src/lib.rs"),
+            "rust",
+            &ignore_opts
+        ));
+        assert!(!is_blacklisted(
+            "misc.src.lib",
+            Some("src/lib.json"),
+            "misc",
+            &ignore_opts
+        ));
+        assert!(!is_blacklisted(
+            "rust.generated2.out",
+            Some("generated2/out.rs"),
+            "rust",
+            &ignore_opts
+        ));
+        assert!(!is_blacklisted(
+            "misc.generated2",
+            None,
+            "misc",
+            &ignore_opts
+        ));
+        assert!(!is_blacklisted(
+            "rust.docs.private2",
+            Some("docs/private2/x.rs"),
+            "rust",
+            &ignore_opts
+        ));
     }
 
     /// The agent node builder renders the
