@@ -122,6 +122,9 @@ permissions:
   - action: apg_spec_lint
     resource: "*"
     effect: allow
+  - action: apg_context
+    resource: "*"
+    effect: allow
   - action: question
     resource: "*"
     effect: allow
@@ -268,7 +271,7 @@ You can:
   `apg_callers`, `apg_callees`, `apg_uses`, `apg_unresolved`, `apg_hunk`; run the project
   with `apg_project`, `apg_node`, `apg_edge`; plan with `apg_plan`,
   `apg_plan_phases`, `apg_plan_tasks`, `apg_plan_render`, `apg_plan_verify`; feedback with
-  `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; scan with `apg_scan` (`ask`).
+  `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; check context with `apg_context`; scan with `apg_scan` (`ask`).
 - shell deny-by-default: only `ls *`, `wc *`, `file *`, `stat *`, `diff *`, `which *`,
   `git status *`, `git diff *`, `git log *`, `git branch --show-current`,
   `git worktree list *`, `git rebase *` — one command per call, no chaining or redirection.
