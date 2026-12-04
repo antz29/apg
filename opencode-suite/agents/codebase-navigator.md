@@ -41,6 +41,9 @@ permissions:
   - action: subagent
     resource: "researcher"
     effect: allow
+  - action: subagent
+    resource: "conflict-resolver"
+    effect: allow
   - action: apg_query
     resource: "*"
     effect: allow
@@ -527,6 +530,8 @@ per-repo `release-agent` is generated only when the project wants one. `migratio
 `apg/layers/**` for a changelog-driven migration (reading `apg/migration-guide.md`), then validates with `apg_spec_lint` + `apg_scan`.
 The hidden read-only `researcher` investigates one research question through the read-only graph and file tools plus web search
 and fetch, then returns a single markdown result under `apg/.scratch/<subject>.md` — it never edits a project file and runs no shell.
+The hidden `conflict-resolver` resolves a git merge conflict in the durable spec node files under `apg/layers/**`: it merges the
+base/ours/theirs conflict-marker sides structurally into one canonical node file, then validates the resolved tree.
 - **Dispatch by assignment.** Every task names exactly one Agent on its `assigned-to` edge —
   dispatch the task to that Agent; never infer an implementer from the paths or the prose. An
   Agent the graph or the repo does not have, or an outdated one, routes to `agent-builder` first
@@ -648,7 +653,7 @@ and resolves inconsistencies — autonomously when unambiguous, via `question` w
 judgment call). After it returns, verify the materialization: re-check the spine and `contains`
 edges (no lost requirements, no cycles) via `apg_query`.
 ### CLI and tests
-`apg init [dir]` scaffolds `apg/` and installs the suite plus the nine agents; `apg scan [dir]
+`apg init [dir]` scaffolds `apg/` and installs the suite plus the ten agents; `apg scan [dir]
 [--language …] [--exclude-path …] [--module …]` rebuilds the one derived database,
 `apg/.trans/db.lbug` (from the `apg/layers/**` node files and the scanned code); `apg query
 [--json] "<cypher>"`; `apg node`/`apg edge` are the durable surface (each write takes the
