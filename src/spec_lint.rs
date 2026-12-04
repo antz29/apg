@@ -565,9 +565,9 @@ fn has_conflict_markers(text: &str) -> bool {
 }
 
 /// `apg spec` — the argv handler for the `spec` subcommand: the read-only
-/// `lint`, git's node-file `merge-driver`, or the unmerged durable-node-file
-/// `conflicts` report. For `lint`: parse the optional
-/// `--tier` scope
+/// `lint`, git's node-file `merge-driver`, the unmerged durable-node-file
+/// `conflicts` report, or the conflict-scoped `resolve`. For `lint`: parse the
+/// optional `--tier` scope
 /// (`requirements`/`domain`/`solution`, the named tier plus every tier above
 /// it; omitted = all tiers, SPEC §9.4),
 /// resolve the layout root, run [`lint`], print the non-blocking advisories and
@@ -580,7 +580,7 @@ fn has_conflict_markers(text: &str) -> bool {
 pub fn cmd_spec(args: &[String]) -> anyhow::Result<()> {
     let Some((sub, rest)) = args.split_first() else {
         anyhow::bail!(
-            "usage: apg spec lint [--tier requirements|domain|solution] | merge-driver <base> <ours> <theirs> | conflicts"
+            "usage: apg spec lint [--tier requirements|domain|solution] | merge-driver <base> <ours> <theirs> | conflicts | resolve <fqn> [--side base|ours|theirs] [--field <field>=<side>]... [--edge <out|in>:<kind>:<other>=<side>]..."
         );
     };
     match sub.as_str() {
@@ -605,7 +605,10 @@ pub fn cmd_spec(args: &[String]) -> anyhow::Result<()> {
         }
         "merge-driver" => crate::spec_merge::cmd_merge_driver(rest),
         "conflicts" => crate::spec_conflict::cmd_conflicts(),
-        other => anyhow::bail!("usage: apg spec lint | merge-driver | conflicts (got `{other}`)"),
+        "resolve" => crate::spec_conflict::cmd_resolve(rest),
+        other => anyhow::bail!(
+            "usage: apg spec lint | merge-driver | conflicts | resolve (got `{other}`)"
+        ),
     }
 }
 
