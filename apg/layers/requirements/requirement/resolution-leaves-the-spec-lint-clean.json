@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "resolution-leaves-the-spec-lint-clean",
+  "body": "A conflict-scoped resolution leaves the durable spec passing the deterministic lint before the resolved node file lands, so the invariant check precedes the write.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
