@@ -9,6 +9,11 @@
       "kind": "realises",
       "target": "domain.service.agent-roster",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.suite-module",
+      "properties": {}
     }
   ],
   "in": [

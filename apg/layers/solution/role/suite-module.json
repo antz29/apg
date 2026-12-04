@@ -72,6 +72,11 @@
       "kind": "is-role",
       "source": "solution.component.researcher-prompt",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.conflict-resolver-prompt",
+      "properties": {}
     }
   ]
 }
