@@ -10,10 +10,19 @@
 //! report. [`cmd_conflicts`] prints it; [`refuse_if_unmerged`] returns the same
 //! report from the graph-open seam so every read tool surfaces the conflict
 //! before it serves a stale database.
+//!
+//! [`cmd_resolve`] is the conflict-scoped resolution verb: it applies a chosen
+//! side, field, or edge resolution to one unmerged node file on the default
+//! branch, gates it with the resolution-scoped deterministic lint, and stages
+//! the resolved file (clearing that path's conflict stages). The ordinary
+//! `apg node`/`apg edge` mutations keep refusing on the default branch.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::layers::{LAYERS_DIR, NodeFile};
+use crate::layers::{
+    LAYERS_DIR, NodeFile, node_file_path, parse_fqn, validate_edges, validate_node, write_node,
+};
 use crate::specs;
 
 /// One unmerged `apg/layers/**` node file with each of its three git stages
@@ -174,5 +183,304 @@ pub fn cmd_conflicts() -> anyhow::Result<()> {
     for conflict in &conflicts {
         print!("{}", conflict.render());
     }
+    Ok(())
+}
+
+/// `apg spec resolve <fqn> [--side base|ours|theirs]
+/// [--field body=<side>]... [--field properties.<key>=<side>]...
+/// [--edge out|in:<kind>:<other>=<side>]...` — apply a chosen side, field, or
+/// edge resolution to the unmerged node file for `<fqn>`.
+///
+/// The resolution starts from the chosen `--side` (default `ours` — the current
+/// branch's stage, the one git expects the result in), then each `--field` and
+/// `--edge` selection replaces that one dimension with the named stage's value.
+/// An `--edge` the named stage does not hold is removed; a
+/// `properties.<key>` the named stage does not hold is removed. At least one of
+/// `--side`, `--field`, or `--edge` is required — a resolution is chosen, never
+/// guessed.
+///
+/// The resolved node is validated with the same shared durable-spec per-node
+/// and per-out-edge validators the write path and merge driver use, written
+/// through the canonical [`write_node`] serializer, and gated by
+/// [`lint_resolution_scoped`](crate::spec_lint::lint_resolution_scoped) over the
+/// tree **with the resolution applied** (the other still-unmerged node files
+/// carry conflict markers and are skipped). A real violation restores the
+/// conflicted working file and exits non-zero, so nothing invalid lands. On
+/// success the path is staged in the git index, clearing its conflict stages.
+///
+/// This is the conflict-scoped carve-out: it works on the default branch, while
+/// the ordinary `apg node`/`apg edge` mutations keep refusing there. Its write
+/// is [`write_node`] alone — a pure single-file writer that never opens the
+/// database — under the worktree `.trans/specs.lock` flock.
+pub fn cmd_resolve(args: &[String]) -> anyhow::Result<()> {
+    const USAGE: &str = "usage: apg spec resolve <fqn> [--side base|ours|theirs] \
+[--field body|properties.<key>=base|ours|theirs]... \
+[--edge out|in:<kind>:<other>=base|ours|theirs]...";
+
+    let mut fqn: Option<&str> = None;
+    let mut side: Option<&str> = None;
+    let mut fields: Vec<(&str, &str)> = Vec::new();
+    // (direction, kind, other endpoint, chosen side)
+    let mut edges: Vec<(&str, &str, &str, &str)> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--side" => {
+                i += 1;
+                side =
+                    Some(args.get(i).ok_or_else(|| {
+                        anyhow::anyhow!("--side expects base|ours|theirs: {USAGE}")
+                    })?);
+            }
+            "--field" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| anyhow::anyhow!("--field expects <field>=<side>: {USAGE}"))?;
+                let (field, chosen) = value
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("--field expects <field>=<side>: {USAGE}"))?;
+                fields.push((field, chosen));
+            }
+            "--edge" => {
+                i += 1;
+                let value = args.get(i).ok_or_else(|| {
+                    anyhow::anyhow!("--edge expects <out|in>:<kind>:<other>=<side>: {USAGE}")
+                })?;
+                let (spec, chosen) = value.rsplit_once('=').ok_or_else(|| {
+                    anyhow::anyhow!("--edge expects <out|in>:<kind>:<other>=<side>: {USAGE}")
+                })?;
+                let mut parts = spec.splitn(3, ':');
+                let (Some(dir), Some(kind), Some(other), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                else {
+                    anyhow::bail!("--edge expects <out|in>:<kind>:<other>=<side>: {USAGE}");
+                };
+                if !matches!(dir, "out" | "in") {
+                    anyhow::bail!("--edge direction `{dir}` must be `out` or `in`: {USAGE}");
+                }
+                edges.push((dir, kind, other, chosen));
+            }
+            other if other.starts_with("--") => {
+                anyhow::bail!("unknown flag `{other}`: {USAGE}");
+            }
+            other => {
+                if fqn.is_some() {
+                    anyhow::bail!("unexpected argument `{other}`: {USAGE}");
+                }
+                fqn = Some(other);
+            }
+        }
+        i += 1;
+    }
+
+    let fqn = fqn.ok_or_else(|| anyhow::anyhow!("{USAGE}"))?;
+    let valid_side = |s: &str| matches!(s, "base" | "ours" | "theirs");
+    if let Some(s) = side
+        && !valid_side(s)
+    {
+        anyhow::bail!("--side `{s}` must be base, ours, or theirs");
+    }
+    for (field, chosen) in &fields {
+        if !valid_side(chosen) {
+            anyhow::bail!(
+                "--field `{field}={chosen}`: side `{chosen}` must be base, ours, or theirs"
+            );
+        }
+    }
+    for (_, _, _, chosen) in &edges {
+        if !valid_side(chosen) {
+            anyhow::bail!("--edge side `{chosen}` must be base, ours, or theirs");
+        }
+    }
+    if side.is_none() && fields.is_empty() && edges.is_empty() {
+        anyhow::bail!("choose a resolution — one of --side, --field, or --edge: {USAGE}");
+    }
+
+    let (layer, node_type, name) = parse_fqn(fqn)?;
+    let cwd = std::env::current_dir()
+        .map_err(|e| anyhow::anyhow!("resolving the working directory: {e}"))?;
+    let apg_root = crate::plan_cmd::require_apg_root()?;
+    let _lock = crate::artifacts::db::acquire_spec_lock(&apg_root)?;
+
+    let repo = crate::git::discover_repo(&cwd)?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| {
+            anyhow::anyhow!("the repository enclosing {} has no worktree", cwd.display())
+        })?
+        .to_path_buf();
+    let workdir = std::fs::canonicalize(&workdir).unwrap_or(workdir);
+    let target = node_file_path(&apg_root, layer, &node_type, &name);
+    let target_canon = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+    let index_path = target_canon
+        .strip_prefix(&workdir)
+        .map_err(|_| anyhow::anyhow!("`{}` is outside the repository worktree", target.display()))?
+        .to_path_buf();
+
+    let conflicts = unmerged_layer_files(&cwd)?;
+    let conflict = conflicts
+        .iter()
+        .find(|c| Path::new(&c.path) == index_path.as_path())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no unmerged durable node file for `{fqn}` at {} — run `apg spec conflicts`",
+                index_path.display()
+            )
+        })?;
+
+    let stage = |s: &str| -> Option<&NodeFile> {
+        match s {
+            "base" => conflict.base.as_ref(),
+            "ours" => conflict.ours.as_ref(),
+            "theirs" => conflict.theirs.as_ref(),
+            _ => None,
+        }
+    };
+
+    let chosen = side.unwrap_or("ours");
+    let mut resolved = stage(chosen)
+        .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?
+        .clone();
+    // The path is the identity; the chosen stage's own fields can only agree,
+    // but pin them to the requested FQN so a mangled stage can never ferry the
+    // resolution to a different file.
+    resolved.layer = layer.layer_dir().to_string();
+    resolved.node_type = node_type.clone();
+    resolved.name = name.clone();
+
+    for (field, chosen) in &fields {
+        let source = stage(chosen)
+            .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?;
+        if *field == "body" {
+            resolved.body = source.body.clone();
+        } else if let Some(key) = field.strip_prefix("properties.") {
+            if key.is_empty() {
+                anyhow::bail!(
+                    "--field `{field}`: a properties field needs a key (`properties.<key>`)"
+                );
+            }
+            match source.properties.get(key) {
+                Some(value) => {
+                    resolved.properties.insert(key.to_string(), value.clone());
+                }
+                None => {
+                    resolved.properties.remove(key);
+                }
+            }
+        } else {
+            anyhow::bail!("--field `{field}` must be `body` or `properties.<key>`");
+        }
+    }
+
+    for (dir, kind, other, chosen) in &edges {
+        let source = stage(chosen)
+            .ok_or_else(|| anyhow::anyhow!("`{}` has no `{chosen}` stage", conflict.path))?;
+        match *dir {
+            "out" => {
+                let replacement = source
+                    .out
+                    .iter()
+                    .find(|e| e.kind == *kind && e.target == *other)
+                    .cloned();
+                resolved
+                    .out
+                    .retain(|e| !(e.kind == *kind && e.target == *other));
+                if let Some(edge) = replacement {
+                    resolved.out.push(edge);
+                }
+            }
+            "in" => {
+                let replacement = source
+                    .in_edges
+                    .iter()
+                    .find(|e| e.kind == *kind && e.source == *other)
+                    .cloned();
+                resolved
+                    .in_edges
+                    .retain(|e| !(e.kind == *kind && e.source == *other));
+                if let Some(edge) = replacement {
+                    resolved.in_edges.push(edge);
+                }
+            }
+            _ => unreachable!("--edge direction is validated above"),
+        }
+    }
+
+    // The same shared durable-spec validators the write path and merge driver
+    // run, so a malformed resolved node never reaches the writer.
+    validate_node(
+        layer,
+        &resolved.node_type,
+        &resolved.name,
+        &resolved.properties,
+        &BTreeSet::new(),
+    )?;
+    let from = crate::layers::fqn(layer, &resolved.node_type, &resolved.name);
+    let resolved_edges: Vec<(&str, &str, &str)> = resolved
+        .out
+        .iter()
+        .map(|e| (e.kind.as_str(), from.as_str(), e.target.as_str()))
+        .collect();
+    validate_edges(&resolved_edges)?;
+
+    // Gate before the resolution lands: write the resolved node, run the
+    // resolution-scoped lint over the tree with the resolution applied (the
+    // other still-unmerged files are skipped), then roll the working file back
+    // to its conflicted bytes and refuse if a real violation appears.
+    let conflicted = match std::fs::read(&target) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(anyhow::anyhow!("{}: {e}", target.display())),
+    };
+    let restore = |bytes: Option<&[u8]>| -> anyhow::Result<()> {
+        match bytes {
+            Some(bytes) => std::fs::write(&target, bytes).map_err(|e| {
+                anyhow::anyhow!("{}: restoring the conflicted file: {e}", target.display())
+            }),
+            None => {
+                let _ = std::fs::remove_file(&target);
+                Ok(())
+            }
+        }
+    };
+    write_node(&apg_root, &resolved)?;
+    let errors = match crate::spec_lint::lint_resolution_scoped(&apg_root) {
+        Ok(errors) if errors.is_empty() => None,
+        Ok(errors) => {
+            restore(conflicted.as_deref())?;
+            Some(errors)
+        }
+        Err(error) => {
+            restore(conflicted.as_deref())?;
+            return Err(error);
+        }
+    };
+    if let Some(errors) = &errors {
+        for error in errors {
+            eprintln!("apg: spec resolve: {error}");
+        }
+        anyhow::bail!(
+            "spec resolve: {} violation(s) — the resolution for `{fqn}` was not landed",
+            errors.len()
+        );
+    }
+
+    // Land the resolution: stage the resolved file, clearing its conflict
+    // stages. Nothing else is staged, committed, or projected.
+    let mut index = repo
+        .index()
+        .map_err(|e| anyhow::anyhow!("opening the git index: {e}"))?;
+    index
+        .add_path(&index_path)
+        .map_err(|e| anyhow::anyhow!("staging {}: {e}", index_path.display()))?;
+    index
+        .write()
+        .map_err(|e| anyhow::anyhow!("writing the git index: {e}"))?;
+
+    println!(
+        "spec resolve: resolved `{fqn}` from `{chosen}` and staged {}",
+        index_path.display()
+    );
     Ok(())
 }
