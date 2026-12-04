@@ -7,6 +7,13 @@ mod unit {
     use crate::layers::{Context, Layer};
     use crate::testutil::{in_edge, out_edge, valid_model};
 
+    /// Ordinary lint's model check (no skipped unmerged files). Shadows the
+    /// four-argument `super::model_errors` so the fixtures below keep exercising
+    /// the empty-skipped-set path.
+    fn model_errors(nodes: &[NodeFile], tier: Option<Layer>, context: Context) -> Vec<String> {
+        super::model_errors(nodes, tier, context, &BTreeSet::new())
+    }
+
     /// Drop one out-edge from the named fixture node (the matching in half is
     /// irrelevant here: these tests exercise the pure cardinality/matrix
     /// validators, never the file-pairing invariant).

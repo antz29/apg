@@ -791,6 +791,87 @@ mod e2e {
         );
     }
 
+    /// A parseable node that is the **source** of an edge into a file that is
+    /// still unmerged resolves: the endpoint file's identity is its path, so it
+    /// can never be dangling, and its conflict markers must not block the
+    /// source's resolution. Two conflicted nodes with mutual edges would
+    /// otherwise deadlock, each refusing over the other.
+    #[test]
+    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn resolve_source_with_an_edge_into_a_still_conflicted_target_lands() {
+        let model = valid_model();
+        let mut service_base = model
+            .iter()
+            .find(|n| n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            .unwrap()
+            .clone();
+        service_base.body = "base prose".to_string();
+        service_base
+            .out
+            .push(out_edge("calls", "domain.service.billing"));
+        let mut service_ours = service_base.clone();
+        service_ours.body = "ours prose".to_string();
+        let mut service_theirs = service_base.clone();
+        service_theirs.body = "theirs prose".to_string();
+
+        // The still-unmerged target file the source's `calls` out-edge names.
+        let mut billing_base = node("domain", "service", "billing");
+        billing_base.body = "base prose".to_string();
+        let mut billing_ours = billing_base.clone();
+        billing_ours.body = "ours prose".to_string();
+        let mut billing_theirs = billing_base.clone();
+        billing_theirs.body = "theirs prose".to_string();
+
+        let seeded: Vec<NodeFile> = model
+            .into_iter()
+            .filter(|n| {
+                !(n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            })
+            .collect();
+
+        let (repo, paths) = conflicted_nodes_repo(
+            "resolve-source-into-unmerged-target",
+            &seeded,
+            &[
+                (service_base, service_ours, service_theirs),
+                (billing_base, billing_ours, billing_theirs),
+            ],
+        );
+        let (service_path, billing_path) = (&paths[0], &paths[1]);
+
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "domain.service.place-order",
+            "--side",
+            "ours",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            out.status.success(),
+            "a source with an edge into a still-unmerged target must resolve: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+
+        let text = std::fs::read_to_string(repo.root.join(service_path)).unwrap();
+        assert!(
+            serde_json::from_str::<NodeFile>(&text)
+                .unwrap()
+                .out
+                .iter()
+                .any(|e| e.kind == "calls" && e.target == "domain.service.billing"),
+            "the chosen side's edge into the unmerged target must land"
+        );
+        assert!(
+            std::fs::read_to_string(repo.root.join(billing_path))
+                .unwrap()
+                .contains("<<<<<<<"),
+            "the target file must stay conflicted"
+        );
+    }
+
     /// An `in:`-edge resolution whose counterpart out-half disagrees is refused
     /// before staging: the service's resolved `realises` in-half does not match
     /// the component's parseable out-half (same endpoints, different edge

@@ -118,11 +118,18 @@ fn assembled_nodes(nodes: &[NodeFile]) -> BTreeMap<String, &NodeFile> {
 /// (drift), not an out-of-scope "downstream completeness" question, so a
 /// single-tier run flags a dangling authored endpoint on the edges it
 /// validates (SPEC §9.2).
+///
+/// `unmerged` names the path-derived identities of conflict-marker node files
+/// the resolution walk skipped: such a file still exists at its identity, so an
+/// edge naming one of those identities is not a dangling reference. Ordinary
+/// lint passes an empty set; the resolution-scoped gate
+/// ([`lint_resolution_scoped`]) passes the skipped identities.
 /// Pure — no I/O.
 pub(crate) fn model_errors(
     nodes: &[NodeFile],
     tier: Option<Layer>,
     context: Context,
+    unmerged: &BTreeSet<String>,
 ) -> Vec<String> {
     let assembled = assembled_nodes(nodes);
     let mut errors: Vec<String> = Vec::new();
@@ -159,7 +166,10 @@ pub(crate) fn model_errors(
         }
         let (kind, source, target) = *triple;
         for endpoint in [source, target] {
-            if parse_fqn(endpoint).is_ok() && !assembled.contains_key(endpoint) {
+            if parse_fqn(endpoint).is_ok()
+                && !assembled.contains_key(endpoint)
+                && !unmerged.contains(endpoint)
+            {
                 missing.insert(format!(
                     "edge `{kind}` endpoint `{endpoint}` is not a node of the model (dangling authored reference)"
                 ));
@@ -387,15 +397,20 @@ pub(crate) fn body_budget_errors(nodes: &[NodeFile]) -> Vec<String> {
 /// layer-scoped constraint).
 pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     let nodes = crate::layers::read_existing_nodes(apg_root)?;
-    Ok(lint_nodes(&nodes, tier))
+    Ok(lint_nodes(&nodes, tier, &BTreeSet::new()))
 }
 
 /// The rule core shared by [`lint`] and [`lint_resolution_scoped`]: run the
 /// R3/R4, note-confinement, body-budget and shared mechanical validator rules
 /// plus the wording advisories over an already-read durable node set. Pure — no
 /// I/O — so the resolution-scoped entry can hand it the parseable subset of the
-/// tree. Returns `(errors, advisories)`.
-fn lint_nodes(nodes: &[NodeFile], tier: Option<Layer>) -> (Vec<String>, Vec<String>) {
+/// tree. `unmerged` is the resolution walk's skipped-identity set (empty for
+/// ordinary lint). Returns `(errors, advisories)`.
+fn lint_nodes(
+    nodes: &[NodeFile],
+    tier: Option<Layer>,
+    unmerged: &BTreeSet<String>,
+) -> (Vec<String>, Vec<String>) {
     let mut errors: Vec<String> = Vec::new();
     let mut advisories: Vec<String> = Vec::new();
 
@@ -471,7 +486,7 @@ fn lint_nodes(nodes: &[NodeFile], tier: Option<Layer>) -> (Vec<String>, Vec<Stri
     // (SPEC §8.2): a missing Component `implemented-by` claim is permitted; a
     // present one is validated. The full model is passed so an in-scope node's
     // upstream spine path resolves even under a single-tier scope.
-    errors.extend(model_errors(nodes, tier, Context::Lint));
+    errors.extend(model_errors(nodes, tier, Context::Lint, unmerged));
 
     // Advisories — tier-1-3 bodies a reviewer is likely to reject (R1/R5). The
     // shared [`tier_body_warning`] selection exempts a constraint: a negative
@@ -501,7 +516,10 @@ fn lint_nodes(nodes: &[NodeFile], tier: Option<Layer>) -> (Vec<String>, Vec<Stri
 ///
 /// This is what lets a resolution land while other `apg/layers/**` files are
 /// still unmerged: the gate checks the model the resolution will leave, not the
-/// half-merged tree it is resolving.
+/// half-merged tree it is resolving. A skipped file's **path-derived identity**
+/// still exists, so an edge whose endpoint names a skipped identity is not a
+/// dangling reference — a parseable node can be the source of an edge into a
+/// still-conflicted file without blocking its own resolution.
 ///
 /// Beyond the tier rules, the gate asserts the SPEC §4.1 in/out edge pairing
 /// over the parseable subset ([`in_edge_pairing_errors`]): `model_errors` walks
@@ -512,8 +530,8 @@ fn lint_nodes(nodes: &[NodeFile], tier: Option<Layer>) -> (Vec<String>, Vec<Stri
 /// next scan. Returns the blocking errors only (the non-blocking wording
 /// advisories are plain lint's concern).
 pub fn lint_resolution_scoped(apg_root: &Path) -> anyhow::Result<Vec<String>> {
-    let nodes = read_parseable_nodes(apg_root)?;
-    let mut errors = lint_nodes(&nodes, None).0;
+    let (nodes, unmerged) = read_parseable_nodes(apg_root)?;
+    let mut errors = lint_nodes(&nodes, None, &unmerged).0;
     errors.extend(in_edge_pairing_errors(&nodes));
     Ok(errors)
 }
@@ -565,9 +583,13 @@ fn in_edge_pairing_errors(nodes: &[NodeFile]) -> Vec<String> {
 /// Read the parseable durable node files under `apg/layers/` — the walk of
 /// [`read_existing_nodes`](crate::layers::read_existing_nodes) with one
 /// difference: a file carrying git conflict markers is skipped, treated as an
-/// unresolved node file rather than a corrupt one.
-fn read_parseable_nodes(apg_root: &Path) -> anyhow::Result<Vec<NodeFile>> {
+/// unresolved node file rather than a corrupt one. Returns the parseable nodes
+/// and the **path-derived identities** of the skipped files (the FQN is the
+/// path's layer/type/name segments), so the resolution gate can treat those
+/// still-existing identities as non-dangling endpoints.
+fn read_parseable_nodes(apg_root: &Path) -> anyhow::Result<(Vec<NodeFile>, BTreeSet<String>)> {
     let mut nodes: Vec<NodeFile> = Vec::new();
+    let mut unmerged: BTreeSet<String> = BTreeSet::new();
     for (layer_dir, types) in crate::layers::LAYERS_TREE {
         for node_type in *types {
             let dir = apg_root
@@ -590,6 +612,7 @@ fn read_parseable_nodes(apg_root: &Path) -> anyhow::Result<Vec<NodeFile>> {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
                 if has_conflict_markers(&text) {
+                    unmerged.insert(fqn(layer_of(layer_dir), node_type, &name));
                     continue;
                 }
                 let nf: NodeFile = serde_json::from_str(&text)
@@ -605,7 +628,7 @@ fn read_parseable_nodes(apg_root: &Path) -> anyhow::Result<Vec<NodeFile>> {
         }
     }
     nodes.sort_by(|a, b| (&a.layer, &a.node_type, &a.name).cmp(&(&b.layer, &b.node_type, &b.name)));
-    Ok(nodes)
+    Ok((nodes, unmerged))
 }
 
 /// Whether `text` carries a git conflict-marker line (`<<<<<<<`, `=======`, or
