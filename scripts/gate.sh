@@ -733,6 +733,10 @@ HERMETIC_E2E_EXCLUDES=(
   terraform_scan_e2e
   bicep_scan_e2e
 
+  # ignore_scan_e2e — every scenario spawns the real Go frontend (plus the
+  # bundled structural and agent frontends) over a scratch repo.
+  ignore_scan_e2e
+
   # main_e2e — Go fixtures (auto-detected, or an explicit `--language go`):
   # each scan spawns gofrontend.
   main_e2e:acceptance_scratch_repo_real_init_scan_burst_read_your_writes_and_session
