@@ -255,7 +255,7 @@ The project builds a single `apg` binary (package `apg`):
   `~/.config/opencode/plugins/` + `~/.config/opencode/lib/`, merge
   `~/.config/opencode/package.json`'s `@opencode/plugin` dependency to this
   binary's embedded version (other entries preserved), and re-run
-  `bun install` when the installed plugin version differs, plus the **nine
+  `bun install` when the installed plugin version differs, plus the **ten
   distributed agents** — `codebase-navigator` (explore code
   structure through the graph and delegate spec/plan/agent work), `spec-writer`
   (author the durable spec through `apg_node`/`apg_edge`), `plan-writer` (author
@@ -264,8 +264,11 @@ The project builds a single `apg` binary (package `apg`):
   implementations), `implementation-phase-reviewer` (review a phase's code
   against its plan and spec), `agent-builder` (scaffold a repo's code-writer
   agents), `migration-agent` (migrate `apg/layers/**` to the running
-  durable-spec model), and `researcher` (investigate a research question
-  read-only and return a markdown result under `apg/.scratch/`) — into
+  durable-spec model), `researcher` (investigate a research question
+  read-only and return a markdown result under `apg/.scratch/`), and
+  `conflict-resolver` (resolve a git merge conflict in the durable spec node
+  files under `apg/layers/**`, structurally merging base/ours/theirs into one
+  canonical node file, then validating) — into
   `~/.config/opencode/agents/`.
   Project-specific implementer/reviewer agents are installed into the project's
   `.opencode/agents/` by the **`agent-builder`** agent, never by init. If the
