@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "merge-driver-registration-binds-path-and-command",
+  "body": "apg init and apg project start register the node-file merge driver in the project with both pieces git needs: the `.gitattributes` line binding `apg/layers/**` to the named driver and the repo-local git-config driver command.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
