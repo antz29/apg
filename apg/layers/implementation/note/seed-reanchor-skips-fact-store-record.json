@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "seed-reanchor-skips-fact-store-record",
+  "body": "The zero-scan seed re-anchor refreshes the branch database's Scan row but leaves the seeded shared fact-store scan record at main's pre-self-heal content key, so a repository without a committed `.gitattributes` performs a correctness-safe full-load fallback on the first worktree scan instead of splicing. Upgrade by re-anchoring the fact-store record after seeding (or recording the re-anchored row in `seed_fact_rows`) when first-scan splice reuse must be preserved.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
