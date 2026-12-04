@@ -793,7 +793,7 @@ fn write_migration_guide(apg_dir: &Path, old_version: Option<&str>) {
 /// the binary-managed layout `version` + `.trans/` + the project-worktrees
 /// dir + the gitignored `.scratch/` research dir + the changelog-sliced
 /// `migration-guide.md`), install (or update) the
-/// opencode apg tool suite + the nine
+/// opencode apg tool suite + the ten
 /// distributed agents + the upgrade guide into `~/.config/opencode/`, scaffold the
 /// repo `.gitignore` for the apg layout entries (`apg/.trans/`,
 /// `apg/.worktrees/`, `apg/.scratch/`) and the `.gitattributes` merge-driver
