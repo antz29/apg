@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-change-invalidates-recorded-reuse",
+  "body": "The `ignore` list is part of the scan's reuse identity, so a scan whose list differs from the recorded scan's reruns the frontends instead of reusing facts recorded under the other list.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
