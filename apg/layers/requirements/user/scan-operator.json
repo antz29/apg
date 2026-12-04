@@ -49,6 +49,11 @@
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-negation-cannot-reopen-a-directory",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.config-ignore-applies-on-plain-scan-and-merge-rebuild",
+      "properties": {}
     }
   ],
   "in": []
