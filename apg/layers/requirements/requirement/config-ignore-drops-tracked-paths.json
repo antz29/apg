@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "config-ignore-drops-tracked-paths",
+  "body": "The `ignore` list drops a path the git index tracks, because it is a scan exclusion rather than a git ignore rule.",
+  "properties": {
+    "feature": "config-ignore"
+  },
+  "out": [],
+  "in": []
+}
