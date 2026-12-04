@@ -104,6 +104,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.task-assigned-to-names-a-scanned-agent",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.conflict-resolver-agent-distributed",
+      "properties": {}
     }
   ],
   "in": [
