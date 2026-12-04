@@ -5,7 +5,7 @@ use super::*;
 mod unit {
     use super::*;
     use crate::layers::{Context, Layer};
-    use crate::testutil::{out_edge, valid_model};
+    use crate::testutil::{in_edge, out_edge, valid_model};
 
     /// Drop one out-edge from the named fixture node (the matching in half is
     /// irrelevant here: these tests exercise the pure cardinality/matrix
@@ -627,6 +627,79 @@ mod unit {
         assert!(
             model_errors(&linked, None, Context::Lint).is_empty(),
             "a component may claim more than one code node (no at-most-one restriction)"
+        );
+    }
+
+    /// The resolution window's in/out pairing rule (`apg spec resolve`'s gate):
+    /// a resolved in-half must have the matching out-half — same kind, this node
+    /// as the target, and equal edge properties — in a counterpart file the
+    /// parseable set holds. A counterpart that is absent (its file is still
+    /// unmerged and was skipped) or an in-half whose source is code-side cannot
+    /// be checked and is skipped, leaving that window to the next scan.
+    #[test]
+    fn in_edge_pairing_errors_requires_the_parseable_counterpart_out_half() {
+        // The complete fixture is fully paired — nothing to report.
+        assert!(in_edge_pairing_errors(&valid_model()).is_empty());
+
+        // The service's `realises` in-half loses its counterpart out-half: the
+        // component still exists but no longer realises this service.
+        let mut model = valid_model();
+        let component = model
+            .iter_mut()
+            .find(|n| {
+                n.layer == "solution" && n.node_type == "component" && n.name == "order-handler"
+            })
+            .unwrap();
+        for edge in &mut component.out {
+            if edge.kind == "realises" {
+                edge.target = "domain.service.other".to_string();
+            }
+        }
+        let errors = in_edge_pairing_errors(&model);
+        assert_eq!(errors.len(), 1, "one unpaired in-half: {errors:?}");
+        assert!(
+            errors[0].contains("domain.service.place-order")
+                && errors[0].contains("realises")
+                && errors[0].contains("solution.component.order-handler")
+                && errors[0].contains("unpaired"),
+            "the error must name the unpaired in-half and its counterpart: {errors:?}"
+        );
+
+        // The endpoints match but the properties differ: the scan's pairing rule
+        // compares properties too, so this is still unpaired.
+        let mut model = valid_model();
+        model
+            .iter_mut()
+            .find(|n| {
+                n.layer == "solution" && n.node_type == "component" && n.name == "order-handler"
+            })
+            .unwrap()
+            .out
+            .iter_mut()
+            .find(|e| e.kind == "realises")
+            .unwrap()
+            .properties
+            .insert("flavor".to_string(), "different".to_string());
+        assert_eq!(
+            in_edge_pairing_errors(&model).len(),
+            1,
+            "a differing edge property is unpaired"
+        );
+
+        // A counterpart that is absent (its file is still unmerged and was
+        // skipped) and an in-half whose source is code-side cannot be checked
+        // here.
+        let mut model = valid_model();
+        model.retain(|n| !(n.layer == "solution" && n.name == "order-handler"));
+        model
+            .iter_mut()
+            .find(|n| n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            .unwrap()
+            .in_edges
+            .push(in_edge("calls", "rust.apg.main"));
+        assert!(
+            in_edge_pairing_errors(&model).is_empty(),
+            "an unmerged/absent counterpart and a code-side source are skipped"
         );
     }
 }

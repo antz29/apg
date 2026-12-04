@@ -501,11 +501,65 @@ fn lint_nodes(nodes: &[NodeFile], tier: Option<Layer>) -> (Vec<String>, Vec<Stri
 ///
 /// This is what lets a resolution land while other `apg/layers/**` files are
 /// still unmerged: the gate checks the model the resolution will leave, not the
-/// half-merged tree it is resolving. Returns the blocking errors only (the
-/// non-blocking wording advisories are plain lint's concern).
+/// half-merged tree it is resolving.
+///
+/// Beyond the tier rules, the gate asserts the SPEC §4.1 in/out edge pairing
+/// over the parseable subset ([`in_edge_pairing_errors`]): `model_errors` walks
+/// out-halves only, so an `apg spec resolve` in-edge selection could otherwise
+/// stage an in-half whose counterpart out-half disagrees and the mismatch would
+/// surface only at the next scan. An in-half whose counterpart file is itself
+/// unmerged (skipped here) cannot be checked — that window stays open to the
+/// next scan. Returns the blocking errors only (the non-blocking wording
+/// advisories are plain lint's concern).
 pub fn lint_resolution_scoped(apg_root: &Path) -> anyhow::Result<Vec<String>> {
     let nodes = read_parseable_nodes(apg_root)?;
-    Ok(lint_nodes(&nodes, None).0)
+    let mut errors = lint_nodes(&nodes, None).0;
+    errors.extend(in_edge_pairing_errors(&nodes));
+    Ok(errors)
+}
+
+/// The resolution window's in/out edge pairing rule (SPEC §4.1): every authored
+/// in-half of a parseable node file must have its matching out-half in the
+/// counterpart node file — the same kind, this node as the target, and equal
+/// edge properties (the exact match `check_edge_pairing` requires at scan
+/// time).
+///
+/// An in-half whose source is code-side (not a `<layer>.<type>.<name>` FQN) has
+/// no node file, and one whose source file is absent from `nodes` is still
+/// unmerged — its conflict-marker file was skipped by [`read_parseable_nodes`] —
+/// so neither pairing can be checked in the resolution window; both are skipped
+/// and left to the next scan. Pure — no I/O.
+fn in_edge_pairing_errors(nodes: &[NodeFile]) -> Vec<String> {
+    // FQN -> node file: the parseable identity universe an authored in-half is
+    // checked against (the FQN is derived, never read from the file).
+    let by_fqn: BTreeMap<String, &NodeFile> = nodes
+        .iter()
+        .map(|n| (fqn(layer_of(&n.layer), &n.node_type, &n.name), n))
+        .collect();
+    let mut errors = Vec::new();
+    for (from, node) in &by_fqn {
+        for in_edge in &node.in_edges {
+            if parse_fqn(&in_edge.source).is_err() {
+                continue;
+            }
+            let Some(source) = by_fqn.get(&in_edge.source) else {
+                // The counterpart file is unmerged/absent — cannot check it here.
+                continue;
+            };
+            let paired = source.out.iter().any(|out_edge| {
+                out_edge.kind == in_edge.kind
+                    && out_edge.target == *from
+                    && out_edge.properties == in_edge.properties
+            });
+            if !paired {
+                errors.push(format!(
+                    "node `{from}` in edge `{}` <- `{}` has no matching out edge on `{}` (same kind, target, and properties) — the resolution would leave the in/out halves unpaired",
+                    in_edge.kind, in_edge.source, in_edge.source
+                ));
+            }
+        }
+    }
+    errors
 }
 
 /// Read the parseable durable node files under `apg/layers/` — the walk of

@@ -791,6 +791,101 @@ mod e2e {
         );
     }
 
+    /// An `in:`-edge resolution whose counterpart out-half disagrees is refused
+    /// before staging: the service's resolved `realises` in-half does not match
+    /// the component's parseable out-half (same endpoints, different edge
+    /// properties), so the resolve gate refuses, restores the conflicted file
+    /// and leaves its conflict stages in the index. This is the window the next
+    /// scan's `check_edge_pairing` would otherwise catch.
+    #[test]
+    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn resolve_in_edge_with_a_mismatched_counterpart_refuses_and_restores_the_conflict() {
+        let model = valid_model();
+        let mut service_base = model
+            .iter()
+            .find(|n| n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            .unwrap()
+            .clone();
+        service_base.body = "base prose".to_string();
+        let mut service_ours = service_base.clone();
+        service_ours.body = "ours prose".to_string();
+        let mut service_theirs = service_base.clone();
+        service_theirs.body = "theirs prose".to_string();
+
+        // The rest of the complete model seeds the resolution gate, but the
+        // component's `realises` out-half carries a property the service's
+        // in-half does not: the endpoints agree, the edge properties do not.
+        let seeded: Vec<NodeFile> = model
+            .into_iter()
+            .filter(|n| {
+                !(n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            })
+            .map(|mut n| {
+                if n.layer == "solution" && n.node_type == "component" && n.name == "order-handler"
+                {
+                    for edge in &mut n.out {
+                        if edge.kind == "realises" {
+                            edge.properties
+                                .insert("flavor".to_string(), "different".to_string());
+                        }
+                    }
+                }
+                n
+            })
+            .collect();
+
+        let guard = conflicted_constraint("guard");
+        let (repo, paths) = conflicted_nodes_repo(
+            "resolve-in-edge-pairing",
+            &seeded,
+            &[(service_base, service_ours, service_theirs), guard],
+        );
+        let service_path = &paths[0];
+        let before = std::fs::read_to_string(repo.root.join(service_path)).unwrap();
+        assert!(
+            before.contains("<<<<<<<"),
+            "the fixture must leave the service file conflicted"
+        );
+
+        let out = ApgCommand::new(&[
+            "spec",
+            "resolve",
+            "domain.service.place-order",
+            "--side",
+            "ours",
+            "--edge",
+            "in:realises:solution.component.order-handler=theirs",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            !out.status.success(),
+            "a mismatched in-half must be refused: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let err = stderr(&out);
+        assert!(
+            err.contains("realises")
+                && err.contains("solution.component.order-handler")
+                && err.contains("unpaired"),
+            "the refusal must name the unpaired in-half and its counterpart: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.root.join(service_path)).unwrap(),
+            before,
+            "a refused resolution must restore the conflicted file"
+        );
+
+        let index = git2_repo(&repo).index().unwrap();
+        for stage in 1..=3 {
+            assert!(
+                index.get_path(Path::new(service_path), stage).is_some(),
+                "a refused resolution must leave the conflict stage {stage} in the index"
+            );
+        }
+    }
+
     /// `apg node` and `apg edge` still refuse on the default branch — the
     /// conflict-scoped `apg spec resolve` carve-out does not open the ordinary
     /// durable mutation surface there.
