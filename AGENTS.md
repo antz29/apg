@@ -391,7 +391,7 @@ The project builds a single `apg` binary (package `apg`):
   `resolve`, `reject`, `list`. The owning writer returns an ACTIONED/WONT-FIX
   claim; the coordinator runs `action` after the shallow consistency check;
   only the reviewer resolves/rejects.
-- `apg spec <sub> …` — the deterministic, read-only durable-spec lint:
+- `apg spec <sub> …` — the durable-spec lint and git merge tooling:
   `lint [--tier requirements|domain|solution]` reads the durable node files
   and reports, as errors, the R3 rule (a node holds at most one note), the R4
   rule (a note's `details` edge names exactly one code FQN — never another
@@ -403,9 +403,30 @@ The project builds a single `apg` binary (package `apg`):
   non-blocking R1/R5 wording advisories are emitted for tier-1-3 bodies
   (constraints exempt). `--tier` is cumulative: the named tier is checked
   together with every tier above it, including each coverage rule whose
-  supplying tier is in scope; omitted, it checks every tier. It never writes,
-  never reads the merge-base tree, and leaves the plan change-set
+  supplying tier is in scope; omitted, it checks every tier. `lint` never
+  writes, never reads the merge-base tree, and leaves the plan change-set
   delta/coverage gates to `apg plan verify`.
+  `merge-driver <base> <ours> <theirs>` is the three-way merge driver `apg init`
+  (and `apg project start`'s self-heal) binds `apg/layers/**` to in
+  `.gitattributes`, registering the repo-local command
+  `apg spec merge-driver %O %A %B`; git invokes it per conflicted node file, it
+  merges base/ours/theirs, validates the result with the same per-node and
+  per-out-edge validators as the write path, and writes it canonically — a
+  conflicting field or an invalid result exits non-zero and leaves the path
+  conflicted rather than landing a bad node file. `conflicts` prints each
+  unmerged `apg/layers/**` file with its `base`, `ours` and `theirs` stages
+  (`(absent)` for an add/add conflict's missing base), and every graph read
+  refuses while the tree is unmerged, naming the same report. `resolve <fqn>
+  [--side base|ours|theirs] [--field body|properties.<key>=<side>]...
+  [--edge out|in:<kind>:<other>=<side>]...` resolves one conflicted file: it
+  starts from `--side` (default `ours`), replaces each named body/property/edge
+  with the chosen stage's value (a property or edge that stage lacks is
+  removed), validates the node, runs the resolution-scoped lint over the tree
+  with the resolution applied, and restores the conflicted file and refuses on
+  a real violation; on success it writes the canonical node file and stages it
+  in the index (clearing its conflict stages) without committing. It is the
+  conflict-scoped carve-out that works on the default branch, where the
+  ordinary `apg node`/`apg edge` mutations still refuse.
 - `apg --version`, `apg --help`.
 
 `apg init` also installs the **apg opencode tool suite** into the user-level
