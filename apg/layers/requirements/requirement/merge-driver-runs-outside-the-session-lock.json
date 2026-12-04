@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "merge-driver-runs-outside-the-session-lock",
+  "body": "The merge driver never runs while a session holds the worktree spec lock, so git's merge writer and a session's critical section never overlap.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": []
+}
