@@ -109,6 +109,7 @@ pub(crate) fn run_pipeline_with(
             language,
             config,
             base,
+            ignore: None,
         };
         if warm {
             ingest::ingest_with_reuse(records, &opts, reuse.as_ref(), progress)
@@ -372,6 +373,7 @@ pub(crate) fn run_pipeline_with(
             language,
             config,
             base,
+            ignore: None,
         };
         let (mut assembled, _) =
             ingest::ingest_with_reuse(delta_spool.iter().cloned(), &opts, Some(&reuse), None);

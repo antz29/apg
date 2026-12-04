@@ -605,6 +605,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                     language: &phase1_lang,
                     config: config.as_ref(),
                     base: Some(&identity_base),
+                    ignore: None,
                 },
                 None,
             );
@@ -741,6 +742,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 language: &cleanup_language,
                 config: config.as_ref(),
                 base: Some(&identity_base),
+                ignore: None,
             },
             None,
         );
@@ -767,6 +769,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 language: &cleanup_language,
                 config: config.as_ref(),
                 base: Some(&identity_base),
+                ignore: None,
             },
             None,
         );

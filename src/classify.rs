@@ -1,4 +1,4 @@
-mod gitignore;
+pub mod gitignore;
 
 use std::path::Path;
 

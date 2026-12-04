@@ -734,6 +734,7 @@ pub fn tree_authored_identity(apg_root: &Path) -> anyhow::Result<String> {
             language: "",
             config: None,
             base: None,
+            ignore: None,
         },
         None,
     );

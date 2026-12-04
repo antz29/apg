@@ -1,6 +1,6 @@
 //! The scan-hygiene predicate `is_blacklisted`: the user blacklist, the
-//! default build-output trees, the containing checkout's gitignore, and the
-//! structural config scope.
+//! default build-output trees, the containing checkout's gitignore, the config
+//! `ignore` list, and the structural config scope.
 
 use std::path::Path;
 
@@ -13,6 +13,10 @@ use super::identity::structural_scope_excludes;
 /// - its repo-relative source path (or identity) sits under a default
 ///   build-output tree — `.git/**` or `target/**`, via the shared
 ///   [`crate::classify::is_build_output_path`] predicate, or
+/// - the prebuilt config `ignore` matcher ([`IngestOptions::ignore`]) covers
+///   that path — the authoritative `apg/config.json` `ignore` drop for every
+///   path-carrying record (code, structural and Agent alike) and for a
+///   structural module identity — or
 /// - that path is gitignored by the containing checkout: the scan's content
 ///   identity already excludes ignored content, so keeping it would make the
 ///   graph a function of checkout state rather than of authored content. A
@@ -41,8 +45,8 @@ use super::identity::structural_scope_excludes;
 /// module** identity is a repo-relative tree in disguise (`misc.apg/.trans`):
 /// the scanner's walk prunes only `target`/`node_modules`/`.git`/`.worktrees`
 /// and never consults `.gitignore`, so a path-less structural module whose
-/// identity sits under a gitignored/build-output tree is dropped here exactly
-/// as its File records are — otherwise an empty `module:misc.<ignored-tree>`
+/// identity sits under a gitignored/build-output/config-ignored tree is dropped
+/// here exactly as its File records are — otherwise an empty `module:misc.<ignored-tree>`
 /// would survive. The check is scoped to an fqn actually rooted under the
 /// current structural language id, so a code FQN or an opaque id is never
 /// re-interpreted as a path. An edge into a dropped record dangles and is
@@ -67,6 +71,12 @@ pub(crate) fn is_blacklisted(
             if under_apg_layout(identity) {
                 return true;
             }
+            if opts
+                .ignore
+                .is_some_and(|matcher| matcher.is_ignored(&format!("{identity}/")))
+            {
+                return true;
+            }
             if crate::classify::is_build_output_path(identity) {
                 return true;
             }
@@ -82,6 +92,9 @@ pub(crate) fn is_blacklisted(
         }
         return false;
     };
+    if opts.ignore.is_some_and(|matcher| matcher.is_ignored(path)) {
+        return true;
+    }
     if crate::classify::is_build_output_path(path) {
         return true;
     }

@@ -1266,6 +1266,7 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );

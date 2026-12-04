@@ -965,6 +965,7 @@ mod unit {
             language: "misc",
             config: None,
             base: None,
+            ignore: None,
         };
         // A path-less structural module identity is a repo-relative tree in
         // disguise: the bare layout root and anything below it are dropped.

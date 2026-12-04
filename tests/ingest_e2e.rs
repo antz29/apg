@@ -263,6 +263,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -307,6 +308,7 @@ mod e2e {
                 language: "java",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -401,6 +403,7 @@ mod e2e {
                 language: "java",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -490,6 +493,7 @@ mod e2e {
                 language: "java",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -572,6 +576,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -656,6 +661,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -685,6 +691,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -739,6 +746,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -806,6 +814,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -867,6 +876,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -917,6 +927,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -970,6 +981,7 @@ mod e2e {
             language: "agent",
             config: None,
             base: None,
+            ignore: None,
         };
         let (graph, report) = ingest(agent_stream.clone(), &opts, None);
         assert!(
@@ -1137,6 +1149,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             Some(&reuse),
             None,
@@ -1296,6 +1309,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             Some(&reuse),
             None,
@@ -1361,6 +1375,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -1594,6 +1609,7 @@ mod e2e {
             language: "csharp",
             config: None,
             base: None,
+            ignore: None,
         };
         let files = [("cs/A.cs", "Alpha", "oid-a"), ("cs/B.cs", "Beta", "oid-b")];
 
@@ -1740,6 +1756,7 @@ mod e2e {
             language: "go",
             config: None,
             base: None,
+            ignore: None,
         };
         let files = [("pkg/a.go", "oid-a"), ("pkg/b.go", "oid-b")];
 
@@ -2096,6 +2113,7 @@ mod e2e {
                     language: "go",
                     config: None,
                     base: None,
+                    ignore: None,
                 },
                 Some(&reuse),
                 Some(&mut progress),
@@ -2171,6 +2189,7 @@ mod e2e {
                     language: "go",
                     config: None,
                     base: None,
+                    ignore: None,
                 },
                 Some(&mut progress),
             );
@@ -2513,6 +2532,7 @@ mod e2e {
             language: "rust",
             config: None,
             base: None,
+            ignore: None,
         };
         let scan = Record::ScanMeta {
             git_sha: Some("abc123".to_string()),
@@ -2930,6 +2950,7 @@ mod e2e {
             language: "csharp",
             config: None,
             base: None,
+            ignore: None,
         };
         let cs = || Record::LangSwitch {
             language: "csharp".to_string(),
@@ -3093,6 +3114,7 @@ mod e2e {
             language: "csharp",
             config: None,
             base: None,
+            ignore: None,
         };
         let cs = || Record::LangSwitch {
             language: "csharp".to_string(),
@@ -3332,6 +3354,7 @@ mod e2e {
                 language: "cobol",
                 config: None,
                 base: Some(base.as_path()),
+                ignore: None,
             },
             None,
         );
@@ -3412,6 +3435,7 @@ mod e2e {
                     language: "cobol",
                     config: None,
                     base: Some(base.as_path()),
+                    ignore: None,
                 },
                 None,
             );
@@ -3483,6 +3507,7 @@ mod e2e {
                     language: "ps",
                     config: None,
                     base: Some(base.as_path()),
+                    ignore: None,
                 },
                 None,
             )
@@ -3595,6 +3620,7 @@ mod e2e {
                     language: "ps",
                     config: None,
                     base: Some(base.as_path()),
+                    ignore: None,
                 },
                 None,
             );
@@ -3736,6 +3762,7 @@ mod e2e {
                 language: "ps",
                 config: None,
                 base: None,
+                ignore: None,
             },
             Some(&reuse),
             None,
@@ -3775,6 +3802,7 @@ mod e2e {
             language: "csharp",
             config: None,
             base: None,
+            ignore: None,
         };
         let in_edges = |graph: &apg::graph::Graph, file: &str| -> BTreeSet<String> {
             graph
@@ -3872,6 +3900,7 @@ mod e2e {
             language: "csharp",
             config: None,
             base: None,
+            ignore: None,
         };
         let cs = || Record::LangSwitch {
             language: "csharp".to_string(),

@@ -27,6 +27,7 @@ use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
 use crate::artifacts::PreviousScan;
+use crate::classify::gitignore::Gitignore;
 use crate::classify::{ApgConfig, classify_code_type};
 use crate::graph::{Graph, Location, Node, NodeKind};
 use crate::progress::Progress;
@@ -55,6 +56,12 @@ pub struct IngestOptions<'a> {
     /// is rendered repo-relative against it. `None` (the pure in-memory callers)
     /// is the pass-through sentinel — paths are rendered verbatim.
     pub base: Option<&'a Path>,
+    /// The config `ignore` matcher, built once from `apg/config.json`'s
+    /// `ignore` list (never re-parsed per record). `None` — no config, an empty
+    /// list, or the pure in-memory callers — excludes nothing. When present it
+    /// is the authoritative drop for every path-carrying record and every
+    /// structural module identity it covers.
+    pub ignore: Option<&'a Gitignore>,
 }
 
 /// Reuse/splice inputs for an incremental assembly: the
@@ -957,6 +964,11 @@ fn ingest_records(
                 } => {
                     let (fqn, node) =
                         agent_node(&name, &path, start_line, end_line, base, opts.config);
+                    let identity = repo_relative_identity(base, &path);
+                    if is_blacklisted(&fqn, Some(&identity), &lang, opts) {
+                        skipped += 1;
+                        continue;
+                    }
                     insert_node(&mut graph, fqn, node, progress.as_deref_mut());
                 }
                 Record::Unresolved { fqn, category } => {

@@ -346,6 +346,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: Some(&abs_base),
+                ignore: None,
             },
             None,
         );

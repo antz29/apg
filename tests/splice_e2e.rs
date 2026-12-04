@@ -2360,6 +2360,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             Some(&reuse),
             None,
@@ -2548,6 +2549,7 @@ mod e2e {
             language: "java",
             config: None,
             base: None,
+            ignore: None,
         };
         let mut fixed: Vec<Record> = vec![scan_meta()];
         fixed.extend(scaffolding());
@@ -7782,6 +7784,7 @@ mod e2e {
             language: "csharp",
             config: None,
             base: None,
+            ignore: None,
         };
         let both = [CS_TOP, CS_NAMED];
 
@@ -9098,6 +9101,7 @@ mod e2e {
                 language: "go",
                 config: None,
                 base: None,
+                ignore: None,
             },
             Some(&reuse),
             None,
@@ -9213,6 +9217,7 @@ mod e2e {
             language: "csharp",
             config: None,
             base: None,
+            ignore: None,
         };
         // The chain-less record cannot publish the namespace chain.
         {

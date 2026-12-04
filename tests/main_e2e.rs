@@ -1745,6 +1745,7 @@ mod e2e {
                     language,
                     config: None,
                     base: None,
+                    ignore: None,
                 },
                 None,
             );
@@ -9330,6 +9331,7 @@ mod e2e {
                 language: "rust",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
@@ -10131,6 +10133,7 @@ mod e2e {
                 language: "md",
                 config: None,
                 base: Some(&root),
+                ignore: None,
             },
             None,
         );
@@ -10316,6 +10319,7 @@ mod e2e {
                 language: "py",
                 config: None,
                 base: Some(&root),
+                ignore: None,
             },
             None,
         );
@@ -11825,6 +11829,7 @@ mod e2e {
             language: "rust",
             config: None,
             base: None,
+            ignore: None,
         };
         let ingested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             apg::ingest::ingest(records, &opts, None)
@@ -11896,6 +11901,7 @@ mod e2e {
                 language: "rust",
                 config: None,
                 base: None,
+                ignore: None,
             },
             None,
         );
