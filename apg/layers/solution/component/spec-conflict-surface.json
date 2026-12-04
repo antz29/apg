@@ -24,6 +24,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.spec_conflict.cmd_conflicts",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.spec_conflict.cmd_resolve",
+      "properties": {}
     }
   ],
   "in": [
