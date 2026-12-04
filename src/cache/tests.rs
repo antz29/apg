@@ -409,6 +409,37 @@ mod unit {
             ignore: vec![],
         };
         assert!(!ka.matches(&key(Some(&no_structural))));
+        // `ignore`: a differing list (an entry added, removed or reordered)
+        // moves the digest and the key, an identical list folds to the same
+        // identity, and an absent key renders exactly like an empty list.
+        let with_ignore = |ignore: Vec<String>| ApgConfig {
+            default: "src".into(),
+            types: vec![code_type_rule("test", "**/tests/**")],
+            structural: Some(structural_scope()),
+            cache: None,
+            ignore,
+        };
+        let ignore_changed = with_ignore(vec!["target/".into()]);
+        let digest_ignore = classification_digest(Some(&ignore_changed));
+        assert_ne!(digest_ignore, digest_a);
+        let key_ignore = key(Some(&ignore_changed));
+        assert_ne!(key_ignore.config, ka.config);
+        assert!(!ka.matches(&key_ignore));
+        assert_eq!(
+            classification_digest(Some(&with_ignore(vec!["target/".into()]))),
+            digest_ignore
+        );
+        assert!(key(Some(&with_ignore(vec!["target/".into()]))).matches(&key_ignore));
+        assert_ne!(
+            classification_digest(Some(&with_ignore(vec!["target/".into(), "*.log".into()]))),
+            classification_digest(Some(&with_ignore(vec!["*.log".into(), "target/".into()])))
+        );
+        let absent: ApgConfig = serde_json::from_str(
+            r#"{"default":"src","types":[{"name":"test","globs":["**/tests/**"],"names":["Test*"]}],"structural":{"include":["**/*.yml"],"exclude":["vendor/**"],"code_type":"config"}}"#,
+        )
+        .unwrap();
+        assert_eq!(classification_digest(Some(&absent)), digest_a);
+        assert!(key(Some(&absent)).matches(&ka));
 
         // (c) The language/exclude/module identity still holds: each moves the
         // key on its own, independent of the classification digest, while an
