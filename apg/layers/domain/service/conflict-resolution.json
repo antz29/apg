@@ -21,6 +21,11 @@
       "kind": "contains",
       "source": "domain.group.conflict-resolution",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.spec-conflict-surface",
+      "properties": {}
     }
   ]
 }

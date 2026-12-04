@@ -4,7 +4,13 @@
   "name": "spec-conflict-surface",
   "body": "The conflict surface: the apg spec conflicts and apg spec resolve verbs, the parsed base/ours/theirs view, and the conflict report that precedes a stale-graph read.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.conflict-resolution",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
