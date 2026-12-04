@@ -4,6 +4,12 @@
   "name": "expand-ignored-paths-walks-from-identity-base",
   "body": "`expand_ignored_paths` walks from the identity base (git toplevel, or scan root outside a repo), so a subdirectory scan enumerates matched paths across the whole checkout; paths outside a frontend's scan root are inert, but pass the scan root itself if that over-walk ever becomes costly. It emits a directory identity with a trailing slash and a file identity without one.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.classify.gitignore.expand_ignored_paths",
+      "properties": {}
+    }
+  ],
   "in": []
 }
