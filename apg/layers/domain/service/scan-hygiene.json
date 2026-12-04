@@ -64,6 +64,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.config-ignore-drops-tracked-paths",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.config-ignore-key-is-additive",
+      "properties": {}
     }
   ],
   "in": [
