@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-sync-brings-a-behind-branch-current",
+  "body": "A project sync rebases a behind branch onto the default in its worktree, re-scans and re-verifies the branch graph, no-ops when current, and aborts a conflicted rebase leaving the branch and worktree unchanged and the project retryable.",
+  "properties": {
+    "feature": "squash-merge"
+  },
+  "out": [],
+  "in": []
+}
