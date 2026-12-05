@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "sync-rewrites-only-the-project-branch",
+  "body": "A project sync rewrites only the project branch inside its worktree and never moves, rewrites or removes the default branch, the worktree or the branch, and a conflict aborts the rebase leaving each exactly as it was and the project retryable.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
