@@ -6537,6 +6537,237 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// A `apg project merge` whose branch rebase is **not textually trivial**:
+    /// main deletes `src.txt` while the branch deletes and re-adds it with new
+    /// content. Replaying the branch's two commits is clean — the delete is
+    /// already upstream after main's deletion (so it drops as empty) and the
+    /// re-add applies as a plain addition — so the sync rebases the branch tip
+    /// onto main's new tip and the fresh tree carries both main's `main.txt`
+    /// and the branch's re-added `src.txt`. A stale-tip 3-way merge (the tip
+    /// read before the sync) would instead see the branch's *net* diff as a
+    /// modification of `src.txt` against main's deletion — a modify/delete
+    /// conflict that refuses to land — and would lack `main.txt`. The landed
+    /// squashed commit must therefore equal the fresh rebased tip's tree (and
+    /// differ from the stale tip's), proving the merge reads the tip after the
+    /// sync.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/worktree/rebase/scan/merge); run via cargo test-e2e"]
+    fn merge_lands_fresh_tip_despite_a_non_clean_rebase() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let repo = Repo::new("merge-fresh-tip");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        // `src.txt` is the file main deletes and the branch deletes-and-re-adds;
+        // `keep.txt` is an untouched sibling. Both sit in the base commit each
+        // side branches from.
+        repo.write("src.txt", "payload\n");
+        repo.write("keep.txt", "keep\n");
+        repo.commit_all("seed code");
+
+        // Main must carry a fresh scan: start seeds the branch from it.
+        testutil::scan_checkout_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "mini").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // The minimal verify-passing plan (an empty change-set delta has nothing
+        // to cover) — the same plan shape the merge fixtures write.
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
+        artifacts::write_jsonl_and_reingest(
+            &wt_apg,
+            &plan_path,
+            "mini",
+            &[
+                Record::Plan {
+                    fqn: "mini/plan".to_string(),
+                    title: "mini plan".to_string(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "mini/plan.phase-01".to_string(),
+                    number: 1,
+                    title: "P1".to_string(),
+                    deliverable: "the synced change-set".to_string(),
+                    status: "pending".to_string(),
+                },
+                Record::Contains {
+                    from: "mini/plan".to_string(),
+                    to: "mini/plan.phase-01".to_string(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // Branch: delete `src.txt`, then re-add it with new content. Splitting
+        // the net "modify" into delete + add is what lets the replay stay clean
+        // against main's own deletion while the stale-tip net diff is not.
+        std::fs::remove_file(wt.join("src.txt")).unwrap();
+        testutil::wt_commit_paths(&wt, &["src.txt"], "branch removes src");
+        wt_append_commit(&wt, "src.txt", "payload2\n", "branch re-adds src");
+
+        // Main: delete the same `src.txt` and add its own `main.txt`. The branch
+        // is now both behind and ahead, and the two sides' changes to `src.txt`
+        // cannot be combined by a stale-tip 3-way merge.
+        std::fs::remove_file(repo.root.join("src.txt")).unwrap();
+        repo.write("main.txt", "main\n");
+        repo.commit_all("main removes src, adds main");
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let pre_merge = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+
+        // The stale tip: the branch head BEFORE the sync rebases it. Its tree
+        // lacks main's `main.txt` and carries `src.txt` only as a net
+        // modification — exactly what a stale-tip landing would mishandle.
+        let (stale_tip, stale_tree) = {
+            let stale_repo = git2::Repository::open(&wt).unwrap();
+            let head = stale_repo.head().unwrap().peel_to_commit().unwrap();
+            let tree = head.tree().unwrap();
+            assert!(
+                tree.get_path(Path::new("main.txt")).is_err(),
+                "the stale pre-sync tip must predate main's commit"
+            );
+            (head.id(), tree.id())
+        };
+
+        // The merge seam records each scanned directory and, on the branch
+        // re-scan, the rebased tip's head, parent and tree plus its re-added
+        // `src.txt` content.
+        let scans = std::rc::Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
+        let branch_seen = std::rc::Rc::new(std::cell::RefCell::new(
+            None::<(git2::Oid, git2::Oid, git2::Oid, Option<String>)>,
+        ));
+        let seam_wt = wt.clone();
+        let seam_scans = std::rc::Rc::clone(&scans);
+        let seam_seen = std::rc::Rc::clone(&branch_seen);
+        let seam = move |dir: &Path| -> anyhow::Result<()> {
+            seam_scans.borrow_mut().push(dir.to_path_buf());
+            testutil::scan_checkout_locked(dir)?;
+            if dir == seam_wt {
+                let branch_repo = git2::Repository::open(dir)?;
+                let head = branch_repo.head()?.peel_to_commit()?;
+                let parent = if head.parent_count() == 1 {
+                    head.parent(0)?.id()
+                } else {
+                    head.id()
+                };
+                let tree = head.tree()?;
+                let src = tree.get_path(Path::new("src.txt")).ok().and_then(|entry| {
+                    let obj = entry.to_object(&branch_repo).ok()?;
+                    Some(String::from_utf8_lossy(obj.as_blob()?.content()).into_owned())
+                });
+                *seam_seen.borrow_mut() = Some((head.id(), parent, tree.id(), src));
+            }
+            Ok(())
+        };
+
+        project_merge_at(&repo.apg_root(), "mini", Some(&seam)).unwrap();
+
+        // Main advanced by exactly one squashed commit whose single parent is
+        // main's pre-merge tip.
+        let after = git2::Repository::open(&repo.root).unwrap();
+        let main_tip = after.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            main_tip.id(),
+            pre_merge,
+            "the merge must advance main by one commit"
+        );
+        assert_eq!(
+            main_tip.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            main_tip.parent(0).unwrap().id(),
+            pre_merge,
+            "the single parent must be main's pre-merge tip"
+        );
+
+        // The sync rebased the branch onto main's pre-merge tip, dropping the
+        // now-upstream delete and re-adding the branch's file.
+        let (rebased_head, rebased_parent, rebased_tree, rebased_src) = branch_seen
+            .borrow()
+            .clone()
+            .expect("the sync must re-scan the project worktree");
+        assert_ne!(
+            rebased_head, pre_merge,
+            "the re-scanned branch head must be the rebased commit"
+        );
+        assert_ne!(
+            rebased_head, stale_tip,
+            "the sync must rebase the branch, moving its tip"
+        );
+        assert_eq!(
+            rebased_parent, pre_merge,
+            "the rebased tip must sit on main's pre-merge tip"
+        );
+        assert_eq!(
+            rebased_src.as_deref(),
+            Some("payload2\n"),
+            "the rebased tip carries the branch's re-added file"
+        );
+
+        // The landed tree is the FRESH rebased tip's tree, not the stale tip's:
+        // it carries main's `main.txt` and the branch's re-added `src.txt`.
+        let landed_tree = main_tip.tree().unwrap();
+        assert_eq!(
+            landed_tree.id(),
+            rebased_tree,
+            "the landed squashed tree must equal the post-sync (rebased) tip's tree"
+        );
+        assert_ne!(
+            landed_tree.id(),
+            stale_tree,
+            "the landed tree must differ from the stale pre-sync tip's tree"
+        );
+        assert!(
+            landed_tree.get_path(Path::new("main.txt")).is_ok(),
+            "the landed tree must carry main's file (only the fresh tip has it)"
+        );
+        let landed_src = landed_tree
+            .get_path(Path::new("src.txt"))
+            .ok()
+            .and_then(|entry| {
+                let obj = entry.to_object(&after).ok()?;
+                Some(String::from_utf8_lossy(obj.as_blob()?.content()).into_owned())
+            });
+        assert_eq!(
+            landed_src.as_deref(),
+            Some("payload2\n"),
+            "the landed src.txt must hold the branch's re-added content"
+        );
+
+        // The seam ran against the branch worktree BEFORE the main root: the
+        // sync's branch re-scan ran ahead of the post-merge rebuild.
+        let scans = scans.borrow().clone();
+        assert_eq!(
+            scans.len(),
+            2,
+            "exactly the sync re-scan and the post-merge rebuild must run: {scans:?}"
+        );
+        assert_eq!(
+            scans[0], wt,
+            "the sync's branch re-scan must run first, in the project worktree"
+        );
+        assert_eq!(
+            scans[1],
+            repo.root.canonicalize().unwrap(),
+            "the post-merge main rebuild must run second, at the main root"
+        );
+
+        // Self-cleanup: worktree, branch and registry row all removed.
+        assert_project_gone(&repo, "mini");
+        let reg = registry::Registry::open(&registry_path_of(&repo)).unwrap();
+        assert!(
+            reg.get("mini").unwrap().is_none(),
+            "self-cleanup must remove the project's registry row"
+        );
+
+        testutil::remove(&repo);
+    }
+
     // ------------------------------------------------------------------
     // phase-02 task-1 (e2e, real candidate binary + in-test hermetic
     // agent-only fixture): a merge that adds `.opencode/agents/rebuild-extra.md`
