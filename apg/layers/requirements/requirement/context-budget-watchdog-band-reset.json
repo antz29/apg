@@ -12,6 +12,11 @@
       "kind": "driven-by",
       "source": "domain.service.context-budget-guard",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
     }
   ]
 }
