@@ -416,8 +416,9 @@ name** (as recorded by `apg project start` / `apg init`) — and none takes a
 plumbing resolves the name through the binary's `apg project resolve <project>`
 and runs the real command with the resolved worktree as its working directory
 (the caller's cwd is never changed), re-basing stored repo-relative identities
-to absolute paths at the tool boundary; `apg_project`'s `start` and `merge` are
-main-checkout operations and run from the resolved main checkout instead. An
+to absolute paths at the tool boundary; `apg_project`'s `start`, `sync` and
+`merge` are main-checkout operations and run from the resolved main checkout
+instead. An
 unregistered name is refused naming the registry and the registered projects,
 and an ownerless registered project refuses every project-bound use until a
 session claims it with `apg project claim <name>` (the `apg_project` tool's
@@ -436,7 +437,7 @@ session claims it with `apg project claim <name>` (the `apg_project` tool's
 | `apg_hunk` | units overlapping a line range (diff/review join) |
 | `apg_query` | ad-hoc read-only Cypher (power users) |
 | `apg_scan` | rebuild `apg/.trans/db.lbug` |
-| `apg_project` | project lifecycle — `start` (main → worktree + branch + branch DB), `verify`, `merge`, `claim` (take ownership of an ownerless registered project) |
+| `apg_project` | project lifecycle — `start` (main → worktree + branch + branch DB), `sync` (rebase a behind branch onto the default, then re-scan + re-verify), `verify`, `merge` (syncs first, then lands one squashed commit), `claim` (take ownership of an ownerless registered project) |
 | `apg_node` / `apg_edge` | durable spec mutations — node files under `apg/layers/`, paired edges (each write takes the blocking worktree lock inside its own invocation; no started session) |
 | `apg_plan` / `apg_plan_*` | plan phases/tasks/planned nodes, verify gate |
 | `apg_review` / `apg_review_*` | coordinator-mediated writer↔reviewer feedback cycle (transient mirrors) |
@@ -578,6 +579,17 @@ deletes its branch, discarding that branch's commits. It refuses unsafe states
 (a worktree with tracked uncommitted changes, a branch not hosted at
 `apg/.worktrees/<name>`, the main checkout's current branch) and never touches
 the default branch.
+
+`apg project sync <name>` — also run from the main checkout — brings a
+**behind** project branch current: when the branch's merge-base is not the
+default tip, it rebases the branch onto the default **inside the project's
+worktree** (git2; the default branch is read only as the rebase target), then
+re-scans and re-verifies the rebased branch graph so the branch is never left
+stale or unverifiable. A branch already current is a no-op — no ref moves, no
+scan, no verify. A conflicted or failed rebase is aborted with a named refusal,
+leaving the default branch, the project branch and its worktree unchanged and
+the project retryable; sync never moves the default branch and never removes
+the worktree.
 
 The main checkout also keeps a **project registry** at
 `<main>/apg/.trans/projects.db` — a binary-owned, local, disposable index
@@ -724,10 +736,11 @@ operation edge.
   in the change-set delta is covered by a task or phase; every `modifies` of a
   planned node licensed by a `creates` of the same FQN in an earlier phase) and
   prints the merge handoff. `apg project merge <name>` (from the main checkout)
-  then runs verify → merge → guarded main rebuild, landing the change-set as
-  exactly one squashed commit on the default branch — single parent = the
-  pre-merge tip, tree = the merged tree — never a fast-forward and never a
-  two-parent merge commit. A post-merge rebuild that
+  first **syncs** the branch — the same rebase → re-scan → re-verify, a current
+  branch a no-op — then runs verify → merge → guarded main rebuild, landing the
+  change-set as exactly one squashed commit on the default branch — single
+  parent = the pre-merge tip, tree = the merged tree — never a fast-forward and
+  never a two-parent merge commit. A post-merge rebuild that
   fails — a returned error or a panic — unlands the merge instead of leaving a
   stale main graph, as does one that reports success but leaves the graph stale
   for the merged HEAD or drops a Language root the merged branch's graph
