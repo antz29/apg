@@ -5325,8 +5325,10 @@ mod e2e {
     /// creates the worktree, branch and branch DB; after exactly one branch
     /// commit (a whole-model-valid spec plus a verify-passing plan: one
     /// Satisfies'd phase and one task over the implemented-by target),
-    /// `apg project merge` exits 0 and fast-forwards the default branch to the
-    /// branch tip. No session/mutate/realize/resolve lifecycle; the verify
+    /// `apg project merge` exits 0 and lands the change-set as exactly one
+    /// squashed commit on the default branch (single parent = the pre-merge
+    /// tip, tree = the branch tree). No session/mutate/realize/resolve
+    /// lifecycle; the verify
     /// gate's refusal halves are pinned separately from the merge round trip.
     #[test]
     #[ignore = "e2e tier: real I/O (worktree/branch/db.lbug/git/spawned apg); run via cargo test-e2e"]
@@ -5422,12 +5424,14 @@ mod e2e {
 
         // The branch is exactly one commit beyond the default branch.
         let main_tip = main_repo.head().unwrap().peel_to_commit().unwrap();
+        let pre_merge = main_tip.id().to_string();
         let branch_tip = main_repo
             .find_branch("mini", git2::BranchType::Local)
             .unwrap()
             .get()
             .peel_to_commit()
             .unwrap();
+        let branch_tree = branch_tip.tree_id();
         assert_eq!(
             main_repo
                 .merge_base(main_tip.id(), branch_tip.id())
@@ -5445,7 +5449,7 @@ mod e2e {
         );
 
         // `apg project merge` from the MAIN checkout's CLI: verify gate ->
-        // fast-forward -> main rebuild -> self-cleanup. It takes the branch
+        // one squashed commit on main -> main rebuild -> self-cleanup. It takes the branch
         // worktree's blocking lock before its verify read, so it queues behind
         // an in-flight durable write's critical section instead of reading a
         // half-written branch graph: hold that lock here and the merge must not
@@ -5478,10 +5482,31 @@ mod e2e {
         );
         assert!(merge.status.success(), "project merge: {stderr}");
         let after = git2::Repository::open(&repo_dir).unwrap();
-        assert_eq!(
-            after.head().unwrap().peel_to_commit().unwrap().id(),
+        let landed = after.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            landed.id().to_string(),
+            pre_merge,
+            "main must advance one commit beyond its pre-merge tip"
+        );
+        assert_ne!(
+            landed.id(),
             branch_tip.id(),
-            "merge must fast-forward the default branch to the branch tip"
+            "the landing must be a new squashed commit, not the branch tip"
+        );
+        assert_eq!(
+            landed.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            landed.parent(0).unwrap().id().to_string(),
+            pre_merge,
+            "the single parent must be main's pre-merge tip"
+        );
+        assert_eq!(
+            landed.tree_id(),
+            branch_tree,
+            "the landed tree must equal the merged (branch) tree"
         );
         assert!(
             !wt.exists(),
