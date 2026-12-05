@@ -1415,7 +1415,6 @@ test.skipIf(!enabled || !binary)(
     const previousSession = process.env.APG_CALLER_SESSION
     const previousAncestors = process.env.APG_CALLER_ANCESTORS
     const previousProject = process.env.APG_PROJECT
-    process.env.APG_BINARY = bin
     // The ONLY caller context is what each spawn sets: nothing ambient may
     // admit either call (the owner is named explicitly on the start spawn).
     delete process.env.APG_CALLER_SESSION
@@ -1445,6 +1444,30 @@ test.skipIf(!enabled || !binary)(
         })
       const git = (args: string[]) =>
         Bun.spawnSync({ cmd: ["git", ...args], cwd: repo, env, stdout: "pipe", stderr: "pipe" })
+
+      // A recording shim in front of the candidate: it logs the literal
+      // `APG_CALLER_ANCESTORS` the tool hands each `query` spawn (the env
+      // `callerEnv` derives), then execs the real binary so admission/refusal
+      // stays the binary's own behaviour.
+      const envLog = path.join(path.dirname(repo), "caller-ancestors.log")
+      const shim = path.join(path.dirname(repo), "stub-apg")
+      fs.writeFileSync(
+        shim,
+        `#!/bin/sh\n` +
+          `if [ "$1" = "query" ]; then\n` +
+          `  printf '%s\\n' "\${APG_CALLER_ANCESTORS-}" >> '${envLog}'\n` +
+          `fi\n` +
+          `exec '${bin}' "$@"\n`,
+        { mode: 0o755 },
+      )
+      const recordedAncestors = () =>
+        existsSync(envLog)
+          ? fs
+              .readFileSync(envLog, "utf8")
+              .split("\n")
+              .filter((line) => line.length > 0)
+          : []
+      process.env.APG_BINARY = shim
 
       expect(run(["init", "."]).exitCode).toBe(0)
       // Commit the scaffold so the recorded scan matches the checkout state and
@@ -1493,6 +1516,8 @@ test.skipIf(!enabled || !binary)(
       const rows = admitted.content.split("\n").filter((line) => line.length > 0)
       expect(rows.length).toBeGreaterThanOrEqual(2)
       expect(Number(rows[1])).toBeGreaterThan(0)
+      // The child env carried exactly the derived outermost→innermost chain.
+      expect(recordedAncestors()).toEqual(["navigator,mid,child"])
 
       // REFUSED: the SAME call from `stranger`, whose chain is itself alone,
       // is the binary's ownership refusal — so the chain (not the bare session
@@ -1505,6 +1530,8 @@ test.skipIf(!enabled || !binary)(
       expect(refused.content).toContain(`owned by session \`${owner}\``)
       expect(refused.content).toContain("parentID chain may use it")
       expect(refused.content).toContain(`apg project claim ${project}`)
+      // A chain-less session's own chain is itself alone, never the owner's.
+      expect(recordedAncestors()).toEqual(["navigator,mid,child", "stranger"])
     } finally {
       if (previousBinary === undefined) delete process.env.APG_BINARY
       else process.env.APG_BINARY = previousBinary
