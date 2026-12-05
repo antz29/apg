@@ -9,6 +9,181 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.35.0
+
+Minor release: **structural conflict resolution for the durable spec** (with the
+tenth distributed agent `conflict-resolver`), **an additive `ignore` list for
+scan hygiene**, **squashed single-commit project merging with an
+`apg project sync` pre-pass**, the **navigator `apg_context` grant**, and the
+**context-budget watchdog's per-1%-band re-admission**. Landed across the
+`conflict-resolution`, scan-hygiene (`ignore`), `navigator-context-grant` (D18),
+`release-blockers` (D19/D20), `squash-merge` and `merge-sync-residuals`
+change-sets.
+
+**Spec conflict resolution.** `apg spec merge-driver` is a three-way merge driver
+for `apg/layers/**` node files: it merges base/ours/theirs, validates the result
+with the same per-node and per-out-edge validators as the write path, and writes
+it canonically — a conflicting field or an invalid result exits non-zero and
+leaves the path conflicted rather than landing a bad node file. `apg init` (and
+`apg project start`'s self-heal) binds `apg/layers/**` to it in `.gitattributes`
+(idempotent and additive), registering the repo-local command
+`apg spec merge-driver %O %A %B`. `apg spec conflicts` prints each unmerged node
+file with its base/ours/theirs stages, and every graph read refuses while the
+tree is unmerged, naming the same report. `apg spec resolve <fqn>` resolves one
+conflicted file: it starts from a chosen side, replaces named body/properties/
+edges with the chosen stage's value, validates the node, runs a
+resolution-scoped lint over the tree, and stages the canonical file (or restores
+it and refuses on a real violation) without committing. The new tenth
+distributed agent, `conflict-resolver`, works this surface; `apg init` ships it
+alongside the other nine and it is rostered in the navigator allowlist,
+permissions and docs.
+
+**Scan hygiene: the config `ignore` list.** `apg/config.json` gains an optional
+additive `ignore` key using the gitignore pattern grammar (blank/comment lines
+and `!` negation included). It expands into concrete exclude paths, is applied to
+every structural stream and to path-less module identities, and is carried on the
+frontend argv's exclude tail, so a config-ignored tree scans the same as a
+deleted one and composes with narrower `--exclude-path`/`--module` exclusions.
+The list is part of the cache key and reuse identity, so changing it invalidates
+recorded reuse, and it narrows feedback pruning. README documents the key; e2e
+covers every stream and the merge rebuild.
+
+**Squashed project merge and `apg project sync`.** `apg project merge` now lands
+exactly one squashed commit (single parent = the pre-merge default-branch tip,
+tree = the merged tree) — never a fast-forward and never a two-parent merge
+commit — and refuses a redundant landing whose tree already equals the target.
+A behind project branch is brought current first: the new `apg project sync`
+rebases it onto the default branch inside its own worktree, then re-scans and
+re-verifies the branch graph; an already-current branch is a no-op and a
+conflicted or failed rebase is aborted with a named refusal, leaving the branch,
+worktree and default branch unchanged and the project retryable. `merge` runs
+that sync before its verify gate and squashed landing. The suite's `apg_project`
+tool gains `sync`, and README/AGENTS/navigator docs describe the flow.
+
+**Navigator `apg_context` grant (D18).** The navigator's permission allowlist now
+grants `apg_context` (the context-budget tool), so the handover-as-checkpoint
+path the watchdog relies on is callable. A derive-based unit pin
+(`navigator_template_grants_every_suite_tool_its_instructions_invoke`) fails if
+any suite tool the navigator body invokes loses its last-match `allow`/`ask`
+grant, and the durable spec gains
+`solution.constraint.prompt-grants-cover-invoked-suite-tools`.
+
+**Context-budget watchdog re-admission.** The idle watchdog now re-admits the
+handover instruction once per 1% band of context fill and resets its band when
+fill drops below the pause threshold, instead of issuing the instruction only
+once per crossing.
+
+**Release-blocker fixes (D19/D20).** The `conflict-resolver` template now
+carries the pinned `apg project claim` binding literal, and `apg project start`'s
+merge-driver `.gitattributes` self-heal re-anchors the copied branch scan to the
+self-healed HEAD (`seed-reanchor-state-only`), so a branch created on a
+self-healing checkout is no longer born stale; `project_cmd_e2e` is reconciled
+with the self-heal commit(s).
+
+**Verification.** The release gate `scripts/gate.sh --e2e-full` is the complete
+e2e selection and is run at this release HEAD; it exercises the release-version
+guards that read the version surfaces from disk, the complete cargo e2e tier
+(the real-frontend acceptance scans included), the suite type check, `bun test`,
+`node --test`, and the opencode-suite boundary e2e.
+
+**No durable-spec model change.** The release adds durable-spec *content*
+(requirement/service/constraint nodes for conflict resolution, scan hygiene, the
+navigator grant and the merge/sync model) but no layer, node type or edge kind is
+added or changed, so no migration is required (`apg init` re-slices an empty
+migration range and writes no `### Migration` steps for this release).
+
+**Known limitations (accepted).** The tracker `apg/.scratch/defects.md` is
+reviewed for every release. Every item except **D21** is closed (`Fixed` /
+`Fixed (verified)`); D13, D15 and D6 item 1 are accepted non-defects. D21 is the
+one `Open` item, accounted for here (recorded, not fixed in this release):
+
+- **D21 — the distributed `codebase-navigator` template leaks apg-repo
+  build/gate specifics (Open; potential defect, extent unverified).** The shipped
+  template hard-codes this repo's `cargo test --lib|unit|int|e2e` invocations,
+  `scripts/gate.sh`, `--e2e`, `build-implementer`, and `src/structlib`/
+  `src/pylib` although it installs into every project. A broad audit of all
+  shipped templates and suite-tool prompts is required to draw the line between
+  apg-suite product text and this repo's build/commands/agent roster before any
+  fix; no fix is made in this release.
+- **Host-side `experimental.idle` acceptance has no automated live-host
+  regression.** The idle watchdog's live admission is observed at opencode
+  2.4.3, but the boundary e2e pins plugin/hook registration only; a host that
+  ignores the hook degrades the guard to cooperative. Revisit when the host's
+  hook behaviour can be exercised end to end.
+- **Rust-frontend macro-argument call extraction** — needs macro expansion in the
+  rust-analyzer-based frontend; belongs to a rust-frontend change-set.
+- **Scan-performance programme** (02 double ingest, 04/09 status walks, 11 Java
+  O(all), 12 whole-DB copy, 13 universe materialisation; 03/05/06/07/08
+  unreverified) — performance, not stability; a measured programme of its own,
+  not a patch release.
+- **B1 backlog board; B3 git-out-of-shell** — features/design with no code yet;
+  not defects. (U2 context budget was delivered in v0.34.0; B2 conflict
+  resolution is delivered in this release.)
+- **LadybugDB 0.22.3 rel-group mis-bind workaround** — external engine defect;
+  keep the predicate per
+  `implementation.note.seed-authored-digest-labels-pinned-workaround` until a
+  future engine fixes endpoint binding.
+- **Implementation-note limits (stability-adjacent)** — accepted with upgrade
+  conditions recorded: `freshness-five-read-only-opens`,
+  `freshness-facts-reads-extra-handles`,
+  `freshness-read-failure-omits-transient-terminal-kind`,
+  `contention-reachable-only-via-real-unreadable-db`,
+  `merge-rollback-reset-failure-leaves-landed`,
+  `merge-strength-opens-branch-db-under-spec-lock`,
+  `scratch-guard-join-has-no-timeout`, `inverse-hold-flock-inode-identity`,
+  `kill-write-pre-commit-only`, `registry-write-fails-init`,
+  `record-reproduces-language-modules-vacuity-and-misses`,
+  `real-scan-force-is-production-default-only`,
+  `rebuild-frontends-may-not-force-recompile`,
+  `seed-reanchor-skips-fact-store-record`.
+- **`registry_merge_removes_the_project_row` has no `implemented-by`
+  claimant** — completeness, not a defect (the model requires uniqueness, not
+  mandatory coverage).
+- **Build budget candidate (3), incremental retention** (`CARGO_INCREMENTAL=0`
+  in the gate / pruning `target/debug/incremental`) — not adopted: `incremental/`
+  lives inside the target root, so `--reclaim` removes it wholesale; disabling
+  incremental would slow every gate run to save a small share of the tree, and
+  choosing "disable" over "prune" without a measurement is an unmeasured policy
+  call. Revisit in a measured build-performance change-set.
+- **Terminal presence-probe failure keeps the `CONTENDED` verdict label**
+  (D3-adjacent asymmetry) — after D3 the snapshot-read arm names a terminal
+  read's cause with no contention label, while `staleness_line`'s `db_presence`
+  `Err` branch still prints `CONTENDED (database … unreadable: cause)`. The probe
+  has no retry machinery, so the label is the verdict category, and
+  `tests/git_e2e.rs` pins that line; revisit only if the two lines must read
+  identically.
+- **`terraformfrontend` accepts and ignores `--cache-dir` / `--cache-key`** — the
+  shared fact store owns caching; the flags are pinned in the frontend hand-off
+  for uniformity and carry no per-frontend state.
+- **The Bicep parser discards the resource-typed param/output type text** — only
+  the literal type string is unmodelled; the type's *reference* is still drawn
+  and pinned e2e.
+- **Decorated declaration spans start at the first decorator (both Terraform and
+  Bicep crates)** — the requirements pin 1-based inclusive lines and raw byte
+  offsets, never the keyword line.
+- **Bare dotfile names (`.tf`, `.tfvars`, `.bicep`, …) are matched by the root
+  detector but declined by the frontends** — `Path::extension()` is `None` for a
+  dotfile, and claiming it would double-claim against the structural `misc`
+  stream; shared with every sibling frontend.
+- **A narrow `--targets` set would mis-retarget a dropped root-module Struct** —
+  unreachable under the whole-stream widening the incremental path uses; revisit
+  only if per-file `--targets` scanning is exposed.
+- **`.json` module targets and `--targets` filtering are e2e-only** —
+  `scan::facts`/`retain` are private and the `.json` module probe is real I/O, so
+  both are covered in the crate and root e2e tiers.
+- **`install_panic_hook` has no direct test** — ten lines of diagnostic glue
+  whose observable contract is pinned end-to-end in both e2e suites.
+- **Rust-frontend edge fidelity in the Terraform/Bicep crates' own sources** —
+  pre-existing rust-frontend resolution quirks with zero requirement impact
+  (missing `Calls` edge and `unknown` unresolved calls); belongs to a
+  rust-frontend change-set.
+- **D13 / D15 — falsified dotted-FQN authoring slips** — the ingestor correctly
+  pruned the dangling `creates`/`details` edges; the fix is plan/edge
+  re-authoring at the rendered FQN, not a code change.
+- **D6 item 1** — the shared-store/incremental scenario's hermetic-selection
+  exclusion is correct today (it cold-scans a Go fixture and re-spawns
+  `gofrontend`).
+
 ## v0.34.1
 
 Patch release: **`apg init` now ships every suite library its plugins import**,
