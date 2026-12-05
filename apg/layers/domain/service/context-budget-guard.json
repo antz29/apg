@@ -69,6 +69,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-budget-watchdog-band-reset",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-watchdog-readmission",
+      "properties": {}
     }
   ],
   "in": [
