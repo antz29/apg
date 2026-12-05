@@ -3449,13 +3449,6 @@ mod e2e {
         )
         .unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
-        let foo_tip = git2::Repository::open(&wt)
-            .unwrap()
-            .head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .id();
 
         // The write-then-panic rebuild: a FULL scan at the merged HEAD writes
         // the derived index (its Scan row records the abandoned merge HEAD),
@@ -3517,13 +3510,43 @@ mod e2e {
             "the project branch must stay for the retry"
         );
 
-        // The retried merge, with a succeeding rebuild, lands the merge and
-        // self-cleans.
+        // The retried merge, with a succeeding rebuild, lands the change-set as
+        // exactly one squashed commit and self-cleans: a new commit (never the
+        // branch tip) whose single parent is main's pre-retry tip and whose tree
+        // is the merged (branch) tree.
+        let pre_retry = repo.head_sha();
+        let (branch_tip, branch_tree) = {
+            let br = git2::Repository::open(&wt).unwrap();
+            let tip = br.head().unwrap().peel_to_commit().unwrap();
+            (tip.id(), tip.tree_id())
+        };
         project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let main_tip = main_repo.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            main_tip.id().to_string(),
+            pre_retry,
+            "the retried merge must advance the default branch one commit"
+        );
+        assert_ne!(
+            main_tip.id(),
+            branch_tip,
+            "the landing must be a new squashed commit, not the branch tip"
+        );
         assert_eq!(
-            repo.head_sha(),
-            foo_tip.to_string(),
-            "the retried merge must land the project tip"
+            main_tip.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            main_tip.parent(0).unwrap().id().to_string(),
+            pre_retry,
+            "the single parent must be main's pre-retry tip"
+        );
+        assert_eq!(
+            main_tip.tree_id(),
+            branch_tree,
+            "the landed tree must equal the merged (branch) tree"
         );
         assert!(!wt.exists(), "the merged worktree must be removed");
         assert!(
