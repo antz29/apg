@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "merge-rebases-a-behind-branch-first",
+  "body": "A project merge rebases a branch behind the default branch onto it, re-scans and re-verifies the branch graph, and lands the squashed result, so a rebase conflict refuses with no half-landed state.",
+  "properties": {
+    "feature": "squash-merge"
+  },
+  "out": [],
+  "in": []
+}
