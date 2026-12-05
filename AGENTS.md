@@ -360,9 +360,17 @@ The project builds a single `apg` binary (package `apg`):
   through the main checkout's binary-owned project registry
   (`<main>/apg/.trans/projects.db`):
   `start <name>` (from the main checkout: worktree + branch + branch DB off
-  the default branch, prints `apg/.worktrees/<name>`), `merge <name>` (from
-  the main checkout: verify gate → merge-strength validation → squashed
-  landing → unconditional main rebuild; the change-set lands as exactly one
+  the default branch, prints `apg/.worktrees/<name>`), `sync <name>` (from the
+  main checkout: bring a behind project branch current by rebasing it onto the
+  default branch inside its own worktree, then re-scan and re-verify the branch
+  graph; a branch already current is a no-op; a conflicted or failed rebase is
+  aborted with a named refusal, leaving the default branch, the project branch
+  and its worktree unchanged and the project retryable; it never touches the
+  default branch or removes the worktree), `merge <name>` (from
+  the main checkout: sync the branch first — the same rebase → re-scan →
+  re-verify, a current branch a no-op — then verify gate → merge-strength
+  validation → squashed landing → unconditional main rebuild; the change-set
+  lands as exactly one
   squashed commit on the default branch — single parent = the pre-merge
   default-branch tip, tree = the merged tree — never a fast-forward and never
   a two-parent merge commit; then guarded — it unlands the merge rather than
@@ -440,7 +448,7 @@ abstractions over common lookups — `apg_find_symbol`, `apg_modules`,
 `apg_module_files`, `apg_module_structs`, `apg_file_units`, `apg_file_path`,
 `apg_methods`, `apg_struct`, `apg_callers`, `apg_callees`, `apg_uses`,
 `apg_unresolved`, `apg_hunk` — and the project/spec/plan/review suite:
-`apg_project` (start/verify/merge/claim), `apg_node` / `apg_edge` (durable
+`apg_project` (start/verify/sync/merge/claim), `apg_node` / `apg_edge` (durable
 node-file add/update/rm mutations), `apg_plan_add`
 (the plan add/update/rm
 authoring surface), `apg_plan` (+ phases/tasks/verify/done/undone/note/complete/
@@ -463,10 +471,11 @@ The shared plumbing resolves the name through the binary's
 working directory (the filesystem tools resolve their paths against it),
 leaving the caller's cwd unchanged; an unregistered name is
 refused, naming the registry and the registered projects. `apg_project`'s
-`start` and `merge` are the one exception to that resolve step: both are
-main-checkout operations and run from the main root the caller's load location
-resolves. The curated lookup tools resolve a stored repo-relative identity
-(`File.fqn`, a symbol's `path`) to an absolute path under the resolved worktree
+`start`, `merge` and `sync` are the one exception to that resolve step: all
+three are main-checkout operations and run from the main root the caller's load
+location resolves. The curated lookup tools resolve a stored repo-relative
+identity (`File.fqn`, a symbol's `path`) to an absolute path under the resolved
+worktree
 at the tool boundary — the raw `apg_query` returns the stored form unchanged —
 and the lookup tools that filter by code type take an optional `codeType`
 (default: all code); exact-FQN tools hint when a lookup comes up empty
