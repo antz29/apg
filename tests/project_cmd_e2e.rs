@@ -2129,28 +2129,49 @@ mod e2e {
         std::fs::write(wt.join("code/seed.scan.jsonl"), payload).unwrap();
         wt_commit(&wt, &["code/seed.scan.jsonl"], "implement Widget");
         start_scan_locked(&wt).unwrap();
-        let foo_tip = git2::Repository::open(&wt)
-            .unwrap()
-            .head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .id();
+        let wt_head = git2::Repository::open(&wt).unwrap();
+        let foo_commit = wt_head.head().unwrap().peel_to_commit().unwrap();
+        let foo_tip = foo_commit.id();
+        let foo_tree = foo_commit.tree_id();
 
         // verify passes: planned node realized, all feedback resolved.
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
-        // merge from the main checkout: verify gate -> ff merge -> main
-        // rebuild (the rebuild is a plain unguarded scan on main).
+        // Merge from the main checkout: verify gate -> one squashed commit on
+        // main (single parent = main's pre-merge tip, tree = the branch tree)
+        // -> main rebuild (the rebuild is a plain unguarded scan on main).
+        let pre_merge = repo.head_sha();
         project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
 
-        // The default branch now holds the project's tip.
+        // The default branch advanced by exactly one squashed commit: a new
+        // commit (never the branch tip) with a single parent — main's pre-merge
+        // tip — carrying the merged (branch) tree.
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         let main_tip = main_repo.head().unwrap().peel_to_commit().unwrap();
-        assert_eq!(
+        assert_ne!(
+            main_tip.id().to_string(),
+            pre_merge,
+            "main must advance one commit beyond its pre-merge tip"
+        );
+        assert_ne!(
             main_tip.id(),
             foo_tip,
-            "main must fast-forward to the project tip"
+            "the landing must be a new squashed commit, not the branch tip"
+        );
+        assert_eq!(
+            main_tip.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            main_tip.parent(0).unwrap().id().to_string(),
+            pre_merge,
+            "the single parent must be main's pre-merge tip"
+        );
+        assert_eq!(
+            main_tip.tree_id(),
+            foo_tree,
+            "the landed tree must equal the merged (branch) tree"
         );
         // The main checkout carries the merged content (the spec node file).
         assert!(
