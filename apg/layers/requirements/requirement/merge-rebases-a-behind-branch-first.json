@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "merge-rebases-a-behind-branch-first",
-  "body": "A project merge rebases a branch behind the default branch onto it, scans and verifies the rebased branch graph, and lands the squashed result, and a rebase conflict refuses the merge and leaves it unlanded.",
+  "body": "A project merge syncs the project branch first, then runs the verify and merge-strength gate and lands the synced branch as one squashed single-parent commit.",
   "properties": {
     "feature": "squash-merge"
   },
