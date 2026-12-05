@@ -6459,10 +6459,8 @@ mod e2e {
         // single-parent commit on main's pre-merge tip carrying both sides'
         // files, with a graph fresh for that head — so the verify that follows
         // the scan in the sync ran on the rebased branch graph.
-        let (head, parent, has_branch, has_main, fresh) = branch_seen
-            .borrow()
-            .clone()
-            .expect("the sync must re-scan the project worktree");
+        let (head, parent, has_branch, has_main, fresh) =
+            (*branch_seen.borrow()).expect("the sync must re-scan the project worktree");
         assert_ne!(
             head, pre_merge,
             "the re-scanned branch head must be the rebased commit, not main's tip"

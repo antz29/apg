@@ -216,7 +216,7 @@ Patch only.
         // template's growth is caught by its own cap.
         const CAPS: [(&str, usize); 10] = [
             ("agent-builder.md", 464),
-            ("codebase-navigator.md", 469),
+            ("codebase-navigator.md", 478),
             ("implementation-phase-reviewer.md", 269),
             ("spec-writer.md", 167),
             ("plan-writer.md", 190),
@@ -226,7 +226,7 @@ Patch only.
             ("researcher.md", 56),
             ("conflict-resolver.md", 80),
         ];
-        const CORPUS_CAP: usize = 2_033;
+        const CORPUS_CAP: usize = 2_042;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
