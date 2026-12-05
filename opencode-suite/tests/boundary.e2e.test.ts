@@ -406,6 +406,122 @@ test.skipIf(!enabled || !binary)(
   60000,
 )
 
+// `apg_project`'s `sync` is a main-checkout operation: it rebases a BEHIND
+// project branch onto the default branch inside the project's worktree, then
+// re-scans and re-verifies the branch graph, and a branch already current is a
+// no-op that moves no ref. The default branch is read only as the rebase target
+// and is never moved. Real I/O (scratch /tmp repo, real scans, a project
+// worktree + registry), so opt-in suite e2e against a candidate binary
+// (`global.constraint.no-real-project-test`).
+test.skipIf(!enabled || !binary)(
+  "e2e: apg_project sync rebases a behind branch onto the default and no-ops when current",
+  async () => {
+    const bin = binary as string
+    const previousBinary = process.env.APG_BINARY
+    process.env.APG_BINARY = bin
+
+    const repo = scratchRepo()
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-sync-home-"))
+    // Keep `apg init` hermetic: pre-create the plugin dir so it never shells
+    // out to `bun install`.
+    fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+      recursive: true,
+    })
+    const env = { ...process.env, HOME: home, APG_CALLER_SESSION: "s1" }
+    const project = "suite-sync"
+    try {
+      const run = (args: string[], cwd: string = repo) =>
+        Bun.spawnSync({ cmd: [bin, ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+      const git = (args: string[], cwd: string = repo) => {
+        const out = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" })
+        if (out.exitCode !== 0) {
+          throw new Error(`git ${args.join(" ")} failed: ${out.stderr.toString()}`)
+        }
+        return out.stdout.toString().trim()
+      }
+      const headSha = (cwd: string) => git(["rev-parse", "HEAD"], cwd)
+
+      expect(run(["init", "."]).exitCode).toBe(0)
+      // Commit the scaffold so the recorded scan matches the checkout state and
+      // `project start`'s clean-default gate passes.
+      git(["add", "-A"])
+      git(["commit", "-q", "-m", "apg init"])
+      const scan = run(["scan", "."])
+      if (scan.exitCode !== 0) throw new Error(`scan failed: ${scan.stderr.toString()}`)
+
+      // A faked plugin context: capture the tool added through `editor.add`.
+      type AddedTool = {
+        name?: string
+        execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+      }
+      const added: AddedTool[] = []
+      const editor = { add: (tool: AddedTool) => added.push(tool) }
+      await apgProject.setup({
+        location: { directory: repo },
+        permission: { assert: async () => {} },
+        tool: { transform: async (fn: (e: typeof editor) => void) => void fn(editor) },
+      } as never)
+      expect(added).toHaveLength(1)
+      expect(added[0].name).toBe("apg_project")
+
+      const started = await added[0].execute!({ project, action: "start" }, v2Context(repo))
+      expect(started.content).toContain(`Project \`${project}\` started at`)
+      const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
+
+      // The coherence gate `sync` re-runs after a rebase needs a plan; author a
+      // minimal one inside the worktree (transient `.trans`, never committed).
+      const plan = run(["plan", "add", project, "--title", "Sync", "--strategy", "e2e"], worktree)
+      if (plan.exitCode !== 0) throw new Error(`plan add failed: ${plan.stderr.toString()}`)
+
+      // The branch gains a commit the default lacks, and the default then gains
+      // one the branch lacks — a genuine behind-and-ahead rebase, not a
+      // fast-forward.
+      fs.writeFileSync(path.join(worktree, "branch-only.txt"), "branch\n")
+      git(["add", "branch-only.txt"], worktree)
+      git(["commit", "-q", "-m", "branch work"], worktree)
+      const branchBefore = headSha(worktree)
+
+      fs.writeFileSync(path.join(repo, "main-only.txt"), "main\n")
+      git(["add", "main-only.txt"])
+      git(["commit", "-q", "-m", "advance main"])
+      const mainTip = headSha(repo)
+      expect(mainTip).not.toBe(branchBefore)
+      // The branch is behind: the default tip is not yet an ancestor.
+      expect(git(["merge-base", "HEAD", mainTip], worktree)).not.toBe(mainTip)
+
+      // sync via the TOOL: the CLI runs `apg project sync <project>` from main.
+      const synced = await added[0].execute!({ project, action: "sync" }, v2Context(repo))
+      expect(synced.content).toContain(`Project \`${project}\` synced with the default branch.`)
+      expect(synced.content).not.toContain("refused")
+
+      // The branch head moved (its own commit replayed onto the default tip):
+      // it is no longer the default tip, but it now contains it, and both sides'
+      // work is present in the worktree.
+      const branchAfter = headSha(worktree)
+      expect(branchAfter).not.toBe(branchBefore)
+      expect(branchAfter).not.toBe(mainTip)
+      expect(git(["merge-base", "HEAD", mainTip], worktree)).toBe(mainTip)
+      expect(existsSync(path.join(worktree, "branch-only.txt"))).toBe(true)
+      expect(existsSync(path.join(worktree, "main-only.txt"))).toBe(true)
+      // The default branch was a read-only target: it did not move.
+      expect(headSha(repo)).toBe(mainTip)
+
+      // A CURRENT branch is a no-op: re-running sync moves no ref.
+      const noop = await added[0].execute!({ project, action: "sync" }, v2Context(repo))
+      expect(noop.content).toContain(`Project \`${project}\` synced with the default branch.`)
+      expect(noop.content).not.toContain("refused")
+      expect(headSha(worktree)).toBe(branchAfter)
+      expect(headSha(repo)).toBe(mainTip)
+    } finally {
+      if (previousBinary === undefined) delete process.env.APG_BINARY
+      else process.env.APG_BINARY = previousBinary
+      fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  },
+  120000,
+)
+
 // The git branch-delta WRAPPER is real I/O (`Bun.$` git subprocesses) so it is
 // covered here, at the opt-in e2e tier; the pure scoping core it feeds is
 // unit-covered in `lib/apg.test.ts`. This wrapper needs only git + fs (no
