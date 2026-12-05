@@ -480,6 +480,15 @@ test.skipIf(!enabled || !binary)(
       git(["add", "-A"], worktree)
       git(["commit", "-q", "-m", "add requirement"], worktree)
 
+      // `project start` seeded the branch graph at the pre-requirement HEAD, so
+      // the committed requirement leaves it stale and the mutating `plan add`
+      // below refuses a stale graph. Re-scan the worktree so the branch graph is
+      // fresh at the requirement commit. The scan writes only the gitignored
+      // `apg/.trans/`, so the requirement stays a branch-only commit (still in
+      // the branch-vs-main delta the post-rebase re-verify must cover).
+      const rescan = run(["scan", "."], worktree)
+      if (rescan.exitCode !== 0) throw new Error(`rescan failed: ${rescan.stderr.toString()}`)
+
       // The coherence gate `sync` re-runs after a rebase needs a plan; author a
       // minimal one inside the worktree (transient `.trans`, never committed),
       // with a phase that `Satisfies` the branch-added requirement.
