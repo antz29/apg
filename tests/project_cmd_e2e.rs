@@ -5872,6 +5872,13 @@ mod e2e {
         let main_repo = git2::Repository::open(&repo_dir).unwrap();
         let start_tip = main_repo.head().unwrap().peel_to_commit().unwrap();
 
+        // A durable spec delta on the branch: a whole-model-valid requirement
+        // spine whose Component claims a real scanned-code `implemented-by`
+        // target (`go.scratch/a.A`, the warm fixture's `type A struct`), written
+        // through the node-file funnel. The sync's post-rebase re-verify then
+        // exercises the real change-set coverage path against this branch delta.
+        write_spec_node(&wt_apg, "go.scratch/a.A");
+
         // A minimal verify-passing plan, authored in the branch's transient
         // store (`.trans` never commits) — the same plan shape the merge e2e
         // fixtures write; the sync's re-verify runs this plan's gate.
@@ -5898,6 +5905,10 @@ mod e2e {
                     to: "mini/plan.phase-01".into(),
                     properties: layers::NodeProperties::default(),
                 },
+                Record::Satisfies {
+                    from: "mini/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
                 Record::Task {
                     fqn: "mini/plan.phase-01.task-1".into(),
                     title: "touch go.scratch/a.A".into(),
@@ -5916,7 +5927,8 @@ mod e2e {
         )
         .unwrap();
 
-        // One branch-only commit: the branch is now ahead of the default.
+        // A branch-only file commit on top of the spec delta: the branch is now
+        // ahead of the default by both.
         std::fs::write(wt.join("branch-only.txt"), "branch change\n").unwrap();
         let branch_before = wt_commit(&wt, &["branch-only.txt"], "branch-only change");
 
@@ -5955,6 +5967,11 @@ mod e2e {
             "project sync: {}",
             String::from_utf8_lossy(&sync.stderr)
         );
+        assert!(
+            String::from_utf8_lossy(&sync.stdout).contains("synced with the default branch"),
+            "a rebased sync must print the rebased success line: {}",
+            String::from_utf8_lossy(&sync.stdout)
+        );
 
         // The default branch is untouched at its pre-sync tip.
         let after = git2::Repository::open(&repo_dir).unwrap();
@@ -5983,10 +6000,17 @@ mod e2e {
             1,
             "the rebased branch head has a single parent"
         );
+        // The rebased branch roots directly on the default tip: follow the
+        // single-parent chain to the oldest rebased commit and check its
+        // parent (the spec delta and the file change are both rebased commits).
+        let mut oldest = branch_after.clone();
+        while oldest.parent_count() != 0 && oldest.parent(0).unwrap().id() != main_before {
+            oldest = oldest.parent(0).unwrap();
+        }
         assert_eq!(
-            branch_after.parent(0).unwrap().id(),
+            oldest.parent(0).unwrap().id(),
             main_before,
-            "the rebased branch head's parent is the default tip"
+            "the rebased branch sits directly on the default tip"
         );
         assert_eq!(
             after.merge_base(branch_after.id(), main_before).unwrap(),
