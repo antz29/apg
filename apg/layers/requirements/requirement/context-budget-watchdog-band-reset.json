@@ -7,5 +7,11 @@
     "feature": "context-budget"
   },
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.context-budget-guard",
+      "properties": {}
+    }
+  ]
 }

@@ -64,6 +64,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-guard-safety",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-watchdog-band-reset",
+      "properties": {}
     }
   ],
   "in": [
