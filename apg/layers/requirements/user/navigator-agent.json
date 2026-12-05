@@ -509,6 +509,11 @@
       "kind": "requires",
       "target": "requirements.requirement.conflicted-layers-tree-surfaces-before-a-stale-graph",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.merge-rebases-a-behind-branch-first",
+      "properties": {}
     }
   ],
   "in": []
