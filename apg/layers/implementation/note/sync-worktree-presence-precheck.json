@@ -4,6 +4,12 @@
   "name": "sync-worktree-presence-precheck",
   "body": "project_sync_at pre-checks that the project worktree directory exists before acquire_spec_lock, duplicating rebase_branch_onto_default's own no-project refusal; the check exists only so the lock acquisition does not create a bogus worktree apg/.trans directory. Fold the pre-check into the helper if the helper ever takes the lock itself.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.sync.project_sync_at",
+      "properties": {}
+    }
+  ],
   "in": []
 }
