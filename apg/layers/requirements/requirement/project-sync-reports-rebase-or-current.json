@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-sync-reports-rebase-or-current",
+  "body": "A project sync reports distinctly whether it rebased a behind branch or found it already current.",
+  "properties": {
+    "feature": "squash-merge"
+  },
+  "out": [],
+  "in": []
+}
