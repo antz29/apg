@@ -351,7 +351,7 @@ test.skipIf(!enabled || !binary)(
       await apgProject.setup({
         location: { directory: repo },
         permission: { assert: async () => {} },
-        tool: { transform: async (fn: (e: typeof editor) => void) => void fn(editor) },
+        tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
       } as never)
       expect(added).toHaveLength(1)
       expect(added[0].name).toBe("apg_project")
@@ -459,7 +459,7 @@ test.skipIf(!enabled || !binary)(
       await apgProject.setup({
         location: { directory: repo },
         permission: { assert: async () => {} },
-        tool: { transform: async (fn: (e: typeof editor) => void) => void fn(editor) },
+        tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
       } as never)
       expect(added).toHaveLength(1)
       expect(added[0].name).toBe("apg_project")
@@ -1104,7 +1104,7 @@ test.skipIf(!enabled || !binary)(
       const pluginCtx = {
         location: { directory: repo },
         permission: { assert: async () => {} },
-        tool: { transform: async (fn: (editorApi: typeof editor) => void) => void fn(editor) },
+        tool: { transform: async (fn: (editorApi: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
       }
       await apgQuery.setup(pluginCtx as never)
 
@@ -1321,7 +1321,7 @@ test.skipIf(!enabled)(
       await apgScan.setup({
         location: { directory: repo },
         permission: { assert: async () => {} },
-        tool: { transform: async (fn: (e: typeof editor) => void) => void fn(editor) },
+        tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
       } as never)
       expect(added).toHaveLength(1)
       const tool = added[0]
@@ -1366,7 +1366,7 @@ test.skipIf(!enabled)(
       await apgScan.setup({
         location: { directory: repo },
         permission: { assert: async () => {} },
-        tool: { transform: async (fn: (e: typeof editor) => void) => void fn(editor) },
+        tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
       } as never)
       expect(added).toHaveLength(1)
       const tool = added[0]
@@ -1501,7 +1501,7 @@ test.skipIf(!enabled || !binary)(
             return parentID ? { parentID } : {}
           },
         },
-        tool: { transform: async (fn: (e: typeof editor) => void) => void fn(editor) },
+        tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
       } as never)
       expect(added).toHaveLength(1)
       const tool = added[0]
@@ -1694,7 +1694,7 @@ test.skipIf(!enabled)(
       const pluginCtx = {
         location: { directory: fixture },
         permission: { assert: async () => {} },
-        tool: { transform: async (fn: (editorApi: typeof editor) => void) => void fn(editor) },
+        tool: { transform: async (fn: (editorApi: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
         session: {
           hook: async (name: string, cb: (...args: never[]) => unknown) => {
             hooks.push({ name, cb })
