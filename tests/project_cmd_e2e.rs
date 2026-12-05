@@ -6031,6 +6031,114 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `apg project sync <name>` on a **current** branch (its merge-base
+    /// already equals the default tip) is a true no-op: from the main
+    /// checkout's CLI it succeeds but moves no ref, creates no commit, and does
+    /// not re-scan the branch graph.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/worktree/rebase/scan/spawned apg); run via cargo test-e2e"]
+    fn project_sync_no_ops_when_current() {
+        // The same fixture task-7's behind-branch sync test uses: the
+        // versioned `apg/` layout plus real Go sources, driven by the REAL
+        // candidate binary.
+        let (base, repo_dir, home) = warm_scratch("sync-current");
+
+        // Main must carry a fresh scan: `project start` seeds the branch graph
+        // from it.
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(&repo_dir, &home, &["project", "start", "mini"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join(specs::LAYOUT).join(".worktrees").join("mini");
+
+        let main_repo = git2::Repository::open(&repo_dir).unwrap();
+        let default_before = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+
+        // One branch-only commit on top of the default tip: the branch is ahead
+        // but its merge-base is exactly the default tip, so it is current —
+        // there is nothing to rebase.
+        std::fs::write(wt.join("branch-only.txt"), "branch change\n").unwrap();
+        let branch_before = wt_commit(&wt, &["branch-only.txt"], "branch-only change");
+        let branch_before_oid = git2::Oid::from_str(&branch_before).unwrap();
+        assert_eq!(
+            main_repo
+                .merge_base(branch_before_oid, default_before)
+                .unwrap(),
+            default_before,
+            "the branch must sit directly on the default tip (current)"
+        );
+
+        // The branch graph's `Scan.git_sha`, read through the candidate binary
+        // from inside the worktree, captured before the sync.
+        let branch_scan_sha = |wt: &Path| -> String {
+            let out = warm_run(wt, &home, &["query", "MATCH (s:Scan) RETURN s.git_sha"]);
+            assert!(
+                out.status.success(),
+                "read the branch Scan row: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .last()
+                .map(|l| l.trim().to_string())
+                .unwrap_or_default()
+        };
+        let seeded_sha = branch_scan_sha(&wt);
+
+        // `apg project sync` from the MAIN checkout's CLI: a current branch is
+        // a no-op, so the command succeeds without touching anything.
+        let sync = warm_run(&repo_dir, &home, &["project", "sync", "mini"]);
+        assert!(
+            sync.status.success(),
+            "project sync: {}",
+            String::from_utf8_lossy(&sync.stderr)
+        );
+
+        // No ref moved: the default branch and the branch head are unchanged.
+        let after = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            after.head().unwrap().peel_to_commit().unwrap().id(),
+            default_before,
+            "sync must never move the default branch"
+        );
+        let branch_after = after
+            .find_branch("mini", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap();
+        assert_eq!(
+            branch_after.id().to_string(),
+            branch_before,
+            "a current branch must not be rewritten by sync"
+        );
+
+        // No commit created: exactly the one branch-only commit beyond the
+        // default tip remains the branch's only extra history.
+        let mut walk = after.revwalk().unwrap();
+        walk.push(branch_after.id()).unwrap();
+        walk.hide(default_before).unwrap();
+        assert_eq!(walk.count(), 1, "a no-op sync must create no commit");
+
+        // No re-scan: the branch graph's Scan row keeps its pre-sync sha.
+        assert_eq!(
+            branch_scan_sha(&wt),
+            seeded_sha,
+            "a no-op sync must not re-scan the branch graph"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     // ------------------------------------------------------------------
     // phase-02 task-1 (e2e, real candidate binary + in-test hermetic
     // agent-only fixture): a merge that adds `.opencode/agents/rebuild-extra.md`
