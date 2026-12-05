@@ -33,8 +33,11 @@ pub(crate) fn project_sync(args: &[String]) -> anyhow::Result<()> {
     let apg_root = require_apg_root()?;
     // The production real scan is the re-scan seam; a current branch is a no-op
     // inside the core, a rebased branch is re-scanned and re-verified.
-    project_sync_at(&apg_root, name, None)?;
-    println!("Project `{name}` synced with the default branch.");
+    if project_sync_at(&apg_root, name, None)? {
+        println!("Project `{name}` synced with the default branch.");
+    } else {
+        println!("Project `{name}` is already current with the default branch.");
+    }
     Ok(())
 }
 
