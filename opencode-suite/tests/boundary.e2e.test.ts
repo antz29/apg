@@ -468,10 +468,40 @@ test.skipIf(!enabled || !binary)(
       expect(started.content).toContain(`Project \`${project}\` started at`)
       const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
 
+      // A durable spec delta on the branch: one requirement node file under
+      // `apg/layers/` committed on the branch (so the rebase replays it and the
+      // post-rebase re-verify sees it as a changed requirement in the merge-base
+      // delta). The plan phase below `Satisfies` it, so the re-verify runs the
+      // real change-set coverage gate instead of an empty spec delta.
+      const requirement = "sync-req"
+      const reqDir = path.join(worktree, "apg", "layers", "requirements", "requirement")
+      fs.mkdirSync(reqDir, { recursive: true })
+      fs.writeFileSync(path.join(reqDir, `${requirement}.json`), requirementNode(requirement))
+      git(["add", "-A"], worktree)
+      git(["commit", "-q", "-m", "add requirement"], worktree)
+
       // The coherence gate `sync` re-runs after a rebase needs a plan; author a
-      // minimal one inside the worktree (transient `.trans`, never committed).
+      // minimal one inside the worktree (transient `.trans`, never committed),
+      // with a phase that `Satisfies` the branch-added requirement.
       const plan = run(["plan", "add", project, "--title", "Sync", "--strategy", "e2e"], worktree)
       if (plan.exitCode !== 0) throw new Error(`plan add failed: ${plan.stderr.toString()}`)
+      const phase = run(
+        [
+          "plan",
+          "add",
+          project,
+          "phase",
+          "1",
+          "--title",
+          "Sync",
+          "--deliverable",
+          "the synced change-set",
+          "--satisfies",
+          requirement,
+        ],
+        worktree,
+      )
+      if (phase.exitCode !== 0) throw new Error(`plan phase add failed: ${phase.stderr.toString()}`)
 
       // The branch gains a commit the default lacks, and the default then gains
       // one the branch lacks — a genuine behind-and-ahead rebase, not a
@@ -508,7 +538,7 @@ test.skipIf(!enabled || !binary)(
 
       // A CURRENT branch is a no-op: re-running sync moves no ref.
       const noop = await added[0].execute!({ project, action: "sync" }, v2Context(repo))
-      expect(noop.content).toContain(`Project \`${project}\` synced with the default branch.`)
+      expect(noop.content).toContain(`Project \`${project}\` is already current with the default branch.`)
       expect(noop.content).not.toContain("refused")
       expect(headSha(worktree)).toBe(branchAfter)
       expect(headSha(repo)).toBe(mainTip)
