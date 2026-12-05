@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "project-integration",
-  "body": "The capability that lands a verified project branch in the default branch together with the branch's graph, so a failed graph rebuild leaves the merge unlanded and the project retryable.",
+  "body": "The capability that lands a verified project branch as one squashed commit in the default branch together with the branch's graph, bringing a behind branch current, so a failed graph rebuild leaves the merge unlanded and the project retryable.",
   "properties": {},
   "out": [
     {
