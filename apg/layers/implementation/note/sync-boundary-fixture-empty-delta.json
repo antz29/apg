@@ -4,6 +4,12 @@
   "name": "sync-boundary-fixture-empty-delta",
   "body": "The suite boundary sync case depends on plan verify accepting a plan-only scratch repo with an empty spec delta; if the verify coverage rules ever require an authored layer in the delta, the fixture must author one (e.g. a requirement, service and component) before the post-rebase re-verify will pass.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "opencode-suite/tests/boundary.e2e.test.ts",
+      "properties": {}
+    }
+  ],
   "in": []
 }
