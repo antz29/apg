@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "merge-lands-as-one-squashed-commit",
+  "body": "A project merge lands a change-set on the default branch as one squashed commit whose single parent is the default branch's pre-merge tip, and refuses a change-set whose merged tree equals the default branch's tree.",
+  "properties": {
+    "feature": "squash-merge"
+  },
+  "out": [],
+  "in": []
+}
