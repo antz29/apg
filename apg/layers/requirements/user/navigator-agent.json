@@ -524,6 +524,11 @@
       "kind": "requires",
       "target": "requirements.requirement.project-sync-brings-a-behind-branch-current",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-sync-reports-rebase-or-current",
+      "properties": {}
     }
   ],
   "in": []
