@@ -514,6 +514,11 @@
       "kind": "requires",
       "target": "requirements.requirement.merge-rebases-a-behind-branch-first",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.merge-lands-as-one-squashed-commit",
+      "properties": {}
     }
   ],
   "in": []
