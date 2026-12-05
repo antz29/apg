@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.merge-rebases-a-behind-branch-first",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-sync-brings-a-behind-branch-current",
+      "properties": {}
     }
   ],
   "in": [
