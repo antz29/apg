@@ -4930,8 +4930,9 @@ mod e2e {
     /// writes its node files, makes exactly one commit and projects into the
     /// branch DB inside one blocking critical section — a SPEC-ONLY change,
     /// with NO worktree scan, so the branch DB still matches main's seed
-    /// content identity. Merging fast-forwards main to the branch;
-    /// its rebuild takes the splice fast path, whose `apply` writes no
+    /// content identity. Merging lands the change-set as exactly one squashed
+    /// commit on main (single parent = main's pre-merge tip, tree = the merged
+    /// tree); its rebuild takes the splice fast path, whose `apply` writes no
     /// authored/transient row (it applies only the code delta). Main's database
     /// therefore silently loses the merged spec, and the splice stamps the
     /// merged HEAD so a later `apg scan` fast-paths as fresh and never corrects
