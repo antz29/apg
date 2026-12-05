@@ -3854,15 +3854,16 @@ mod e2e {
     /// discovery and enumeration included — the first tool call is a graph
     /// query, and `read`/`grep`/`glob` confirm and anchor a graph result or
     /// read artifacts the graph does not model; they never discover a graph
-    /// fact. The navigator's rule names both artifact classes and shrinks
-    /// the not-in-graph class to "no symbols, not no node" — Ruby sources
-    /// (`apg-ruby` is pending) and binaries have no frontend, so they appear
-    /// only as residual `misc` `File` nodes with no Module/Struct/Function
-    /// facts, and only the config-scope / standard-exclusion paths have no
-    /// node at all; the in-graph class names the tracked
-    /// text/config/packaging files the bundled structural scanner claims.
-    /// `agent-builder.md` rule 5 makes every generated agent inherit the
-    /// ordering aligned to that shrunk boundary.
+    /// fact. The navigator's rule names both artifact classes in generic
+    /// product terms: the in-graph class is every tracked file a frontend or
+    /// the bundled structural scanner claims (its source, Markdown, and the
+    /// tracked text/config/packaging per-format streams); the not-in-graph
+    /// class is "no symbols, not no node" — a source language without a
+    /// frontend, and binaries, appear only as residual `misc` `File` nodes
+    /// with no Module/Struct/Function facts, and only the config-scope /
+    /// standard-exclusion paths have no node at all. `agent-builder.md` rule 5
+    /// makes every generated agent inherit the ordering aligned to that
+    /// boundary.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn graph_first_rule_stated_in_navigator_prompt_and_guide() {
@@ -3901,31 +3902,32 @@ mod e2e {
             );
         }
 
-        // 0.17.0 SHRINKS the boundary. The in-graph class must name the
-        // tracked text/config/packaging files the bundled structural scanner
-        // claims (no longer a "not in the graph" class).
+        // The in-graph class names the generic boundary: every tracked file a
+        // frontend or the bundled structural scanner claims, including the
+        // tracked text/config/packaging per-format streams it graphs.
         for needle in [
             "text/config/packaging",
-            "Cargo.toml",
-            "install.sh",
-            "release.yml",
+            "bundled structural scanner",
+            "per-format streams",
         ] {
             assert!(
                 navigator.contains(needle),
-                "the navigator's in-graph class must name `{needle}` — a tracked \
-                     text/config/packaging file the structural scanner claims"
+                "the navigator's in-graph class must name `{needle}` — the \
+                     tracked text/config/packaging boundary the bundled \
+                     structural scanner claims"
             );
         }
-        // …and the not-in-graph class shrinks to Ruby sources (no frontend
-        // yet, `apg-ruby` pending), binaries and config-excluded paths.
-        for needle in ["Ruby", "apg-ruby", "binaries", "config scope"] {
+        // …and the not-in-graph class is a source language without a
+        // frontend, binaries and config-excluded paths — generic product
+        // terms, never a repository-specific language name.
+        for needle in ["without a frontend", "binaries", "config scope"] {
             assert!(
                 navigator.contains(needle),
-                "the navigator's shrunk not-in-graph class must name `{needle}`"
+                "the navigator's not-in-graph class must name `{needle}`"
             );
         }
-        // The corrected boundary is "no symbols, not no node": Ruby sources
-        // and binaries have no frontend, so they appear only as residual
+        // The corrected boundary is "no symbols, not no node": a source
+        // language without a frontend and binaries appear only as residual
         // `misc` File nodes with no Module/Struct/Function facts; only
         // config-scope / standard-exclusion paths have no node at all.
         for needle in ["no symbols", "misc"] {
@@ -3936,7 +3938,7 @@ mod e2e {
             );
         }
         assert!(
-            navigator.contains("no Module/Struct/Function facts"),
+            navigator.contains("Module/Struct/Function facts"),
             "the navigator's not-in-graph class must state that the residual \
                  `misc` File nodes carry no Module/Struct/Function facts"
         );
@@ -3963,19 +3965,24 @@ mod e2e {
             builder.contains("graph-first, then-file-read ordering"),
             "agent-builder.md rule 5 must require generated agents to inherit the graph-first ordering"
         );
-        // …aligned to the shrunk 0.17.0 not-in-graph boundary, so a generated
+        // …aligned to the same generic not-in-graph boundary, so a generated
         // agent inherits the same artifact-class list.
-        for needle in ["Ruby", "apg-ruby", "binaries"] {
+        for needle in [
+            "no symbols, not no node",
+            "a source language the suite has no frontend for",
+            "binaries",
+            "misc",
+        ] {
             assert!(
                 builder.contains(needle),
                 "agent-builder.md rule 5 must align generated agents to the \
-                     shrunk not-in-graph boundary via `{needle}`"
+                     not-in-graph boundary via `{needle}`"
             );
         }
         assert!(
             builder.contains("no symbols"),
             "agent-builder.md rule 5 must carry the same \"no symbols\" sense of \
-                 the shrunk not-in-graph boundary"
+                 the not-in-graph boundary"
         );
     }
 

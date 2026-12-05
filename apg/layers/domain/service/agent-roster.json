@@ -109,6 +109,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.conflict-resolver-agent-distributed",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.prompt-corpus-repo-generic",
+      "properties": {}
     }
   ],
   "in": [

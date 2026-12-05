@@ -89,6 +89,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.two-representation-model-documented",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.prompt-corpus-repo-generic",
+      "properties": {}
     }
   ],
   "in": [

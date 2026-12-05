@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "prompt-corpus-repo-generic",
+  "body": "Each distributed agent template names only the apg-suite product, and any repository-specific build command, crate or package layout, agent roster, tracked-file tree, or gate it mentions is framed explicitly as an example or condition.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

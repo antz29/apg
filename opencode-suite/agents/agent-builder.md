@@ -223,15 +223,19 @@ durable node/edge mutation refuses outside a project worktree.
    **graph-first, then-file-read ordering**: for ANY code or structure question, discovery and enumeration
    included, the first tool call is a graph query, and `read`/`grep`/`glob` confirm and anchor a graph result
    (open the returned `path` at its `start_line`/`end_line`) or read artifacts the graph does not model. The
-   shrunk not-in-graph class is **no symbols, not no node**: `Ruby` sources pending `apg-ruby` and `binaries`
-   appear only as residual `misc` `File` nodes with no symbols, and only config-excluded paths have no node at all.
+   shrunk not-in-graph class is **no symbols, not no node**: a source language the suite has no frontend for, and
+   binaries, appear only as residual `misc` `File` nodes with no symbols, and only config-excluded paths have no
+   node at all. (In this repository, Ruby — still awaiting its frontend — is one such language.)
 6. **Permission style — deny-by-default, no chaining, worktree-rooted.** Every agent gets a `permissions` array
    whose `shell` rules deny `*` and allow only exact command patterns; **no pattern may contain `&&`, `|`, `;`,
    `$(`/`)`, or redirection**. A `shell` write rule is banned generally: the narrow explicit grants are
    `git add`/`git commit`, the verified build gates, and the path-scoped `apg_rm`/`apg_mv`/`apg_cp` (never a
    `shell` `rm`/`mv`/`cp`, so `deletes`/`renames`/`moves` tasks run through the tools). **Every path grant a
    code-writer gets — `edit` globs and fs-tool globs alike — is `apg/.worktrees/*/<glob>`; the root-relative form
-   is never granted and main-root paths are explicitly denied.** A code-writer's array therefore looks like:
+   is never granted and main-root paths are explicitly denied.** A code-writer's array therefore looks like the
+   block below. It is drawn from **this repository's** layout (`src/` plus the in-tree `opencode-suite/`) purely as
+   an illustration — substitute your own subsystem's paths, keeping the rule it shows (worktree-rooted allows,
+   main-root deny, sibling deny, last match wins):
    ```yaml
    - action: edit
      resource: "*"
@@ -410,18 +414,19 @@ durable node/edge mutation refuses outside a project worktree.
 - **git: `add` + `commit` only** — no `push`/`tag` grant (absent verbs are denied by deny-by-default); git runs
   with cwd inside the worktree via the allowed `cd *`.
 - **Build gates** as exact, verified `shell` patterns (the repo's real commands), plus five rules:
-  - **A documented invocation must be runnable.** Grant each documented cargo alias name explicitly — a
-    hyphenated name is NOT matched by `cargo test *`, and an agent whose documented command is denied burns a turn
-    and then improvises. Grant the bare name and its `… *` argument variant.
+  - **A documented invocation must be runnable.** Grant each documented invocation name explicitly — for a
+    cargo-based repo, each documented cargo alias (a hyphenated alias is NOT matched by `cargo test *`, and an agent
+    whose documented command is denied burns a turn and then improvises). Grant the bare name and its `… *`
+    argument variant.
   - **Never grant an env-prefixed command** (`FOO=1 cargo build`): it no longer matches the `cargo …` pattern, and
-    `FOO=* cargo build` invites smuggling. Use a covered form — cargo's own `--config`
+    `FOO=* cargo build` invites smuggling. Use a covered, tool-native form instead — e.g. cargo's own `--config`
     (`cargo build --config 'env.FOO="1"'`) — or the gate entry point below. (Your own single `APG_SUITE_E2E=1`
     rule is the deliberate exception and is granted to no generated agent.)
   - **A multi-command gate is ONE coordinator-owned entry point.** Express a fixed sequence of the project's own
-    steps as one script (`set -e`, stops at the first failure) granted as an
-    exact `shell` pattern (`scripts/gate.sh`, `scripts/gate.sh *`) — granting **run, not edit**: the script's
-    directory stays out of the agent's edit scope, so the sequence cannot be rewritten. Chaining is banned, so
-    without this the agent runs N separate calls and nothing proves it ran them all.
+    steps as one script (`set -e`, stops at the first failure) granted as an exact `shell` pattern — e.g. this
+    repo's `scripts/gate.sh` and `scripts/gate.sh *`, which wrap its `cargo test-*` aliases — granting **run, not
+    edit**: the script's directory stays out of the agent's edit scope, so the sequence cannot be rewritten.
+    Chaining is banned, so without this the agent runs N separate calls and nothing proves it ran them all.
   - **Cover every file type the steps touch.** Grant the exact validation command patterns for the file
     types its existing steps do not reach — never a vague wildcard, never a broad glob that admits unrelated commands.
   - **An untracked dependency directory is bootstrapped, not assumed.** Bootstrap it inside the gate, or grant that
@@ -559,7 +564,7 @@ commit the result on main with the agent files and the model map.
 7. **Verify.** Re-read each generated file and confirm: the `permissions` rules match the detected layout and the
    coordinator's stated gates; **every code-writer's path grants are worktree-only** (every `edit` allow and every
    `apg_rm`/`apg_mv`/`apg_cp` glob is `apg/.worktrees/*/<glob>`, no root-relative allow, main-root paths denied —
-   read the worktree path shape off `project_cmd.rs`, `apg/.worktrees/<name>`, if unsure); no allowed pattern
+   read the worktree path shape `apg/.worktrees/<name>`, if unsure); no allowed pattern
    contains `&&`, `|`, `;`, `$()`, or redirection, and no graph-state read slips through a path-less reader —
    `git grep` in particular; the common shape holds (read-guard denies, no `question`, stop-and-report prose, no
    `.trans`/`layers` paths in the body); the apg-tool grant is the explicit role enumeration and **never includes

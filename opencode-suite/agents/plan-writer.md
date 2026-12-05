@@ -238,10 +238,11 @@ A target-less activity is allowed: supply no operation flag at all (an empty edg
 **Confirm the grant before you assign.** The Agent's declared `permissions:` grant (its
 `.opencode/agents/**` definition) must cover **every operation-edge target path** the task will
 name: compare its worktree-rooted grant glob (`apg/.worktrees/*/<path>`) against the repo-relative
-target path (`requirements.constraint.code-writer-scope-worktree-only`) and cite the deciding
-permission line as evidence. Ownership follows the path glob, not the language label — suite
-TypeScript under `opencode-suite/**` is the core implementer's, not the TS frontend Agent's;
-`AGENTS.md`/`scripts/**` are the build implementer's. An Agent whose grant excludes any target
+target path, and cite the deciding permission line as evidence. A code-writer's write scope is the
+project worktree only — never a repo-root path, with main-checkout writes limited to the designated
+carve-outs. Ownership follows the path glob, not the language label — a repo's own suite or product
+source belongs to the implementer whose grant covers its path, whatever language it is written in;
+its build/gate script belongs to the gate-owning agent. An Agent whose grant excludes any target
 path is the wrong assignee — pick the path's owner, not the nearest role — even though the binary
 validator accepts any roster Agent.
 ### Task shape

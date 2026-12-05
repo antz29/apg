@@ -74,6 +74,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.verify-gate-judges-planned-realization",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.prompt-corpus-repo-generic",
+      "properties": {}
     }
   ],
   "in": [

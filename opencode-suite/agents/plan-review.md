@@ -238,12 +238,13 @@ pair is structural — the linter reports it, the write refuses
   "Implement + unit-test X" is two tasks, each assigned to its owning Agent. The Agent's declared
   `permissions:` grant (its `.opencode/agents/**` definition) must cover every operation-edge
   target's file path: compare its worktree-rooted grant glob (`apg/.worktrees/*/<path>`) against
-  the repo-relative target path (`requirements.constraint.code-writer-scope-worktree-only`) and
-  cite the deciding permission line as evidence. Ownership follows the path glob, not the
-  language label — suite TypeScript under `opencode-suite/**` belongs to the core implementer,
-  not the TS frontend Agent; `AGENTS.md`/`scripts/**` belong to the build implementer. A grant
-  excluding any target path is a blocking finding (the assignment must change), even though the
-  binary accepts any roster Agent.
+  the repo-relative target path, and cite the deciding permission line as evidence. A code-writer's
+  write scope is the project worktree only — never a repo-root path, with main-checkout writes
+  limited to the designated carve-outs. Ownership follows the path glob, not the language label —
+  a repo's own suite or product source belongs to the implementer whose grant covers its path,
+  whatever language it is written in; its build/gate script belongs to the gate-owning agent.
+  A grant excluding any target path is a blocking finding (the assignment must change), even
+  though the binary accepts any roster Agent.
 - **Phase scale** — around 15 tasks per phase is the rough expected average, not a rule; a
   phase running into the dozens or hundreds is a decomposition finding (too coarse a
   deliverable, or one-task-per-file busywork) — attach to the phase and name the split, never a

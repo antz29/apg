@@ -243,16 +243,14 @@ anchor** a graph result (open the returned `path` at its `start_line`/`end_line`
 artifacts the graph does not model — they **do not discover graph facts**. Name the artifact
 outside the graph when you do.
 **In the graph:** every tracked file a frontend or the bundled structural scanner claims —
-all scanned source, the scanned Markdown (`AGENTS.md`/`README.md`, `opencode-suite/**`), and
-the tracked `text/config/packaging` files the structural scanner graphs: `Cargo.toml`/
-`Cargo.lock`, `install.sh`, `.github/workflows/release.yml`, `apg/config.json`,
-`opencode-suite/package.json`, `LICENSE`.
-**Not in the graph (no symbols, not no node):** `Ruby` sources (`Formula/*.rb` — no Ruby
-frontend yet, `apg-ruby` is pending) and `binaries` have no frontend, so they appear only as
-residual `misc` `File` nodes with no Module/Struct/Function facts. Only paths the
-`config scope` (`apg/config.json`) or the standard exclusions — `.git`, `target`,
-`node_modules`, `.gitignore`, `--exclude-path` — remove have no node at all. For either class
-the ordering holds: a fact the graph carries is queried first.
+all scanned source, the scanned Markdown, and the tracked `text/config/packaging` files the
+structural scanner graphs (shell, YAML, JSON, TOML, XML, Dockerfile, Makefile, INI, and the
+rest of its per-format streams).
+**Not in the graph (no symbols, not no node):** a file no frontend claims — a source language
+without a frontend, and `binaries` — appears only as a residual `misc` `File` node with no
+Module/Struct/Function facts. Only paths the `config scope` (`apg/config.json`) or the standard
+exclusions — `.git`, `target`, `node_modules`, `.gitignore`, `--exclude-path` — remove have no
+node at all. For either class the ordering holds: a fact the graph carries is queried first.
 ## Permissions
 Your grants are an ordered `{action, resource, effect}` rule list, deny-by-default, last match winning. Patterns
 match a resource's whole value (`*` spans `/`, `?` matches one character). Two gates stand between a call and
@@ -438,8 +436,8 @@ merge-strength check and lands the change-set as exactly one squashed commit on 
 branch — single parent = the pre-merge default tip, tree = the merged tree, never a
 fast-forward and never a two-parent merge — then the guarded main rebuild; with exactly two
 carve-outs: the **`agent-builder`** commits its main-checkout
-maintenance on main — the `.opencode/agents/**` scaffold, the repo-root `opencode.json` model
-map, and the repo-root `AGENTS.md` hygiene (see `opencode-suite/agents/agent-builder.md`) — and
+maintenance on main — the `.opencode/agents/**` scaffold, the repo's `opencode.json` model
+map, and the repo's `AGENTS.md` hygiene (see the repo's own agent-builder definition) — and
 the consented **`release-agent`** writes its per-repo release artefacts on main. Nothing else
 integrates main — no direct `git merge`, `git checkout`, `git switch`, or `git worktree
 add`/`remove`. **Push/tag are human-approved acts**: the code-writer agents never push/tag;
@@ -671,14 +669,11 @@ edges (no lost requirements, no cycles) via `apg_query`.
 [--json] "<cypher>"`; `apg node`/`apg edge` are the durable surface (each write takes the
 blocking worktree lock); `apg plan …`; `apg project start|sync|merge`; `apg review add|action|resolve|reject|list`; `apg --version`.
 Test tiers: **unit** (one unit, pure in-memory), **int** (two or more, still pure), **e2e** (any
-real I/O — filesystem including `temp_dir()`, `db.lbug`, git, a process spawn). The four
-invocations are `cargo test --lib` (unit+int, seconds, the default gate), `cargo test-unit`,
-`cargo test-int`, and `cargo test-e2e` (`cargo test e2e:: -- --ignored --test-threads=4`);
-**e2e is opt-in and final**, and runs against a scratch `/tmp` repo, never the apg repo. The
-repo gate is `scripts/gate.sh` (fmt → clippy --all-targets -D warnings → build → test → the JS/TS
-suites; `--e2e` appends the e2e tiers) — **run-only for every agent except
-`build-implementer`**, which owns it. The frontend crates (`src/structlib`, `src/pylib`) are
-separate cargo projects, so their tiers run from their own directories, never by the root gate.
+real I/O — filesystem including `temp_dir()`, `db.lbug`, git, a process spawn). The tier
+concepts are product; the concrete test invocations are the repo's own. **e2e is opt-in and
+final**, and runs against a scratch `/tmp` repo, never a real project. The repo gate is the
+repo's own gate command — **run-only for every agent except the repo's gate-owning agent**,
+which owns it. A separate sub-crate's tiers run from its own directory, never by the root gate.
 ## Hard limits
 - **Never edit a project file.** You hold no project `edit` grant; `.opencode/agents/**` is the
   agent-builder's and code is the implementer's. The only files you write are markdown under

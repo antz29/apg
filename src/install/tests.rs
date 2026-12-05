@@ -215,18 +215,18 @@ Patch only.
         // caps plus 20: it flags aggregate re-pinning, while a single
         // template's growth is caught by its own cap.
         const CAPS: [(&str, usize); 10] = [
-            ("agent-builder.md", 464),
-            ("codebase-navigator.md", 478),
-            ("implementation-phase-reviewer.md", 269),
+            ("agent-builder.md", 473),
+            ("codebase-navigator.md", 476),
+            ("implementation-phase-reviewer.md", 272),
             ("spec-writer.md", 167),
-            ("plan-writer.md", 190),
-            ("plan-review.md", 137),
+            ("plan-writer.md", 193),
+            ("plan-review.md", 142),
             ("migration-agent.md", 95),
             ("spec-review.md", 86),
             ("researcher.md", 56),
             ("conflict-resolver.md", 80),
         ];
-        const CORPUS_CAP: usize = 2_042;
+        const CORPUS_CAP: usize = 2_060;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -1009,6 +1009,120 @@ Patch only.
         assert!(
             granted.contains(&"apg_context"),
             "{NAME}: the body names `apg_context`, but the frontmatter does not grant it"
+        );
+    }
+
+    /// The apg-repository-specific markers the genericity rewrite stripped from
+    /// the distributable templates: concrete gate/alias/frontend/owner/path
+    /// names (and one durable-spec FQN) that belong to this repository, not to
+    /// a repo the distributed suite is installed into.
+    const REPO_MARKERS: [&str; 17] = [
+        "scripts/gate.sh",
+        "cargo test --lib",
+        "cargo test-unit",
+        "cargo test-int",
+        "cargo test-e2e",
+        "src/golib",
+        "src/structlib",
+        "src/pylib",
+        "build-implementer",
+        "Cargo.toml",
+        "Cargo.lock",
+        "install.sh",
+        "release.yml",
+        "Formula/",
+        "apg-ruby",
+        "opencode-suite/",
+        "requirements.constraint.code-writer-scope-worktree-only",
+    ];
+
+    /// An example/condition cue frames a repo-specific marker: a marker whose
+    /// own line (or the [`CUE_WINDOW`] lines either side) carries one is
+    /// explicitly held up as an illustration and permitted.
+    const FRAMING_CUES: [&str; 11] = [
+        "example",
+        "e.g.",
+        "illustration",
+        "this repository",
+        "this repo's",
+        "repo-specific",
+        "condition",
+        "framed",
+        "substitute",
+        "when the repo",
+        "in this repository",
+    ];
+
+    /// The cue window in lines, chosen to reach a worked example's introduction
+    /// from the example block it opens (`agent-builder`'s permission-array
+    /// block), while staying local enough that an unrelated cue cannot frame a
+    /// reintroduced marker.
+    const CUE_WINDOW: usize = 20;
+
+    /// Scan one template's lines for repository-specific markers. Returns
+    /// `(total occurrences, first occurrence with no framing cue within
+    /// [`CUE_WINDOW`])`, the line being 1-based; matching is case-insensitive.
+    fn scan_repo_markers(content: &str) -> (usize, Option<(usize, &'static str)>) {
+        let lines: Vec<String> = content
+            .strip_suffix('\n')
+            .unwrap_or(content)
+            .split('\n')
+            .map(str::to_lowercase)
+            .collect();
+        let mut total = 0;
+        let mut first_unframed = None;
+        for (index, line) in lines.iter().enumerate() {
+            for marker in REPO_MARKERS {
+                if !line.contains(marker) {
+                    continue;
+                }
+                total += 1;
+                let start = index.saturating_sub(CUE_WINDOW);
+                let end = (index + CUE_WINDOW + 1).min(lines.len());
+                let framed = lines[start..end]
+                    .iter()
+                    .any(|near| FRAMING_CUES.iter().any(|cue| near.contains(*cue)));
+                if !framed && first_unframed.is_none() {
+                    first_unframed = Some((index + 1, marker));
+                }
+            }
+        }
+        (total, first_unframed)
+    }
+
+    /// The repo-genericity law: no distributed agent template may name an
+    /// apg-specific marker unless it is framed as an example or condition.
+    /// `agent-builder` legitimately keeps a few inside its explicitly framed
+    /// worked examples; the four generically rewritten templates carry none.
+    #[test]
+    fn distributed_agent_templates_carry_no_unframed_repo_specific_marker() {
+        // The helper's failure path must be real: a bare marker is reported,
+        // the same marker behind a cue is permitted. Guards against a no-op.
+        assert_eq!(
+            scan_repo_markers("run the done-gate via scripts/gate.sh now\n"),
+            (1, Some((1, "scripts/gate.sh"))),
+            "an unframed marker must be reported"
+        );
+        assert_eq!(
+            scan_repo_markers("e.g. the repo's own scripts/gate.sh entry point\n"),
+            (1, None),
+            "a cue-framed marker must be permitted"
+        );
+
+        let mut occurrences = 0;
+        for &(name, content) in AGENTS {
+            let (found, unframed) = scan_repo_markers(content);
+            occurrences += found;
+            if let Some((line, marker)) = unframed {
+                panic!(
+                    "{name}:{line}: repo-specific marker `{marker}` has no example/condition \
+                     cue within {CUE_WINDOW} lines; frame it as an example or strip it"
+                );
+            }
+        }
+        assert!(
+            occurrences > 0,
+            "the scan found no repository-specific marker in the corpus; the pin is vacuous"
         );
     }
 }
