@@ -7,5 +7,11 @@
     "feature": "squash-merge"
   },
   "out": [],
-  "in": []
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.project-integration",
+      "properties": {}
+    }
+  ]
 }

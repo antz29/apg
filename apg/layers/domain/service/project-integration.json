@@ -14,6 +14,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.merge-unlands-an-incomplete-or-stale-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.merge-lands-as-one-squashed-commit",
+      "properties": {}
     }
   ],
   "in": [
