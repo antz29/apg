@@ -6101,6 +6101,16 @@ mod e2e {
             "the branch must sit directly on the default tip (current)"
         );
 
+        // Scan the branch worktree **after** the branch-only commit, so the
+        // branch graph's `Scan.git_sha` is the branch head itself — not the
+        // seed sha copied from main's scan at `project start`.
+        let branch_scan = warm_run(&wt, &home, &["scan", "."]);
+        assert!(
+            branch_scan.status.success(),
+            "branch scan: {}",
+            String::from_utf8_lossy(&branch_scan.stderr)
+        );
+
         // The branch graph's `Scan.git_sha`, read through the candidate binary
         // from inside the worktree, captured before the sync.
         let branch_scan_sha = |wt: &Path| -> String {
@@ -6117,6 +6127,10 @@ mod e2e {
                 .unwrap_or_default()
         };
         let seeded_sha = branch_scan_sha(&wt);
+        assert_eq!(
+            seeded_sha, branch_before,
+            "the branch graph must start on the branch head, not the seed sha"
+        );
 
         // `apg project sync` from the MAIN checkout's CLI: a current branch is
         // a no-op, so the command succeeds without touching anything.
@@ -6125,6 +6139,12 @@ mod e2e {
             sync.status.success(),
             "project sync: {}",
             String::from_utf8_lossy(&sync.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&sync.stdout)
+                .contains("is already current with the default branch"),
+            "a no-op sync must report the distinct already-current line: {}",
+            String::from_utf8_lossy(&sync.stdout)
         );
 
         // No ref moved: the default branch and the branch head are unchanged.
@@ -6153,11 +6173,13 @@ mod e2e {
         walk.hide(default_before).unwrap();
         assert_eq!(walk.count(), 1, "a no-op sync must create no commit");
 
-        // No re-scan: the branch graph's Scan row keeps its pre-sync sha.
+        // No re-scan: the branch graph's `Scan.git_sha` stays on the branch
+        // head — a no-op sync neither moves the ref nor rewrites the graph onto
+        // another sha.
         assert_eq!(
             branch_scan_sha(&wt),
-            seeded_sha,
-            "a no-op sync must not re-scan the branch graph"
+            branch_before,
+            "a no-op sync must leave the branch graph on the branch head"
         );
 
         let _ = std::fs::remove_dir_all(&base);
