@@ -6295,6 +6295,202 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A project branch that is **both behind and ahead** of the default branch
+    /// is synced by `apg project merge` before it lands: the sync rebases the
+    /// branch onto main's new tip, re-scans and re-verifies the rebased branch
+    /// graph, and then the merge lands the change-set as exactly **one**
+    /// squashed commit whose single parent is main's pre-merge tip and whose
+    /// tree includes both the branch's file (rebased in) and main's new commit's
+    /// file. The recording seam pins the sync's branch re-scan ahead of the
+    /// post-merge main rebuild, and that the pre-landing verify read a graph
+    /// fresh for the rebased head.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/worktree/rebase/scan/merge); run via cargo test-e2e"]
+    fn merge_syncs_a_behind_branch_then_squashes() {
+        // Fold every scan (main pre-scan + the sync branch re-scan + the
+        // post-merge main rebuild) into ONE CWD_LOCK hold.
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let repo = Repo::new("merge-sync-squash");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+
+        // Main must carry a fresh scan: start seeds the branch from it.
+        testutil::scan_checkout_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "mini").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // The minimal verify-passing plan (an empty change-set delta has
+        // nothing to cover), authored in the branch's transient store — the
+        // same plan shape the merge fixtures write.
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
+        artifacts::write_jsonl_and_reingest(
+            &wt_apg,
+            &plan_path,
+            "mini",
+            &[
+                Record::Plan {
+                    fqn: "mini/plan".to_string(),
+                    title: "mini plan".to_string(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "mini/plan.phase-01".to_string(),
+                    number: 1,
+                    title: "P1".to_string(),
+                    deliverable: "the synced change-set".to_string(),
+                    status: "pending".to_string(),
+                },
+                Record::Contains {
+                    from: "mini/plan".to_string(),
+                    to: "mini/plan.phase-01".to_string(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // One branch-only commit: the branch is now ahead of the default.
+        wt_append_commit(
+            &wt,
+            "branch-only.txt",
+            "branch change\n",
+            "branch-only change",
+        );
+        // One main-only commit on the default branch: the branch is now also
+        // behind by one.
+        repo.write("main-only.txt", "main change\n");
+        repo.commit_all("main-only change");
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let pre_merge = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+
+        // The merge seam records each scanned directory and, on the branch
+        // re-scan, the exact worktree state the pre-landing verify will read:
+        // the rebased head, its single parent, its tree, and the graph's
+        // freshness right after the scan.
+        let scans = std::rc::Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
+        let branch_seen = std::rc::Rc::new(std::cell::RefCell::new(
+            None::<(git2::Oid, git2::Oid, bool, bool, bool)>,
+        ));
+        let seam_wt = wt.clone();
+        let seam_wt_apg = wt_apg.clone();
+        let seam_scans = std::rc::Rc::clone(&scans);
+        let seam_seen = std::rc::Rc::clone(&branch_seen);
+        let seam = move |dir: &Path| -> anyhow::Result<()> {
+            seam_scans.borrow_mut().push(dir.to_path_buf());
+            testutil::scan_checkout_locked(dir)?;
+            if dir == seam_wt {
+                let branch_repo = git2::Repository::open(dir)?;
+                let head = branch_repo.head()?.peel_to_commit()?;
+                let parent = if head.parent_count() == 1 {
+                    head.parent(0)?.id()
+                } else {
+                    head.id()
+                };
+                let tree = head.tree()?;
+                *seam_seen.borrow_mut() = Some((
+                    head.id(),
+                    parent,
+                    tree.get_path(Path::new("branch-only.txt")).is_ok(),
+                    tree.get_path(Path::new("main-only.txt")).is_ok(),
+                    git::is_fresh(&seam_wt_apg),
+                ));
+            }
+            Ok(())
+        };
+
+        project_merge_at(&repo.apg_root(), "mini", Some(&seam)).unwrap();
+
+        // Main advanced by exactly ONE squashed commit: a new commit whose
+        // single parent is main's pre-merge tip.
+        let after = git2::Repository::open(&repo.root).unwrap();
+        let main_tip = after.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            main_tip.id(),
+            pre_merge,
+            "the merge must advance main by one commit"
+        );
+        assert_eq!(
+            main_tip.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            main_tip.parent(0).unwrap().id(),
+            pre_merge,
+            "the single parent must be main's pre-merge tip"
+        );
+
+        // The merged tree includes BOTH sides: the branch's file (rebased in by
+        // the sync before landing) and main's new commit's file.
+        let landed = main_tip.tree().unwrap();
+        assert!(
+            landed.get_path(Path::new("branch-only.txt")).is_ok(),
+            "the landed tree must include the branch's file (the sync rebased it in)"
+        );
+        assert!(
+            landed.get_path(Path::new("main-only.txt")).is_ok(),
+            "the landed tree must include main's new commit's file"
+        );
+
+        // The seam ran against the branch worktree BEFORE the main root: the
+        // sync's branch re-scan ran ahead of the post-merge rebuild.
+        let scans = scans.borrow().clone();
+        assert_eq!(
+            scans.len(),
+            2,
+            "exactly the sync re-scan and the post-merge rebuild must run: {scans:?}"
+        );
+        assert_eq!(
+            scans[0], wt,
+            "the sync's branch re-scan must run first, in the project worktree"
+        );
+        assert_eq!(
+            scans[1],
+            repo.root.canonicalize().unwrap(),
+            "the post-merge main rebuild must run second, at the main root"
+        );
+
+        // The branch the pre-landing verify read was the REBASED branch: a
+        // single-parent commit on main's pre-merge tip carrying both sides'
+        // files, with a graph fresh for that head — so the verify that follows
+        // the scan in the sync ran on the rebased branch graph.
+        let (head, parent, has_branch, has_main, fresh) = branch_seen
+            .borrow()
+            .clone()
+            .expect("the sync must re-scan the project worktree");
+        assert_ne!(
+            head, pre_merge,
+            "the re-scanned branch head must be the rebased commit, not main's tip"
+        );
+        assert_eq!(
+            parent, pre_merge,
+            "the re-scanned branch head must be rebased onto main's pre-merge tip"
+        );
+        assert!(
+            has_branch && has_main,
+            "the rebased branch tree must carry both sides' files"
+        );
+        assert!(
+            fresh,
+            "the branch graph must be fresh for the rebased head the pre-landing verify reads"
+        );
+
+        // Self-cleanup: worktree, branch and registry row all removed.
+        assert_project_gone(&repo, "mini");
+        let reg = registry::Registry::open(&registry_path_of(&repo)).unwrap();
+        assert!(
+            reg.get("mini").unwrap().is_none(),
+            "self-cleanup must remove the project's registry row"
+        );
+
+        testutil::remove(&repo);
+    }
+
     // ------------------------------------------------------------------
     // phase-02 task-1 (e2e, real candidate binary + in-test hermetic
     // agent-only fixture): a merge that adds `.opencode/agents/rebuild-extra.md`
