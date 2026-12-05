@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-watchdog-readmission",
+  "body": "Under watchdog or interrupt enforcement, an idle visit over the pause threshold with no handover admits the fixed write-handover instruction at the threshold and each new one-percent band above the last admission, once per visit.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
