@@ -155,12 +155,6 @@ pub(crate) fn rebase_branch_onto_default(apg_root: &Path, name: &str) -> anyhow:
             "no project `{name}`: branch `{name}` does not exist. Fix: `apg project start {name}` from the main checkout."
         )
     })?;
-    if !wt_dir.is_dir() {
-        anyhow::bail!(
-            "no project `{name}`: expected worktree {} does not exist. Fix: `apg project start {name}` from the main checkout.",
-            wt_dir.display()
-        );
-    }
     let wt_repo = git2::Repository::open(&wt_dir)?;
     let on_branch = wt_repo
         .head()
