@@ -14,11 +14,29 @@
 
 use std::path::Path;
 
+use crate::artifacts::parse_args;
 use crate::git;
 use crate::plan_cmd;
 use crate::specs;
 
+use super::require_apg_root;
 use super::start::{ScanFn, real_scan};
+
+/// `apg project sync <name>` — bring a behind project branch current by
+/// rebasing it onto the default branch inside its worktree. A current branch is
+/// a no-op; a rebased branch is re-scanned and re-verified by the core.
+pub(crate) fn project_sync(args: &[String]) -> anyhow::Result<()> {
+    let p = parse_args(args);
+    let Some(name) = p.positional.first() else {
+        anyhow::bail!("usage: apg project sync <name>");
+    };
+    let apg_root = require_apg_root()?;
+    // The production real scan is the re-scan seam; a current branch is a no-op
+    // inside the core, a rebased branch is re-scanned and re-verified.
+    project_sync_at(&apg_root, name, None)?;
+    println!("Project `{name}` synced with the default branch.");
+    Ok(())
+}
 
 /// Core of `apg project sync` (split from the CLI wrapper so tests drive it
 /// against a fixture and inject the scan). Brings the **behind** project branch

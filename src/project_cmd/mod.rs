@@ -89,6 +89,7 @@ pub use start::*;
 pub(crate) use delete::project_delete;
 pub(crate) use merge::project_merge;
 pub(crate) use start::project_start;
+pub(crate) use sync::project_sync;
 
 /// `apg project <start|merge|delete|sync|resolve|reconstruct|claim> …`.
 pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
@@ -99,18 +100,7 @@ pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
         "start" => project_start(&args[1..]),
         "merge" => project_merge(&args[1..]),
         "delete" => project_delete(&args[1..]),
-        "sync" => {
-            let p = crate::artifacts::parse_args(&args[1..]);
-            let Some(name) = p.positional.first() else {
-                anyhow::bail!("usage: apg project sync <name>");
-            };
-            let apg_root = require_apg_root()?;
-            // The production real scan is the re-scan seam; a current branch is a
-            // no-op inside the core, a rebased branch is re-scanned and re-verified.
-            sync::project_sync_at(&apg_root, name, None)?;
-            println!("Project `{name}` synced with the default branch.");
-            Ok(())
-        }
+        "sync" => project_sync(&args[1..]),
         "resolve" => project_resolve(&args[1..]),
         "reconstruct" => project_reconstruct(&args[1..]),
         "claim" => project_claim(&args[1..]),
