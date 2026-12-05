@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.project-sync-brings-a-behind-branch-current",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-sync-reports-rebase-or-current",
+      "properties": {}
     }
   ],
   "in": [
