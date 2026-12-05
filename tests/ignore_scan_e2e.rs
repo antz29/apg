@@ -581,16 +581,51 @@ mod e2e {
         .output();
         assert_ok(&plan, "plan add");
 
+        // Capture the default branch's pre-merge tip and the branch's tree
+        // before the merge removes the worktree.
+        let pre_merge = repo.head_sha();
+        let branch_tree = git2::Repository::open(&wt)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree_id();
+
         let merge = ApgCommand::new(&["project", "merge", "demo"])
             .cwd(root)
             .output();
         assert_ok(&merge, "project merge");
 
-        // The merge landed and cleaned up.
-        assert_eq!(
-            repo.head_sha(),
+        // The merge landed as exactly one squashed commit on main: a new commit
+        // (never the branch tip) with a single parent — main's pre-merge tip —
+        // carrying the merged (branch) tree.
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let landed = main_repo.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            landed.id().to_string(),
+            pre_merge,
+            "main must advance one commit beyond its pre-merge tip"
+        );
+        assert_ne!(
+            landed.id().to_string(),
             branch_tip,
-            "merge must fast-forward the default branch to the branch tip"
+            "the landing must be a new squashed commit, not the branch tip"
+        );
+        assert_eq!(
+            landed.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            landed.parent(0).unwrap().id().to_string(),
+            pre_merge,
+            "the single parent must be main's pre-merge tip"
+        );
+        assert_eq!(
+            landed.tree_id(),
+            branch_tree,
+            "the landed tree must equal the merged (branch) tree"
         );
         assert!(
             !wt.exists(),
