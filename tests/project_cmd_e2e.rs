@@ -3083,11 +3083,7 @@ mod e2e {
         // NEW squashed commit, never the branch tip itself, carrying the merged
         // (branch) tree. The worktree is gone after self-cleanup, so read it now.
         let branch_repo = git2::Repository::open(&wt).unwrap();
-        let branch_tip = branch_repo
-            .head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap();
+        let branch_tip = branch_repo.head().unwrap().peel_to_commit().unwrap();
         let branch_tip_id = branch_tip.id();
         let branch_tree = branch_tip.tree_id();
         project_merge_at(&repo.apg_root(), "test", Some(&start_scan_locked)).unwrap();
