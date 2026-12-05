@@ -2482,17 +2482,43 @@ mod e2e {
         // feedback, and derived solution coverage holds.
         plan_cmd::plan_verify_at(&wt_apg, "round-trip").unwrap();
 
-        // 5. merge from the main checkout: verify gate -> fast-forward -> main
-        // rebuilds unguarded (a plain scan of the main checkout).
+        // 5. merge from the main checkout: verify gate -> one squashed commit
+        // on main (single parent = main's pre-merge tip, tree = the branch
+        // tree) -> main rebuilds unguarded (a plain scan of the main
+        // checkout).
+        let pre_merge = repo.head_sha();
         project_merge_at(&repo.apg_root(), "round-trip", Some(&start_scan_locked)).unwrap();
 
-        // The default branch holds the project tip; the merged main checkout
+        // The default branch advanced by exactly one squashed commit — a new
+        // commit (never the branch tip) with a single parent (main's pre-merge
+        // tip) carrying the merged (branch) tree; the merged main checkout
         // carries the node files (the tiers + the dogfood node).
         let main_repo = git2::Repository::open(&repo.root).unwrap();
-        assert_eq!(
-            main_repo.head().unwrap().peel_to_commit().unwrap().id(),
+        let landed = main_repo.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            landed.id().to_string(),
+            pre_merge,
+            "main must advance one commit beyond its pre-merge tip"
+        );
+        assert_ne!(
+            landed.id(),
             wt_tip.id(),
-            "main must fast-forward to the project tip"
+            "the landing must be a new squashed commit, not the branch tip"
+        );
+        assert_eq!(
+            landed.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            landed.parent(0).unwrap().id().to_string(),
+            pre_merge,
+            "the single parent must be main's pre-merge tip"
+        );
+        assert_eq!(
+            landed.tree_id(),
+            wt_tip.tree_id(),
+            "the landed tree must equal the merged (branch) tree"
         );
         assert!(
             repo.root
