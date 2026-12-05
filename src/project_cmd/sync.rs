@@ -5,13 +5,76 @@
 //! the project branch and its worktree exactly as they were. The default branch
 //! is only read as the rebase target and is never touched.
 //!
-//! This module is the git half of the sync capability. The re-scan / re-verify
-//! of the rebased branch graph and the `apg project merge` composition build on
-//! [`rebase_branch_onto_default`].
+//! The capability has two layers: [`rebase_branch_onto_default`] is the git
+//! half, and [`project_sync_at`] is the full sync — it runs that rebase and,
+//! only when the branch actually moved, re-scans and re-verifies the rebased
+//! branch graph so a sync never leaves the branch graph stale or
+//! unverifiable. The `apg project merge` composition builds on
+//! [`project_sync_at`].
 
 use std::path::Path;
 
 use crate::git;
+use crate::plan_cmd;
+use crate::specs;
+
+use super::start::{ScanFn, real_scan};
+
+/// Core of `apg project sync` (split from the CLI wrapper so tests drive it
+/// against a fixture and inject the scan). Brings the **behind** project branch
+/// `name` current: it rebases the branch onto the default branch inside its
+/// worktree ([`rebase_branch_onto_default`]) and, when that rebase moved the
+/// branch, re-scans the branch graph (the injected `ScanFn`; the production
+/// default [`real_scan`] is a forced scan of the worktree) and re-verifies it
+/// ([`plan_cmd::plan_verify_at`]), so a sync that leaves the branch graph stale
+/// or unverifiable refuses. A **current** branch is a no-op: no ref moves, no
+/// scan and no verify.
+///
+/// The branch worktree's blocking write lock is taken before the rebase and
+/// held through the re-scan and re-verify, so the three observe one settled
+/// branch state — an in-flight durable write's critical section closes first
+/// and a later one queues behind the whole sync. A conflicted or failed rebase
+/// is aborted with its named refusal (from [`rebase_branch_onto_default`]),
+/// leaving the branch, its worktree and the default branch untouched and the
+/// project retryable.
+pub(crate) fn project_sync_at(
+    apg_root: &Path,
+    name: &str,
+    rescan: Option<&ScanFn>,
+) -> anyhow::Result<()> {
+    let identity = git::repo_identity(apg_root)?;
+    if identity.is_worktree {
+        anyhow::bail!(
+            "refused: `apg project sync` is a main-checkout operation (binary-operated from the main checkout). Fix: run `apg project sync {name}` from the main checkout."
+        );
+    }
+    // The project must exist before anything is touched: resolve its worktree
+    // and refuse a missing one up front so the lock below never creates a bogus
+    // worktree directory in its place.
+    let wt_dir = git::project_worktree_dir(&identity.main_root, name);
+    if !wt_dir.is_dir() {
+        anyhow::bail!(
+            "no project `{name}`: expected worktree {} does not exist. Fix: `apg project start {name}` from the main checkout.",
+            wt_dir.display()
+        );
+    }
+    let wt_apg = wt_dir.join(specs::LAYOUT);
+    // Serialise the rebase, re-scan and re-verify against durable writes: the
+    // branch worktree's blocking lock spans the whole sync.
+    let _lock = crate::artifacts::acquire_spec_lock(&wt_apg)?;
+
+    // Current branch: nothing moved, so there is nothing to re-scan or verify.
+    if !rebase_branch_onto_default(apg_root, name)? {
+        return Ok(());
+    }
+
+    // The rebase moved the branch HEAD, so the branch graph is now stale: rebuild
+    // it from the rebased worktree and re-run the coherence gate against it.
+    let rescan = rescan.unwrap_or(&real_scan);
+    rescan(&wt_dir)?;
+    plan_cmd::plan_verify_at(&wt_apg, name)?;
+    Ok(())
+}
 
 /// Rebase the project branch `name` onto the default branch inside the
 /// project's worktree, then leave the branch ref, its HEAD and the working tree

@@ -105,11 +105,10 @@ pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
                 anyhow::bail!("usage: apg project sync <name>");
             };
             let apg_root = require_apg_root()?;
-            if sync::rebase_branch_onto_default(&apg_root, name)? {
-                println!("Project `{name}` rebased onto the default branch.");
-            } else {
-                println!("Project `{name}` is already current; nothing to sync.");
-            }
+            // The production real scan is the re-scan seam; a current branch is a
+            // no-op inside the core, a rebased branch is re-scanned and re-verified.
+            sync::project_sync_at(&apg_root, name, None)?;
+            println!("Project `{name}` synced with the default branch.");
             Ok(())
         }
         "resolve" => project_resolve(&args[1..]),
