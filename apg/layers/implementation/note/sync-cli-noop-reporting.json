@@ -4,6 +4,12 @@
   "name": "sync-cli-noop-reporting",
   "body": "project_sync prints the same success line whether project_sync_at rebased a behind branch or no-opped a current one, because project_sync_at returns unit; upgrade the core to return an outcome (bool or small enum) and have the wrapper print \"already current\" separately if apg project sync must report the no-op distinctly.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.sync.project_sync",
+      "properties": {}
+    }
+  ],
   "in": []
 }
