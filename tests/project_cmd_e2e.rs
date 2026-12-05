@@ -6139,6 +6139,162 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `apg project sync <name>` on a branch whose commit conflicts with a new
+    /// default-branch commit aborts the rebase with a named refusal: the branch
+    /// head, the default branch and the worktree are left exactly as they were
+    /// (branch checked out, clean, no rebase in progress), and the project
+    /// (worktree/branch/registry row) survives so it stays retryable.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/worktree/conflicted rebase/spawned apg); run via cargo test-e2e"]
+    fn project_sync_refuses_a_conflicted_rebase() {
+        // The same fixture task-7/8 use: the versioned `apg/` layout plus real
+        // Go sources, driven by the REAL candidate binary.
+        let (base, repo_dir, home) = warm_scratch("sync-conflict");
+
+        // A file both sides will change on the SAME line — the genuine rebase
+        // conflict. Seed it on the default before the branch is started, so its
+        // worktree carries it too.
+        std::fs::write(repo_dir.join("conflict.txt"), "base line\n").unwrap();
+        wt_commit(&repo_dir, &["conflict.txt"], "seed conflict file");
+
+        // Main must carry a fresh scan: `project start` seeds the branch graph
+        // from it.
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(&repo_dir, &home, &["project", "start", "mini"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join(specs::LAYOUT).join(".worktrees").join("mini");
+
+        // The branch changes the line...
+        std::fs::write(wt.join("conflict.txt"), "branch line\n").unwrap();
+        let branch_before = wt_commit(&wt, &["conflict.txt"], "branch change");
+
+        // ...and the default changes the same line differently: replaying the
+        // branch commit onto the default tip is a genuine rebase conflict.
+        std::fs::write(repo_dir.join("conflict.txt"), "main line\n").unwrap();
+        wt_commit(&repo_dir, &["conflict.txt"], "main change");
+        let default_before = {
+            let main_repo = git2::Repository::open(&repo_dir).unwrap();
+            main_repo
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id()
+                .to_string()
+        };
+        assert_ne!(
+            branch_before, default_before,
+            "the branch and the default must have diverged"
+        );
+
+        // `apg project sync` from the MAIN checkout's CLI refuses: the rebase
+        // conflicts and is aborted, and the refusal names that abort.
+        let sync = warm_run(&repo_dir, &home, &["project", "sync", "mini"]);
+        assert!(
+            !sync.status.success(),
+            "a conflicted sync must fail: {}",
+            String::from_utf8_lossy(&sync.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&sync.stderr);
+        assert!(
+            stderr.contains("refused:"),
+            "the refusal must be named: {stderr}"
+        );
+        assert!(
+            stderr.contains("rebasing project `mini` onto `main`"),
+            "the refusal must name the project and the default branch: {stderr}"
+        );
+        assert!(
+            stderr.contains("aborted"),
+            "the refusal must state the rebase was aborted: {stderr}"
+        );
+        assert!(
+            stderr.contains("conflict") || stderr.contains("could not apply cleanly"),
+            "the refusal must name the conflict: {stderr}"
+        );
+
+        // The branch head and the default head are unchanged.
+        let after = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            after
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id()
+                .to_string(),
+            default_before,
+            "a refused sync must not move the default branch"
+        );
+        let branch_after = after
+            .find_branch("mini", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap()
+            .id()
+            .to_string();
+        assert_eq!(
+            branch_after, branch_before,
+            "a refused sync must leave the branch head unchanged"
+        );
+
+        // The worktree is left exactly as it was: still on `mini`, clean, with
+        // no rebase/merge in progress, still carrying the branch's own change.
+        let wt_repo = git2::Repository::open(&wt).unwrap();
+        assert_eq!(
+            wt_repo.head().unwrap().shorthand(),
+            Some("mini"),
+            "the worktree must still have the project branch checked out"
+        );
+        assert_eq!(
+            wt_repo.state(),
+            git2::RepositoryState::Clean,
+            "the aborted rebase must leave no rebase/merge in progress"
+        );
+        assert!(git::checkout_clean(&wt), "the worktree must be left clean");
+        assert_eq!(
+            std::fs::read_to_string(wt.join("conflict.txt")).unwrap(),
+            "branch line\n",
+            "the aborted rebase must restore the branch's own content"
+        );
+
+        // The project survives the refusal — branch, worktree and registry row
+        // — so it stays retryable.
+        assert!(
+            after.find_branch("mini", git2::BranchType::Local).is_ok(),
+            "the project branch must survive the refusal"
+        );
+        assert!(
+            after.find_worktree("mini").is_ok(),
+            "the project worktree must stay registered"
+        );
+        assert!(wt.is_dir(), "the project worktree dir must survive");
+        let resolve = warm_run(&repo_dir, &home, &["project", "resolve", "mini"]);
+        assert!(
+            resolve.status.success(),
+            "the project registry row must survive the refusal: {}",
+            String::from_utf8_lossy(&resolve.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&resolve.stdout).trim(),
+            wt.canonicalize().unwrap().display().to_string(),
+            "the registry row must still resolve to the worktree"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     // ------------------------------------------------------------------
     // phase-02 task-1 (e2e, real candidate binary + in-test hermetic
     // agent-only fixture): a merge that adds `.opencode/agents/rebuild-extra.md`
