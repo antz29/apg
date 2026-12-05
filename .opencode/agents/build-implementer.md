@@ -366,13 +366,13 @@ the read-only `apg_review`, make the fix or propose a wont-fix, and return an
   `ruby -c` over `Formula/*.rb` → the shell syntax check (`sh -n install.sh`
   plus `bash -n` over each `scripts/*.sh`, per shebang) → `cargo fmt --check`
   → the **build budget** step — `enforce_build_budget`: measure the checkout's
-  derived build trees (the main `target/` plus the six
-  `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target` roots), and
+  derived build trees (the main `target/` plus the eight
+  `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib,terraformlib,biceplib}/target` roots), and
   when that output exceeds the `APG_GATE_BUILD_BUDGET` ceiling (default
   10 GiB) reclaim it through the same path as `--reclaim` and carry on — no
   human sign-off; an invalid budget or a lock failure stops the gate closed
   before any build step, and an exported non-empty `CARGO_TARGET_DIR` makes
-  the step a no-op → `cargo clippy --all-targets -- -D warnings` →
+  the step a no-op (its `--reclaim` form refuses with a named error) → `cargo clippy --all-targets -- -D warnings` →
   `cargo build` → `cargo test --lib` (the unit+int default suite; the lib
   target links no test target under `tests/`, so the e2e crates are never
   built by the default step) → the
@@ -394,7 +394,7 @@ the read-only `apg_review`, make the fix or propose a wont-fix, and return an
   `HERMETIC_E2E_EXCLUDES` classification (one entry per scenario, never a
   glob), and the build-budget machinery (`build_budget`, the cross-process
   `build-budget.lock`, `enforce_build_budget`, and the `--reclaim` /
-  `--reclaim --selftest` modes, whose removal set is the same six-crate
+  `--reclaim --selftest` modes, whose removal set is the same eight-crate
   roots the budget measures).
 - **Also run the standalone crates' tests** (`cargo test --manifest-path
   src/{rustlib,pylib,structlib,agentlib}/Cargo.toml`).

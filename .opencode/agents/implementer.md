@@ -449,7 +449,8 @@ reviewer:    apg_review_reject <f>                               → status = op
 - **Language/layout**: Rust, edition 2024 — a top-level `src/*.rs` module set
   (`main.rs`, `lib.rs`, `scan.rs`, `query.rs`, `session.rs`, `pipeline.rs`,
   `graph.rs`, `cleanup.rs`, `logging.rs`, `specs.rs`, `warm.rs`, `testutil.rs`,
-  `cobol.rs`, `ps.rs`, `registry.rs`) plus **directory modules**: a
+  `cobol.rs`, `ps.rs`, `registry.rs`, `terraform.rs`, `bicep.rs`,
+  `spec_conflict.rs`, `spec_merge.rs`) plus **directory modules**: a
   `src/<module>/mod.rs` tree for `artifacts`, `cache`, `git`, `impact`,
   `incremental`, `ingest`, `layers`, `load`, `plan_cmd`, `project_cmd`, and
   `splice`, and the `src/<module>.rs` + `src/<module>/**` pairs for `classify`,
@@ -457,7 +458,8 @@ reviewer:    apg_review_reject <f>                               → status = op
   `schema`, `spec_lint`, `timing`, and `version_gate`.
 - **Tests layout**: production stays in `src/*.rs` / `src/<module>/**`; unit/int
   tests live in sibling `src/<module>/tests.rs` files (inner `unit`/`int`
-  submodules); e2e integration crates live under top-level `tests/**`
+  submodules; `src/tests.rs` at the crate root); e2e integration crates live
+  under top-level `tests/**`
   (`tests/*_e2e.rs`, `mod e2e`, `#[ignore]`d), with shared helpers in
   `tests/common/mod.rs` or `apg::testutil`. Helpers are never duplicated per
   tier. The language frontends are separate projects whose tests are not yours.
@@ -566,10 +568,12 @@ reviewer:    apg_review_reject <f>                               → status = op
   `Formula/*.rb` → the shell syntax check (`sh -n install.sh` plus `bash -n`
   over each `scripts/*.sh`, per shebang) → `cargo fmt --check` → the
   **build budget** step (measures the checkout's derived build trees — the
-  main `target/` plus the six
-  `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib}/target` roots — and
-  auto-reclaims them when they exceed the `APG_GATE_BUILD_BUDGET` ceiling,
-  default 10 GiB; an exported non-empty `CARGO_TARGET_DIR` makes it a no-op)
+  main `target/` plus the eight
+  `src/{rustlib,structlib,pylib,cobollib,pslib,agentlib,terraformlib,biceplib}/target`
+  roots — and auto-reclaims them when they exceed the `APG_GATE_BUILD_BUDGET`
+  ceiling, default 10 GiB; while an exported non-empty `CARGO_TARGET_DIR`
+  points at an explicit target root the automatic step does nothing and
+  `--reclaim` refuses with a named error)
   → `cargo clippy --all-targets -- -D warnings` →
   `cargo build` → `cargo test --lib` (the unit+int default suite) → the
   `opencode-suite/node_modules` bootstrap (when absent or lacking the
