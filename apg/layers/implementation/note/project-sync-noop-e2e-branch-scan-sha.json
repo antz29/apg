@@ -1,0 +1,9 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "project-sync-noop-e2e-branch-scan-sha",
+  "body": "The project-sync no-op e2e captures the branch Scan.git_sha before sync as the branch's project-start seeding sha, not the branch-only commit, because no scan runs after that commit; the test asserts the sha is unchanged across sync rather than equal to the branch head. Upgrade if a later change makes sync re-seed the branch graph on a current branch.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
