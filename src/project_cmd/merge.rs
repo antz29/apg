@@ -113,11 +113,12 @@ pub fn project_merge_at(
     // the branch checked out in it.
     let wt_dir = git::project_worktree_dir(&identity.main_root, name);
     let repo = git2::Repository::open(&identity.main_root)?;
-    let branch = repo.find_branch(name, git2::BranchType::Local).map_err(|_| {
-        anyhow::anyhow!(
-            "no project `{name}`: branch `{name}` does not exist. Fix: `apg project start {name}` from the main checkout."
-        )
-    })?;
+    repo.find_branch(name, git2::BranchType::Local)
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "no project `{name}`: branch `{name}` does not exist. Fix: `apg project start {name}` from the main checkout."
+            )
+        })?;
     if !wt_dir.is_dir() {
         anyhow::bail!(
             "no project `{name}`: expected worktree {} does not exist. Fix: `apg project start {name}` from the main checkout.",
@@ -191,7 +192,14 @@ pub fn project_merge_at(
     // empty duplicate commit. Conflicts are a hard refusal with a manual fix line.
     let head_commit = repo.head()?.peel_to_commit()?;
     let pre_merge = head_commit.id();
-    let their = branch.get().peel_to_commit()?;
+    // The sync above may have rebased the project branch, moving
+    // `refs/heads/<name>` after the reference was first looked up; git2
+    // references are load-time snapshots, so re-resolve the tip here so the
+    // landing takes the rebased branch's tree. A no-op sync leaves it unchanged.
+    let their = repo
+        .find_branch(name, git2::BranchType::Local)?
+        .get()
+        .peel_to_commit()?;
     if their.id() == head_commit.id() {
         anyhow::bail!(
             "nothing to merge: project `{name}` has no commits beyond the default branch. Fix: work inside {} and commit changes first.",
