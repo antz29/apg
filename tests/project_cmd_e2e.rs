@@ -5838,6 +5838,199 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `apg project sync <name>` brings a branch that is both behind and ahead
+    /// of the default branch current: from the main checkout's CLI it rebases
+    /// the branch onto the default tip inside its worktree, re-scans the branch
+    /// graph, and re-verifies its plan — while the default branch is never
+    /// moved. The branch ends up rebased onto main carrying both sides' files.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/worktree/rebase/scan/spawned apg); run via cargo test-e2e"]
+    fn project_sync_rebases_a_behind_branch() {
+        // The versioned `apg/` layout `apg init` scaffolds plus real Go
+        // sources, driven by the REAL candidate binary — the same fixture the
+        // CLI merge test above uses.
+        let (base, repo_dir, home) = warm_scratch("sync");
+
+        // Main must carry a fresh scan: `project start` seeds the branch graph
+        // from it.
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(&repo_dir, &home, &["project", "start", "mini"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join(specs::LAYOUT).join(".worktrees").join("mini");
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        let main_repo = git2::Repository::open(&repo_dir).unwrap();
+        let start_tip = main_repo.head().unwrap().peel_to_commit().unwrap();
+
+        // A minimal verify-passing plan, authored in the branch's transient
+        // store (`.trans` never commits) — the same plan shape the merge e2e
+        // fixtures write; the sync's re-verify runs this plan's gate.
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
+        artifacts::write_jsonl_and_reingest(
+            &wt_apg,
+            &plan_path,
+            "mini",
+            &[
+                Record::Plan {
+                    fqn: "mini/plan".into(),
+                    title: "Mini plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "mini/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the synced change-set".into(),
+                    status: "pending".into(),
+                },
+                Record::Contains {
+                    from: "mini/plan".into(),
+                    to: "mini/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Task {
+                    fqn: "mini/plan.phase-01.task-1".into(),
+                    title: "touch go.scratch/a.A".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "mini/plan.phase-01.task-1".into(),
+                    to: "go.scratch/a.A".into(),
+                },
+                Record::Contains {
+                    from: "mini/plan.phase-01".into(),
+                    to: "mini/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // One branch-only commit: the branch is now ahead of the default.
+        std::fs::write(wt.join("branch-only.txt"), "branch change\n").unwrap();
+        let branch_before = wt_commit(&wt, &["branch-only.txt"], "branch-only change");
+
+        // One main-only commit on the default branch: the branch is now also
+        // behind by one.
+        std::fs::write(repo_dir.join("main-only.txt"), "main change\n").unwrap();
+        wt_commit(&repo_dir, &["main-only.txt"], "main-only change");
+        let main_before = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+        assert_ne!(
+            main_before.to_string(),
+            start_tip.id().to_string(),
+            "the main-only commit must advance the default branch"
+        );
+
+        // The branch graph is read through the candidate binary from inside the
+        // worktree (walk-up discovery finds the worktree's own `db.lbug`).
+        let branch_scan_sha = |wt: &Path| -> String {
+            let out = warm_run(wt, &home, &["query", "MATCH (s:Scan) RETURN s.git_sha"]);
+            assert!(
+                out.status.success(),
+                "read the branch Scan row: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .last()
+                .map(|l| l.trim().to_string())
+                .unwrap_or_default()
+        };
+        let seeded_sha = branch_scan_sha(&wt);
+
+        // `apg project sync` from the MAIN checkout's CLI.
+        let sync = warm_run(&repo_dir, &home, &["project", "sync", "mini"]);
+        assert!(
+            sync.status.success(),
+            "project sync: {}",
+            String::from_utf8_lossy(&sync.stderr)
+        );
+
+        // The default branch is untouched at its pre-sync tip.
+        let after = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            after.head().unwrap().peel_to_commit().unwrap().id(),
+            main_before,
+            "sync must never move the default branch"
+        );
+
+        // The branch head is a NEW commit rebased onto (with its single parent
+        // as) the default tip — the default tip is an ancestor — and the old
+        // branch tip is no longer the head.
+        let branch_after = after
+            .find_branch("mini", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap();
+        let branch_after_sha = branch_after.id().to_string();
+        assert_ne!(
+            branch_after_sha, branch_before,
+            "the rebase must rewrite the branch history"
+        );
+        assert_eq!(
+            branch_after.parent_count(),
+            1,
+            "the rebased branch head has a single parent"
+        );
+        assert_eq!(
+            branch_after.parent(0).unwrap().id(),
+            main_before,
+            "the rebased branch head's parent is the default tip"
+        );
+        assert_eq!(
+            after.merge_base(branch_after.id(), main_before).unwrap(),
+            main_before,
+            "the default tip must be an ancestor of the branch head"
+        );
+
+        // Both sides' files survive the rebase, in the head tree and worktree.
+        let tree = branch_after.tree().unwrap();
+        for rel in ["branch-only.txt", "main-only.txt"] {
+            assert!(
+                tree.get_path(Path::new(rel)).is_ok(),
+                "the rebased head must carry `{rel}`"
+            );
+            assert!(wt.join(rel).exists(), "the worktree must carry `{rel}`");
+        }
+
+        // The branch graph was re-scanned: its Scan row is re-anchored to the
+        // new branch head. The plan re-verifies against that fresh graph — which
+        // the sync itself already ran, so a green explicit verify agrees.
+        assert_ne!(
+            seeded_sha, branch_after_sha,
+            "the pre-sync branch graph must not already be on the rebased head"
+        );
+        assert_eq!(
+            branch_scan_sha(&wt),
+            branch_after_sha,
+            "the sync must re-scan the branch graph onto the rebased head"
+        );
+        let verify = warm_run(&wt, &home, &["plan", "verify", "mini"]);
+        assert!(
+            verify.status.success(),
+            "the synced branch's plan must verify: {}",
+            String::from_utf8_lossy(&verify.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&verify.stdout).contains("Verify gate passed for mini"),
+            "the synced branch's plan must pass the gate: {}",
+            String::from_utf8_lossy(&verify.stdout)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     // ------------------------------------------------------------------
     // phase-02 task-1 (e2e, real candidate binary + in-test hermetic
     // agent-only fixture): a merge that adds `.opencode/agents/rebuild-extra.md`
