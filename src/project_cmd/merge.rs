@@ -1,14 +1,18 @@
-//! `apg project merge` — verify gate → merge-strength validation → squashed
-//! landing → main rebuild → self-cleanup. The change-set lands as exactly one
-//! squashed commit whose single parent is the pre-merge default-branch tip and
-//! whose tree is the merged tree — never a fast-forward and never a two-parent
-//! merge commit. A change-set whose merged tree already equals the default
-//! branch's tree (an already-landed leftover) is refused rather than landed as
-//! an empty duplicate commit. A failed rebuild — or a rebuild that surfaces a
-//! merged spec violation, drops a `Language` root the branch graph carried or
-//! leaves main's graph stale — rolls the landing back: the default branch is
-//! reset to the pre-merge commit and a stale main derived graph discarded, so
-//! the merge is unlanded and retryable.
+//! `apg project merge` — sync → verify gate → merge-strength validation →
+//! squashed landing → main rebuild → self-cleanup. The project branch is synced
+//! first: a behind branch is rebased onto the default branch and its graph
+//! re-scanned and re-verified, so the gate and landing see the current tip; a
+//! current branch is a no-op. A conflicted sync refuses before the default
+//! branch is touched. The change-set then lands as exactly one squashed commit
+//! whose single parent is the pre-merge default-branch tip and whose tree is
+//! the merged tree — never a fast-forward and never a two-parent merge commit.
+//! A change-set whose merged tree already equals the default branch's tree (an
+//! already-landed leftover) is refused rather than landed as an empty duplicate
+//! commit. A failed rebuild — or a rebuild that surfaces a merged spec
+//! violation, drops a `Language` root the branch graph carried or leaves main's
+//! graph stale — rolls the landing back: the default branch is reset to the
+//! pre-merge commit and a stale main derived graph discarded, so the merge is
+//! unlanded and retryable.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -40,7 +44,10 @@ pub(crate) fn project_merge(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// Core of `project merge` (split for tests). The default `rebuild` is a real
-/// `apg scan` of the main checkout; tests override it. After the rebuild
+/// `apg scan` of the main checkout; tests override it. It is first handed to
+/// [`super::sync::project_sync_at`] so a behind branch is rebased and re-scanned
+/// before the verify gate (a current branch is a no-op), then it drives the
+/// post-merge main rebuild. After the rebuild
 /// succeeds, every merged `implemented-by` target is validated against main's
 /// rebuilt code universe (a no-op planned set), so a rebuild that omitted a
 /// claimed code FQN cannot land a spec-violating index, and the rebuilt graph is
@@ -149,6 +156,15 @@ pub fn project_merge_at(
     // behind an in-flight write and verifies/merges against the settled branch
     // database between writes.
     let _lock = crate::artifacts::acquire_spec_lock(&wt_apg)?;
+    // Sync first: bring a behind branch current (rebase onto the default, then
+    // re-scan and re-verify its graph) before the verify gate and the landing
+    // see it, so the merge lands the rebased tip. A current branch is a no-op; a
+    // conflicted sync refuses here, before the default branch is touched. The
+    // merge's rebuild seam drives the sync's branch re-scan, so the merge never
+    // duplicates the rebase and the same seam still drives the post-merge main
+    // rebuild below.
+    let rebuild = rebuild.unwrap_or(&real_scan);
+    crate::project_cmd::sync::project_sync_at(main_apg_root, name, Some(rebuild))?;
     if !wt_apg.join(specs::TRANS).join("db.lbug").exists() {
         anyhow::bail!(
             "refused: project `{name}` has no branch graph — run `apg scan` inside {} first (a verdict is only meaningful against the branch's graph).",
@@ -202,7 +218,6 @@ pub fn project_merge_at(
     // unregistered + removed and the project branch deleted (safe: the merged
     // branch is by definition merged into the default branch; the default branch
     // itself is hard-refused inside delete_branch).
-    let rebuild = rebuild.unwrap_or(&real_scan);
     let rebuilt_and_valid = rebuild_catching_panic(&identity.main_root, rebuild).and_then(|()| {
         // Read the merged layer store and validate every `implemented-by`
         // target against the rebuilt code. Main carries no planned nodes, so
