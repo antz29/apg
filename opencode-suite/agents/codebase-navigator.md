@@ -424,11 +424,20 @@ records from the plan file, then re-scan.
 A change-set is a **project** = a git branch + worktree. Run **`apg project start <name>`** from
 the **main checkout**: it creates `<main>/apg/.worktrees/<name>`, branches off the default
 branch, seeds the branch DB from main's current scan (`apg scan` on main first), and prints the
-worktree path. Sessions and agents then run with **cwd inside that worktree** — walk-up
+worktree path. When the default branch has moved ahead of the project branch, **`apg project
+sync <name>`** (also from the main checkout) brings it current: it rebases the branch onto the
+default branch inside its own worktree, then re-scans and re-verifies the branch graph. A
+current branch is a no-op, and a conflicted or failed rebase is aborted with a named refusal,
+leaving the default branch, the project branch and its worktree unchanged and the project
+retryable. Sessions and agents then run with **cwd inside that worktree** — walk-up
 discovery finds its own `apg/` and branch DB. **Main is never a mutation place**: the guarded
 node/edge/plan/review mutations refuse outside a project worktree, on the project branch. Main
-is integrated only via **`apg project merge <name>`** (verify gate → merge → guarded main
-rebuild), with exactly two carve-outs: the **`agent-builder`** commits its main-checkout
+is integrated only via **`apg project merge <name>`**, which first syncs a behind branch (the
+same rebase → re-scan → re-verify, a current branch a no-op), then runs the verify gate and the
+merge-strength check and lands the change-set as exactly one squashed commit on the default
+branch — single parent = the pre-merge default tip, tree = the merged tree, never a
+fast-forward and never a two-parent merge — then the guarded main rebuild; with exactly two
+carve-outs: the **`agent-builder`** commits its main-checkout
 maintenance on main — the `.opencode/agents/**` scaffold, the repo-root `opencode.json` model
 map, and the repo-root `AGENTS.md` hygiene (see `opencode-suite/agents/agent-builder.md`) — and
 the consented **`release-agent`** writes its per-repo release artefacts on main. Nothing else
@@ -448,8 +457,8 @@ the lock is held it waits (never fails), and inside one critical section it writ
 makes exactly one commit and projects into the database, then releases back to read-only. No
 session is started, saved or ended, and `apg session save` is removed (not a no-op) — a write with
 no live session is impossible by construction. `apg_query` and `apg_spec_lint` read the project's
-current state, and `apg scan`/`apg project merge` need no save+end — they simply run between
-writes.
+current state, and `apg scan`/`apg project sync`/`apg project merge` need no save+end — they
+simply run between writes.
 **A blocked step is a stop, never a workaround** — for you and every subagent you dispatch. A
 refused tool or permission is reported verbatim and routed (fix the tool/agent, or ask the
 user); a command is never smuggled through another allowed command (a shell wrapper, `-exec`,
@@ -660,7 +669,7 @@ edges (no lost requirements, no cycles) via `apg_query`.
 [--language …] [--exclude-path …] [--module …]` rebuilds the one derived database,
 `apg/.trans/db.lbug` (from the `apg/layers/**` node files and the scanned code); `apg query
 [--json] "<cypher>"`; `apg node`/`apg edge` are the durable surface (each write takes the
-blocking worktree lock); `apg plan …`; `apg project start|merge`; `apg review add|action|resolve|reject|list`; `apg --version`.
+blocking worktree lock); `apg plan …`; `apg project start|sync|merge`; `apg review add|action|resolve|reject|list`; `apg --version`.
 Test tiers: **unit** (one unit, pure in-memory), **int** (two or more, still pure), **e2e** (any
 real I/O — filesystem including `temp_dir()`, `db.lbug`, git, a process spawn). The four
 invocations are `cargo test --lib` (unit+int, seconds, the default gate), `cargo test-unit`,
