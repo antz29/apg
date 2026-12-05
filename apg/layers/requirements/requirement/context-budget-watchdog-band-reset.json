@@ -1,0 +1,11 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-watchdog-band-reset",
+  "body": "A fill below the pause threshold resets the recorded admission band, so re-crossing the threshold admits the instruction again.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": []
+}
