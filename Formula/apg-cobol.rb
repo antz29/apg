@@ -8,14 +8,14 @@ class ApgCobol < Formula
   desc "COBOL scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.34.1",
-      revision: "e692c8a1038c5cd710a8059b185178750af41fcc"
+      tag:      "v0.35.0",
+      revision: "c5bac4f7a5758f099898010174991a903ee6cd16"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.34.1"
-    rebuild 30
+    root_url "https://github.com/antz29/apg/releases/download/v0.35.0"
+    rebuild 31
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "1642f51a7c2c84cdbd6bfe1e2ca2e9a2febc050a0e9f45f55bcb55e3ff996426"
   end
 

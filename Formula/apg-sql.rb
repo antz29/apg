@@ -7,14 +7,14 @@ class ApgSql < Formula
   desc "T-SQL scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.34.1",
-      revision: "e692c8a1038c5cd710a8059b185178750af41fcc"
+      tag:      "v0.35.0",
+      revision: "c5bac4f7a5758f099898010174991a903ee6cd16"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.34.1"
-    rebuild 26
+    root_url "https://github.com/antz29/apg/releases/download/v0.35.0"
+    rebuild 27
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "a00cf95906b9d32b549220e2f25a38356f56699340050f0bad36a14af6904a06"
   end
 
