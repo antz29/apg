@@ -54,12 +54,13 @@ pub(crate) fn project_sync(args: &[String]) -> anyhow::Result<()> {
 /// and a later one queues behind the whole sync. A conflicted or failed rebase
 /// is aborted with its named refusal (from [`rebase_branch_onto_default`]),
 /// leaving the branch, its worktree and the default branch untouched and the
-/// project retryable.
+/// project retryable. Returns `true` when the rebase moved the branch and the
+/// re-scan/re-verify ran, `false` when the branch was already current.
 pub(crate) fn project_sync_at(
     apg_root: &Path,
     name: &str,
     rescan: Option<&ScanFn>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let identity = git::repo_identity(apg_root)?;
     if identity.is_worktree {
         anyhow::bail!(
@@ -83,7 +84,7 @@ pub(crate) fn project_sync_at(
 
     // Current branch: nothing moved, so there is nothing to re-scan or verify.
     if !rebase_branch_onto_default(apg_root, name)? {
-        return Ok(());
+        return Ok(false);
     }
 
     // The rebase moved the branch HEAD, so the branch graph is now stale: rebuild
@@ -91,7 +92,7 @@ pub(crate) fn project_sync_at(
     let rescan = rescan.unwrap_or(&real_scan);
     rescan(&wt_dir)?;
     plan_cmd::plan_verify_at(&wt_apg, name)?;
-    Ok(())
+    Ok(true)
 }
 
 /// Rebase the project branch `name` onto the default branch inside the
