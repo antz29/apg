@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { mainCheckoutRoot, resolveProjectWorktree, runCli, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgProjectInput = { project: string; action: "start" | "verify" | "merge" | "claim" }
+type ApgProjectInput = { project: string; action: "start" | "verify" | "merge" | "sync" | "claim" }
 
 export default Plugin.define({
   id: "apg_project",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_project",
         options: { codemode: false },
         description:
-          "Project lifecycle. `start <project>` — run from the MAIN checkout: creates the project worktree at <main>/apg/.worktrees/<project>, a branch off the repo's default branch, and seeds the branch DB by copying the main checkout's current scan (run `apg scan` on main first — start refuses a stale or missing scan); the binary prints the worktree path, and suite tools take a registered project name, resolve it to that worktree, and run with it as cwd — so sessions operate with cwd inside it. `verify <project>` — the pre-merge coherence gate (`apg plan verify`): every planned node realized, all feedback resolved, derived solution coverage holds; read-only. `merge <project>` — run from the MAIN checkout: verify gate → merge the project branch → rebuild main's graph (guarded: it must be fresh for the merged HEAD and keep every Language root the branch carried). `claim <project>` — take ownership of an ownerless registered project (e.g. one recorded by `apg project reconstruct`): replaces the single owner with the calling session, reports the previous owner, and refuses `main` and an unregistered name. Main is never a mutation place.",
+          "Project lifecycle. `start <project>` — run from the MAIN checkout: creates the project worktree at <main>/apg/.worktrees/<project>, a branch off the repo's default branch, and seeds the branch DB by copying the main checkout's current scan (run `apg scan` on main first — start refuses a stale or missing scan); the binary prints the worktree path, and suite tools take a registered project name, resolve it to that worktree, and run with it as cwd — so sessions operate with cwd inside it. `verify <project>` — the pre-merge coherence gate (`apg plan verify`): every planned node realized, all feedback resolved, derived solution coverage holds; read-only. `merge <project>` — run from the MAIN checkout: verify gate → merge the project branch → rebuild main's graph (guarded: it must be fresh for the merged HEAD and keep every Language root the branch carried). `sync <project>` — run from the MAIN checkout: brings a behind project branch current by rebasing it onto the repo's default branch inside its worktree, then re-scans and re-verifies the branch graph; a branch already current is a no-op, and a conflicted rebase is aborted with a named refusal that leaves the default branch, the project branch and its worktree unchanged (retryable). `claim <project>` — take ownership of an ownerless registered project (e.g. one recorded by `apg project reconstruct`): replaces the single owner with the calling session, reports the previous owner, and refuses `main` and an unregistered name. Main is never a mutation place.",
         input: {
           type: "object",
           properties: {
@@ -19,7 +19,7 @@ export default Plugin.define({
               type: "string",
               description: "The registered project name (as recorded by `apg project start` / `apg init`). The tool resolves it to that project's worktree.",
             },
-            action: { type: "string", description: '"start", "verify", "merge", or "claim" (required).' },
+            action: { type: "string", description: '"start", "verify", "merge", "sync", or "claim" (required).' },
           },
           required: ["project", "action"],
           additionalProperties: false,
@@ -44,9 +44,9 @@ export default Plugin.define({
             const cli = action === "verify" ? ["plan", "verify", project] : ["project", "claim", project]
             return { content: await runInProject(merged, cli) }
           }
-          // start/merge are main-checkout operations and need no registry row
+          // start/merge/sync are main-checkout operations and need no registry row
           // (start creates it): run from the main root, never the caller's cwd.
-          if (action === "start" || action === "merge") {
+          if (action === "start" || action === "merge" || action === "sync") {
             const main = await mainCheckoutRoot(merged)
             if (!main) {
               return {
@@ -56,7 +56,7 @@ export default Plugin.define({
             }
             return { content: await runCli(merged, ["project", action, project], main.root) }
           }
-          return { content: 'Error: action must be "start", "verify", "merge", or "claim"' }
+          return { content: 'Error: action must be "start", "verify", "merge", "sync", or "claim"' }
         },
       })
     })
