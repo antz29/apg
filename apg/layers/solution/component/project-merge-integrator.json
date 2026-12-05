@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "project-merge-integrator",
-  "body": "The project merge act: the verify gate, the merge-strength check, the branch merge, the main graph rebuild and the project self-clean, ordered so a merge lands only with its graph.",
+  "body": "The project merge act: the verify gate, the merge-strength check, the rebase of a behind branch with its re-scan and re-verify, the squashed landing, the main graph rebuild and the project self-clean, landing a merge only with its graph.",
   "properties": {},
   "out": [
     {
