@@ -5681,17 +5681,20 @@ mod e2e {
         .unwrap();
 
         let main_repo = git2::Repository::open(&repo_dir).unwrap();
-        let branch_tip = main_repo
+        let pre_merge = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let branch_commit = main_repo
             .find_branch("agents", git2::BranchType::Local)
             .unwrap()
             .get()
             .peel_to_commit()
-            .unwrap()
-            .id();
+            .unwrap();
+        let branch_tip = branch_commit.id();
+        let branch_tree = branch_commit.tree_id();
 
-        // `apg project merge` from the MAIN checkout's CLI: verify -> ff ->
-        // unguarded main rebuild (the real pipeline, agentfrontend included) ->
-        // self-cleanup. The rebuild must report success, never a caught panic.
+        // `apg project merge` from the MAIN checkout's CLI: verify -> one
+        // squashed commit on main -> unguarded main rebuild (the real pipeline,
+        // agentfrontend included) -> self-cleanup. The rebuild must report
+        // success, never a caught panic.
         let merge = warm_run(&repo_dir, &home, &["project", "merge", "agents"]);
         let merge_err = String::from_utf8_lossy(&merge.stderr);
         assert!(merge.status.success(), "project merge: {merge_err}");
@@ -5700,11 +5703,35 @@ mod e2e {
             "the post-merge rebuild must not panic: {merge_err}"
         );
 
+        // The landing is one squashed commit: a new commit (never the branch
+        // tip) with a single parent — main's pre-merge tip — carrying the
+        // merged (branch) tree.
         let after = git2::Repository::open(&repo_dir).unwrap();
-        assert_eq!(
-            after.head().unwrap().peel_to_commit().unwrap().id(),
+        let landed = after.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            landed.id(),
+            pre_merge,
+            "main must advance one commit beyond its pre-merge tip"
+        );
+        assert_ne!(
+            landed.id(),
             branch_tip,
-            "merge must fast-forward the default branch to the branch tip"
+            "the landing must be a new squashed commit, not the branch tip"
+        );
+        assert_eq!(
+            landed.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            landed.parent(0).unwrap().id(),
+            pre_merge,
+            "the single parent must be main's pre-merge tip"
+        );
+        assert_eq!(
+            landed.tree_id(),
+            branch_tree,
+            "the landed tree must equal the merged (branch) tree"
         );
         assert!(
             !wt.exists(),
