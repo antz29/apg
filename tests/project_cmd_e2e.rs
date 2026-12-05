@@ -6265,8 +6265,10 @@ mod e2e {
             "the refusal must state the rebase was aborted: {stderr}"
         );
         assert!(
-            stderr.contains("conflict") || stderr.contains("could not apply cleanly"),
-            "the refusal must name the conflict: {stderr}"
+            stderr.contains(
+                "refused: rebasing project `mini` onto `main` could not apply cleanly; the rebase was aborted"
+            ),
+            "the refusal must name the deterministic conflict arm: {stderr}"
         );
 
         // The branch head and the default head are unchanged.
