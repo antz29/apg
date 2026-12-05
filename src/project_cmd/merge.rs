@@ -1,9 +1,14 @@
-//! `apg project merge` — verify gate → merge-strength validation → merge →
-//! main rebuild → self-cleanup. A failed rebuild — or a rebuild that surfaces a
+//! `apg project merge` — verify gate → merge-strength validation → squashed
+//! landing → main rebuild → self-cleanup. The change-set lands as exactly one
+//! squashed commit whose single parent is the pre-merge default-branch tip and
+//! whose tree is the merged tree — never a fast-forward and never a two-parent
+//! merge commit. A change-set whose merged tree already equals the default
+//! branch's tree (an already-landed leftover) is refused rather than landed as
+//! an empty duplicate commit. A failed rebuild — or a rebuild that surfaces a
 //! merged spec violation, drops a `Language` root the branch graph carried or
-//! leaves main's graph stale — rolls the merge back: the default branch is reset
-//! to the pre-merge commit and a stale main derived graph discarded, so the merge
-//! is unlanded and retryable.
+//! leaves main's graph stale — rolls the landing back: the default branch is
+//! reset to the pre-merge commit and a stale main derived graph discarded, so
+//! the merge is unlanded and retryable.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -162,9 +167,12 @@ pub fn project_merge_at(
     // branch graph.
     merge_strength_check(&wt_apg, name)?;
 
-    // Merge the project branch into the default branch (git2, from the main
-    // checkout): fast-forward when the default has not moved, otherwise a
-    // merge commit. Conflicts are a hard refusal with a manual fix line.
+    // Squash-land the project onto the default branch (git2, from the main
+    // checkout): exactly one squashed commit whose single parent is the
+    // pre-merge tip and whose tree is the merged tree. Never a fast-forward and
+    // never a two-parent merge commit; a change-set already landed (its merged
+    // tree equals the default branch's tree) is refused rather than landed as an
+    // empty duplicate commit. Conflicts are a hard refusal with a manual fix line.
     let head_commit = repo.head()?.peel_to_commit()?;
     let pre_merge = head_commit.id();
     let their = branch.get().peel_to_commit()?;
@@ -174,36 +182,7 @@ pub fn project_merge_at(
             wt_dir.display()
         );
     }
-    let merge_base = repo.merge_base(head_commit.id(), their.id())?;
-    let msg = format!("Merge project {name} (verify gate passed)");
-    if merge_base == head_commit.id() {
-        // Fast-forward: move the default branch ref and sync the checkout.
-        let mut default_ref = repo.find_reference(&format!("refs/heads/{default}"))?;
-        default_ref.set_target(their.id(), &msg)?;
-        repo.checkout_head(Some(&mut git2::build::CheckoutBuilder::new().force()))?;
-    } else {
-        // Merge commit.
-        let mut index = repo.merge_commits(&head_commit, &their, None)?;
-        if index.has_conflicts() {
-            anyhow::bail!(
-                "refused: merging `{name}` into `{default}` conflicts. Fix: resolve the conflicts manually (`git status` shows them), commit the merge, then re-run `apg project merge {name}` (or rebase `{name}` onto `{default}` first)."
-            );
-        }
-        let tree_id = index.write_tree_to(&repo)?;
-        let tree = repo.find_tree(tree_id)?;
-        let sig = repo
-            .signature()
-            .or_else(|_| git2::Signature::now("apg", "apg@localhost"))?;
-        repo.commit(
-            Some("HEAD"),
-            &sig,
-            &sig,
-            &msg,
-            &tree,
-            &[&head_commit, &their],
-        )?;
-        repo.checkout_head(Some(&mut git2::build::CheckoutBuilder::new().force()))?;
-    }
+    land_squashed_merge(&repo, &head_commit, &their, name, default, &wt_dir)?;
 
     // Main rebuild: a forced, full-load scan on main, and it is unconditional —
     // every change-set (a spec-only one included) takes this same rebuild, with
@@ -285,6 +264,45 @@ pub fn project_merge_at(
             registry_path.display()
         );
     }
+    Ok(())
+}
+
+/// Land the merged change-set on the default branch as exactly **one squashed
+/// commit**: compute the merged tree with [`git2::Repository::merge_commits`]
+/// (a conflict is a hard refusal), refuse when that tree equals the default
+/// branch's tree (the change-set is already landed, so a commit would be an
+/// empty duplicate), then commit the tree with the pre-merge tip
+/// (`head_commit`) as its **single parent** and force the checkout to follow.
+/// Never moves the branch ref as a fast-forward and never creates a two-parent
+/// commit, so every change-set is one commit on the default branch.
+fn land_squashed_merge(
+    repo: &git2::Repository,
+    head_commit: &git2::Commit<'_>,
+    their: &git2::Commit<'_>,
+    name: &str,
+    default: &str,
+    wt_dir: &Path,
+) -> anyhow::Result<()> {
+    let mut index = repo.merge_commits(head_commit, their, None)?;
+    if index.has_conflicts() {
+        anyhow::bail!(
+            "refused: merging `{name}` into `{default}` conflicts. Fix: resolve the conflicts manually (`git status` shows them), commit the merge, then re-run `apg project merge {name}` (or rebase `{name}` onto `{default}` first)."
+        );
+    }
+    let tree_id = index.write_tree_to(repo)?;
+    if tree_id == head_commit.tree_id() {
+        anyhow::bail!(
+            "nothing to merge: project `{name}`'s merged tree equals `{default}`'s tree — the change-set is already landed, so a squashed commit would be an empty duplicate. Fix: commit new changes inside {} (or abandon the project with `apg project delete {name}`), then re-run `apg project merge {name}`.",
+            wt_dir.display()
+        );
+    }
+    let tree = repo.find_tree(tree_id)?;
+    let msg = format!("Squash project {name} (verify gate passed)");
+    let sig = repo
+        .signature()
+        .or_else(|_| git2::Signature::now("apg", "apg@localhost"))?;
+    repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &[head_commit])?;
+    repo.checkout_head(Some(&mut git2::build::CheckoutBuilder::new().force()))?;
     Ok(())
 }
 
