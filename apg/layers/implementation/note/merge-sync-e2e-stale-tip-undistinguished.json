@@ -4,6 +4,12 @@
   "name": "merge-sync-e2e-stale-tip-undistinguished",
   "body": "The merge sync-then-squash seam test passes with clean textual merges both before and after the fresh-tip re-resolve, so it does not by itself distinguish a stale from a fresh branch tip; a stale-tip landing diverges only on a non-textually-clean rebase. Upgrade by adding a regression whose branch rebase is not textually clean (a rename/delete or a conflict-free but non-trivial replay) when such a fixture is warranted.",
   "properties": {},
-  "out": [],
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.e2e.merge_syncs_a_behind_branch_then_squashes",
+      "properties": {}
+    }
+  ],
   "in": []
 }
