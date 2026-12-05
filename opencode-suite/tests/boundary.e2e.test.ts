@@ -1705,7 +1705,10 @@ test.skipIf(!enabled)(
 // `ctx.session.hook(name, cb)` beside the tool `editor.add` capture, and the
 // fake session is never drained. Registering `experimental.idle` is the
 // e2e-visible part of the pinned `@opencode/plugin@2.4.3` surface (a hook name
-// the host must accept); the two-visit behaviour itself stays in the unit/int
+// the host must accept); the per-band re-admission itself — re-admitting the
+// fixed write-handover instruction at the pause threshold and each one-percent
+// band above the last admission, once per visit, until a handover exists, with
+// a fill below the pause threshold resetting the band — stays in the unit/int
 // file (`tests/context_budget.test.ts`). No candidate binary, no live session,
 // scratch /tmp fixture only (`global.constraint.no-real-project-test`).
 test.skipIf(!enabled)(
