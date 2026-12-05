@@ -50,10 +50,18 @@
 //!   with the calling session (`APG_CALLER_SESSION`), reporting the previous
 //!   owner. The built-in `main` row and an unregistered name are refused.
 //!
+//! - `apg project sync <name>` — bring a **behind** project branch current:
+//!   rebase it onto the default branch inside its own worktree (git2). A
+//!   current branch is a no-op; a conflicted rebase is aborted with a named
+//!   refusal leaving the branch and its worktree unchanged. The re-scan /
+//!   re-verify of the rebased branch graph and the `project merge` composition
+//!   build on it.
+//!
 //! The cohesive groups live in submodules — the start path ([`start`]), the
-//! merge path ([`merge`]), the abandon path ([`delete`]), and the start-time
-//! toolchain-cache seeder ([`cache_copy`]) — all re-exported here so
-//! `crate::project_cmd::<name>` keeps resolving.
+//! merge path ([`merge`]), the abandon path ([`delete`]), the behind-branch
+//! sync path ([`sync`]), and the start-time toolchain-cache seeder
+//! ([`cache_copy`]) — kept beside one another so `crate::project_cmd::<name>`
+//! keeps resolving.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -65,6 +73,7 @@ pub mod cache_copy;
 pub mod delete;
 pub mod merge;
 pub mod start;
+pub mod sync;
 
 #[cfg(test)]
 mod tests;
@@ -81,15 +90,28 @@ pub(crate) use delete::project_delete;
 pub(crate) use merge::project_merge;
 pub(crate) use start::project_start;
 
-/// `apg project <start|merge|delete|resolve|reconstruct|claim> …`.
+/// `apg project <start|merge|delete|sync|resolve|reconstruct|claim> …`.
 pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
-        anyhow::bail!("usage: apg project <start|merge|delete|resolve|reconstruct|claim> …");
+        anyhow::bail!("usage: apg project <start|merge|delete|sync|resolve|reconstruct|claim> …");
     };
     match sub {
         "start" => project_start(&args[1..]),
         "merge" => project_merge(&args[1..]),
         "delete" => project_delete(&args[1..]),
+        "sync" => {
+            let p = crate::artifacts::parse_args(&args[1..]);
+            let Some(name) = p.positional.first() else {
+                anyhow::bail!("usage: apg project sync <name>");
+            };
+            let apg_root = require_apg_root()?;
+            if sync::rebase_branch_onto_default(&apg_root, name)? {
+                println!("Project `{name}` rebased onto the default branch.");
+            } else {
+                println!("Project `{name}` is already current; nothing to sync.");
+            }
+            Ok(())
+        }
         "resolve" => project_resolve(&args[1..]),
         "reconstruct" => project_reconstruct(&args[1..]),
         "claim" => project_claim(&args[1..]),

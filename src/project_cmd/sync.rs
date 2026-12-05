@@ -1,0 +1,178 @@
+//! `apg project sync` — bring a behind project branch current by rebasing it
+//! onto the default branch **inside its own worktree** (git2; the git CLI is
+//! never shelled out to). A current branch (its merge-base already equals the
+//! default tip) is a no-op. A conflicted or failed rebase is aborted, leaving
+//! the project branch and its worktree exactly as they were. The default branch
+//! is only read as the rebase target and is never touched.
+//!
+//! This module is the git half of the sync capability. The re-scan / re-verify
+//! of the rebased branch graph and the `apg project merge` composition build on
+//! [`rebase_branch_onto_default`].
+
+use std::path::Path;
+
+use crate::git;
+
+/// Rebase the project branch `name` onto the default branch inside the
+/// project's worktree, then leave the branch ref, its HEAD and the working tree
+/// updated to the rebased commits. Returns `true` when the branch was behind
+/// and the rebase ran, `false` when it is already current (a no-op that moves
+/// nothing).
+///
+/// Preflight, before anything is rewritten: the main checkout must own the
+/// project (branch + the fixed worktree at `<main>/apg/.worktrees/<name>`, with
+/// `name` checked out there), the worktree must be clean, and no rebase/merge
+/// may already be in progress. A merge-base equal to the default tip means the
+/// branch already contains the default, so there is nothing to rebase.
+///
+/// The rebase replays the commits the default branch lacks onto the default
+/// tip; a change already upstream (an empty-after-rebase commit,
+/// [`git2::ErrorCode::Applied`]) is skipped. Any conflict or error aborts the
+/// rebase, so no half-rebased worktree is left behind. The default branch is
+/// read only as the target and is never moved.
+pub(crate) fn rebase_branch_onto_default(apg_root: &Path, name: &str) -> anyhow::Result<bool> {
+    let identity = git::repo_identity(apg_root)?;
+    if identity.is_worktree {
+        anyhow::bail!(
+            "refused: `apg project sync` is a main-checkout operation (binary-operated from the main checkout). Fix: run `apg project sync {name}` from the main checkout."
+        );
+    }
+    let Some(default) = identity.default_branch.as_deref() else {
+        anyhow::bail!(
+            "refused: the repo has no default branch (no origin/HEAD and the main checkout is detached). Fix: check out the default branch first."
+        );
+    };
+    if name == default {
+        anyhow::bail!(
+            "refused: `{name}` is the repo's default branch — it cannot be rebased onto itself. Fix: sync a project branch, not `{default}`."
+        );
+    }
+
+    // The default tip, read from the main checkout (refs are shared across
+    // linked worktrees).
+    let main_repo = git2::Repository::open(&identity.main_root)?;
+    let default_oid = main_repo
+        .find_reference(&format!("refs/heads/{default}"))
+        .or_else(|_| main_repo.find_reference(&format!("refs/remotes/origin/{default}")))
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "refused: the default branch `{default}` has no ref in the main checkout. Fix: check out `{default}` and re-run `apg project sync {name}`."
+            )
+        })?
+        .peel_to_commit()?
+        .id();
+
+    // Resolve the project exactly as `apg project merge` does: its branch and
+    // the fixed worktree location, with the branch checked out there.
+    let wt_dir = git::project_worktree_dir(&identity.main_root, name);
+    let branch = main_repo.find_branch(name, git2::BranchType::Local).map_err(|_| {
+        anyhow::anyhow!(
+            "no project `{name}`: branch `{name}` does not exist. Fix: `apg project start {name}` from the main checkout."
+        )
+    })?;
+    if !wt_dir.is_dir() {
+        anyhow::bail!(
+            "no project `{name}`: expected worktree {} does not exist. Fix: `apg project start {name}` from the main checkout.",
+            wt_dir.display()
+        );
+    }
+    let wt_repo = git2::Repository::open(&wt_dir)?;
+    let on_branch = wt_repo
+        .head()
+        .ok()
+        .and_then(|head| head.shorthand().map(str::to_string));
+    if on_branch.as_deref() != Some(name) {
+        anyhow::bail!(
+            "refused: {} is not branch `{name}`'s worktree (it holds `{}`). Fix: `apg project start {name}` from the main checkout (after removing the stale directory), then re-run `apg project sync {name}`.",
+            wt_dir.display(),
+            on_branch.as_deref().unwrap_or("<none>")
+        );
+    }
+
+    // Preflight: a rebase rewrites the worktree, so it must be clean and free
+    // of an in-flight git operation.
+    if !git::checkout_clean(&wt_dir) {
+        anyhow::bail!(
+            "refused: project `{name}`'s worktree at {} is dirty — a rebase rewrites it. Fix: commit or stash your changes (`git status`), then re-run `apg project sync {name}`.",
+            wt_dir.display()
+        );
+    }
+    if wt_repo.state() != git2::RepositoryState::Clean {
+        anyhow::bail!(
+            "refused: project `{name}`'s worktree at {} already has a git operation in progress (a merge, rebase, cherry-pick or similar). Fix: finish or abort it (`git status` shows it), then re-run `apg project sync {name}`.",
+            wt_dir.display()
+        );
+    }
+
+    // Behind when the merge-base is not the default tip: the default has
+    // commits the branch lacks. Equal tips (or the branch ahead of the
+    // default) make the base the default tip and are a current no-op.
+    let branch_oid = branch.get().peel_to_commit()?.id();
+    let merge_base = main_repo.merge_base(branch_oid, default_oid).map_err(|err| {
+        anyhow::anyhow!(
+            "refused: project `{name}` and `{default}` share no common history ({err}), so there is nothing to rebase onto. Fix: reconcile the branch by hand, then re-run `apg project sync {name}`."
+        )
+    })?;
+    if merge_base == default_oid {
+        return Ok(false);
+    }
+
+    // Rebase the worktree's current branch (the project branch) onto the
+    // default tip: replay the commits the default lacks. `onto` is `None`, so
+    // the rebase lands on the upstream (the default) commit.
+    let upstream = wt_repo.find_annotated_commit(default_oid)?;
+    let mut rebase = wt_repo.rebase(None, Some(&upstream), None, None).map_err(|err| {
+        anyhow::anyhow!(
+            "refused: could not start rebasing project `{name}` onto `{default}` in {} ({err}). Fix: check `git status` in the worktree, then re-run `apg project sync {name}`.",
+            wt_dir.display()
+        )
+    })?;
+    let signature = wt_repo
+        .signature()
+        .or_else(|_| git2::Signature::now("apg", "apg@localhost"))?;
+
+    while let Some(step) = rebase.next() {
+        // `git_rebase_next` reports an unmerged operation (a conflict) as an
+        // error; either way the rebase is aborted and the branch left as-was.
+        if let Err(err) = step {
+            let _ = rebase.abort();
+            anyhow::bail!(
+                "refused: rebasing project `{name}` onto `{default}` hit a conflict or error ({err}); the rebase was aborted, so `{name}`'s branch and worktree are unchanged. Fix: rebase it by hand inside {} (`git rebase {default}`), resolve the conflicts, commit, then re-run `apg project sync {name}`.",
+                wt_dir.display()
+            );
+        }
+        // A conflict applied to the index is the same hard stop.
+        if wt_repo
+            .index()
+            .map(|index| index.has_conflicts())
+            .unwrap_or(false)
+        {
+            let _ = rebase.abort();
+            anyhow::bail!(
+                "refused: rebasing project `{name}` onto `{default}` could not apply cleanly; the rebase was aborted, so `{name}`'s branch and worktree are unchanged. Fix: rebase it by hand inside {} (`git rebase {default}`), resolve the conflicts, commit, then re-run `apg project sync {name}`.",
+                wt_dir.display()
+            );
+        }
+        match rebase.commit(Some(&signature), &signature, None) {
+            Ok(_) => {}
+            // The change is already upstream: skip the now-empty commit.
+            Err(err) if err.code() == git2::ErrorCode::Applied => {}
+            Err(err) => {
+                let _ = rebase.abort();
+                anyhow::bail!(
+                    "refused: rebasing project `{name}` onto `{default}` failed while replaying a commit ({err}); the rebase was aborted, so `{name}`'s branch and worktree are unchanged. Fix: rebase it by hand inside {} (`git rebase {default}`), commit, then re-run `apg project sync {name}`.",
+                    wt_dir.display()
+                );
+            }
+        }
+    }
+
+    if let Err(err) = rebase.finish(Some(&signature)) {
+        let _ = rebase.abort();
+        anyhow::bail!(
+            "refused: could not finish rebasing project `{name}` onto `{default}` ({err}); `{name}`'s branch may be mid-rebase. Fix: check `git status` inside {} and finish or abort it by hand (`git rebase --continue` / `git rebase --abort`), then re-run `apg project sync {name}`.",
+            wt_dir.display()
+        );
+    }
+    Ok(true)
+}
