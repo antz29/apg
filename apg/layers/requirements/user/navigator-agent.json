@@ -519,6 +519,11 @@
       "kind": "requires",
       "target": "requirements.requirement.merge-lands-as-one-squashed-commit",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-sync-brings-a-behind-branch-current",
+      "properties": {}
     }
   ],
   "in": []
