@@ -111,7 +111,7 @@ const sessionBuckets = new Map<string, FillBucket>()
 /** This guard's pending handover per session, consumed by that session's next compaction. */
 const sessionHandovers = new Map<string, PendingHandover>()
 
-/** The idle watchdog's per-session two-visit state, bounded `initial` → `instructed` → `done`. */
+/** The idle watchdog's per-session state: the last admitted band plus the checkpoint marker. */
 const sessionWatchdog = new Map<string, WatchdogState>()
 
 /** The per-session handover counter behind the durable copy's `-<n>` suffix, starting at 1. */
@@ -289,10 +289,12 @@ export async function applyCompactionHook(event: CompactionHookEvent): Promise<v
 
 /**
  * The `experimental.idle` watchdog: for the primary, in-scope session it admits
- * the fixed write-handover instruction once, then queues the checkpoint and
- * admits the resume once, and admits nothing after. A `nudge` policy or an
- * unknown fill leaves the idle session alone, and no checkpoint is queued
- * without a pending handover. Swallows every fault.
+ * the fixed write-handover instruction at the pause threshold and each new
+ * one-percent band above the last admission, then queues the checkpoint and
+ * admits the resume once, and admits nothing after. A below-threshold fill
+ * resets the band, a `nudge` policy or an unknown fill leaves the idle session
+ * alone, and no checkpoint is queued without a pending handover. Swallows every
+ * fault.
  */
 export async function applyIdleHook(
   surface: ContextSurface,
@@ -308,7 +310,7 @@ export async function applyIdleHook(
     const agent = session.agent
     if (agent && policy.agents.length > 0 && !policy.agents.includes(agent)) return
     const fill = sessionFills.get(event.sessionID) ?? (await measureSessionFill(surface, event.sessionID, policy, session.model))
-    const state = sessionWatchdog.get(event.sessionID) ?? "initial"
+    const state = sessionWatchdog.get(event.sessionID) ?? { band: null, done: false }
     const decision = watchdogDecision(state, fill, sessionHandovers.get(event.sessionID), policy)
     // Persist first: a rejecting admit must never repeat the pair.
     sessionWatchdog.set(event.sessionID, decision.state)

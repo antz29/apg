@@ -447,7 +447,7 @@ function fakeSurface(options: FakeSurfaceOptions = {}): {
     compact: Array<{ sessionID: string; delivery?: string }>
     synthetic: Array<{ sessionID: string; text: string }>
     interrupt: Array<{ sessionID: string; resume?: boolean }>
-    /** The interleaved order of compact/synthetic/interrupt, for the two-visit pair. */
+    /** The interleaved order of compact/synthetic/interrupt, for the checkpoint pair. */
     sequence: string[]
   }
   /** Seams the hook must never touch; non-zero means a safety violation. */
@@ -1184,7 +1184,7 @@ describe("resume text from the recorded position", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Phase 4: the two-visit idle watchdog, interrupt enforcement and the phase-4
+// Phase 4: the per-band idle watchdog, interrupt enforcement and the phase-4
 // safety floor. The watchdog, fill, bucket and pending maps are module-level, so
 // every case uses a fresh unique session id; the synthetic and interrupt calls
 // are fake-surface spies, so no live session runs.
@@ -1193,68 +1193,145 @@ const INTERRUPT_POLICY = parseContextPolicy({ enforce: "interrupt" })
 const NUDGE_POLICY = parseContextPolicy({ enforce: "nudge" })
 const INERT_POLICY = parseContextPolicy(undefined, () => {})
 
-describe("watchdog two-visit decision (library)", () => {
+describe("watchdog per-band re-admission (library)", () => {
   const POSITION = { task: "proj-x/plan.phase-04.task-3", agent: "agent.implementer" }
   const PENDING = pendingHandover(HANDOVER_BODY, POSITION)
+  const FRESH = { band: null, done: false }
 
-  test("visit 1 over pause without a handover admits the write-handover instruction once", () => {
-    expect(watchdogDecision("initial", fill(4500, 45), null, DEFAULT_POLICY)).toEqual({
+  test("admission at the pause threshold records the gauge band", () => {
+    // Exactly the pause threshold (40%) at the token floor admits once.
+    expect(watchdogDecision(FRESH, fill(4000, 40), null, DEFAULT_POLICY)).toEqual({
       action: "admit-write-handover",
       admit: WATCHDOG_WRITE_HANDOVER,
-      state: "instructed",
+      state: { band: 40, done: false },
     })
     // The hard band admits the same fixed instruction, never a percentage.
-    expect(watchdogDecision("initial", fill(6500, 65), undefined, DEFAULT_POLICY)).toEqual({
+    expect(watchdogDecision(FRESH, fill(6500, 65), undefined, DEFAULT_POLICY)).toEqual({
       action: "admit-write-handover",
       admit: WATCHDOG_WRITE_HANDOVER,
-      state: "instructed",
-    })
-    // Already holding a handover: the instruction is not repeated.
-    expect(watchdogDecision("initial", fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
-      action: "none",
-      admit: null,
-      state: "initial",
+      state: { band: 65, done: false },
     })
   })
 
-  test("visit 2 with a pending handover queues the checkpoint and admits the resume exactly once", () => {
-    expect(watchdogDecision("instructed", fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
+  test("no second admission within the same band", () => {
+    expect(watchdogDecision({ band: 45, done: false }, fill(4500, 45), null, DEFAULT_POLICY)).toEqual({
+      action: "none",
+      admit: null,
+      state: { band: 45, done: false },
+    })
+  })
+
+  test("re-admission at the next one-percent band", () => {
+    expect(watchdogDecision({ band: 45, done: false }, fill(4600, 46), null, DEFAULT_POLICY)).toEqual({
+      action: "admit-write-handover",
+      admit: WATCHDOG_WRITE_HANDOVER,
+      state: { band: 46, done: false },
+    })
+  })
+
+  test("a multi-percent jump admits once, then the next band on a later visit", () => {
+    const jumped = watchdogDecision({ band: 45, done: false }, fill(5200, 52), null, DEFAULT_POLICY)
+    expect(jumped).toEqual({
+      action: "admit-write-handover",
+      admit: WATCHDOG_WRITE_HANDOVER,
+      state: { band: 52, done: false },
+    })
+    // The same visit's recorded band admits nothing again...
+    expect(watchdogDecision(jumped.state, fill(5200, 52), null, DEFAULT_POLICY)).toEqual({
+      action: "none",
+      admit: null,
+      state: { band: 52, done: false },
+    })
+    // ...and the next band re-admits.
+    expect(watchdogDecision(jumped.state, fill(5300, 53), null, DEFAULT_POLICY)).toEqual({
+      action: "admit-write-handover",
+      admit: WATCHDOG_WRITE_HANDOVER,
+      state: { band: 53, done: false },
+    })
+  })
+
+  test("a pending handover queues the checkpoint and resume once, marking it done", () => {
+    expect(watchdogDecision({ band: 45, done: false }, fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
       action: "queue-checkpoint-and-resume",
       admit: resumeText(POSITION),
-      state: "done",
+      state: { band: 45, done: true },
     })
-    // A completed loop never admits again, with or without the handover.
-    expect(watchdogDecision("done", fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({ action: "none", admit: null, state: "done" })
-    expect(watchdogDecision("done", fill(6500, 65), null, DEFAULT_POLICY)).toEqual({ action: "none", admit: null, state: "done" })
-    // An instructed visit whose handover never arrived advances nothing.
-    expect(watchdogDecision("instructed", fill(4500, 45), null, DEFAULT_POLICY)).toEqual({
+    // A pending handover is honoured even before the band advances.
+    expect(watchdogDecision(FRESH, fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
+      action: "queue-checkpoint-and-resume",
+      admit: resumeText(POSITION),
+      state: { band: null, done: true },
+    })
+    // A completed state never acts again, with or without the handover.
+    expect(watchdogDecision({ band: 45, done: true }, fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
       action: "none",
       admit: null,
-      state: "instructed",
+      state: { band: 45, done: true },
+    })
+    expect(watchdogDecision({ band: 45, done: true }, fill(6500, 65), null, DEFAULT_POLICY)).toEqual({
+      action: "none",
+      admit: null,
+      state: { band: 45, done: true },
     })
   })
 
-  test("the loop is bounded to one instruction then one checkpoint", () => {
-    const first = watchdogDecision("initial", fill(4500, 45), null, DEFAULT_POLICY)
-    const second = watchdogDecision(first.state, fill(4500, 45), PENDING, DEFAULT_POLICY)
-    const third = watchdogDecision(second.state, fill(4500, 45), PENDING, DEFAULT_POLICY)
-    expect([first.action, second.action, third.action]).toEqual(["admit-write-handover", "queue-checkpoint-and-resume", "none"])
-    expect([first.state, second.state, third.state]).toEqual(["instructed", "done", "done"])
-    expect(third.admit).toBeNull()
+  test("a below-pause fill resets the band, so re-crossing the threshold admits again", () => {
+    const reset = watchdogDecision({ band: 45, done: false }, fill(3000, 30), null, DEFAULT_POLICY)
+    expect(reset).toEqual({ action: "none", admit: null, state: { band: null, done: false } })
+    // Re-crossing at the same band it last admitted is admitted again after the reset.
+    expect(watchdogDecision(reset.state, fill(4500, 45), null, DEFAULT_POLICY)).toEqual({
+      action: "admit-write-handover",
+      admit: WATCHDOG_WRITE_HANDOVER,
+      state: { band: 45, done: false },
+    })
   })
 
-  test("a fill under pause, an unknown fill, an inert policy or the nudge level admits nothing", () => {
-    for (const quiet of [fill(3000, 30), fill(null, null)]) {
-      expect(watchdogDecision("initial", quiet, null, DEFAULT_POLICY)).toEqual({ action: "none", admit: null, state: "initial" })
+  test("the floor gate: a known fill under floorTokens resets the band and admits nothing over pause", () => {
+    // 3900 used is under the default 4000 floor while its raw 45% is over the 40% pause.
+    const floored = watchdogDecision({ band: 45, done: false }, fill(3900, 45), null, DEFAULT_POLICY)
+    expect(floored).toEqual({ action: "none", admit: null, state: { band: null, done: false } })
+    // The ladder re-arms from the reset, not from a raw-percent gate.
+    expect(watchdogDecision(floored.state, fill(4100, 41), null, DEFAULT_POLICY)).toEqual({
+      action: "admit-write-handover",
+      admit: WATCHDOG_WRITE_HANDOVER,
+      state: { band: 41, done: false },
+    })
+  })
+
+  test("an unknown fill admits nothing and preserves the recorded band", () => {
+    for (const band of [null, 45]) {
+      expect(watchdogDecision({ band, done: false }, fill(null, null), null, DEFAULT_POLICY)).toEqual({
+        action: "none",
+        admit: null,
+        state: { band, done: false },
+      })
     }
-    expect(watchdogDecision("initial", fill(4500, 45), null, INERT_POLICY)).toEqual({ action: "none", admit: null, state: "initial" })
+  })
+
+  test("an inert policy or the nudge level admits nothing", () => {
+    expect(watchdogDecision(FRESH, fill(4500, 45), null, INERT_POLICY)).toEqual({ action: "none", admit: null, state: FRESH })
     // `nudge` adds nothing beyond the phase-2 per-step nudge.
-    expect(watchdogDecision("initial", fill(4500, 45), null, NUDGE_POLICY)).toEqual({ action: "none", admit: null, state: "initial" })
-    expect(watchdogDecision("instructed", fill(4500, 45), PENDING, NUDGE_POLICY)).toEqual({
+    expect(watchdogDecision(FRESH, fill(4500, 45), null, NUDGE_POLICY)).toEqual({ action: "none", admit: null, state: FRESH })
+    expect(watchdogDecision({ band: 45, done: false }, fill(4500, 45), PENDING, NUDGE_POLICY)).toEqual({
       action: "none",
       admit: null,
-      state: "instructed",
+      state: { band: 45, done: false },
     })
+  })
+
+  test("interrupt enforcement still re-instructs at the pause band", () => {
+    expect(watchdogDecision(FRESH, fill(4500, 45), null, INTERRUPT_POLICY)).toEqual({
+      action: "admit-write-handover",
+      admit: WATCHDOG_WRITE_HANDOVER,
+      state: { band: 45, done: false },
+    })
+  })
+
+  test("the fixed instruction carries no percentage", () => {
+    const admitted = watchdogDecision(FRESH, fill(4500, 45), null, DEFAULT_POLICY)
+    expect(admitted.admit).toBe(WATCHDOG_WRITE_HANDOVER)
+    expect(admitted.admit).not.toContain("%")
+    expect(admitted.admit).not.toContain("45")
   })
 })
 
@@ -1295,7 +1372,7 @@ describe("interrupt decision (library)", () => {
 })
 
 describe("experimental.idle watchdog hook (fake surface)", () => {
-  test("visit 1 over pause admits the write-handover instruction and never compacts", async () => {
+  test("a first over-pause visit admits the write-handover instruction and never compacts", async () => {
     const model = uniqueModel()
     const { surface, calls, safety } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
     const { deps } = fakeDeps({})
@@ -1309,7 +1386,7 @@ describe("experimental.idle watchdog hook (fake surface)", () => {
     expect(safety.permission).toBe(0)
   })
 
-  test("visit 2 with a pending handover compacts, then admits the resume once", async () => {
+  test("a later visit with a pending handover compacts, then admits the resume once", async () => {
     const model = uniqueModel()
     const { surface, calls } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
     const { deps } = fakeDeps({})
@@ -1347,7 +1424,7 @@ describe("experimental.idle watchdog hook (fake surface)", () => {
     expect(calls.synthetic).toHaveLength(1)
   })
 
-  test("an instructed visit whose handover never arrived compacts nothing", async () => {
+  test("a repeat visit in the same band admits no second instruction and never compacts", async () => {
     const model = uniqueModel()
     const { surface, calls } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
     const { deps } = fakeDeps({})
@@ -1376,6 +1453,15 @@ describe("experimental.idle watchdog hook (fake surface)", () => {
     await applyIdleHook(calm.surface, { sessionID: uniqueSession("idle-calm") }, fakeDeps({}).deps)
     expect(calm.calls.synthetic).toHaveLength(0)
     expect(calm.calls.compact).toHaveLength(0)
+  })
+
+  test("the floor gate: a below-floor fill with a raw percent over pause admits nothing", async () => {
+    // 3900 tokens is under the 4000 floor but 43% of a 9000-token window, over the 40% pause.
+    const model = { id: "floor-9000", providerID: "prov", limit: { context: 9000 } }
+    const floored = fakeSurface({ messages: [stepAt(3900)], sessionModel: { id: model.id, providerID: "prov" }, models: [model] })
+    await applyIdleHook(floored.surface, { sessionID: uniqueSession("idle-floor") }, fakeDeps({}).deps)
+    expect(floored.calls.synthetic).toHaveLength(0)
+    expect(floored.calls.compact).toHaveLength(0)
   })
 
   test("the idle hook skips a subagent and an out-of-scope agent", async () => {

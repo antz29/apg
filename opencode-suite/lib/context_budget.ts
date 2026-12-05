@@ -144,8 +144,19 @@ export interface PendingHandover {
   position: HandoverPosition
 }
 
-/** The two-visit watchdog's per-session state: one instruction, then one checkpoint, then done. */
-export type WatchdogState = "initial" | "instructed" | "done"
+/**
+ * The idle watchdog's per-session state. `band` records the integer gauge
+ * percent of the last admitted write-handover instruction (null before any
+ * admission, and again after a below-threshold reset), so the instruction
+ * re-admits at the pause threshold and each new one-percent band above the last
+ * admission. `done` marks the one checkpoint-and-resume pair as already admitted.
+ */
+export interface WatchdogState {
+  /** The integer gauge percent of the last admission, or null before any (and after a reset). */
+  band: number | null
+  /** True once the checkpoint-and-resume pair has been admitted for this session. */
+  done: boolean
+}
 
 /** One idle-visit outcome: nothing, the handover instruction, or the checkpoint-plus-resume pair. */
 export type WatchdogAction = "none" | "admit-write-handover" | "queue-checkpoint-and-resume"
@@ -188,9 +199,10 @@ export const NUDGE_TEXT: Readonly<Record<NudgeBand, string>> = {
 }
 
 /**
- * The fixed instruction the idle watchdog admits on visit 1 (fill over threshold,
- * no pending handover). Stable wording, like the nudge, and it names the tool
- * action rather than carrying the percentage.
+ * The fixed instruction the idle watchdog admits at the pause threshold and each
+ * new one-percent band above the last admission (fill over threshold, no pending
+ * handover). Stable wording, like the nudge, and it names the tool action rather
+ * than carrying the percentage.
  */
 export const WATCHDOG_WRITE_HANDOVER =
   "Context budget: the session is stopping over the pause threshold without a handover — write the handover now with the apg_context handover action, then continue."
@@ -448,15 +460,17 @@ export function pendingHandover(body: string, position?: HandoverPosition): Pend
 }
 
 /**
- * The idle watchdog's two-visit decision. Visit 1 (`initial`, fill at/over the
- * pause threshold, no pending handover) admits the fixed write-handover
- * instruction and moves to `instructed`. Visit 2 (`instructed`, a pending
- * handover now present) admits the resume text and moves to `done`; the hook
- * queues the checkpoint itself. Every other visit admits nothing: a fill under
- * the threshold, an unknown fill, an inert policy, `enforce: "nudge"`, a
- * completed loop, or an `instructed` visit whose handover never arrived. The
- * state can therefore advance only initial → instructed → done, which bounds
- * the loop to exactly one instruction admission then one checkpoint admission.
+ * The idle watchdog's per-band decision. A pending handover over the threshold
+ * queues the checkpoint and admits the resume text once, marking the state done;
+ * the hook queues the checkpoint itself. Without a handover, a fill at/over the
+ * pause threshold admits the fixed write-handover instruction when the integer
+ * gauge percent is at least one band above the last admission (or no band is
+ * recorded yet), recording the new band — at most one admission per visit, so a
+ * multi-percent jump admits once and the next band re-admits later. An unknown
+ * fill admits nothing and preserves the band; a known fill below the threshold
+ * (including one under the token floor even when its raw percent is over pause)
+ * admits nothing and resets the band, so re-crossing the threshold re-admits. An
+ * inert policy, `enforce: "nudge"` or a completed state admits nothing.
  */
 export function watchdogDecision(
   state: WatchdogState,
@@ -464,16 +478,21 @@ export function watchdogDecision(
   handover: PendingHandover | null | undefined,
   policy: ContextPolicy,
 ): WatchdogDecision {
-  if (state === "done" || policy.inert || policy.enforce === "nudge") return { action: "none", admit: null, state }
+  if (state.done || policy.inert || policy.enforce === "nudge") return { action: "none", admit: null, state }
   if (!knownFill(fill)) return { action: "none", admit: null, state }
   const level = contextState(fill, policy)
-  if (level !== "over-pause" && level !== "over-hard") return { action: "none", admit: null, state }
-  if (state === "initial") {
-    if (handover) return { action: "none", admit: null, state }
-    return { action: "admit-write-handover", admit: WATCHDOG_WRITE_HANDOVER, state: "instructed" }
+  if (level !== "over-pause" && level !== "over-hard") {
+    // A fill below the threshold re-arms the ladder, keeping the completed marker.
+    return { action: "none", admit: null, state: { band: null, done: state.done } }
   }
-  if (!handover) return { action: "none", admit: null, state }
-  return { action: "queue-checkpoint-and-resume", admit: resumeText(handover.position), state: "done" }
+  if (handover) {
+    return { action: "queue-checkpoint-and-resume", admit: resumeText(handover.position), state: { band: state.band, done: true } }
+  }
+  const band = Math.round(fill.percent)
+  if (state.band === null || band > state.band) {
+    return { action: "admit-write-handover", admit: WATCHDOG_WRITE_HANDOVER, state: { band, done: state.done } }
+  }
+  return { action: "none", admit: null, state }
 }
 
 /**
