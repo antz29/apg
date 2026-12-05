@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "merge-landing-is-one-squashed-commit",
+  "body": "Every project merge lands as exactly one commit on the default branch with a single parent, never a fast-forward and never a two-parent merge commit.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
