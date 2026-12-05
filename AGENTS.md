@@ -361,8 +361,12 @@ The project builds a single `apg` binary (package `apg`):
   (`<main>/apg/.trans/projects.db`):
   `start <name>` (from the main checkout: worktree + branch + branch DB off
   the default branch, prints `apg/.worktrees/<name>`), `merge <name>` (from
-  the main checkout: verify gate → merge → unconditional main rebuild, then
-  guarded — it unlands the merge rather than leaving a stale main graph when
+  the main checkout: verify gate → merge-strength validation → squashed
+  landing → unconditional main rebuild; the change-set lands as exactly one
+  squashed commit on the default branch — single parent = the pre-merge
+  default-branch tip, tree = the merged tree — never a fast-forward and never
+  a two-parent merge commit; then guarded — it unlands the merge rather than
+  leaving a stale main graph when
   the rebuild returns an error or panics, when the rebuilt graph is stale for
   the merged HEAD, or when it drops a `Language` root the merged branch's
   graph carried: the default branch is hard-reset to the
