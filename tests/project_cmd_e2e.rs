@@ -4631,6 +4631,165 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
+    // phase-01 task-9 (e2e): a change-set whose merged tree equals the
+    // default branch's tree is refused by TREE equality — the branch tip is a
+    // different commit from main's tip, so the commit-id early bail cannot
+    // fire, yet the squashed landing would be an empty duplicate commit. The
+    // refusal names the "nothing to merge"/already-landed condition, main is
+    // untouched, and the project stays retryable: a real branch change then
+    // lands as exactly one squashed single-parent commit.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_refuses_a_redundant_landing_by_tree_equality() {
+        // Fold every scan (main pre-scan + the branch re-scans + the retried
+        // merge's main rebuild) into ONE CWD_LOCK hold.
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-redundant-landing");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+
+        // Main must carry a fresh scan: start seeds the branch from it.
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // Two branch commits that net to nothing: the branch tip differs from
+        // main's tip (so the landing's commit-id early bail does NOT fire)
+        // while the branch tree equals main's — the redundant-landing shape.
+        let seed = testutil::code_payload(MOD, FILE, &["Store"]);
+        wt_append_commit(&wt, "code/seed.scan.jsonl", "// churn\n", "branch churn");
+        wt_append_commit(&wt, "code/seed.scan.jsonl", &seed, "revert churn");
+        let main_tip_before = repo.head_sha();
+        let main_tree = {
+            let mr = git2::Repository::open(&repo.root).unwrap();
+            mr.head().unwrap().peel_to_commit().unwrap().tree_id()
+        };
+        let (branch_tip_id, branch_tree) = {
+            let br = git2::Repository::open(&wt).unwrap();
+            let tip = br.head().unwrap().peel_to_commit().unwrap();
+            (tip.id(), tip.tree_id())
+        };
+        assert_ne!(
+            branch_tip_id.to_string(),
+            main_tip_before,
+            "the branch tip must differ from main's tip so the commit-id bail cannot fire"
+        );
+        assert_eq!(
+            branch_tree, main_tree,
+            "the branch tip's tree must equal main's tree — the merged tree is main's, nothing to land"
+        );
+
+        // Re-scan the branch so its graph is fresh for the churned HEAD, then
+        // author the verify-passing plan (a no-op plan: an empty change-set
+        // delta has nothing to cover).
+        start_scan_locked(&wt).unwrap();
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
+        artifacts::write_jsonl_and_reingest(
+            &wt_apg,
+            &plan_path,
+            "foo",
+            &[
+                Record::Plan {
+                    fqn: "foo/plan".to_string(),
+                    title: "foo plan".to_string(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".to_string(),
+                    number: 1,
+                    title: "P1".to_string(),
+                    deliverable: "D".to_string(),
+                    status: "pending".to_string(),
+                },
+                Record::Contains {
+                    from: "foo/plan".to_string(),
+                    to: "foo/plan.phase-01".to_string(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        // The verify gate passes (fresh branch graph, no planned nodes, no
+        // feedback, an empty change-set delta), so the refusal below is the
+        // landing's tree-equality guard, not an upstream gate.
+        plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
+
+        // The merge refuses by tree equality, naming the already-landed
+        // condition rather than creating an empty duplicate commit.
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("nothing to merge"), "{msg}");
+        assert!(msg.contains("merged tree equals"), "{msg}");
+        assert!(msg.contains("already landed"), "{msg}");
+        assert!(msg.contains("empty duplicate"), "{msg}");
+
+        // Main is untouched, and the project stays retryable: worktree,
+        // branch, registry row and branch DB all survive the refusal.
+        assert_eq!(
+            repo.head_sha(),
+            main_tip_before,
+            "a refused redundant merge must not move the default branch"
+        );
+        assert!(repo.is_clean(), "the main checkout must stay clean");
+        assert_project_present(&repo, "foo");
+        assert!(
+            wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+            "the branch DB must remain for the retry"
+        );
+
+        // Retryability end to end: a real branch change lands as exactly ONE
+        // squashed commit — a new commit (never the branch tip) whose single
+        // parent is main's pre-merge tip and whose tree is the merged tree.
+        let pre_retry = repo.head_sha();
+        wt_append_commit(
+            &wt,
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store", "Widget"]),
+            "implement Widget",
+        );
+        start_scan_locked(&wt).unwrap();
+        let retry_tree = {
+            let br = git2::Repository::open(&wt).unwrap();
+            br.head().unwrap().peel_to_commit().unwrap().tree_id()
+        };
+        project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
+
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let main_tip = main_repo.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            main_tip.id().to_string(),
+            pre_retry,
+            "the retried merge must advance the default branch one commit"
+        );
+        assert_eq!(
+            main_tip.parent_count(),
+            1,
+            "the squashed landing must have exactly one parent"
+        );
+        assert_eq!(
+            main_tip.parent(0).unwrap().id().to_string(),
+            pre_retry,
+            "the single parent must be main's pre-merge tip"
+        );
+        assert_eq!(
+            main_tip.tree_id(),
+            retry_tree,
+            "the landed tree must equal the merged (branch) tree"
+        );
+        assert_project_gone(&repo, "foo");
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
     // phase-02: `apg project delete <name>` — the abandon path. Every
     // refusal names the actual state + one fix command; success removes the
     // worktree + deletes the branch (commits discarded); never the default
