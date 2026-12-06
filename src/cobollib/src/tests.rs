@@ -2279,12 +2279,8 @@ mod unit {
         fn every_flag_and_bare_exclude_is_read() {
             let args = crate::scan::parse_args(&argv(&[
                 "/src",
-                "--module",
-                "sub",
                 "--id-prefix",
                 "g1",
-                "--targets",
-                "t.txt",
                 "--cache-dir",
                 "c",
                 "--cache-key",
@@ -2296,9 +2292,7 @@ mod unit {
             ]))
             .unwrap();
             assert_eq!(args.root, "/src");
-            assert_eq!(args.modules, ["sub"]);
             assert_eq!(args.id_prefix, "g1");
-            assert_eq!(args.targets.as_deref(), Some("t.txt"));
             assert_eq!(args.copy_paths, ["cp"]);
             assert_eq!(args.dialect, Dialect::Ibm);
             assert_eq!(args.excludes, ["sub/x.cob"]);
@@ -2309,14 +2303,14 @@ mod unit {
             let args = crate::scan::parse_args(&argv(&["/src"])).unwrap();
             assert_eq!(args.id_prefix, "n");
             assert_eq!(args.dialect, Dialect::DEFAULT);
-            assert!(args.targets.is_none() && args.modules.is_empty());
+            assert!(args.copy_paths.is_empty() && args.excludes.is_empty());
         }
 
         #[test]
         fn value_flag_without_its_value_is_an_exclude() {
-            let args = crate::scan::parse_args(&argv(&["/src", "--module"])).unwrap();
-            assert!(args.modules.is_empty());
-            assert_eq!(args.excludes, ["--module"]);
+            let args = crate::scan::parse_args(&argv(&["/src", "--copy-path"])).unwrap();
+            assert!(args.copy_paths.is_empty());
+            assert_eq!(args.excludes, ["--copy-path"]);
         }
 
         #[test]
@@ -4329,49 +4323,41 @@ mod int {
         );
     }
 
+    /// No target list: a whole-base tree of every claimed COBOL extension (any case) emits a
+    /// File per source, and each program source its declarations.
     #[test]
-    fn targets_emit_only_the_target_files_facts_and_resolution_is_unchanged() {
-        let copy = [at(8, "01 REC-CB."), at(12, "05 F-CB PIC X.")].join("\n");
-        let main = [
-            at(8, "IDENTIFICATION DIVISION."),
-            at(8, "PROGRAM-ID. PROG."),
-            at(8, "DATA DIVISION."),
-            at(8, "WORKING-STORAGE SECTION."),
-            at(12, "COPY REC."),
-            at(8, "PROCEDURE DIVISION."),
-            at(8, "MAIN-PARA."),
-            at(12, "STOP RUN."),
-        ]
-        .join("\n");
-        let other = prog("OTHER");
-        let tree = [
-            ("/root/prog.cob", main.as_str()),
-            ("/root/REC.cpy", copy.as_str()),
-            ("/root/other.cob", other.as_str()),
-        ];
-        let unfiltered = jsonl(&scan_tree(&tree));
-        let target: std::collections::HashSet<String> =
-            ["/root/REC.cpy".to_string()].into_iter().collect();
-        let mut filtered = scan_tree(&tree);
-        filtered.retain_targets(&target);
-        let recs = jsonl(&filtered);
+    fn whole_base_scan_without_a_target_list_emits_every_claimed_source() {
+        // A bare root is the whole-base invocation: no target list, nothing excluded.
+        let args = crate::scan::parse_args(&["/root".to_string()]).unwrap();
+        assert_eq!(args.root, "/root");
+        assert!(args.excludes.is_empty() && args.copy_paths.is_empty());
 
-        // The copybook's File and its declaration (scoped to the main program, whose
-        // own records are dropped); the module stays because the copybook sits in it.
-        assert_eq!(recs.len(), 3, "{recs:?}");
-        assert!(recs.contains(&serde_json::json!({"type":"module","fqn":""})));
-        assert!(recs
+        let sources = [
+            ("/root/a.cob", prog("AONE")),
+            ("/root/b.CBL", prog("BTWO")),
+            ("/root/c.Cobol", prog("CTHREE")),
+            ("/root/d.CPY", "       01 C-REC PIC X.\n".to_string()),
+        ];
+        let tree: Vec<(&str, &str)> = sources
             .iter()
-            .any(|r| r["type"] == "file" && r["path"] == "/root/REC.cpy"));
-        let rec = recs
-            .iter()
-            .find(|r| r["type"] == "struct" && r["name"] == "REC-CB")
-            .expect("REC-CB struct");
-        let same = unfiltered
-            .iter()
-            .find(|r| r["type"] == "struct" && r["name"] == "REC-CB")
-            .expect("REC-CB struct unfiltered");
-        assert_eq!(rec, same);
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        let recs = jsonl(&scan_tree(&tree));
+        assert_eq!(
+            recs.iter().filter(|r| r["type"] == "file").count(),
+            sources.len(),
+            "{recs:?}"
+        );
+        for (path, _) in &sources {
+            assert!(
+                recs.iter()
+                    .any(|r| r["type"] == "file" && r["path"] == *path),
+                "no File for {path}: {recs:?}"
+            );
+        }
+        for program in ["AONE", "BTWO", "CTHREE"] {
+            id_of(&recs, program);
+        }
     }
 
     /// The id of the first record named `name`.
@@ -4617,84 +4603,6 @@ mod int {
     #[test]
     fn perform_thru_with_a_duplicated_endpoint_inside_a_section_resolves_within_it() {
         assert_same_section("PERFORM PAR-3C THRU PAR-3C.", "perform");
-    }
-
-    /// A one-paragraph-performing program `name`, its MAIN-PARA calling P-A.
-    fn perform_prog(name: &str) -> String {
-        [
-            at(8, "IDENTIFICATION DIVISION."),
-            at(8, &format!("PROGRAM-ID. {name}.")),
-            at(8, "PROCEDURE DIVISION."),
-            at(8, "MAIN-PARA."),
-            at(12, "PERFORM P-A."),
-            at(8, "P-A."),
-            at(12, "DISPLAY X."),
-        ]
-        .join("\n")
-    }
-
-    #[test]
-    fn targets_drop_control_transfers_whose_source_is_outside_them() {
-        let (a, b) = (perform_prog("A"), perform_prog("B"));
-        let tree = [("/root/a.cob", a.as_str()), ("/root/b.cob", b.as_str())];
-        let mut emitter = scan_tree(&tree);
-        assert_eq!(edges(&jsonl(&emitter), &["calls"]).len(), 2);
-        let target: std::collections::HashSet<String> =
-            ["/root/a.cob".to_string()].into_iter().collect();
-        emitter.retain_targets(&target);
-        let recs = jsonl(&emitter);
-        let main_a = id_of(&recs, "MAIN-PARA");
-        let calls = edges(&recs, &["calls"]);
-        assert_eq!(calls.len(), 1, "{calls:?}");
-        assert_eq!(calls[0]["from"], main_a.as_str());
-    }
-
-    /// Under `--targets`, a `uses` edge from a target paragraph into declarations of non-target
-    /// files keeps its endpoint as the declaration's unrooted FQN: `module/dir.PROG.REC-CB` for
-    /// a copybook record, `module/dir.SUB-B` for a called program, `PROG.REC-CB` at the root.
-    #[test]
-    fn targets_keep_cross_file_edges_with_fqn_endpoints() {
-        let copy = [at(8, "01 REC-CB."), at(12, "05 F-CB PIC X.")].join("\n");
-        let main = [
-            at(8, "IDENTIFICATION DIVISION."),
-            at(8, "PROGRAM-ID. PROG."),
-            at(8, "DATA DIVISION."),
-            at(8, "WORKING-STORAGE SECTION."),
-            at(12, "COPY REC."),
-            at(8, "PROCEDURE DIVISION."),
-            at(8, "MAIN-PARA."),
-            at(12, "ACCEPT REC-CB FROM DATE."),
-            at(12, "CALL 'SUB-B'."),
-            at(12, "STOP RUN."),
-        ]
-        .join("\n");
-        let b = prog("SUB-B");
-        let cases = [
-            ("/root/src/cobol/prog.cob", "src/cobol."),
-            ("/root/prog.cob", ""),
-        ];
-        for (main_path, prefix) in cases {
-            let sub_path = main_path.replace("prog.cob", "b.cob");
-            let tree = [
-                (main_path, main.as_str()),
-                ("/root/REC.cpy", copy.as_str()),
-                (sub_path.as_str(), b.as_str()),
-            ];
-            let mut emitter = scan_tree(&tree);
-            let target: std::collections::HashSet<String> =
-                [main_path.to_string()].into_iter().collect();
-            emitter.retain_targets(&target);
-            let recs = jsonl(&emitter);
-            let main_id = id_of(&recs, "MAIN-PARA");
-            let mut want = vec![
-                serde_json::json!({"type":"uses","from":main_id,"to":format!("{prefix}PROG.REC-CB")}),
-                serde_json::json!({"type":"uses","from":main_id,"to":format!("{prefix}SUB-B")}),
-                serde_json::json!({"type":"uses","from":id_of(&recs,"PROG"),"to":"/root/REC.cpy","properties":{"kind":"copy"}}),
-            ];
-            want.sort_by_key(|v| v.to_string());
-            assert_eq!(edges(&recs, &["uses"]), want, "{recs:?}");
-            assert!(!recs.iter().any(|r| r["name"] == "REC-CB"), "{recs:?}");
-        }
     }
 
     /// The in-memory copybook store of `files`, read by path.
@@ -4983,26 +4891,6 @@ mod int {
         );
     }
 
-    #[test]
-    fn copy_edge_survives_targets_only_from_a_target_program() {
-        let rec = at(12, "DISPLAY X.");
-        let tree = [
-            ("/root/prog.cob", copy_prog("PROG", &["REC"])),
-            ("/root/REC.cpy", rec),
-            ("/root/other.cob", copy_prog("OTHER", &["REC"])),
-        ];
-        let tree: Vec<(&str, &str)> = tree.iter().map(|(p, t)| (*p, t.as_str())).collect();
-        let mut emitter = scan_tree(&tree);
-        let target: std::collections::HashSet<String> =
-            ["/root/prog.cob".to_string()].into_iter().collect();
-        emitter.retain_targets(&target);
-        let recs = jsonl(&emitter);
-        assert_eq!(
-            edges(&recs, &["uses"]),
-            [copy_edge(&id_of(&recs, "PROG"), "/root/REC.cpy")]
-        );
-    }
-
     /// OUTER's MAIN-PARA makes each of `calls` (fixed-format lines), then STOPs.
     fn caller_at(calls: &[&str]) -> String {
         let mut lines = vec![
@@ -5191,26 +5079,6 @@ mod int {
             edges(&recs, &["uses", "unresolved_use"]).is_empty(),
             "{recs:?}"
         );
-    }
-
-    #[test]
-    fn targets_keep_an_unresolved_use_only_with_its_procedure() {
-        let a = data_prog("A", &["MOVE NOPE TO F2."]);
-        let b = data_prog("B", &["MOVE NOPE2 TO F2."]);
-        let tree = [("/root/a.cob", a.as_str()), ("/root/b.cob", b.as_str())];
-        let mut emitter = scan_tree(&tree);
-        let target: std::collections::HashSet<String> =
-            ["/root/a.cob".to_string()].into_iter().collect();
-        emitter.retain_targets(&target);
-        let recs = jsonl(&emitter);
-        let main_a = id_of(&recs, "MAIN-PARA");
-        assert_eq!(
-            edges(&recs, &["unresolved_use"]),
-            [serde_json::json!({"type":"unresolved_use","from":main_a,"to":"NOPE"})]
-        );
-        assert!(recs
-            .contains(&serde_json::json!({"type":"unresolved","fqn":"NOPE","category":"unknown"})));
-        assert!(!recs.iter().any(|r| r["fqn"] == "NOPE2"));
     }
 
     /// Declares a file, an indexed-by name, a mnemonic and a switch-status name, then uses each.

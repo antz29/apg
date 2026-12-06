@@ -268,11 +268,7 @@ pub struct Prepared {
     pub cache_key: CacheKey,
     pub full_scan: Option<FullScanReason>,
     /// The re-emission target set (checkout-relative): changed files ∪ the
-    /// reverse-dependency closure over the cached dep index ∪ overload peers
-    /// ∪ every ps file when any ps file is targeted
-    /// ([`crate::ps::widen_targets`]) ∪ every terraform / bicep file when any
-    /// file of that language is targeted
-    /// ([`crate::terraform::widen_targets`] / [`crate::bicep::widen_targets`]).
+    /// reverse-dependency closure over the cached dep index ∪ overload peers.
     pub targets_rel: BTreeSet<String>,
     /// The changed files (checkout-relative).
     pub changed_rel: BTreeSet<String>,
@@ -308,17 +304,6 @@ pub struct Prepared {
     /// base, splice eligibility, the seed's authored identity) so they never
     /// open a second handle.
     pub previous: Option<crate::artifacts::PreviousScan>,
-}
-
-impl Prepared {
-    /// The target files re-based onto the current scan root (absolute paths for
-    /// the frontend `--targets` file).
-    pub fn target_abs(&self, scan_root: &Path) -> BTreeSet<String> {
-        self.targets_rel
-            .iter()
-            .map(|rel| absolute(scan_root, rel))
-            .collect()
-    }
 }
 
 /// The owned reuse plan `run_pipeline` consumes: the store root, the cache key,
@@ -380,8 +365,7 @@ pub struct PipelineInput {
     pub previous: Option<crate::artifacts::PreviousScan>,
     /// The FINAL re-emission target set (checkout-relative): changed
     /// files ∪ the signature-cascade reverse-dependency closure ∪ overload
-    /// peers. This is the splice's delete scope and the
-    /// very set that drove the frontend `--targets` hand-off — it is threaded
+    /// peers. This is the splice's delete scope — it is threaded
     /// through, never re-derived. Empty on a full-scan fallback.
     pub targets_rel: BTreeSet<String>,
     /// The code FQNs that disappeared with the delta (the subtraction half of
@@ -564,7 +548,7 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
     // may be reclaimed by the store's cache-miss path), so it is promoted into
     // the target set and its frontend re-emits it — the per-file completeness
     // `warm::warm_prepared` enforces. The promotion lands BEFORE the whole-
-    // language widening and the full-scan decision so both see it.
+    // language sql target extension and the full-scan decision so both see it.
     let mut reuse_candidates = Vec::new();
     if let Some(recorded) = &recorded {
         let store = FactStore::at(store_root.clone()).load();
@@ -611,15 +595,6 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
     let sql_targets =
         crate::frontends::whole_language_targets(&targets_rel, manifest.entries.keys());
     targets_rel.extend(sql_targets);
-    // The ps stream is whole-tree too: any targeted ps file re-targets every
-    // ps file in the manifest, so none is reused from cached facts.
-    crate::ps::widen_targets(&mut targets_rel, &manifest);
-    // The terraform and bicep streams are whole-module/whole-tree too: a
-    // targeted file re-targets every file of that language in the manifest, so
-    // none is reused from cached facts (sibling namespaces, `override` files,
-    // `.tofu` shadowing, module-source edges).
-    crate::terraform::widen_targets(&mut targets_rel, &manifest);
-    crate::bicep::widen_targets(&mut targets_rel, &manifest);
 
     // A language whose scaffolding record cannot reconstruct exactly its
     // observed input set cannot be replayed when its frontend is skipped: a
@@ -738,10 +713,10 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
         };
     }
 
-    // The widening above only EXTENDS `targets_rel`, so a widened sql/ps file
-    // that the store reports complete would stay a reuse candidate as well as a
-    // target. Restore the invariant the driver relies on: a target is re-emitted,
-    // never spliced.
+    // The whole-language sql target extension above only EXTENDS `targets_rel`,
+    // so a sql file that the store reports complete would stay a reuse candidate
+    // as well as a target. Restore the invariant the driver relies on: a target
+    // is re-emitted, never spliced.
     reuse_candidates.retain(|f| !targets_rel.contains(&f.rel));
 
     // Removed FQNs: every FQN the recorded signature map attributes to a
@@ -869,9 +844,9 @@ pub fn full_universe(prepared: &Prepared, emitted_fqns: &BTreeSet<String>) -> BT
 /// has a recorded unit. Because it was built from the same tree content, it also
 /// holds the code FQNs and module scaffolding those units carry. Equal content
 /// keys alone are not enough: a key folds only the HEAD sha and the status
-/// entries, not the scan config. A local database built with a narrower
-/// `--language`/`--module`/`--exclude-path` set than the shared record's scan
-/// lacks those units' FQNs, so check (c) finds them missing.
+/// entries, not the scan config. A local database built with a different
+/// `--std`/`--copy-path`/`--no-build-scripts` set than the shared record's scan
+/// may lack those units' FQNs, so check (c) finds them missing.
 ///
 /// Edge cases:
 /// - A reused file with no recorded unit adds nothing to `reuse_universe`, so it
@@ -879,8 +854,8 @@ pub fn full_universe(prepared: &Prepared, emitted_fqns: &BTreeSet<String>) -> BT
 /// - When the scan root is below the git toplevel, a File FQN differs from the
 ///   checkout-relative path, so the function returns `true` (the fail-safe
 ///   direction).
-/// - Config that neither key includes is not detected: a different blacklist,
-///   COBOL `--std`/`--copy-path`, or Rust `--no-build-scripts`.
+/// - Config that neither key includes is not detected: COBOL
+///   `--std`/`--copy-path`, or Rust `--no-build-scripts`.
 ///
 /// The result only gates the `implemented-by` universe, never a graph row. No
 /// filesystem, no database.

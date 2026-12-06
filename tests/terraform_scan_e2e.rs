@@ -10,7 +10,7 @@ use common::{ApgCommand, Repo, wt_commit};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-/// The language id every Terraform scan drives (`--language terraform`).
+/// The language id every Terraform scan renders (`terraform`).
 const LANG: &str = "terraform";
 
 /// The layout config the fixture commits: the test/generated/external globs
@@ -444,7 +444,7 @@ fn tf_graph(dir: &Path) -> Vec<String> {
 }
 
 /// The full-vs-incremental parity fixture: a scratch repo with `apg init .`
-/// committed, a full main `apg scan . --language terraform`, and project
+/// committed, a full main `apg scan .`, and project
 /// `demo` started; every later scan runs in the `demo` worktree.
 struct Parity {
     repo: Repo,
@@ -478,7 +478,7 @@ impl Parity {
         let p = Parity { repo, home, wt };
         p.apg(&p.repo.root, &["init", "."]);
         p.repo.commit_all("apg init");
-        p.apg(&p.repo.root, &["scan", ".", "--language", LANG]);
+        p.apg(&p.repo.root, &["scan", "."]);
         p.apg(&p.repo.root, &["project", "start", "demo"]);
         p
     }
@@ -512,11 +512,11 @@ impl Parity {
         }
         let rels: Vec<&str> = files.iter().map(|(r, _)| *r).collect();
         wt_commit(&self.wt, &rels, "parity edit");
-        let log = self.apg(&self.wt, &["scan", ".", "--language", LANG]);
+        let log = self.apg(&self.wt, &["scan", "."]);
         assert!(spliced(&log), "incremental scan must splice: {log}");
         let incremental = tf_graph(&self.wt);
         precondition(&before, &incremental);
-        let log = self.apg(&self.wt, &["scan", ".", "--language", LANG, "--force"]);
+        let log = self.apg(&self.wt, &["scan", ".", "--force"]);
         assert!(!spliced(&log), "--force must full-rebuild: {log}");
         assert_eq!(
             incremental,
@@ -534,7 +534,7 @@ fn has(graph: &[String], prefix: &str) -> bool {
 mod e2e {
     use super::*;
 
-    /// `--language terraform` selects the frontend, every Terraform File is
+    /// The whole-base scan selects the frontend, every Terraform File is
     /// located under its directory module (the root rendering `terraform.`),
     /// the `terraform` Language contains `terraform.`, the expected Structs
     /// exist at their files, the override/tfvars/lock/test/module references
@@ -546,7 +546,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/terraformfrontend, db.lbug); run via cargo test-e2e"]
     fn language_flag_selects_terraform_and_renders_the_fixture_graph() {
         let repo = tf_repo("tf-lang", &tf_fixture());
-        let (out, log) = scan(&repo, &["--language", LANG]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(
             languages(&log).contains(&LANG.to_string()),
@@ -711,7 +711,7 @@ mod e2e {
         );
     }
 
-    /// Auto-detection (no `--language`) selects terraform, every Terraform
+    /// Auto-detection selects terraform, every Terraform
     /// file is claimed by the terraform stream alone (one `terraform.` module,
     /// never json/misc/md), a plain `.hcl` stays in misc, an unclaimed `.json`
     /// stays in json, and README.md stays in md.
@@ -756,9 +756,9 @@ mod e2e {
         }
     }
 
-    /// `--language terraform,md` merges two streams into one database: both
-    /// `Language` roots exist, the terraform Module and its Struct are intact
-    /// (no id collision drops either stream).
+    /// The whole-base scan merges streams into one database: both `Language`
+    /// roots are present, the terraform Module and its Struct are intact (no
+    /// id collision drops either stream).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/terraformfrontend, db.lbug); run via cargo test-e2e"]
     fn merged_scan_keeps_terraform_ids_distinct_from_other_streams() {
@@ -769,12 +769,12 @@ mod e2e {
                 ("README.md", "# scratch\n"),
             ],
         );
-        let (out, log) = scan(&repo, &["--language", "terraform,md"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         let langs = languages(&log);
         assert!(
             langs.contains(&"terraform".to_string()) && langs.contains(&"md".to_string()),
-            "both streams listed: {langs:?}"
+            "both streams present: {langs:?}"
         );
         let roots = pairs(
             &repo.root,

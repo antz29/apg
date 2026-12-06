@@ -1,6 +1,6 @@
 //! The `terraformfrontend` binary: a thin wrapper over the library crate, which owns the
-//! Terraform scanner. Run it with `terraformfrontend <dir> [--module <m>]... [--id-prefix <p>]
-//! [--targets <file>] [--cache-dir <d>] [--cache-key <k>] [exclude...]`.
+//! Terraform scanner. Run it with `terraformfrontend <dir> [--id-prefix <p>]
+//! [--cache-dir <d>] [--cache-key <k>] [exclude...]`; it walks the whole `<dir>` tree.
 //! A failed run ends stderr with one `terraformfrontend: <reason>` line and exits non-zero.
 
 fn main() {

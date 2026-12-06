@@ -812,264 +812,6 @@ fn java_run(
         .output()
 }
 
-/// The per-worktree toolchain cache root (`<checkout>/apg/.trans/cache`) for a
-/// scratch repo — where the Go, Java and TypeScript frontends keep their own
-/// native build caches. Deliberately NOT the shared fact store
-/// (`.git/apg/facts.db`).
-fn java_store(repo_dir: &Path) -> PathBuf {
-    repo_dir.join("apg/.trans/cache")
-}
-
-/// The enumerated per-rel-type oracle: rel type -> row count for the four Java
-/// rel types the oracle enumerates (`Calls`/`Uses`/`UnresolvedCall`/`UnresolvedUse`,
-/// i.e. wire `calls`/`uses`/`unresolved_call`/`unresolved_use`). Every type is
-/// present with `0` when it has no rows, so a dropped rel type is a divergence
-/// rather than an absent key.
-fn java_rel_counts(repo_dir: &Path) -> std::collections::BTreeMap<String, usize> {
-    let mut counts = std::collections::BTreeMap::new();
-    for ty in ["calls", "uses", "unresolved_call", "unresolved_use"] {
-        counts.insert(ty.to_string(), 0usize);
-    }
-    for v in db_records(repo_dir) {
-        let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        if let Some(c) = counts.get_mut(ty) {
-            *c += 1;
-        }
-    }
-    counts
-}
-
-/// The `UnresolvedTarget` set by FQN -> category (the oracle: the set must
-/// be EQUAL by FQN *with* categories, not by FQN alone).
-fn java_unresolved(repo_dir: &Path) -> std::collections::BTreeMap<String, String> {
-    let mut out = std::collections::BTreeMap::new();
-    for (fqn, cat) in db_unresolved(&db_records(repo_dir)) {
-        if let Some(prev) = out.insert(fqn.clone(), cat.clone()) {
-            assert_eq!(prev, cat, "the unresolved target {fqn} has two categories");
-        }
-    }
-    out
-}
-
-/// The `(from, to)` endpoints of one edge kind in the database
-/// (`calls`/`uses`/…) — the positive half of the targeted-scan contract,
-/// where the re-emitted file's references into the TARGET package must appear
-/// as their real resolved FQNs (never a bare simple name or an error symbol).
-fn java_edges(repo_dir: &Path, kind: &str) -> std::collections::BTreeSet<(String, String)> {
-    db_records(repo_dir)
-        .iter()
-        .filter(|r| r.get("type").and_then(|t| t.as_str()) == Some(kind))
-        .map(|r| {
-            (
-                r.get("from")
-                    .and_then(|f| f.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                r.get("to")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-            )
-        })
-        .collect()
-}
-
-/// The simple names of every project `struct` the scan declared (the
-/// "project class" set the bare-name leak is checked against).
-fn java_project_class_simple_names(repo_dir: &Path) -> std::collections::BTreeSet<String> {
-    db_records(repo_dir)
-        .iter()
-        .filter(|r| r.get("type").and_then(|t| t.as_str()) == Some("struct"))
-        .filter_map(|r| r.get("fqn").and_then(|f| f.as_str()))
-        .filter_map(|fqn| fqn.rsplit('.').next())
-        .map(str::to_string)
-        .collect()
-}
-
-/// True when the per-worktree toolchain cache holds a Java CLASS-cache
-/// artifact — the keyless `<cache-dir>/java/{surface.tsv,classes}` the
-/// targeted path consumes.
-fn java_class_cache_seeded(store: &Path) -> bool {
-    let java = store.join("java");
-    java.join("surface.tsv").exists() || java.join("classes").is_dir()
-}
-
-/// Recursively collects every Java class-cache artifact (`surface.tsv` file
-/// or `classes/` directory) under `root`. The no-hand-off control uses it to
-/// catch a fabricated/defaulted cache path ANYWHERE in the scratch tree, not
-/// merely under the per-worktree cache root.
-fn collect_class_cache_artifacts(root: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == "surface.tsv" || (name == "classes" && p.is_dir()) {
-            out.push(p.display().to_string());
-        }
-        if p.is_dir() {
-            collect_class_cache_artifacts(&p, out);
-        }
-    }
-}
-
-/// The `N` of a Java frontend `compiling N unchanged-package file(s)` line,
-/// or `None` when the log carries no such line (i.e. nothing was rebuilt).
-fn java_unchanged_package_compiles(log: &str) -> Option<usize> {
-    for line in log.lines() {
-        let Some(rest) = line.split("compiling ").nth(1) else {
-            continue;
-        };
-        if !rest.contains("unchanged-package") {
-            continue;
-        }
-        return rest.split_whitespace().next().and_then(|s| s.parse().ok());
-    }
-    None
-}
-
-/// The number of `.class` files under the per-worktree Java class cache
-/// (`<store>/java/classes`). The nested-root fixture carries a source javac
-/// cannot compile (`pkg.a.Broken`), so the
-/// compile batch cannot emit bytecode and the count is ZERO — the positive
-/// proof that the targeted scan's exact facts came from the corrected
-/// `-sourcepath` (the actual source roots), NOT from a bytecode cache. A
-/// non-zero count would mean the fixture could pass vacuously via the
-/// classpath, so the test asserts this observable.
-fn java_class_file_count(store: &Path) -> usize {
-    count_class_files(&store.join("java/classes"))
-}
-
-/// Recursively counts `.class` files under a class dir.
-fn count_class_files(dir: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut n = 0usize;
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            n += count_class_files(&p);
-        } else if p.extension().and_then(|x| x.to_str()) == Some("class") {
-            n += 1;
-        }
-    }
-    n
-}
-
-/// The Java targeted-scan fixture: a changed package (`pkg.b`) whose type is
-/// referenced from an unchanged package (`pkg.c`) and which itself calls
-/// into an unchanged package (`pkg.a`) — the cross-package resolution shape
-/// the divergence class exercised on jgrapht (resolved -> unresolved when
-/// the context is incomplete).
-///
-/// FIXTURE ROOT (REQUIRED): every source sits under a MAVEN-LIKE NESTED
-/// SOURCE ROOT — `proj/src/main/java/pkg/...` under the scan root — so the
-/// scan root is NOT a valid package root, exactly like jgrapht's Maven
-/// multi-module layout (`<root>/jgrapht-core/src/main/java/org/jgrapht/…`).
-/// This is what makes a `-sourcepath <scan root>` silently INEFFECTIVE:
-/// javac looks for `<scan root>/pkg/a/A.java`, which does not exist, so a
-/// reference into a non-target package degrades to a javac error symbol. A
-/// fixture with `pkg/a/A.java` DIRECTLY under the scan root does NOT
-/// reproduce the divergence (the scan root WAS a valid package root there)
-/// and is exactly the wrong assumption an earlier frontend fixture encoded.
-///
-/// On top of the nested root, the fixture carries:
-///
-/// (a) `pkg.b.Target` — a TARGET-package declaration, declared in the
-///     re-emitted package and referenced from the re-emitted `pkg.b.B` — so
-///     the complete project-class index must cover the TARGET declarations
-///     too, not the unchanged-package surface alone;
-/// (b) `pkg.a.Broken` — a source javac cannot compile (it names the absent
-///     package `missing`), dropped by `compileAndCollect`'s single-file
-///     catch; its declarations must still contribute to the surface/class
-///     dir, and (with the batch unable to emit bytecode) the class dir it
-///     leaves behind is incomplete — the degraded-context shape the
-///     frontend-level fixture (`CallGraphBuilderTest
-///     .writeIncompleteContextFixture`) demonstrates as FAIL under an
-///     incomplete context and PASS with the corrected one; and
-/// (c) the NON-TARGET `pkg.a` (and `pkg.c`) packages the target package
-///     references, in the nested-root layout, so the missing non-target
-///     resolution context actually bites.
-fn java_edge_exactness_fixture() -> Vec<(&'static str, &'static str)> {
-    vec![
-        (
-            "proj/src/main/java/pkg/a/A.java",
-            "package pkg.a;\n\npublic class A {\n    public int foo() { return 1; }\n}\n",
-        ),
-        (
-            "proj/src/main/java/pkg/a/Util.java",
-            "package pkg.a;\n\npublic class Util {\n    public static int twice(int n) { return n * 2; }\n}\n",
-        ),
-        // The un-attributable source: javac errors on `missing.Thing`, so
-        // the batch cannot emit bytecode and the class dir is incomplete.
-        (
-            "proj/src/main/java/pkg/a/Broken.java",
-            "package pkg.a;\n\npublic class Broken {\n    public missing.Thing boom() { return null; }\n}\n",
-        ),
-        // The TARGET-package declaration the re-emitted `pkg.b.B` uses: a
-        // class whose simple name must never leak as an UnresolvedTarget.
-        (
-            "proj/src/main/java/pkg/b/Target.java",
-            "package pkg.b;\n\npublic class Target {\n    public Target() {}\n\n    public int t() { return 2; }\n}\n",
-        ),
-        (
-            "proj/src/main/java/pkg/b/B.java",
-            "package pkg.b;\n\nimport pkg.a.A;\nimport pkg.a.Util;\n\npublic class B {\n    private final A a = new A();\n    private final Target t = new Target();\n\n    public int bar() { return Util.twice(a.foo()) + t.t(); }\n\n    public Target make() { return new Target(); }\n}\n",
-        ),
-        (
-            "proj/src/main/java/pkg/c/C.java",
-            "package pkg.c;\n\nimport pkg.b.B;\n\npublic class C {\n    public int baz() { return new B().bar(); }\n}\n",
-        ),
-        (
-            "proj/src/main/java/pkg/c/ListUser.java",
-            "package pkg.c;\n\nimport java.util.ArrayList;\nimport java.util.List;\n\npublic class ListUser {\n    public int size() {\n        List<String> xs = new ArrayList<>();\n        xs.add(\"x\");\n        return xs.size();\n    }\n}\n",
-        ),
-    ]
-}
-
-/// The first-targeted-scan fixture: a small target package (`pkg.target`)
-/// with several UNCHANGED packages around it, so a first targeted scan that
-/// still has to rebuild the class cache compiles a large fraction of the
-/// fixture (the `compiling N unchanged-package file(s)` failure it catches).
-fn java_seeding_fixture() -> Vec<(&'static str, &'static str)> {
-    vec![
-        (
-            "pkg/target/T.java",
-            "package pkg.target;\n\nimport pkg.dep.Dep;\n\npublic class T {\n    public int go() { return new Dep().v(); }\n}\n",
-        ),
-        (
-            "pkg/dep/Dep.java",
-            "package pkg.dep;\n\npublic class Dep {\n    public int v() { return 1; }\n}\n",
-        ),
-        (
-            "pkg/x/X1.java",
-            "package pkg.x;\n\npublic class X1 {\n    public int one() { return 1; }\n}\n",
-        ),
-        (
-            "pkg/x/X2.java",
-            "package pkg.x;\n\npublic class X2 {\n    public int two() { return 2; }\n}\n",
-        ),
-        (
-            "pkg/y/Y1.java",
-            "package pkg.y;\n\npublic class Y1 {\n    public int one() { return 1; }\n}\n",
-        ),
-        (
-            "pkg/y/Y2.java",
-            "package pkg.y;\n\npublic class Y2 {\n    public int two() { return 2; }\n}\n",
-        ),
-        (
-            "pkg/z/Z1.java",
-            "package pkg.z;\n\npublic class Z1 {\n    public int one() { return 1; }\n}\n",
-        ),
-        (
-            "pkg/z/Z2.java",
-            "package pkg.z;\n\npublic class Z2 {\n    public int two() { return 2; }\n}\n",
-        ),
-    ]
-}
-
 // Phase-06 unified JS/TS frontend acceptance helpers (tasks 12–15).
 // Non-#[test] helpers, so they live at the `mod tests` root.
 // -----------------------------------------------------------------------
@@ -1615,6 +1357,197 @@ fn has_edge_between(records: &[serde_json::Value], kind: &str, from: &str, to: &
     })
 }
 
+// -----------------------------------------------------------------------
+// Declared-globs <-> language_of co-witness support. Each installed frontend
+// declares its claim through `--list-globs`; these helpers drive that
+// declaration against the core's own `language_of` for one fixture table.
+// -----------------------------------------------------------------------
+
+/// The staged frontends dir the candidate runs from — the `frontends/` sibling
+/// of `testutil::apg_bin()` in `target/<profile>/`, the same artifacts
+/// `apg scan` spawns.
+fn frontends_dir() -> PathBuf {
+    apg::testutil::apg_bin()
+        .parent()
+        .expect("apg binary has a parent")
+        .join("frontends")
+}
+
+/// A staged frontend artifact and the argv prefix that runs it (before
+/// `--list-globs`). Java and TypeScript are not single-file binaries: Java
+/// runs the staged class tree and TypeScript the compiled `scanner.mjs`, the
+/// same command lines `apg::frontends::frontend_cmd` builds.
+struct StagedFrontend {
+    name: &'static str,
+    probe: PathBuf,
+    program: String,
+    args: Vec<String>,
+    structural: bool,
+}
+
+/// Every frontend the candidate can stage, resolved from [`frontends_dir`].
+/// An entry whose `probe` is absent is skipped by the caller — an uninstalled
+/// frontend is never a failure.
+fn staged_frontends() -> Vec<StagedFrontend> {
+    let dir = frontends_dir();
+    let mut out = Vec::new();
+    for (name, file, structural) in [
+        ("agentfrontend", "agentfrontend", false),
+        ("bicepfrontend", "bicepfrontend", false),
+        ("cobolfrontend", "cobolfrontend", false),
+        ("cppfrontend", "cppfrontend", false),
+        ("csharpfrontend", "csharpfrontend", false),
+        ("gofrontend", "gofrontend", false),
+        ("psfrontend", "psfrontend", false),
+        ("pyfrontend", "pyfrontend", false),
+        ("rustfrontend", "rustfrontend", false),
+        ("sqlfrontend", "sqlfrontend", false),
+        ("structfrontend", "structfrontend", true),
+        ("terraformfrontend", "terraformfrontend", false),
+    ] {
+        let plain = dir.join(file);
+        let probe = if plain.exists() {
+            plain
+        } else {
+            dir.join(format!("{file}.exe"))
+        };
+        out.push(StagedFrontend {
+            name,
+            program: probe.display().to_string(),
+            probe,
+            args: Vec::new(),
+            structural,
+        });
+    }
+    let classes = dir.join("java-classes");
+    out.push(StagedFrontend {
+        name: "javafrontend",
+        probe: classes.clone(),
+        program: "java".to_string(),
+        args: vec![
+            "-Xmx5g".to_string(),
+            "-cp".to_string(),
+            classes.display().to_string(),
+            "CallGraphBuilder".to_string(),
+        ],
+        structural: false,
+    });
+    let scanner = dir.join("tsfrontend").join("scanner.mjs");
+    out.push(StagedFrontend {
+        name: "tsfrontend",
+        probe: scanner.clone(),
+        program: "node".to_string(),
+        args: vec![scanner.display().to_string()],
+        structural: false,
+    });
+    out
+}
+
+/// The core glob dialect (`apg::classify::matches_glob`: `*` spans `/`, `?`
+/// one char) applied case-insensitively, as the frontends declare their globs.
+fn globs_match(globs: &[String], path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    globs
+        .iter()
+        .any(|glob| apg::classify::matches_glob(&glob.to_ascii_lowercase(), &path))
+}
+
+/// Representative repo-relative paths per claimed language: every path matches
+/// a declared glob and co-witnesses the same language through
+/// `apg::incremental::language_of`. The mixed/upper-case variants cover the
+/// "any letter case" claims (`.PS1`, `.SQL`, `.CBL`, `.CS`, `.TF`, `.TF.JSON`,
+/// `.terraform.lock.hcl`, ...).
+fn language_fixtures(language: &str) -> &'static [&'static str] {
+    match language {
+        "go" => &["a.go"],
+        "java" => &["a.java"],
+        "rust" => &["a.rs"],
+        "ts" => &[
+            "a.ts", "a.tsx", "a.mts", "a.cts", "a.js", "a.jsx", "a.mjs", "a.cjs",
+        ],
+        "csharp" => &["a.cs", "a.CS", "a.csx", "a.cshtml", "a.razor"],
+        "py" => &["a.py", "a.pyi"],
+        "cpp" => &[
+            "a.cpp", "a.cc", "a.cxx", "a.c++", "a.h", "a.hpp", "a.hh", "a.hxx", "a.tpp", "a.ipp",
+        ],
+        "cobol" => &["a.cob", "a.CBL", "a.cobol", "a.cpy"],
+        "sql" => &["a.sql", "a.SQL"],
+        "ps" => &["a.ps1", "a.PS1", "a.psm1", "a.psd1"],
+        "terraform" => &[
+            "a.tf",
+            "a.TF",
+            "a.tf.json",
+            "a.TF.JSON",
+            "a.tfvars",
+            "a.tfvars.json",
+            "a.tofu",
+            "a.tofu.json",
+            "a.tftest.hcl",
+            "a.tofutest.hcl",
+            "a.terraform.lock.hcl",
+        ],
+        "bicep" => &["a.bicep", "a.BICEP", "a.bicepparam"],
+        "agent" => &[".opencode/agents/foo.md"],
+        "md" => &["a.md", "a.markdown"],
+        "sh" => &["a.sh", "a.bash", "a.zsh", "a.ksh"],
+        "yaml" => &["a.yaml", "a.yml"],
+        "json" => &["a.json"],
+        "toml" => &["a.toml", "Cargo.lock"],
+        "xml" => &[
+            "a.xml",
+            "a.csproj",
+            "a.CSPROJ",
+            "a.vbproj",
+            "a.vcxproj",
+            "a.sqlproj",
+            "a.props",
+            "a.targets",
+            "a.config",
+            "a.resx",
+        ],
+        "dockerfile" => &["Dockerfile", "dockerfile.local", "a.dockerfile"],
+        "makefile" => &["Makefile", "GNUmakefile", "a.mk"],
+        "ini" => &[
+            ".editorconfig",
+            ".gitconfig",
+            ".env",
+            ".env.local",
+            "a.ini",
+            "a.cfg",
+            "a.conf",
+            "a.properties",
+            "a.env",
+        ],
+        "sln" => &["a.sln", "Legacy.SLN"],
+        "misc" => &["LICENSE", ".gitignore"],
+        other => panic!("no declared-glob fixture table entry for language `{other}`"),
+    }
+}
+
+/// The `[scan] warning:` lines a scan emitted — the claim-precedence leftovers
+/// of its resolved base set — sorted, so two scans' partitions compare exactly.
+fn claim_warning_lines(stderr: &str) -> Vec<String> {
+    let mut lines: Vec<String> = stderr
+        .lines()
+        .filter(|l| l.starts_with("[scan] warning: "))
+        .map(str::to_string)
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// The one `[scan] claim leftovers: …` summary line a scan emitted, kept
+/// verbatim so its counts can be asserted against the warning lines. Panics
+/// (naming the whole stderr) when the scan left none, which only happens when
+/// the base set has no leftovers at all.
+fn claim_leftovers_summary(stderr: &str) -> String {
+    stderr
+        .lines()
+        .find(|l| l.starts_with("[scan] claim leftovers: "))
+        .unwrap_or_else(|| panic!("no claim-leftover summary in scan stderr:\n{stderr}"))
+        .to_string()
+}
+
 /// e2e tier -- real I/O: these tests read repo files (README/Cargo.toml/
 /// suite sources), build scratch git repos, drive the candidate `apg`
 /// binary or open `db.lbug`. Each is `#[ignore]`d, so a plain `cargo test`
@@ -1763,53 +1696,8 @@ mod e2e {
         }
     }
 
-    /// `auto_detect_languages` — a JS-only tree detects
-    /// `js`; a tree with `.ts` plus incidental `.js` detects `ts` ONCE (js
-    /// suppressed, never js+ts as two frontends); a `node_modules`-only
-    /// JavaScript tree never triggers `js` (the walk skips dependency dirs).
-    #[test]
-    #[ignore = "e2e tier: real I/O (temp dir fs); run via cargo test-e2e"]
-    fn auto_detect_languages_js_and_ts_suppression() {
-        let base = std::env::temp_dir().join(format!("apg-js-detect-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let avail = vec!["ts".to_string(), "js".to_string()];
-
-        // JS-only: js detected, ts not.
-        std::fs::create_dir_all(base.join("jso")).unwrap();
-        std::fs::write(base.join("jso/app.js"), "export const x = 1;\n").unwrap();
-        assert_eq!(
-            auto_detect_languages(&base.join("jso"), &avail),
-            vec!["js".to_string()],
-            "a JS-only tree detects js"
-        );
-
-        // .ts + incidental .js (and all four JS extensions): ts once, no js.
-        std::fs::create_dir_all(base.join("mixed/src")).unwrap();
-        std::fs::write(base.join("mixed/src/a.ts"), "export const a = 1;\n").unwrap();
-        std::fs::write(base.join("mixed/src/b.js"), "export const b = 1;\n").unwrap();
-        std::fs::write(base.join("mixed/src/c.jsx"), "export const c = 1;\n").unwrap();
-        std::fs::write(base.join("mixed/src/d.mjs"), "export const d = 1;\n").unwrap();
-        std::fs::write(base.join("mixed/src/e.cjs"), "module.exports = 1;\n").unwrap();
-        assert_eq!(
-            auto_detect_languages(&base.join("mixed"), &avail),
-            vec!["ts".to_string()],
-            ".ts + incidental .js detects ts once (js suppressed)"
-        );
-
-        // node_modules-only JavaScript: no js (dependency dirs are skipped).
-        std::fs::create_dir_all(base.join("nm/node_modules/dep")).unwrap();
-        std::fs::write(
-            base.join("nm/node_modules/dep/index.js"),
-            "module.exports = 1;\n",
-        )
-        .unwrap();
-        assert!(
-            auto_detect_languages(&base.join("nm"), &avail).is_empty(),
-            "a node_modules-only JS tree never triggers js detection"
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
+    // `auto_detect_languages` retired with the flagless whole-base scan: the
+    // detection walk no longer exists, so its JS/TS-suppression test is gone.
 
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
@@ -4930,22 +4818,26 @@ mod e2e {
         }
     }
 
-    /// The committed `apg/config.json` must classify the test layout as
-    /// `test` while production stays `src`. Reads the
-    /// repo's own committed config from disk (the release-version guards'
-    /// `env!("CARGO_MANIFEST_DIR")` mechanism), so it guards the config AS
-    /// COMMITTED — never a branch scan, because the apg repo's own graph is
-    /// built by the installed parent binary and so could never reflect a
-    /// branch's config change.
+    /// The relocated test layout must classify as `test` while production
+    /// stays `src`, using only the **built-in** rules — the committed
+    /// `apg/config.json` no longer carries `default`/`types`/`structural`, so
+    /// the built-in classifier (with `tests.rs` folded into the Rust test
+    /// patterns) is what makes the agreement hold. Reads the repo's own
+    /// committed config from disk (the release-version guards'
+    /// `env!("CARGO_MANIFEST_DIR")` mechanism) both to prove it still loads and
+    /// to guard the classification AS COMMITTED — never a branch scan, because
+    /// the apg repo's own graph is built by the installed parent binary and so
+    /// could never reflect a branch's config change.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn committed_config_classifies_relocated_test_layout_as_test() {
         let root = env!("CARGO_MANIFEST_DIR");
-        let config = apg::classify::ApgConfig::load(Path::new(root))
+        // The committed config must still deserialize (its `cache`/`ignore`/
+        // `context`/`version` shape); classification is built-in-only.
+        let _config = apg::classify::ApgConfig::load(Path::new(root))
             .expect("the committed apg/config.json must load");
-        let code_type = |path: &str, language: &str| {
-            apg::classify::classify_code_type(path, path, language, Some(&config))
-        };
+        let code_type =
+            |path: &str, language: &str| apg::classify::classify_code_type(path, language);
 
         // The relocated test layout: the root crate's top-level e2e crates, the
         // sibling `src/<module>/tests.rs` unit/int files, the frontend crates'
@@ -7011,59 +6903,17 @@ mod e2e {
     // (`global.constraint.no-real-project-test`).
     // -------------------------------------------------------------------
 
-    /// The pinned target-set hand-off contract:
-    /// the `--targets <file>` list is newline-delimited absolute paths (blank
-    /// lines ignored), and the same list is written per language from the
-    /// checkout-relative target set. The channel is argv — stdin stays null.
-    /// The only other hand-off flag is `--cache-dir`, naming the per-worktree
-    /// toolchain cache root `<checkout>/apg/.trans/cache` (no cache key).
+    /// The cache-dir hand-off is the one contract left after the per-language
+    /// target set retired: `append` emits `--cache-dir` naming the per-worktree
+    /// toolchain cache root, and nothing else.
     #[test]
-    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn frontend_handoff_targets_file_is_newline_delimited_absolute_paths() {
-        let tmp = std::env::temp_dir().join(format!("apg-handoff-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-
+    #[ignore = "e2e tier: real I/O (spawned command); run via cargo test-e2e"]
+    fn frontend_handoff_appends_only_the_cache_dir() {
         let handoff = FrontendHandoff {
-            targets_enabled: true,
             cache_dir: Some(PathBuf::from("/checkout/apg/.trans/cache")),
         };
-        let targets = vec!["/root/b.go".to_string(), "/root/a.go".to_string()];
-        let path = handoff.write_targets(&tmp, "go", &targets);
-        let read = read_targets_file(&path);
-        assert_eq!(read, targets, "the target list round-trips verbatim");
-
-        // Blanks are ignored.
-        std::fs::write(&path, "/root/x.go\n\n  \n/root/y.go\n").unwrap();
-        assert_eq!(
-            read_targets_file(&path),
-            vec!["/root/x.go".to_string(), "/root/y.go".to_string()]
-        );
-
-        // An absent file parses to an empty list (no filter).
-        assert!(read_targets_file(&tmp.join("missing.targets")).is_empty());
-
-        // `targets_for_language` maps the checkout-relative set onto absolute
-        // per-language paths under the scan root.
-        let mut rel = BTreeSet::new();
-        rel.insert("a/a.go".to_string());
-        rel.insert("b/b.go".to_string());
-        rel.insert("t/thing.ts".to_string());
-        // A `.hxx` change is a C++ target (feedback-99): it must land in the
-        // cpp list, not fall through to `other` and drop its facts.
-        rel.insert("c/thing.hxx".to_string());
-        let go = targets_for_language(&rel, Path::new("/root"), "go");
-        assert_eq!(go, vec!["/root/a/a.go", "/root/b/b.go"]);
-        let ts = targets_for_language(&rel, Path::new("/root"), "ts");
-        assert_eq!(ts, vec!["/root/t/thing.ts"]);
-        let cpp = targets_for_language(&rel, Path::new("/root"), "cpp");
-        assert_eq!(cpp, vec!["/root/c/thing.hxx"]);
-
-        // The pinned flags are the ONLY channel: a command built with the
-        // hand-off carries `--targets` and `--cache-dir` (the per-worktree
-        // toolchain cache root; no cache key).
         let mut cmd = Command::new("true");
-        handoff.append(&mut cmd, &tmp, "go", &targets);
+        handoff.append(&mut cmd);
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -7071,14 +6921,10 @@ mod e2e {
         assert_eq!(
             args,
             vec![
-                "--targets".to_string(),
-                path.display().to_string(),
                 "--cache-dir".to_string(),
                 "/checkout/apg/.trans/cache".to_string(),
             ]
         );
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// A targeted re-scan of each change class yields a
@@ -7663,9 +7509,14 @@ mod e2e {
             String::from_utf8_lossy(&scan.stderr)
         );
         let stderr = String::from_utf8_lossy(&scan.stderr);
+        let langs: Vec<&str> = stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("Languages: "))
+            .map(|l| l.split(", ").collect())
+            .unwrap_or_default();
         assert!(
-            stderr.contains("Languages: go, ts") || stderr.contains("Languages: ts, go"),
-            "the fixture must scan go + ts: {stderr}"
+            langs.contains(&"go") && langs.contains(&"ts"),
+            "the fixture must scan go + ts (every installed frontend runs): {stderr}"
         );
         assert_hygienic(&repo_dir, "main");
 
@@ -7780,7 +7631,7 @@ mod e2e {
         let input = win_c_input(&base, &base, &["a.go"]);
         let report = with_cwd(&trans, || {
             let mut log = Log::new();
-            try_splice_build(&next, &input, &apg_root, &mut log)
+            try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
         })
         .expect("the incremental dispatch must splice, not fall back");
         assert!(report.scan_refreshed, "the Scan row must be refreshed");
@@ -7836,7 +7687,7 @@ mod e2e {
         assert!(
             with_cwd(&trans, || {
                 let mut log = Log::new();
-                try_splice_build(&graph, &input, &apg_root, &mut log)
+                try_splice_build(&graph, &input, &input.targets_rel, &apg_root, &mut log)
             })
             .is_none(),
             "a missing previous db.lbug must fall back"
@@ -7850,7 +7701,7 @@ mod e2e {
         assert!(
             with_cwd(&trans, || {
                 let mut log = Log::new();
-                try_splice_build(&graph, &input, &apg_root, &mut log)
+                try_splice_build(&graph, &input, &input.targets_rel, &apg_root, &mut log)
             })
             .is_none(),
             "a WAL sidecar on the previous db must fall back"
@@ -7863,7 +7714,7 @@ mod e2e {
         assert!(
             with_cwd(&trans, || {
                 let mut log = Log::new();
-                try_splice_build(&graph, &full, &apg_root, &mut log)
+                try_splice_build(&graph, &full, &full.targets_rel, &apg_root, &mut log)
             })
             .is_none(),
             "the full-scan path must never splice"
@@ -7900,7 +7751,7 @@ mod e2e {
         assert!(
             with_cwd(&trans, || {
                 let mut log = Log::new();
-                try_splice_build(&next, &input, &apg_root, &mut log)
+                try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
             })
             .is_none(),
             "a seed built from a different tree than the shared record must fall back"
@@ -7917,7 +7768,7 @@ mod e2e {
         current.recorded_content_key = Some("key-old".to_string());
         let report = with_cwd(&trans, || {
             let mut log = Log::new();
-            try_splice_build(&next, &current, &apg_root, &mut log)
+            try_splice_build(&next, &current, &current.targets_rel, &apg_root, &mut log)
         })
         .expect("a current local seed must still splice");
         assert!(
@@ -8212,7 +8063,7 @@ mod e2e {
         });
         let declined = with_cwd(&trans, || {
             let mut log = Log::new();
-            try_splice_build(&next, &input, &apply_root, &mut log)
+            try_splice_build(&next, &input, &input.targets_rel, &apply_root, &mut log)
         });
         assert!(
             declined.is_none(),
@@ -8503,392 +8354,6 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// A Java TARGETED scan is edge-exact against a
-    /// forced from-scratch FULL scan of the same tree. The enumerated oracle
-    /// is the per-rel-type counts (`Calls`/`Uses`/`UnresolvedCall`/
-    /// `UnresolvedUse`) AND the `UnresolvedTarget` set by FQN-with-categories
-    /// — the exact divergence class measured on jgrapht (the recorded
-    /// graph missing 1 914 / extra 2 145, all resolved -> unresolved), scaled
-    /// down.
-    /// It additionally rejects the javac error-symbol leak: no
-    /// `UnresolvedTarget` may carry a project-class simple name or an error
-    /// symbol. Candidate binary only, scratch /tmp repo, java-only frontend.
-    ///
-    /// FIXTURE ROOT (REQUIRED — reproduces the measured root cause): the
-    /// sources sit under a MAVEN-LIKE NESTED SOURCE ROOT
-    /// (`proj/src/main/java/pkg/...` under the scan root), so the scan root
-    /// is NOT a valid package root and a `-sourcepath <scan root>`
-    /// is silently INEFFECTIVE — the jgrapht Maven multi-module shape. A
-    /// fixture with `pkg/a/A.java` directly under the scan root does NOT
-    /// reproduce the divergence and this test deliberately does not use it.
-    ///
-    /// The fixture also carries a TARGET-package
-    /// class (`pkg.b.Target`, referenced from the re-emitted `pkg.b.B`) and an
-    /// un-attributable source (`pkg.a.Broken`), so the class dir is
-    /// incomplete and the complete project-class index — not the incomplete
-    /// class dir — is what must resolve the re-emitted file's references. It
-    /// asserts the POSITIVE observable as well: the re-emitted file's calls
-    /// and uses into the TARGET-package class appear as their real resolved
-    /// FQNs in BOTH scans. With no effective `-sourcepath` context the
-    /// re-emitted package's attribution degrades and this test FAILS — the
-    /// resolved edges vanish and a bare project-class simple name leaks — the
-    /// same FAIL-under-an-incomplete-context / PASS-with-the-corrected-one
-    /// shape the frontend-level fixture
-    /// demonstrates (`CallGraphBuilderTest.writeIncompleteContextFixture` /
-    /// `testIncompleteClassDirStillResolvesTargetPackage`).
-    #[test]
-    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn java_targeted_scan_is_edge_exact_against_a_full_scan() {
-        let (base, repo_dir, home, frontend_dir) =
-            java_scratch("targeted-exact", &java_edge_exactness_fixture());
-        let init = java_run(&repo_dir, &home, &frontend_dir, &["init", "."]);
-        assert!(
-            init.status.success(),
-            "apg init: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        scratch_commit_all(&repo_dir, "apg init");
-
-        // Cold full scan: records the manifest + the shared fact store.
-        let cold = java_run(&repo_dir, &home, &frontend_dir, &["scan", "."]);
-        assert!(
-            cold.status.success(),
-            "cold scan: {}",
-            String::from_utf8_lossy(&cold.stderr)
-        );
-
-        // A body-only edit to `pkg.b.B` (same declarations, same exported
-        // signature) in the NESTED source root: `pkg.c` references B and
-        // `pkg.b` calls into `pkg.a` AND into the TARGET-package class
-        // `pkg.b.Target`, so the targeted scan must resolve across the
-        // package edges against the complete project-class index even though
-        // `pkg.a.Broken` has left the class dir incomplete.
-        std::fs::write(
-                repo_dir.join("proj/src/main/java/pkg/b/B.java"),
-                "package pkg.b;\n\nimport pkg.a.A;\nimport pkg.a.Util;\n\npublic class B {\n    private final A a = new A();\n    private final Target t = new Target();\n\n    public int bar() { return Util.twice(a.foo()) + t.t() + 1; }\n\n    public Target make() { return new Target(); }\n}\n",
-            )
-            .unwrap();
-
-        let inc = java_run(&repo_dir, &home, &frontend_dir, &["scan", "."]);
-        assert!(
-            inc.status.success(),
-            "targeted scan: {}",
-            String::from_utf8_lossy(&inc.stderr)
-        );
-        let inc_err = String::from_utf8_lossy(&inc.stderr);
-        assert!(
-            inc_err.contains("[scan] incremental:"),
-            "the targeted scan must be incremental, not a full scan: {inc_err}"
-        );
-        let inc_counts = java_rel_counts(&repo_dir);
-        let inc_unresolved = java_unresolved(&repo_dir);
-        let inc_calls = java_edges(&repo_dir, "calls");
-        let inc_uses = java_edges(&repo_dir, "uses");
-        let class_names = java_project_class_simple_names(&repo_dir);
-        // Non-vacuity of the nested-root fixture: `pkg.a.Broken` makes the
-        // Java compile batch fail, so javac emits NO bytecode and the
-        // targeted scan's class dir holds ZERO `.class` files. The exact
-        // resolution asserted below therefore came from the corrected
-        // `-sourcepath` (the actual source roots), not from the classpath —
-        // if this is non-zero the fixture could pass without the fix.
-        let class_files = java_class_file_count(&java_store(&repo_dir));
-        assert!(
-            class_files == 0,
-            "the nested-root fixture must leave the class dir EMPTY (the \
-                 dropped `pkg.a.Broken` makes the compile batch fail), so the \
-                 targeted scan resolves from `-sourcepath`; found {class_files} \
-                 `.class` file(s) — the fixture would pass vacuously via the \
-                 bytecode classpath"
-        );
-
-        // Forced from-scratch FULL scan of the SAME tree: db.lbug, the shared
-        // fact store (`.git/apg/facts.db`) AND the per-worktree
-        // toolchain cache cleared — never the incremental run compared
-        // against itself.
-        std::fs::remove_file(repo_dir.join("apg/.trans/db.lbug")).unwrap();
-        let _ = std::fs::remove_dir_all(java_store(&repo_dir));
-        clear_shared_fact_store(&repo_dir);
-        let full = java_run(&repo_dir, &home, &frontend_dir, &["scan", "."]);
-        assert!(
-            full.status.success(),
-            "full-scan oracle: {}",
-            String::from_utf8_lossy(&full.stderr)
-        );
-        let full_counts = java_rel_counts(&repo_dir);
-        let full_unresolved = java_unresolved(&repo_dir);
-        let full_calls = java_edges(&repo_dir, "calls");
-        let full_uses = java_edges(&repo_dir, "uses");
-
-        assert_eq!(
-            inc_counts, full_counts,
-            "the per-rel-type counts must be exactly equal (targeted vs forced full)"
-        );
-        assert_eq!(
-            inc_unresolved, full_unresolved,
-            "the UnresolvedTarget set by FQN-with-categories must be exactly equal"
-        );
-
-        // The POSITIVE observable of the extended fixture: the re-emitted
-        // file's references into the TARGET-package class (`pkg.b.Target`)
-        // and into the unchanged package (`pkg.a.A`) appear as their real
-        // resolved FQNs in the targeted scan AND in the full-scan oracle. A
-        // degraded attribution emits a bare project-class simple name (or an
-        // error symbol) instead, so this is the assertion the pre-fix
-        // implementation fails.
-        for (tag, calls, uses) in [
-            ("targeted", &inc_calls, &inc_uses),
-            ("full", &full_calls, &full_uses),
-        ] {
-            for (from, to) in [
-                ("java.pkg.b.B.bar", "java.pkg.b.Target.t"),
-                ("java.pkg.b.B.make", "java.pkg.b.Target.<init>"),
-                ("java.pkg.b.B.bar", "java.pkg.a.A.foo"),
-            ] {
-                assert!(
-                    calls.contains(&(from.to_string(), to.to_string())),
-                    "{tag}: the resolved call {from} -> {to} must be present \
-                         (a degraded context leaks a bare project-class simple \
-                         name instead)"
-                );
-            }
-            assert!(
-                uses.contains(&(
-                    "java.pkg.b.B.make".to_string(),
-                    "java.pkg.b.Target".to_string()
-                )),
-                "{tag}: the resolved use pkg.b.B.make -> pkg.b.Target must be present"
-            );
-        }
-
-        // No bare project-class simple name and no error symbol in EITHER
-        // scan's unresolved set (the javac error-symbol leak, note-87).
-        for (tag, set) in [("targeted", &inc_unresolved), ("full", &full_unresolved)] {
-            for fqn in set.keys() {
-                assert!(
-                    !class_names.contains(fqn),
-                    "{tag}: UnresolvedTarget {fqn} is a bare project-class simple name"
-                );
-                assert!(
-                    !fqn.contains("<error>") && !fqn.to_lowercase().contains("error:"),
-                    "{tag}: UnresolvedTarget {fqn} carries a javac error symbol"
-                );
-            }
-        }
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// The first targeted scan after a cold full scan
-    /// does not rebuild the Java class cache. With the candidate binary on a
-    /// scratch /tmp Java repo and an isolated java-only frontend dir:
-    /// (a) the first incremental frontend log reports ZERO
-    /// `compiling … unchanged-package file(s)` — the cold full scan seeded
-    /// the class cache (the full-scan branch carries the pinned `--cache-dir`
-    /// hand-off, with no cache key), and a rebuild of every
-    /// unchanged file fails this; (b) the
-    /// incremental graph still equals a full scan of the same changed tree
-    /// under the enumerated per-rel-type + UnresolvedTarget oracle; (c) the
-    /// control — a SEPARATE invocation that
-    /// genuinely has no cache hand-off, NEVER the (a) cold scan: the cold scan
-    /// always carries the cache flag on the full-scan branch, so requiring it
-    /// to write no artifact is unsatisfiable. Invocation: a full scan in a
-    /// NON-GIT scratch layout,
-    /// where `FactStore::resolve` fails and `incremental::prepare` returns an
-    /// empty `store_root` with `FullScanReason::NotAGitRepo`, so
-    /// `handoff.cache_dir` stays `None` (there is no cache key). It asserts
-    /// non-vacuously that (i) that run's frontend log carries NO
-    /// `seeding java class cache for …` line, (ii) NO `surface.tsv`/`classes/`
-    /// artifact exists ANYWHERE under that scratch tree — not merely under
-    /// the (a) store, so a fabricated/defaulted cache path is caught — and
-    /// (iii) the full scan itself SUCCEEDED (a real invocation, not a no-op).
-    ///
-    /// (a) and (b) are asserted exactly and are never weakened.
-    #[test]
-    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn java_first_targeted_scan_after_a_seeded_full_scan_compiles_no_unchanged_package() {
-        let (base, repo_dir, home, frontend_dir) =
-            java_scratch("class-cache-seed", &java_seeding_fixture());
-        let init = java_run(&repo_dir, &home, &frontend_dir, &["init", "."]);
-        assert!(
-            init.status.success(),
-            "apg init: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        scratch_commit_all(&repo_dir, "apg init");
-
-        // Cold FULL scan. The full-scan branch carries the pinned
-        // `--cache-dir` hand-off (no cache key, keyless `<cache-dir>/java`
-        // layout) and still NO `--targets`, so this scan seeds the Java class
-        // surface that the first targeted re-scan consumes.
-        let cold = java_run(&repo_dir, &home, &frontend_dir, &["scan", "."]);
-        assert!(
-            cold.status.success(),
-            "cold full scan: {}",
-            String::from_utf8_lossy(&cold.stderr)
-        );
-        let store = java_store(&repo_dir);
-        assert!(
-            store.is_dir(),
-            "the cold scan must create the per-worktree toolchain cache root"
-        );
-        // Task-33 AC (b): the cold full scan — now carrying the pinned cache
-        // hand-off — must actually seed the Java class surface the first
-        // targeted re-scan consumes (the mechanism behind (a)).
-        assert!(
-            java_class_cache_seeded(&store),
-            "the cold full scan must seed the java class cache under {}",
-            store.display()
-        );
-        // The class cache is the per-worktree toolchain cache, never the
-        // shared fact store: no class-cache MARKER may live under the git
-        // common dir (its per-language fact-unit buckets legitimately do).
-        let shared = shared_store_root(&repo_dir);
-        assert!(
-            !shared.join("java/surface.tsv").exists() && !shared.join("java/classes").is_dir(),
-            "the java class cache must not live under the shared fact store {}",
-            shared.display()
-        );
-
-        // Localized body-only edit of the target package.
-        std::fs::write(
-                repo_dir.join("pkg/target/T.java"),
-                "package pkg.target;\n\nimport pkg.dep.Dep;\n\npublic class T {\n    public int go() { return new Dep().v() + 1; }\n}\n",
-            )
-            .unwrap();
-
-        // First targeted scan after the cold full scan.
-        let inc = java_run(&repo_dir, &home, &frontend_dir, &["scan", "."]);
-        assert!(
-            inc.status.success(),
-            "targeted scan: {}",
-            String::from_utf8_lossy(&inc.stderr)
-        );
-        let inc_err = String::from_utf8_lossy(&inc.stderr);
-        assert!(
-            inc_err.contains("[scan] incremental:"),
-            "the first re-scan must be incremental: {inc_err}"
-        );
-
-        // (a) the seeded-cache observable: ZERO unchanged-package compiles.
-        let log_path = repo_dir.join("apg/.trans/apg-frontend.log");
-        let log = std::fs::read_to_string(&log_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", log_path.display()));
-        assert!(
-            log.contains("running java frontend"),
-            "the java frontend must have run: {log}"
-        );
-        let compiled = java_unchanged_package_compiles(&log).unwrap_or(0);
-
-        let inc_counts = java_rel_counts(&repo_dir);
-        let inc_unresolved = java_unresolved(&repo_dir);
-
-        // (b) forced from-scratch FULL scan oracle of the same changed tree:
-        // db.lbug, the shared fact store AND the toolchain cache cleared.
-        std::fs::remove_file(repo_dir.join("apg/.trans/db.lbug")).unwrap();
-        let _ = std::fs::remove_dir_all(&store);
-        clear_shared_fact_store(&repo_dir);
-        let full = java_run(&repo_dir, &home, &frontend_dir, &["scan", "."]);
-        assert!(
-            full.status.success(),
-            "full-scan oracle: {}",
-            String::from_utf8_lossy(&full.stderr)
-        );
-        let full_counts = java_rel_counts(&repo_dir);
-        let full_unresolved = java_unresolved(&repo_dir);
-
-        // (c) control — the genuine no-hand-off case: a full scan in a
-        // SEPARATE, NON-GIT scratch layout. `FactStore::resolve` fails there,
-        // so `incremental::prepare` returns `FullScanReason::NotAGitRepo`
-        // with an empty `store_root` and the hand-off carries neither cache
-        // flag. Assert (i) no seeding line, (ii) no class-cache artifact
-        // ANYWHERE under this scratch tree, (iii) the full scan succeeded.
-        let (nongit_base, nongit_repo, nongit_home, nongit_frontend_dir) =
-            java_scratch("class-cache-nogit", &java_seeding_fixture());
-        let nongit_init = java_run(
-            &nongit_repo,
-            &nongit_home,
-            &nongit_frontend_dir,
-            &["init", "."],
-        );
-        assert!(
-            nongit_init.status.success(),
-            "non-git control apg init: {}",
-            String::from_utf8_lossy(&nongit_init.stderr)
-        );
-        scratch_commit_all(&nongit_repo, "apg init");
-        // Strip `.git` AFTER init: the layout stays versioned, but
-        // `FactStore::resolve` can no longer find a store (NotAGitRepo).
-        std::fs::remove_dir_all(nongit_repo.join(".git")).unwrap();
-        let nongit = java_run(
-            &nongit_repo,
-            &nongit_home,
-            &nongit_frontend_dir,
-            &["scan", "."],
-        );
-        let mut c_failures: Vec<String> = Vec::new();
-        if !nongit.status.success() {
-            c_failures.push(format!(
-                "(c) the no-hand-off full scan failed: {}",
-                String::from_utf8_lossy(&nongit.stderr)
-            ));
-        }
-        let nongit_log_path = nongit_repo.join("apg/.trans/apg-frontend.log");
-        let nongit_log = std::fs::read_to_string(&nongit_log_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", nongit_log_path.display()));
-        // (iii) a real invocation, not a no-op: the java frontend ran and the
-        // scan produced a graph.
-        if !nongit_log.contains("running java frontend") {
-            c_failures.push("(c) the no-hand-off scan never ran the java frontend".to_string());
-        }
-        if !nongit_repo.join("apg/.trans/db.lbug").is_file() {
-            c_failures.push("(c) the no-hand-off scan wrote no db.lbug".to_string());
-        }
-        // (i) no seeding line (there was no --cache-dir flag).
-        if nongit_log.contains("seeding java class cache for") {
-            c_failures
-                .push("(c) the no-hand-off full scan seeded the java class cache".to_string());
-        }
-        // (ii) no class-cache artifact ANYWHERE under the control's scratch
-        // tree — a fabricated/defaulted cache path is caught here.
-        let mut artifacts: Vec<String> = Vec::new();
-        collect_class_cache_artifacts(&nongit_base, &mut artifacts);
-        if !artifacts.is_empty() {
-            c_failures.push(format!(
-                "(c) the no-hand-off full scan wrote class-cache artifacts: {artifacts:?}"
-            ));
-        }
-        let _ = std::fs::remove_dir_all(&nongit_base);
-
-        // Report ALL THREE ACs from one run: the test still fails if any is
-        // violated, but a failure names every measured number.
-        let mut failures: Vec<String> = Vec::new();
-        failures.extend(c_failures);
-        if compiled != 0 {
-            failures.push(format!(
-                "(a) the first targeted scan compiled {compiled} unchanged-package file(s) \
-                     (expected ZERO — the cold full scan seeded the class cache)"
-            ));
-        }
-        if inc_counts != full_counts {
-            failures.push(format!(
-                "(b) per-rel-type counts differ: incremental {inc_counts:?} vs full {full_counts:?}"
-            ));
-        }
-        if inc_unresolved != full_unresolved {
-            failures.push(format!(
-                    "(b) UnresolvedTarget sets differ: incremental {inc_unresolved:?} vs full {full_unresolved:?}"
-                ));
-        }
-        assert!(
-            failures.is_empty(),
-            "task-25 AC(s) violated:\n{}\n\nLog tail:\n{}",
-            failures.join("\n"),
-            log.lines().rev().take(12).collect::<Vec<_>>().join("\n")
-        );
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
     /// The candidate `apg` scan of a scratch /tmp
     /// DEFAULT-PACKAGE Java repo — no `package` declaration anywhere — must
     /// materialise a `java` Language root that Contains the non-empty
@@ -9085,7 +8550,7 @@ mod e2e {
             "pub struct NestedThing;\npub fn nested_fn() -> i32 { 2 }\n",
         );
         nested.commit_all("fixture");
-        let scan = winb_run(&nested.root, &home, &["scan", ".", "--language", "rust"]);
+        let scan = winb_run(&nested.root, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
             "(a) nested non-workspace scan failed:\n{}",
@@ -9133,7 +8598,7 @@ mod e2e {
         );
         ws.write("crate-b/src/lib.rs", "pub struct BThing;\n");
         ws.commit_all("fixture");
-        let scan = winb_run(&ws.root, &home, &["scan", ".", "--language", "rust"]);
+        let scan = winb_run(&ws.root, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
             "(b) workspace scan failed:\n{}",
@@ -9186,7 +8651,7 @@ mod e2e {
         );
         wt.write(".worktrees/hidden/src/lib.rs", "pub struct HiddenThing;\n");
         wt.commit_all("fixture");
-        let scan = winb_run(&wt.root, &home, &["scan", ".", "--language", "rust"]);
+        let scan = winb_run(&wt.root, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
             "(c) .worktrees scan failed:\n{}",
@@ -9242,7 +8707,7 @@ mod e2e {
             "pub struct OutDirThing;\n",
         );
         gen_repo.commit_all("fixture");
-        let scan = winb_run(&gen_repo.root, &home, &["scan", ".", "--language", "rust"]);
+        let scan = winb_run(&gen_repo.root, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
             "(d) generated-tree scan failed:\n{}",
@@ -9315,7 +8780,7 @@ mod e2e {
 
         // (1) NO same-kind collision panic: the scan exits 0 with no `claim`
         // panic text.
-        let scan = winb_run(&repo.root, &home, &["scan", ".", "--language", "rust"]);
+        let scan = winb_run(&repo.root, &home, &["scan", "."]);
         let stdout = String::from_utf8_lossy(&scan.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
         assert!(scan.status.success(), "(1) scan must exit 0:\n{stderr}");
@@ -9585,9 +9050,37 @@ mod e2e {
             "no symbol may be drawn from node_modules"
         );
 
+        // One ts stream, no js stream: a JS-only repo is scanned by the one
+        // unified tsfrontend (which claims `.js/.jsx/.mjs/.cjs`), so its
+        // declarations root under `ts.` and no `js.` root is produced.
+        let langs: Vec<&str> = stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("Languages: "))
+            .map(|l| l.split(", ").collect())
+            .unwrap_or_default();
         assert!(
-            stderr.contains("Languages: js"),
-            "a JS-only repo must auto-detect the js id: {stderr}"
+            langs.contains(&"ts"),
+            "a JS-only repo must be scanned by the one ts frontend: {stderr}"
+        );
+        assert!(
+            !langs.contains(&"js"),
+            "there is no separate js scan stream: {stderr}"
+        );
+        let modules = db_modules(&records);
+        assert!(
+            modules.contains("ts.root"),
+            "a package-less JS repo roots under the ts stream: {modules:?}"
+        );
+        assert!(
+            modules.iter().all(|m| !m.starts_with("js.")),
+            "no js module root may be produced: {modules:?}"
+        );
+        assert!(
+            db_symbol_fqns(&records)
+                .iter()
+                .all(|f| !f.starts_with("js.")),
+            "no js symbol root may be produced: {:?}",
+            db_symbol_fqns(&records)
         );
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -9606,14 +9099,20 @@ mod e2e {
         let scan = winb_run(&repo_dir, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr).to_string();
         assert!(scan.status.success(), "scan failed: {stderr}");
-        // One frontend, one id: a TS-detected mixed repo never runs js+ts.
+        // One frontend, one stream: a mixed JS/TS repo is scanned under the
+        // single `ts` id, never beside a `js` stream.
+        let langs: Vec<&str> = stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("Languages: "))
+            .map(|l| l.split(", ").collect())
+            .unwrap_or_default();
         assert!(
-            stderr.contains("Languages: ts"),
-            "a mixed repo scans once under ts: {stderr}"
+            langs.contains(&"ts"),
+            "a mixed repo scans under the one ts frontend: {stderr}"
         );
         assert!(
-            !stderr.contains("Languages: js"),
-            "js must be suppressed when ts is present: {stderr}"
+            !langs.contains(&"js"),
+            "there is no separate js stream to scan beside ts: {stderr}"
         );
 
         let records = db_records(&repo_dir);
@@ -9640,6 +9139,10 @@ mod e2e {
         );
         assert!(symbols.contains("ts.mixed.src.tsdef.tsHelper"));
         assert!(symbols.contains("ts.mixed.src.jsdef.jsHelper"));
+        assert!(
+            symbols.iter().all(|f| !f.starts_with("js.")),
+            "TS/JS declarations must root under ts., never js.: {symbols:?}"
+        );
 
         // package.json `main`/`exports`: the self-name import reaches the
         // declared `src/index.js` symbol (a real resolved target).
@@ -9858,9 +9361,14 @@ mod e2e {
         let scan = winb_run(&repo_dir, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr).to_string();
         assert!(scan.status.success(), "scan failed: {stderr}");
+        let langs: Vec<&str> = stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("Languages: "))
+            .map(|l| l.split(", ").collect())
+            .unwrap_or_default();
         assert!(
-            stderr.contains("Languages: go, md"),
-            "a mixed repo must auto-detect md alongside go: {stderr}"
+            langs.contains(&"go") && langs.contains(&"md"),
+            "a mixed repo must scan md alongside go (every installed frontend runs): {stderr}"
         );
         assert!(
             stderr.contains("[scan] running go frontend"),
@@ -10206,9 +9714,14 @@ mod e2e {
         let scan = winb_run(&repo_dir, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr).to_string();
         assert!(scan.status.success(), "scan failed: {stderr}");
+        let langs: Vec<&str> = stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("Languages: "))
+            .map(|l| l.split(", ").collect())
+            .unwrap_or_default();
         assert!(
-            stderr.contains("Languages: py"),
-            "a Python repo must auto-detect py: {stderr}"
+            langs.contains(&"py"),
+            "a Python repo must scan py (every installed frontend runs): {stderr}"
         );
         assert!(
             stderr.contains("[scan] running py frontend"),
@@ -10661,162 +10174,20 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Python language plumbing detection.
-    /// `auto_detect_languages` selects `py` only for real `.py`/`.pyi`
-    /// sources: a `.pyx`-only tree and a tree whose only Python lives under
-    /// `site-packages`/`.venv`/`venv` never trigger it; and
-    /// `available_languages` reports `py` only when a `pyfrontend` artifact
-    /// is installed (driven through the real CLI with an isolated
-    /// `APG_FRONTEND_DIR`).
-    #[test]
-    #[ignore = "e2e tier: real I/O (temp dir fs + spawned apg); run via cargo test-e2e"]
-    fn python_language_plumbing_detection_and_availability() {
-        let base = std::env::temp_dir().join(format!("apg-py-detect-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let avail = vec!["py".to_string()];
+    // The Python/agent auto-detection plumbing tests retired with the flagless
+    // whole-base scan: there is no detection walk, and `available_languages`
+    // gating is exercised by the frontend suites.
 
-        // Ordinary .py / .pyi detect py.
-        std::fs::create_dir_all(base.join("plain")).unwrap();
-        std::fs::write(base.join("plain/app.py"), "def f():\n    return 1\n").unwrap();
-        assert_eq!(
-            auto_detect_languages(&base.join("plain"), &avail),
-            vec!["py".to_string()],
-            "a .py tree must detect py"
-        );
-        std::fs::create_dir_all(base.join("stub")).unwrap();
-        std::fs::write(base.join("stub/api.pyi"), "def f() -> int: ...\n").unwrap();
-        assert_eq!(
-            auto_detect_languages(&base.join("stub"), &avail),
-            vec!["py".to_string()],
-            "a .pyi-only tree must detect py"
-        );
-
-        // .pyx is NOT a candidate.
-        std::fs::create_dir_all(base.join("pyx")).unwrap();
-        std::fs::write(base.join("pyx/mod.pyx"), "def f():\n    pass\n").unwrap();
-        assert!(
-            auto_detect_languages(&base.join("pyx"), &avail).is_empty(),
-            "a .pyx-only tree must not trigger py"
-        );
-
-        // Python under site-packages / .venv / venv never triggers py.
-        for (dir, rel) in [
-            ("sp", "site-packages/dep.py"),
-            ("dotvenv", ".venv/lib/python3.12/site-packages/dep.py"),
-            ("venvname", "venv/lib/python3.12/site-packages/dep.py"),
-        ] {
-            let p = base.join(dir).join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, "def dep():\n    return 1\n").unwrap();
-            assert!(
-                auto_detect_languages(&base.join(dir), &avail).is_empty(),
-                "Python only under {rel} must not trigger py"
-            );
-        }
-
-        // available_languages gates py on the installed pyfrontend. An
-        // isolated frontends dir carrying only a stub `gofrontend` reports
-        // no py (and never spawns pyfrontend); adding the REAL pyfrontend
-        // makes py reportable and run.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let (b, repo_dir, home) = py_scratch(
-                "avail",
-                &[
-                    ("pkg/__init__.py", ""),
-                    ("pkg/mod.py", "def f() -> int:\n    return 1\n"),
-                ],
-            );
-            let fe = b.join("frontends");
-            std::fs::create_dir_all(&fe).unwrap();
-            let go_stub = fe.join("gofrontend");
-            std::fs::write(&go_stub, "#!/bin/sh\nexit 0\n").unwrap();
-            std::fs::set_permissions(&go_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-            let run = |dir: &Path, env: &Path| {
-                testutil::ApgCommand::new(&["scan", "."])
-                    .cwd(dir)
-                    .env("HOME", home.to_str().unwrap())
-                    .env("APG_FRONTEND_DIR", env.to_str().unwrap())
-                    .output()
-            };
-
-            let scan = run(&repo_dir, &fe);
-            let out = String::from_utf8_lossy(&scan.stderr).to_string();
-            assert!(scan.status.success(), "scan (go-only frontends): {out}");
-            assert!(
-                !out.contains("Languages: py") && !out.contains("running py frontend"),
-                "py must NOT be reported/run when pyfrontend is absent: {out}"
-            );
-
-            // Force a re-scan (the fast-path would otherwise reuse the DB),
-            // then install the real pyfrontend and re-run.
-            let _ = std::fs::remove_file(repo_dir.join("apg/.trans/db.lbug"));
-            clear_shared_fact_store(&repo_dir);
-            let real = testutil::apg_bin()
-                .parent()
-                .expect("apg binary has a parent")
-                .join("frontends");
-            std::os::unix::fs::symlink(real.join("pyfrontend"), fe.join("pyfrontend")).unwrap();
-
-            let scan2 = run(&repo_dir, &fe);
-            let out2 = String::from_utf8_lossy(&scan2.stderr).to_string();
-            assert!(scan2.status.success(), "scan (py installed): {out2}");
-            assert!(
-                out2.contains("Languages: py") && out2.contains("running py frontend"),
-                "py must be reported/run once pyfrontend is installed: {out2}"
-            );
-
-            let _ = std::fs::remove_dir_all(&b);
-        }
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// The agent language registration's
-    /// directory-bound facets. `available_languages` reports `agent` only when
-    /// an `agentfrontend` artifact is installed (driven through the real CLI
-    /// with an isolated `APG_FRONTEND_DIR`), an empty isolated frontends dir
-    /// falls back to the baked `APG_LANGUAGES` vocabulary and still selects
-    /// `agent`, and `auto_detect_languages` appends `agent` whenever
-    /// `available` carries it — like the structural bundle, even for a tree
-    /// with no `.opencode/agents/` definitions — while omitting it when
-    /// `available` lacks it.
+    /// The agent language registration's directory-bound facets.
+    /// `available_languages` reports `agent` only when an `agentfrontend`
+    /// artifact is installed (driven through the real CLI with an isolated
+    /// `APG_FRONTEND_DIR`), and an empty isolated frontends dir falls back to
+    /// the baked `APG_LANGUAGES` vocabulary and still selects `agent`.
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir fs + spawned apg); run via cargo test-e2e"]
     fn agent_language_registration_dir_probes() {
         let base = std::env::temp_dir().join(format!("apg-agent-detect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-
-        // The agent frontend is not extension-detectable: its claim directory
-        // is hidden, so `has_extension` never descends into it. `agent` is
-        // appended as a whole whenever it sits in `available` — even for a
-        // tree with no `.opencode/agents/` at all — and omitted when absent.
-        let tree = base.join("tree");
-        std::fs::create_dir_all(&tree).unwrap();
-        std::fs::write(tree.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
-        assert!(
-            !tree.join(".opencode/agents").exists(),
-            "the fixture must carry no agent definitions"
-        );
-        assert_eq!(
-            auto_detect_languages(&tree, &["go".to_string()]),
-            vec!["go".to_string()],
-            "agent must be omitted when available lacks it"
-        );
-        let detected = auto_detect_languages(&tree, &["go".to_string(), "agent".to_string()]);
-        assert_eq!(
-            detected,
-            vec!["go".to_string(), "agent".to_string()],
-            "agent must be appended after the code languages whenever available"
-        );
-        assert_eq!(
-            detected.iter().filter(|l| *l == "agent").count(),
-            1,
-            "agent must be selected exactly once: {detected:?}"
-        );
 
         #[cfg(unix)]
         {
@@ -10893,21 +10264,17 @@ mod e2e {
 
             // An EMPTY isolated frontends dir falls back to the baked
             // APG_LANGUAGES vocabulary, which carries `agent` (build.rs appends
-            // it): `--language agent` therefore validates and runs instead of
-            // refusing the id as unavailable.
+            // it): the flagless scan therefore selects and runs agent.
             force_rescan();
             let empty_fe = b.join("empty-frontends");
             std::fs::create_dir_all(&empty_fe).unwrap();
-            let scan3 = testutil::ApgCommand::new(&["scan", ".", "--language", "agent"])
+            let scan3 = testutil::ApgCommand::new(&["scan", "."])
                 .cwd(&repo_dir)
                 .env("HOME", home.to_str().unwrap())
                 .env("APG_FRONTEND_DIR", empty_fe.to_str().unwrap())
                 .output();
             let out3 = String::from_utf8_lossy(&scan3.stderr).to_string();
-            assert!(
-                scan3.status.success(),
-                "scan --language agent (baked vocabulary): {out3}"
-            );
+            assert!(scan3.status.success(), "scan (baked vocabulary): {out3}");
             let langs3 = languages_line(&out3);
             assert_eq!(
                 langs3.iter().filter(|l| *l == "agent").count(),
@@ -10925,181 +10292,8 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// `auto_detect_languages` detects
-    /// `csharp` in a tree whose only C# file is a `.csx`, a `.cshtml` or a
-    /// `.razor` (detection walks the filesystem; `available` is passed in, so
-    /// no staged csharpfrontend is needed).
-    #[test]
-    #[ignore = "e2e tier: real I/O (temp dir fs); run via cargo test-e2e"]
-    fn auto_detect_languages_detects_csharp_extended_extensions() {
-        let base = std::env::temp_dir().join(format!("apg-csharp-detect-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let available = ["csharp".to_string()];
-        for file in ["Script.csx", "Index.cshtml", "App.razor"] {
-            let tree = base.join(file.replace('.', "-"));
-            std::fs::create_dir_all(&tree).unwrap();
-            std::fs::write(tree.join(file), "// c#\n").unwrap();
-            assert_eq!(
-                auto_detect_languages(&tree, &available),
-                vec!["csharp".to_string()],
-                "a tree holding only {file} must detect csharp"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// `auto_detect_languages`
-    /// detects `ps` from `.ps1`/`.psm1`/`.psd1` in any letter case and at
-    /// depth, never from a bare `.ps` or a pruned `target/`, and only when
-    /// `ps` is available (`available` is passed in, so no staged psfrontend).
-    #[test]
-    #[ignore = "e2e tier: real I/O (temp dir fs); run via cargo test-e2e"]
-    fn auto_detect_languages_detects_ps_any_case() {
-        let base = std::env::temp_dir().join(format!("apg-ps-detect-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let available = ["ps".to_string()];
-        let tree_with = |name: &str, file: &str| {
-            let tree = base.join(name);
-            let path = tree.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "# ps\n").unwrap();
-            tree
-        };
-        for (name, file) in [
-            ("ps1", "build.ps1"),
-            ("psm1", "Util.PSM1"),
-            ("psd1", "Mod.Psd1"),
-            ("nested", "sub/dir/x.ps1"),
-        ] {
-            assert_eq!(
-                auto_detect_languages(&tree_with(name, file), &available),
-                vec!["ps".to_string()],
-                "a tree holding only {file} must detect ps"
-            );
-        }
-        for (name, file) in [("bare-ps", "x.ps"), ("pruned", "target/a.ps1")] {
-            assert!(
-                auto_detect_languages(&tree_with(name, file), &available).is_empty(),
-                "a tree holding only {file} must detect nothing"
-            );
-        }
-        assert!(
-            auto_detect_languages(&tree_with("unavailable", "build.ps1"), &[]).is_empty(),
-            "ps must not be detected when it is not available"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// `auto_detect_languages`
-    /// detects `terraform` from each claimed simple and compound suffix in any
-    /// letter case (`.terraform.lock.hcl` is a dot-named FILE the walker tests),
-    /// never from a pruned `.terraform/` directory or a plain `.hcl` /
-    /// non-Terraform `.json`, and only when `terraform` is available
-    /// (`available` is passed in, so no staged terraformfrontend).
-    #[test]
-    #[ignore = "e2e tier: real I/O (temp dir fs); run via cargo test-e2e"]
-    fn auto_detect_languages_detects_terraform_claim_only() {
-        let base = std::env::temp_dir().join(format!("apg-tf-detect-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let available = ["terraform".to_string()];
-        let tree_with = |name: &str, file: &str| {
-            let tree = base.join(name);
-            let path = tree.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "# tf\n").unwrap();
-            tree
-        };
-        for (name, file) in [
-            ("tf", "main.tf"),
-            ("tfvars", "prod.tfvars"),
-            ("tf-json", "main.tf.json"),
-            ("tftest", "x.tftest.hcl"),
-            ("lock", ".terraform.lock.hcl"),
-            ("upper", "MAIN.TF"),
-        ] {
-            assert_eq!(
-                auto_detect_languages(&tree_with(name, file), &available),
-                vec!["terraform".to_string()],
-                "a tree holding only {file} must detect terraform"
-            );
-        }
-        for (name, file) in [
-            ("terraform-dir", ".terraform/providers/x.tf"),
-            ("plain-hcl", "plain.hcl"),
-            ("plain-json", "config.json"),
-        ] {
-            assert!(
-                auto_detect_languages(&tree_with(name, file), &available).is_empty(),
-                "a tree holding only {file} must detect nothing"
-            );
-        }
-        assert!(
-            auto_detect_languages(&tree_with("unavailable", "main.tf"), &[]).is_empty(),
-            "terraform must not be detected when it is not available"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// `auto_detect_languages`
-    /// detects `bicep` from `.bicep`/`.bicepparam` in any letter case, exactly
-    /// once for a tree holding both, never from a near-miss suffix, and only
-    /// when `bicep` is available (`available` is passed in, so no staged
-    /// bicepfrontend). `.bicep`/`.bicepparam` also route to the `bicep` stream
-    /// in `language_of`, never the structural `misc`/`md` residual.
-    #[test]
-    #[ignore = "e2e tier: real I/O (temp dir fs); run via cargo test-e2e"]
-    fn auto_detect_languages_detects_bicep_claim_only() {
-        let base = std::env::temp_dir().join(format!("apg-bicep-detect-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let available = ["bicep".to_string()];
-        let tree_with = |name: &str, files: &[&str]| {
-            let tree = base.join(name);
-            for file in files {
-                let path = tree.join(file);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, "// bicep\n").unwrap();
-            }
-            tree
-        };
-        for (name, file) in [("bicep", "main.bicep"), ("bicepparam", "prod.BICEPPARAM")] {
-            assert_eq!(
-                auto_detect_languages(&tree_with(name, &[file]), &available),
-                vec!["bicep".to_string()],
-                "a tree holding only {file} must detect bicep"
-            );
-        }
-        assert_eq!(
-            auto_detect_languages(
-                &tree_with("mixed", &["main.bicep", "prod.bicepparam"]),
-                &available
-            ),
-            vec!["bicep".to_string()],
-            "a tree holding both claimed suffixes must detect bicep exactly once"
-        );
-        assert!(
-            auto_detect_languages(&tree_with("unavailable", &["main.bicep"]), &[]).is_empty(),
-            "bicep must not be detected when it is not available"
-        );
-        assert!(
-            auto_detect_languages(
-                &tree_with("unrelated", &["plain.bicep.bak", "notes.md"]),
-                &available
-            )
-            .is_empty(),
-            "a tree holding only `plain.bicep.bak` and `notes.md` must detect nothing"
-        );
-        // The claim is a classification one too: both suffixes route to the
-        // `bicep` stream, never the structural `misc`/`md` residual.
-        assert_eq!(
-            apg::incremental::language::language_of("main.bicep"),
-            "bicep"
-        );
-        assert_eq!(
-            apg::incremental::language::language_of("prod.bicepparam"),
-            "bicep"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
+    // The auto_detect_languages csharp/ps/terraform/bicep detection tests
+    // retired with the flagless whole-base scan: there is no detection table.
 
     /// An agent-definition scan (scratch /tmp repo, CANDIDATE
     /// binary only — `global.constraint.no-real-project-test`): a REAL scan of
@@ -11426,9 +10620,14 @@ mod e2e {
         let scan = winb_run(&repo_dir, &home, &["scan", "."]);
         let stderr = String::from_utf8_lossy(&scan.stderr).to_string();
         assert!(scan.status.success(), "scan failed: {stderr}");
+        let langs: Vec<&str> = stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("Languages: "))
+            .map(|l| l.split(", ").collect())
+            .unwrap_or_default();
         assert!(
-            stderr.contains("Languages: go, py"),
-            "a mixed repo must auto-detect both languages: {stderr}"
+            langs.contains(&"go") && langs.contains(&"py"),
+            "a mixed repo must scan both languages (every installed frontend runs): {stderr}"
         );
         assert!(
             stderr.contains("[scan] running go frontend"),
@@ -11519,7 +10718,7 @@ mod e2e {
         let empty_path = base.join("empty-path");
         std::fs::create_dir_all(&empty_path).unwrap();
 
-        let out = testutil::ApgCommand::new(&["scan", "--language", "go", "."])
+        let out = testutil::ApgCommand::new(&["scan", "."])
             .cwd(&repo.root)
             .env("HOME", home.to_str().unwrap())
             .env("APG_FRONTEND_DIR", fe.to_str().unwrap())
@@ -12600,7 +11799,7 @@ mod e2e {
         run(&repo_dir, &["init", "."]);
         scratch_commit_all(&repo_dir, "apg init");
         // `project start` seeds the branch DB from main's scan.
-        run(&repo_dir, &["scan", ".", "--language", "rust"]);
+        run(&repo_dir, &["scan", "."]);
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -12640,7 +11839,7 @@ mod e2e {
 
         // A full load: the branch has no seeded database, so the scanner
         // re-emits the whole tree and the ingestor assembles from scratch.
-        run(&wt, &["scan", ".", "--language", "rust"]);
+        run(&wt, &["scan", "."]);
 
         let recs = db_records(&wt);
         let mut matrix = Vec::new();
@@ -12886,7 +12085,7 @@ mod e2e {
 
         run(&repo_dir, &["init", "."]);
         scratch_commit_all(&repo_dir, "apg init");
-        run(&repo_dir, &["scan", ".", "--language", "rust"]);
+        run(&repo_dir, &["scan", "."]);
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -12930,7 +12129,7 @@ mod e2e {
         // store forces the full path (the plan store survives).
         let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
         clear_shared_fact_store(&repo_dir);
-        let pre = run(&wt, &["scan", ".", "--language", "rust"]);
+        let pre = run(&wt, &["scan", "."]);
         assert!(
             !stderr_of(&pre).contains("full load skipped"),
             "the pre-code scan must be a full load: {}",
@@ -12962,7 +12161,7 @@ mod e2e {
 
         // (a) The incremental SPLICE: the previous DB holds the planned rows,
         // the delta holds the declarations. It must upsert, not re-load.
-        let splice_err = stderr_of(&run(&wt, &["scan", ".", "--language", "rust"]));
+        let splice_err = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
             splice_err.contains("[scan] incremental:")
                 && splice_err.contains("[load] splice:")
@@ -13032,7 +12231,7 @@ mod e2e {
         // still win.
         let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
         clear_shared_fact_store(&repo_dir);
-        let full_err = stderr_of(&run(&wt, &["scan", ".", "--language", "rust"]));
+        let full_err = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
             !full_err.contains("full load skipped"),
             "the post-splice scan must be a full load: {full_err}"
@@ -13273,7 +12472,7 @@ mod e2e {
         scratch_commit_all(&repo_dir, "apg init");
         // Main's cold full scan records the fact baseline (units + scan.json)
         // the branch scan diffs against and the branch DB is seeded from.
-        let main_scan = stderr_of(&run(&repo_dir, &["scan", ".", "--language", "rust"]));
+        let main_scan = stderr_of(&run(&repo_dir, &["scan", "."]));
         assert!(
             main_scan.contains("[load] writing parquet load files"),
             "main's cold scan must full-load: {main_scan}"
@@ -13317,7 +12516,7 @@ mod e2e {
         )
         .unwrap();
         scratch_commit_all(&wt, "implement the planned function");
-        let landing = stderr_of(&run(&wt, &["scan", ".", "--language", "rust"]));
+        let landing = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
             !landing.contains("fast-path") && landing.contains("[scan] incremental:"),
             "the landing scan must take the incremental path: {landing}"
@@ -13336,7 +12535,7 @@ mod e2e {
         )
         .unwrap();
         scratch_commit_all(&wt, "unrelated change warming src/lib.rs's facts");
-        let reused = stderr_of(&run(&wt, &["scan", ".", "--language", "rust"]));
+        let reused = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
             reused.contains("[scan] incremental: 1 target file(s)"),
             "only the unrelated file may be re-emitted: {reused}"
@@ -13360,7 +12559,7 @@ mod e2e {
         // cache, zero frontends) and the missing seed makes the DB build
         // full-load — both paths must agree with the splice.
         let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
-        let warm_full = stderr_of(&run(&wt, &["scan", ".", "--language", "rust"]));
+        let warm_full = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
             warm_full.contains("[scan] warm cache:")
                 || warm_full.contains("[scan] incremental: 0 target file(s)"),
@@ -13387,7 +12586,7 @@ mod e2e {
             .unwrap()
             .modified()
             .unwrap();
-        let fast = stderr_of(&run(&wt, &["scan", ".", "--language", "rust"]));
+        let fast = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
             fast.contains("fast-path"),
             "an unchanged tree must take the freshness fast path: {fast}"
@@ -13768,15 +12967,15 @@ mod e2e {
     ///    `ingest_assembly_ns` from the machine-readable `[timing-json]` line;
     /// 2. ONE `.txt` edit rescans via the incremental delta path and completes
     ///    in under the pinned **60 s** wall clock;
-    /// 3. the incremental `ingest_assembly_ns` is **delta-bounded**, not a
-    ///    function of the 50k file count: it must be under a fixed ceiling
-    ///    (`INCREMENTAL_ASSEMBLY_CEILING_NS`, 10 s) and under
-    ///    `cold_assembly / ASSEMBLY_FRACTION_DIVISOR` (half). A full assembly
-    ///    re-ingests all 50k records and rewrites all 50k fact units; the delta
-    ///    assembly ingests ONE target file and its only O(files) work is the
-    ///    store index/state read, so the cold baseline is the discriminating
-    ///    reference. Both bounds are generous to a warm object-store cache
-    ///    while still failing an assembly that re-does the full ingest;
+    /// 3. the incremental `ingest_assembly_ns` is under a fixed ceiling
+    ///    (`INCREMENTAL_ASSEMBLY_CEILING_NS`, 10 s), generous to a warm
+    ///    object-store cache. It is NOT compared as a fraction of the cold
+    ///    full assembly: under the whole-base-scan design every frontend
+    ///    self-walks and re-emits the whole base on every scan, and the delta
+    ///    path applies the whole emitted stream for correctness, so incremental
+    ///    assembly tracks the emitted file count by design. The discriminating
+    ///    guard is this fixed ceiling together with the every-table `--force`
+    ///    equivalence below, not a cold-fraction;
     /// 4. the incrementally published `db.lbug` equals a `--force` full
     ///    rebuild of the SAME tree on EVERY table (row-for-row, multiplicity
     ///    included; only the `Scan.scanned_at` wall clock is normalised), so
@@ -13862,11 +13061,9 @@ mod e2e {
 
         // The pinned wall-clock acceptance threshold for the one-file rescan.
         const WALL_CLOCK_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
-        // A fixed delta-bounded assembly ceiling (10 s), far below the cold
-        // full assembly of the same fixture and well inside the 60 s gate.
+        // A fixed absolute ingest-assembly ceiling (10 s), comfortably inside
+        // the 60 s wall-clock gate.
         const INCREMENTAL_ASSEMBLY_CEILING_NS: u64 = 10_000_000_000;
-        // The incremental assembly must be under half the cold full assembly.
-        const ASSEMBLY_FRACTION_DIVISOR: u64 = 2;
         // >50k tracked files: 501 directories × 100 tiny `misc` files.
         const PER_DIR: usize = 100;
         const DIR_COUNT: usize = 501;
@@ -13990,18 +13187,20 @@ mod e2e {
             cold_assembly_ns,
             inc_assembly_ns
         );
-        // Delta-bounded assembly: a full assembly re-ingests all 50k records
-        // and rewrites all 50k fact units, while the delta assembly ingests one
-        // file — so the cold baseline is the reference that fails if the
-        // incremental assembly tracks the file count.
+        // Fixed-ceiling assembly bound. Under the whole-base-scan design every
+        // installed frontend self-walks the whole base and re-emits its whole
+        // stream on EVERY scan, and the delta path applies that whole emitted
+        // stream (the frontends receive no target list, so cross-file
+        // resolution, FQN-collision re-render and unchanged-file old-label
+        // deletion can only be applied by re-ingesting it). Incremental
+        // assembly therefore tracks the emitted file count BY DESIGN, so a
+        // cold-fraction ratio cannot distinguish delta-bounded assembly and no
+        // smaller divisor is machine-stable; the guard is this fixed ceiling —
+        // with the every-table `--force` equivalence below — not a fraction of
+        // the cold full assembly.
         assert!(
             inc_assembly_ns < INCREMENTAL_ASSEMBLY_CEILING_NS,
-            "the delta ingest-assembly must stay under the {INCREMENTAL_ASSEMBLY_CEILING_NS} ns fixed ceiling; got {inc_assembly_ns} ns"
-        );
-        assert!(
-            inc_assembly_ns < cold_assembly_ns / ASSEMBLY_FRACTION_DIVISOR,
-            "the delta ingest-assembly must be under 1/{ASSEMBLY_FRACTION_DIVISOR} of the cold full assembly \
-             (it must not track the 50k file count); cold {cold_assembly_ns} ns, incremental {inc_assembly_ns} ns"
+            "the delta ingest-assembly must stay under the {INCREMENTAL_ASSEMBLY_CEILING_NS} ns fixed ceiling; got {inc_assembly_ns} ns (cold full assembly {cold_assembly_ns} ns)"
         );
 
         // ---- (3) whole-table equivalence: incremental == --force ----------
@@ -14669,241 +13868,10 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// `global.constraint.feedback-follows-its-target`, the restricted half: a
-    /// scan that did not see the whole tree cannot call any target departed, so
-    /// it prunes nothing. A scratch git repo's Go source declares `Alpha` in
-    /// `a/a.go`; one open Feedback reviews it. `a/a.go` is deleted and three
-    /// restricted scans run — `--module a` (a restricted full-scan fallback), a
-    /// blacklist token (the explicit restricted gate), `--force --module a`
-    /// (a forced restricted scan, which must not widen the gate), a committed
-    /// config `ignore` list, and a committed config `structural` scope. Each
-    /// leaves the transient record set's item intact: `apg review list` still
-    /// lists it and the branch graph still carries its `Feedback` row. The
-    /// `Reviews` edge is projection-bound — it cannot exist once the scan's
-    /// view no longer carries the target node.
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
-    fn restricted_scan_keeps_every_feedback_item() {
-        let (base, repo_dir) = winb_scratch(
-            "restricted-feedback",
-            &[
-                ("a/a.go", "package a\n\ntype Alpha struct{}\n"),
-                ("a/keep.go", "package a\n\ntype Keep struct{}\n"),
-                ("b/b.go", "package b\n\ntype Beta struct{}\n"),
-            ],
-        );
-        let home = base.join("home");
-        let init = winb_run(&repo_dir, &home, &["init", "."]);
-        assert!(
-            init.status.success(),
-            "init: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        scratch_commit_all(&repo_dir, "apg init");
-        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
-        assert!(
-            cold.status.success(),
-            "cold scan: {}",
-            String::from_utf8_lossy(&cold.stderr)
-        );
-        // A project context: `apg review add` is a project-bound mutation and
-        // the restricted scans run against the branch graph `project start`
-        // seeds.
-        let start = winb_run(&repo_dir, &home, &["project", "start", "restricted"]);
-        assert!(
-            start.status.success(),
-            "project start: {}",
-            String::from_utf8_lossy(&start.stderr)
-        );
-        let wt = repo_dir.join("apg").join(".worktrees").join("restricted");
-
-        // Discover the real rendered identity from the scanned graph rather
-        // than hardcoding the FQN rendering.
-        let query_rows = |q: &str| -> Vec<String> {
-            let out = testutil::spawn_apg(&["query", q], &wt);
-            assert!(
-                out.status.success(),
-                "{q}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .skip(1)
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect()
-        };
-        let discovered = query_rows("MATCH (s:Struct) WHERE s.path = 'a/a.go' RETURN s.fqn");
-        assert_eq!(
-            discovered,
-            vec!["go.scratch/a.Alpha".to_string()],
-            "a/a.go's Struct FQN"
-        );
-        let target = discovered[0].clone();
-
-        // One open Feedback reviewing the code target.
-        let attached = testutil::spawn_apg(
-            &[
-                "review",
-                "add",
-                &target,
-                "--body",
-                "restricted probe",
-                "--project",
-                "restricted",
-            ],
-            &wt,
-        );
-        assert!(
-            attached.status.success(),
-            "review add {target}: {}",
-            String::from_utf8_lossy(&attached.stderr)
-        );
-        let feedback = String::from_utf8_lossy(&attached.stdout)
-            .trim()
-            .strip_prefix("Attached ")
-            .and_then(|rest| rest.split(' ').next())
-            .expect("review add names the attached feedback")
-            .to_string();
-
-        // Delete `a/a.go` and commit: the reviewed target's source departs;
-        // `a/keep.go` keeps the selected subtree a real package.
-        std::fs::remove_file(wt.join("a/a.go")).unwrap();
-        apg::git::commit_files(
-            &wt.join("apg"),
-            &[],
-            &[wt.join("a/a.go").as_path()],
-            "delete a/a.go",
-        )
-        .unwrap();
-
-        // Every restricted scan: the whole-tree prune never runs — it would
-        // delete the record, so `review list` would stop naming it. The
-        // transient record still lists the open item (its target now absent),
-        // and the branch graph still projects the Feedback row.
-        let assert_kept = |label: &str, stderr: &str, subtree_only: bool| {
-            assert!(
-                !stderr.contains("pruned"),
-                "{label}: a restricted scan must not report a prune: {stderr}"
-            );
-            let list = testutil::spawn_apg(&["review", "list"], &wt);
-            assert!(
-                list.status.success(),
-                "{label}: review list: {}",
-                String::from_utf8_lossy(&list.stderr)
-            );
-            let listing = String::from_utf8_lossy(&list.stdout).into_owned();
-            assert!(
-                listing
-                    .lines()
-                    .any(|l| l == format!("{feedback},open,,{target} (removed target)")),
-                "{label}: the transient record set must still list {feedback}: {listing}"
-            );
-            assert_eq!(
-                query_rows(&format!(
-                    "MATCH (f:Feedback {{fqn: '{feedback}'}}) RETURN f.fqn"
-                )),
-                vec![feedback.clone()],
-                "{label}: the branch graph must still project {feedback}"
-            );
-            // The selection really was applied: `--module a` sees only a's
-            // subtree, the blacklist scan the whole tree.
-            assert_eq!(
-                query_rows("MATCH (f:File {fqn: 'b/b.go'}) RETURN f.fqn").is_empty(),
-                subtree_only,
-                "{label}: b/b.go visibility must match the scan's selection"
-            );
-            let target_rows = query_rows(&format!(
-                "MATCH (s:Struct {{fqn: '{target}'}}) RETURN s.fqn"
-            ));
-            let edge_rows = query_rows(&format!(
-                "MATCH (f:Feedback {{fqn: '{feedback}'}})-[:Reviews]->(n) RETURN n.fqn"
-            ));
-            if target_rows.is_empty() {
-                assert!(
-                    edge_rows.is_empty(),
-                    "{label}: a departed target cannot carry a Reviews edge: {edge_rows:?}"
-                );
-            } else {
-                assert_eq!(
-                    edge_rows,
-                    vec![target.clone()],
-                    "{label}: a live target keeps its Reviews edge"
-                );
-            }
-        };
-
-        // (1) A restricted full-scan fallback: `--module a`.
-        let scan = winb_run(&wt, &home, &["scan", "--module", "a", "."]);
-        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
-        assert!(scan.status.success(), "--module a scan: {stderr}");
-        assert_kept("--module a", &stderr, true);
-
-        // (2) The explicit restricted gate: a blacklist token absent from this
-        // Go-only fixture, so it deletes no reviewed code of its own.
-        let scan = winb_run(&wt, &home, &["scan", ".", "rust"]);
-        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
-        assert!(scan.status.success(), "blacklist scan: {stderr}");
-        assert_kept("blacklist", &stderr, false);
-
-        // (3) A forced restricted scan: `--force` must not widen the gate.
-        let scan = winb_run(&wt, &home, &["scan", "--force", "--module", "a", "."]);
-        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
-        assert!(scan.status.success(), "--force --module a scan: {stderr}");
-        assert_kept("--force --module a", &stderr, true);
-
-        // (4) A config `ignore` list narrows the scan: the whole-tree gate must
-        // not run. Ignoring `b/` really restricts the scan (its File node
-        // departs), proving the config reached the frontends, while the
-        // deleted target's record stays.
-        let config_path = wt.join("apg/config.json");
-        let mut config_value: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-        config_value["ignore"] = serde_json::json!(["b/"]);
-        std::fs::write(
-            &config_path,
-            serde_json::to_string_pretty(&config_value).unwrap(),
-        )
-        .unwrap();
-        apg::git::commit_files(
-            &wt.join("apg"),
-            &[config_path.as_path()],
-            &[],
-            "config: ignore b/",
-        )
-        .unwrap();
-        let scan = winb_run(&wt, &home, &["scan", "."]);
-        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
-        assert!(scan.status.success(), "config ignore scan: {stderr}");
-        assert_kept("config ignore", &stderr, true);
-
-        // (5) A config `structural` scope narrows the scan too: an active scope
-        // alone (no ignore list) keeps the whole-tree gate closed. The
-        // reviewed Go code is untouched, so `b/b.go` is visible again.
-        config_value["ignore"] = serde_json::json!([]);
-        config_value["structural"] = serde_json::json!({"exclude": ["**/*.json"]});
-        std::fs::write(
-            &config_path,
-            serde_json::to_string_pretty(&config_value).unwrap(),
-        )
-        .unwrap();
-        apg::git::commit_files(
-            &wt.join("apg"),
-            &[config_path.as_path()],
-            &[],
-            "config: narrow structural scope",
-        )
-        .unwrap();
-        let scan = winb_run(&wt, &home, &["scan", "."]);
-        let stderr = String::from_utf8_lossy(&scan.stderr).into_owned();
-        assert!(
-            scan.status.success(),
-            "config structural scope scan: {stderr}"
-        );
-        assert_kept("config structural scope", &stderr, false);
-
-        let _ = std::fs::remove_dir_all(&base);
-    }
+    // The restricted-scan feedback test retired with the flagless whole-base
+    // scan: `--module` and the positional blacklist are gone, and the prune gate
+    // is the scan root equalling the identity base (the config `ignore` list
+    // narrows nothing for pruning purposes).
 
     /// `requirements.requirement.rename-prunes-feedback-on-the-old-fqn`:
     /// a rename takes the old identities out and brings new ones in, and the
@@ -15105,6 +14073,544 @@ mod e2e {
             query_rows("MATCH (f:Feedback) RETURN f.fqn"),
             Vec::<String>::new(),
             "only the departed items existed, so none remain"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The declared-globs <-> `language_of` co-witness: every installed
+    /// frontend serves its claim through `--list-globs`, and each declared
+    /// stream's representative paths classify through the core's own
+    /// `language_of` to that same language. A frontend whose artifact is
+    /// absent is skipped, never failed. `program` spawns real processes, so
+    /// this is e2e by the tier law.
+    #[test]
+    #[ignore = "e2e tier: spawns every staged frontend binary; run via cargo test-e2e"]
+    fn declared_globs_cowitness_language_of_for_every_installed_frontend() {
+        let dir = frontends_dir();
+        assert!(
+            dir.is_dir(),
+            "frontends dir not found at {} — run `cargo build` first",
+            dir.display()
+        );
+
+        let mut checked = 0usize;
+        for frontend in staged_frontends() {
+            if !frontend.probe.exists() {
+                eprintln!(
+                    "skip {}: not staged at {}",
+                    frontend.name,
+                    frontend.probe.display()
+                );
+                continue;
+            }
+            let mut cmd = Command::new(&frontend.program);
+            cmd.args(&frontend.args).arg("--list-globs");
+            let out = match cmd.output() {
+                Ok(out) => out,
+                Err(e) => {
+                    eprintln!(
+                        "skip {}: cannot spawn `{}`: {e}",
+                        frontend.name, frontend.program
+                    );
+                    continue;
+                }
+            };
+            assert!(
+                out.status.success(),
+                "{} --list-globs exited {}: {}",
+                frontend.name,
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let trimmed = stdout.trim();
+            let json: serde_json::Value = serde_json::from_str(trimmed).unwrap_or_else(|e| {
+                panic!("{}: bad --list-globs JSON `{trimmed}`: {e}", frontend.name)
+            });
+            let streams = json
+                .get("streams")
+                .and_then(|v| v.as_array())
+                .unwrap_or_else(|| panic!("{}: no `streams` array in `{trimmed}`", frontend.name));
+            assert!(
+                !streams.is_empty(),
+                "{}: `streams` must be non-empty",
+                frontend.name
+            );
+            checked += 1;
+
+            let mut residuals = 0usize;
+            for stream in streams {
+                let language = stream
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: stream without a string `language`: {stream}",
+                            frontend.name
+                        )
+                    });
+                let residual = stream
+                    .get("residual")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: stream `{language}` without a bool `residual`: {stream}",
+                            frontend.name
+                        )
+                    });
+                let globs: Vec<String> = stream
+                    .get("globs")
+                    .and_then(|v| v.as_array())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: stream `{language}` without a `globs` array: {stream}",
+                            frontend.name
+                        )
+                    })
+                    .iter()
+                    .map(|glob| {
+                        glob.as_str()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "{}: stream `{language}` has a non-string glob: {stream}",
+                                    frontend.name
+                                )
+                            })
+                            .to_string()
+                    })
+                    .collect();
+                assert!(
+                    !globs.is_empty(),
+                    "{}: stream `{language}` declares no globs",
+                    frontend.name
+                );
+
+                if residual {
+                    assert!(
+                        frontend.structural,
+                        "{}: only the structural frontend may declare residual:true (stream `{language}`)",
+                        frontend.name
+                    );
+                    assert_eq!(
+                        language, "misc",
+                        "{}: the residual stream must be `misc`, not `{language}`",
+                        frontend.name
+                    );
+                    assert_eq!(
+                        globs,
+                        vec!["*".to_string()],
+                        "{}: the residual `misc` stream must declare exactly [\"*\"]",
+                        frontend.name
+                    );
+                    residuals += 1;
+                }
+
+                for &path in language_fixtures(language) {
+                    assert!(
+                        globs_match(&globs, path),
+                        "{}: declared globs {globs:?} do not match representative path `{path}` for stream `{language}`",
+                        frontend.name
+                    );
+                    assert_eq!(
+                        apg::incremental::language::language_of(path),
+                        language,
+                        "{}: `language_of({path:?})` must co-witness the declared stream `{language}` (globs {globs:?})",
+                        frontend.name
+                    );
+                }
+            }
+            if frontend.structural {
+                assert_eq!(
+                    residuals, 1,
+                    "{}: the structural scanner must declare exactly one residual `misc` stream",
+                    frontend.name
+                );
+            }
+        }
+
+        // A code extension must map to its code language, never to a
+        // structural stream — the structural residual wildcard must not
+        // swallow code.
+        for language in [
+            "go",
+            "java",
+            "rust",
+            "ts",
+            "csharp",
+            "py",
+            "cpp",
+            "cobol",
+            "sql",
+            "ps",
+            "terraform",
+            "bicep",
+        ] {
+            let path = language_fixtures(language)[0];
+            assert_eq!(
+                apg::incremental::language::language_of(path),
+                language,
+                "code extension `{path}` must map to `{language}`, not a structural stream"
+            );
+        }
+
+        eprintln!("co-witnessed {checked} installed frontend(s)");
+    }
+
+    /// The base-set claim partition follows the code > agent > explicit
+    /// structural > residual precedence on a REAL scan (scratch /tmp repo,
+    /// candidate binary + installed frontends only): a go source, an
+    /// `.opencode/agents/` definition and an explicit Markdown file stay
+    /// silent, while a file only the structural residual `*` claims warns with
+    /// the exact line, appears in the `[scan] claim leftovers:` summary, and
+    /// stays a `misc` File node. The empty-stream unclaimed branch is not
+    /// installed-e2e-observable (the structfrontend `misc` residual `*` claims
+    /// every otherwise-unclaimed path); the unit `claim_owner` test covers it.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp repo + spawned apg/installed frontends + db.lbug); run via cargo test-e2e"]
+    fn base_set_claim_partition_follows_precedence() {
+        let base = std::env::temp_dir().join(format!("apg-claim-partition-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Pre-create the opencode dependency dir so `apg init` skips bun install.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("go.mod"), "module scratch\n\ngo 1.21\n").unwrap();
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        std::fs::create_dir_all(repo_dir.join(".opencode/agents")).unwrap();
+        std::fs::write(
+            repo_dir.join(".opencode/agents/helper.md"),
+            "# Helper agent\n\nA helper definition.\n",
+        )
+        .unwrap();
+        std::fs::write(repo_dir.join("README.md"), "# Scratch\n\nA readme.\n").unwrap();
+        // Unknown extension (content is text): only the residual `*` claims it.
+        std::fs::write(repo_dir.join("data.bin"), "opaque payload\n").unwrap();
+        scratch_commit_all(&repo_dir, "fixture");
+
+        let home_s = home.to_str().unwrap().to_string();
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&repo_dir)
+                .env("HOME", &home_s)
+                .output()
+        };
+        let init = run(&["init", "."]);
+        assert!(
+            init.status.success(),
+            "apg init failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+
+        let scan = run(&["scan", "."]);
+        let stderr = String::from_utf8_lossy(&scan.stderr).to_string();
+        assert!(scan.status.success(), "scan failed: {stderr}");
+
+        let warnings = claim_warning_lines(&stderr);
+        // The residual-only file warns with the exact line from `src/scan.rs`.
+        let data_line = "[scan] warning: `data.bin` is claimed only by the structural residual `*` (graphed as a misc File)";
+        assert!(
+            warnings.iter().any(|l| l == data_line),
+            "the residual-only `data.bin` must warn exactly `{data_line}`; scan warnings: {warnings:#?}"
+        );
+        // The residual `*` claims every path, so no path is unclaimed.
+        assert!(
+            !warnings
+                .iter()
+                .any(|l| l.contains("is claimed by no installed frontend")),
+            "the structural residual `*` leaves no path unclaimed: {warnings:#?}"
+        );
+        // The code / agent / explicit-structural files stay silent.
+        for rel in ["main.go", ".opencode/agents/helper.md", "README.md"] {
+            assert!(
+                !warnings.iter().any(|l| l.contains(rel)),
+                "`{rel}` is claimed by a code/agent/explicit-structural stream and must not warn; warnings: {warnings:#?}"
+            );
+        }
+        // The summary counts match the emitted warning lines verbatim.
+        let residual_count = warnings
+            .iter()
+            .filter(|l| {
+                l.contains(
+                    "is claimed only by the structural residual `*` (graphed as a misc File)",
+                )
+            })
+            .count();
+        let unclaimed_count = warnings
+            .iter()
+            .filter(|l| l.contains("is claimed by no installed frontend"))
+            .count();
+        let expected_summary = format!(
+            "[scan] claim leftovers: {residual_count} file(s) claimed only by the structural residual `*`, {unclaimed_count} claimed by no installed frontend"
+        );
+        assert_eq!(
+            claim_leftovers_summary(&stderr),
+            expected_summary,
+            "the claim-leftovers summary must match the emitted warning lines"
+        );
+
+        // The residual-only file is a `misc` File node ...
+        let misc_parent = db_query(
+            &repo_dir,
+            "MATCH (m:Module)-[:Contains]->(f:File {fqn: 'data.bin'}) RETURN m.fqn",
+        );
+        assert_eq!(
+            misc_parent.len(),
+            1,
+            "data.bin must have exactly one containing module: {misc_parent:?}"
+        );
+        assert_eq!(
+            db_text(&misc_parent[0], 0),
+            "misc.",
+            "the residual-only file must be a misc File node"
+        );
+        // ... and the code / agent / explicit-structural files are their claimed
+        // nodes.
+        let code = db_query(
+            &repo_dir,
+            "MATCH (f:File {fqn: 'main.go'}) RETURN f.code_type",
+        );
+        assert_eq!(code.len(), 1, "main.go must be graphed by the go frontend");
+        assert_eq!(db_text(&code[0], 0), "src", "main.go is a src code file");
+        let agent = db_query(
+            &repo_dir,
+            "MATCH (a:Agent {fqn: 'agent.helper'}) RETURN a.path",
+        );
+        assert_eq!(
+            agent.len(),
+            1,
+            "the .opencode/agents definition must be an Agent node"
+        );
+        assert_eq!(db_text(&agent[0], 0), ".opencode/agents/helper.md");
+        let md = db_query(
+            &repo_dir,
+            "MATCH (m:Module {fqn: 'md.'})-[:Contains]->(f:File {fqn: 'README.md'}) RETURN f.fqn",
+        );
+        assert_eq!(
+            md.len(),
+            1,
+            "README.md must be an explicit Markdown File node under `md.`"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The committed `ignore` patterns exclude the identical ignore-scoped base
+    /// set on a plain `apg scan` and on the `--force` rebuild `apg project
+    /// merge` runs (scratch /tmp repo, candidate binary only): an ignored
+    /// committed path contributes zero nodes and no leftover warning in both, a
+    /// non-ignored path is present in both, and the claim-leftover warning lines
+    /// and summary are identical between the two scans.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp repo + spawned apg/installed frontends + db.lbug); run via cargo test-e2e"]
+    fn plain_and_forced_scan_resolve_the_same_ignore_scoped_base_set() {
+        let base = std::env::temp_dir().join(format!("apg-ignore-force-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+
+        scratch_repo_init(&repo_dir);
+        std::fs::create_dir_all(repo_dir.join("ignore-me")).unwrap();
+        std::fs::write(
+            repo_dir.join("ignore-me/skip.go"),
+            "package skip\n\nfunc Skipped() {}\n",
+        )
+        .unwrap();
+        std::fs::write(repo_dir.join("ignore-me/skip.md"), "# Skipped\n").unwrap();
+        std::fs::create_dir_all(repo_dir.join("keep")).unwrap();
+        std::fs::write(repo_dir.join("keep/keep.md"), "# Kept\n").unwrap();
+        std::fs::write(repo_dir.join("keep/keep.bin"), "kept payload\n").unwrap();
+        scratch_commit_all(&repo_dir, "fixture");
+
+        let home_s = home.to_str().unwrap().to_string();
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&repo_dir)
+                .env("HOME", &home_s)
+                .output()
+        };
+        let init = run(&["init", "."]);
+        assert!(
+            init.status.success(),
+            "apg init failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+
+        // Commit the `ignore` patterns into the init-written apg/config.json,
+        // preserving its version field.
+        let cfg_path = repo_dir.join("apg/config.json");
+        let mut cfg: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        cfg["ignore"] = serde_json::json!(["ignore-me/"]);
+        std::fs::write(
+            &cfg_path,
+            serde_json::to_string_pretty(&cfg).unwrap() + "\n",
+        )
+        .unwrap();
+        scratch_commit_all(&repo_dir, "apg init + ignore");
+
+        // One scan's outcome: the ignored committed paths are absent as nodes
+        // and never warn; the non-ignored paths are present.
+        let assert_outcome = |stderr: &str, label: &str| {
+            for rel in ["ignore-me/skip.go", "ignore-me/skip.md"] {
+                let rows = db_query(
+                    &repo_dir,
+                    &format!("MATCH (f:File {{fqn: '{rel}'}}) RETURN f.fqn"),
+                );
+                assert!(
+                    rows.is_empty(),
+                    "{label}: the ignored committed path `{rel}` must not be a node: {rows:?}"
+                );
+            }
+            for rel in ["keep/keep.md", "keep/keep.bin"] {
+                let rows = db_query(
+                    &repo_dir,
+                    &format!("MATCH (f:File {{fqn: '{rel}'}}) RETURN f.fqn"),
+                );
+                assert_eq!(
+                    rows.len(),
+                    1,
+                    "{label}: the non-ignored path `{rel}` must be a node"
+                );
+            }
+            for line in claim_warning_lines(stderr) {
+                assert!(
+                    !line.contains("ignore-me/"),
+                    "{label}: an ignored path must never warn: {line}"
+                );
+            }
+        };
+
+        let plain = run(&["scan", "."]);
+        let plain_stderr = String::from_utf8_lossy(&plain.stderr).to_string();
+        assert!(plain.status.success(), "plain scan failed: {plain_stderr}");
+        assert_outcome(&plain_stderr, "plain scan");
+        let plain_warnings = claim_warning_lines(&plain_stderr);
+        let plain_summary = claim_leftovers_summary(&plain_stderr);
+
+        let forced = run(&["scan", ".", "--force"]);
+        let forced_stderr = String::from_utf8_lossy(&forced.stderr).to_string();
+        assert!(
+            forced.status.success(),
+            "forced scan failed: {forced_stderr}"
+        );
+        assert_outcome(&forced_stderr, "forced scan");
+
+        assert_eq!(
+            plain_warnings,
+            claim_warning_lines(&forced_stderr),
+            "the claim-leftover warning lines must be identical on the plain and --force scans"
+        );
+        assert_eq!(
+            plain_summary,
+            claim_leftovers_summary(&forced_stderr),
+            "the claim-leftovers summary must be identical on the plain and --force scans"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The base-set walk honours a committed **directory-only** checkout
+    /// `.gitignore` pattern (`dist/`): the untracked `dist/ignored.txt` stays
+    /// out of the base set — no `File` node and no `[scan] warning:` line —
+    /// while an untracked non-ignored `keep.txt` remains a base-set `File`
+    /// node. This pins the libgit2 premise the directory branch's
+    /// `checkout_ignored(&rel)` probe relies on (a dir-only pattern matches the
+    /// directory path spelled WITHOUT its trailing slash), and the per-file
+    /// fallback behind it. Scratch /tmp repo, candidate binary only.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp repo + spawned apg + db.lbug); run via cargo test-e2e"]
+    fn base_set_checkout_gitignore_dir_only_pattern_excludes_the_tree() {
+        let base = std::env::temp_dir().join(format!("apg-gitignore-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Pre-create the opencode dependency dir so `apg init` skips bun install.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join(".gitignore"), "dist/\n").unwrap();
+        scratch_commit_all(&repo_dir, "fixture");
+
+        let home_s = home.to_str().unwrap().to_string();
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&repo_dir)
+                .env("HOME", &home_s)
+                .output()
+        };
+        let init = run(&["init", "."]);
+        assert!(
+            init.status.success(),
+            "apg init failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+
+        // Both files are UNTRACKED on disk: the committed `dist/` pattern only
+        // governs untracked content (a tracked file is never ignored).
+        std::fs::create_dir_all(repo_dir.join("dist")).unwrap();
+        std::fs::write(repo_dir.join("dist/ignored.txt"), "ignored payload\n").unwrap();
+        std::fs::write(repo_dir.join("keep.txt"), "kept payload\n").unwrap();
+
+        // The empirical premise: libgit2's ignore lookup matches the dir-only
+        // `dist/` pattern for the directory spelled without its trailing slash
+        // (so the walk prunes it) and for a file below it (the per-file
+        // fallback), while the untracked non-ignored file stays in the base set.
+        let probe = apg::git::IgnoreProbe::new(&repo_dir);
+        assert!(
+            probe.is_ignored(Path::new("dist")),
+            "the dir-only `dist/` pattern must match the directory path without a trailing slash"
+        );
+        assert!(
+            probe.is_ignored(Path::new("dist/ignored.txt")),
+            "the dir-only `dist/` pattern must cover a file below the directory"
+        );
+        assert!(
+            !probe.is_ignored(Path::new("keep.txt")),
+            "an untracked non-ignored file must stay in the base set"
+        );
+
+        let scan = run(&["scan", "."]);
+        let stderr = String::from_utf8_lossy(&scan.stderr).to_string();
+        assert!(scan.status.success(), "scan failed: {stderr}");
+
+        // Never vacuous: the ignored file exists for this scan.
+        assert!(
+            repo_dir.join("dist/ignored.txt").is_file(),
+            "the untracked ignored file must exist for the exclusion to be meaningful"
+        );
+        // The ignored file is neither a Node nor a claim-leftover warning.
+        let rows = db_query(
+            &repo_dir,
+            "MATCH (f:File {fqn: 'dist/ignored.txt'}) RETURN f.fqn",
+        );
+        assert!(
+            rows.is_empty(),
+            "the gitignored `dist/ignored.txt` must not be a File node: {rows:?}"
+        );
+        for line in claim_warning_lines(&stderr) {
+            assert!(
+                !line.contains("dist/"),
+                "the ignored `dist/` tree must never warn: {line}"
+            );
+        }
+        // The untracked non-ignored file is a base-set `File` node.
+        let keep = db_query(&repo_dir, "MATCH (f:File {fqn: 'keep.txt'}) RETURN f.fqn");
+        assert_eq!(
+            keep.len(),
+            1,
+            "the untracked non-ignored `keep.txt` must be a File node"
         );
 
         let _ = std::fs::remove_dir_all(&base);

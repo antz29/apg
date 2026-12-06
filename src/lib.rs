@@ -68,12 +68,6 @@ pub(crate) use scan::cmd_scan;
 
 use std::path::{Path, PathBuf};
 
-// The root test tier (`src/tests.rs`) reaches `BTreeSet` through
-// `use super::*;`; gate it to the test build so the non-test library has no
-// unused import.
-#[cfg(test)]
-pub(crate) use std::collections::BTreeSet;
-
 /// The `apg --help` text. Split from [`print_help`] so the strict add|update|rm
 /// surface and the unchanged `apg review` line can be asserted directly by the
 /// help/dispatch acceptance test (no stdout capture).
@@ -91,7 +85,9 @@ USAGE:
                               + the upgrade guide in ~/.config/opencode/, and warn
                               loudly about project .opencode/ files that duplicate
                               the installed suite (never deletes)
-  apg scan [dir] [options]    Scan a project; writes apg/.trans/db.lbug
+  apg scan [dir] [options]    Scan a project with every installed frontend
+                               over the whole base tree; writes
+                               apg/.trans/db.lbug
   apg query [--json] \"<cypher>\"  Run a read-only Cypher query against
                                apg/.trans/db.lbug (found by walking up from
                                cwd); CSV by default, --json for JSON rows
@@ -160,26 +156,9 @@ USAGE:
   apg --help                  Show this help
 
 SCAN OPTIONS:
-  --language <lang>            Scanner language(s): java, go, cpp, rust, ts,
-                               csharp, py, cobol, sql, ps, terraform, bicep
-                               (comma-separated or repeated; auto-detected for
-                               every language present if omitted)
-  --exclude-path <glob>       Exclude path patterns (repeatable)
-  --module <dir>              Restrict the scan to this directory and its
-                               subtree (repeatable): a relative value resolves
-                               against the scan root, an absolute value passes
-                               through unchanged, and a missing directory or a
-                               non-directory fails the scan with a named error.
-                               Honoured by every frontend apg ships — the code
-                               languages (java, go, cpp, rust, ts/js, csharp,
-                               py, cobol, sql, ps, terraform, bicep), the
-                               agent-definition frontend and every bundled
-                               structural stream (md, sh, yaml, json, toml, xml,
-                               dockerfile, makefile, ini, sln, misc). TypeScript
-                               selects whole npm packages: a value at or above a
-                               package root selects that package's subtree, a
-                               value inside a package (e.g. packages/app/src)
-                               selects nothing.
+  Every installed frontend runs over the whole base tree; the only exclusions
+  are the built-in prunes (.git, target, node_modules, .worktrees) and the
+  apg/config.json `ignore` list.
   --std <dialect>             COBOL dialect: cobol85 (default), cobol2002,
                                cobol2014 or ibm (overrides cobol.dialect in
                                apg/config.json; cobol2023 is refused)
@@ -192,8 +171,7 @@ SCAN OPTIONS:
   --force                     Rebuild from scratch: discard db.lbug, then
                               re-run every frontend rather than assembling
                               from the shared fact cache; apg/layers and
-                              source files are untouched
-  <blacklist...>              FQN prefixes to exclude from the graph"
+                              source files are untouched"
         .to_string()
 }
 

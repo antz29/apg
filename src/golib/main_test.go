@@ -1,97 +1,16 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/packages"
 )
-
-func TestReadTargetSet(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "go.targets")
-	// Newline-delimited absolute paths; blank and whitespace-only lines are
-	// ignored (the pinned hand-off format).
-	body := "/root/a/a.go\n\n   \n/root/b/b.go\n"
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	set, err := readTargetSet(path)
-	if err != nil {
-		t.Fatalf("readTargetSet: %v", err)
-	}
-	want := fileSet{"/root/a/a.go": true, "/root/b/b.go": true}
-	if len(set) != len(want) {
-		t.Fatalf("readTargetSet = %v want %v", set, want)
-	}
-	for k := range want {
-		if !set[k] {
-			t.Errorf("missing target %q in %v", k, set)
-		}
-	}
-}
-
-func TestReadTargetSetMissingFile(t *testing.T) {
-	if _, err := readTargetSet(filepath.Join(t.TempDir(), "absent.targets")); err == nil {
-		t.Fatal("a missing targets file must return an error")
-	}
-}
-
-func TestReadTargetSetBlankOnlyIsEmpty(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "go.targets")
-	if err := os.WriteFile(path, []byte("\n\n   \n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	set, err := readTargetSet(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(set) != 0 {
-		t.Fatalf("a blank-only targets file must read empty, got %v", set)
-	}
-	// An empty target set means NO filter: nil selection, every package emitted.
-	pkgs := []*packages.Package{{PkgPath: "scratch/a", GoFiles: []string{"/root/a/a.go"}}}
-	if sel := targetPkgPaths(pkgs, set); sel != nil {
-		t.Fatalf("an empty target set must mean no filter, got %v", sel)
-	}
-}
-
-func TestTargetPkgPaths(t *testing.T) {
-	pkgs := []*packages.Package{
-		{PkgPath: "scratch/a", GoFiles: []string{"/root/a/a.go"}},
-		{PkgPath: "scratch/b", GoFiles: []string{"/root/b/b.go", "/root/b/b_test.go"}},
-		{PkgPath: "scratch/c", GoFiles: []string{"/root/c/c.go"}},
-	}
-
-	// A plain file selects its whole package (package granularity).
-	sel := targetPkgPaths(pkgs, fileSet{"/root/a/a.go": true})
-	if sel == nil || !sel["scratch/a"] || sel["scratch/b"] || sel["scratch/c"] {
-		t.Fatalf("plain-file selection = %v", sel)
-	}
-
-	// A test file selects its package too: the plain and test-augmented
-	// variants share the import path, so both are re-emitted and file claiming
-	// stays identical to the full scan.
-	sel = targetPkgPaths(pkgs, fileSet{"/root/b/b_test.go": true})
-	if sel == nil || !sel["scratch/b"] || sel["scratch/a"] || sel["scratch/c"] {
-		t.Fatalf("test-file selection = %v", sel)
-	}
-
-	// A non-empty target set that matches no package selects nothing (an
-	// explicit filter is in force), never "everything".
-	sel = targetPkgPaths(pkgs, fileSet{"/elsewhere/z/z.go": true})
-	if sel == nil || len(sel) != 0 {
-		t.Fatalf("non-matching selection = %v", sel)
-	}
-}
 
 func TestGoBuildCacheDir(t *testing.T) {
 	for _, cacheDir := range []string{"/facts", "/checkout/apg/.trans/cache"} {
@@ -246,20 +165,24 @@ var scratchFixture = map[string]string{
 	"b/b.go": "package b\n\nimport \"scratch/a\"\n\nfunc Foo() int {\n\t_ = a.A{X: 1}\n\treturn a.Leaf()\n}\n",
 }
 
-// loadScratchProjectPkgs loads the scratch module's project packages under
-// `root` (the same project/exclusion filter main applies), sorted by import
-// path.
-func loadScratchProjectPkgs(t *testing.T, root string) []*packages.Package {
+// loadProjectPkgs loads every package of each discovered module under `root`
+// the way main does — each module's own `Dir` and `<module>/...` pattern, then
+// the same project/exclusion filter — sorted by import path.
+func loadProjectPkgs(t *testing.T, root string, mods []moduleInfo) []*packages.Package {
 	t.Helper()
-	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedModule,
-		Dir:   root,
-		Tests: true,
-	}
-	loaded, err := packages.Load(cfg, "scratch/...")
-	if err != nil {
-		t.Fatalf("packages.Load: %v", err)
+	var loaded []*packages.Package
+	for _, m := range mods {
+		cfg := &packages.Config{
+			Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
+				packages.NeedTypes | packages.NeedTypesInfo | packages.NeedModule,
+			Dir:   m.Dir,
+			Tests: true,
+		}
+		pkgs, err := packages.Load(cfg, m.Path+"/...")
+		if err != nil {
+			t.Fatalf("packages.Load(%s): %v", m.Path, err)
+		}
+		loaded = append(loaded, pkgs...)
 	}
 	var projectPkgs []*packages.Package
 	for _, p := range loaded {
@@ -279,9 +202,10 @@ func loadScratchProjectPkgs(t *testing.T, root string) []*packages.Package {
 	return projectPkgs
 }
 
-// emitToBuffer resets the scanner's process-global id state, runs emitFacts,
-// and returns the raw JSONL stream.
-func emitToBuffer(t *testing.T, projectPkgs []*packages.Package, targets fileSet) string {
+// emitToBuffer resets the scanner's process-global id state, runs emitFacts over
+// the discovered modules with no target filter, and returns the raw JSONL
+// stream.
+func emitToBuffer(t *testing.T, projectPkgs []*packages.Package, mods []moduleInfo) string {
 	t.Helper()
 	prevEnc := enc
 	prevPrefix, prevNext := idPrefix, nextNodeID
@@ -294,243 +218,62 @@ func emitToBuffer(t *testing.T, projectPkgs []*packages.Package, targets fileSet
 		idPrefix = prevPrefix
 		nextNodeID = prevNext
 	})
-	mods := []moduleInfo{{Path: "scratch"}}
-	emitFacts(projectPkgs, mods, map[string]bool{"scratch": true}, targets, nil)
+	modSet := map[string]bool{}
+	for _, m := range mods {
+		modSet[m.Path] = true
+	}
+	emitFacts(projectPkgs, mods, modSet, nil)
 	return buf.String()
 }
 
-// TestEmitFactsCrossPackageEdgeWithTargetFilter guards the cross-package edge:
-// when only the CALLING package is re-emitted, a resolved call/use into a
-// non-target (cached) package must still be emitted, addressed by the target's
-// canonical FQN so the ingestor's fact splice can resolve it. Building the
-// opaque-id maps over the filtered package set alone would silently drop the
-// edge.
-func TestEmitFactsCrossPackageEdgeWithTargetFilter(t *testing.T) {
-	root := writeScratchModule(t, scratchFixture)
-	projectPkgs := loadScratchProjectPkgs(t, root)
-
-	// Target ONLY package b (the caller); package a is the callee and must be
-	// served from the cached unit.
-	targetFile := ""
-	for _, p := range projectPkgs {
-		for _, f := range p.GoFiles {
-			if strings.HasSuffix(f, filepath.Join("b", "b.go")) {
-				targetFile = f
-			}
-		}
-	}
-	if targetFile == "" {
-		t.Fatalf("could not locate b/b.go among loaded packages: %d pkgs", len(projectPkgs))
-	}
-
-	out := emitToBuffer(t, projectPkgs, fileSet{filepath.Clean(targetFile): true})
-
-	type edge struct{ from, to string }
-	idToFqn := map[string]string{}
-	emittedFqn := map[string]bool{}
-	var calls, uses []edge
-	unresolved := map[string]bool{}
-
-	sc := bufio.NewScanner(strings.NewReader(out))
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+// declarationParents returns the set of `parent` values on the struct/function
+// node records in a JSONL stream — one entry per emitting package (and per
+// method's owning struct FQN), so it proves which packages the walk covered.
+func declarationParents(t *testing.T, stream string) map[string]bool {
+	t.Helper()
+	parents := map[string]bool{}
+	for _, line := range strings.Split(stream, "\n") {
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		var r struct {
 			Type   string `json:"type"`
-			ID     string `json:"id"`
 			Parent string `json:"parent"`
-			Name   string `json:"name"`
-			Fqn    string `json:"fqn"`
-			From   string `json:"from"`
-			To     string `json:"to"`
 		}
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatalf("bad JSONL line %q: %v", line, err)
 		}
-		switch r.Type {
-		case "struct", "function":
-			fqn := r.Parent + "." + r.Name
-			idToFqn[r.ID] = fqn
-			emittedFqn[fqn] = true
-		case "calls":
-			calls = append(calls, edge{r.From, r.To})
-		case "uses":
-			uses = append(uses, edge{r.From, r.To})
-		case "unresolved":
-			unresolved[r.Fqn] = true
+		if r.Type == "struct" || r.Type == "function" {
+			parents[r.Parent] = true
 		}
 	}
-	if err := sc.Err(); err != nil {
-		t.Fatal(err)
-	}
-
-	// The non-target package a must NOT appear in the emitted node stream —
-	// that is what makes the endpoint form observable.
-	for _, fqn := range []string{"scratch/a.A", "scratch/a.Leaf"} {
-		if emittedFqn[fqn] {
-			t.Fatalf("non-target package a must not be emitted, but %s is", fqn)
-		}
-	}
-
-	fooID := ""
-	for id, fqn := range idToFqn {
-		if fqn == "scratch/b.Foo" {
-			fooID = id
-		}
-	}
-	if fooID == "" {
-		t.Fatalf("caller scratch/b.Foo was not emitted; nodes=%v", idToFqn)
-	}
-
-	// An endpoint is resolvable when it is either an emitted id or already a
-	// canonical FQN.
-	resolve := func(endpoint string) string {
-		if fqn, ok := idToFqn[endpoint]; ok {
-			return fqn
-		}
-		return endpoint
-	}
-	find := func(edges []edge, want string) (edge, bool) {
-		for _, e := range edges {
-			if e.from == fooID && resolve(e.to) == want {
-				return e, true
-			}
-		}
-		return edge{}, false
-	}
-
-	crossCall, ok := find(calls, "scratch/a.Leaf")
-	if !ok {
-		t.Fatalf("missing cross-package calls edge scratch/b.Foo -> scratch/a.Leaf; calls=%v", calls)
-	}
-	if crossCall.to != "scratch/a.Leaf" {
-		t.Errorf("cross-package call endpoint = %q, want canonical FQN %q (a.Leaf is not emitted)", crossCall.to, "scratch/a.Leaf")
-	}
-
-	crossUse, ok := find(uses, "scratch/a.A")
-	if !ok {
-		t.Fatalf("missing cross-package uses edge scratch/b.Foo -> scratch/a.A; uses=%v", uses)
-	}
-	if crossUse.to != "scratch/a.A" {
-		t.Errorf("cross-package use endpoint = %q, want canonical FQN %q (a.A is not emitted)", crossUse.to, "scratch/a.A")
-	}
-
-	if unresolved["scratch/a.Leaf"] || unresolved["scratch/a.A"] {
-		t.Errorf("project declarations must resolve, not land as unresolved: %v", unresolved)
-	}
+	return parents
 }
 
-// TestEmitFactsNoFilterMatchesAllTargets guards the byte-identity property: an
-// explicit target set that selects every package must produce exactly the
-// no-filter (full-scan) stream. When no filter is in force every declaration is
-// emitted, so edge endpoints stay opaque ids and nothing about the stream
-// changes.
-func TestEmitFactsNoFilterMatchesAllTargets(t *testing.T) {
+// TestEmitFactsSelfWalkEmitsEveryPackage guards the whole-base self-walk: from
+// the base directory alone (no target list and no --module flag) discoverModules
+// finds the project module, every package under it is loaded, and emitFacts
+// emits a declaration for every package — the caller (b) and the callee (a).
+func TestEmitFactsSelfWalkEmitsEveryPackage(t *testing.T) {
 	root := writeScratchModule(t, scratchFixture)
-	projectPkgs := loadScratchProjectPkgs(t, root)
 
-	all := fileSet{}
+	// The walk discovers the module from the base alone; its path is never
+	// passed in as a --module value.
+	mods := discoverModules(root)
+	if len(mods) != 1 || mods[0].Path != "scratch" {
+		t.Fatalf("discoverModules(%s) = %+v, want the single module scratch", root, mods)
+	}
+
+	projectPkgs := loadProjectPkgs(t, root, mods)
+	out := emitToBuffer(t, projectPkgs, mods)
+
+	// Every loaded project package must have emitted a declaration: no target
+	// filter narrows the emission to a subset.
+	parents := declarationParents(t, out)
 	for _, p := range projectPkgs {
-		for _, f := range p.GoFiles {
-			all[filepath.Clean(f)] = true
-		}
-	}
-
-	noFilter := emitToBuffer(t, projectPkgs, nil)
-	allTargets := emitToBuffer(t, projectPkgs, all)
-	if noFilter != allTargets {
-		t.Errorf("no-filter stream differs from the all-targets stream:\n--- no filter ---\n%s\n--- all targets ---\n%s", noFilter, allTargets)
-	}
-}
-
-// TestAbsRestrictResolvesAgainstScanRoot checks the restrict resolution: a
-// relative --module value joins the scan root, an absolute value passes
-// through unchanged, and the two forms of the same dir yield the identical
-// restrict set (the process working directory never decides).
-func TestAbsRestrictResolvesAgainstScanRoot(t *testing.T) {
-	const root = "/scan/root"
-	cases := []struct {
-		name string
-		dirs []string
-		want []string
-	}{
-		{"relative", []string{"alpha"}, []string{"/scan/root/alpha"}},
-		{"absolute", []string{"/scan/root/alpha"}, []string{"/scan/root/alpha"}},
-		{"absolute outside root", []string{"/elsewhere/beta"}, []string{"/elsewhere/beta"}},
-		{"absolute trailing separator cleaned", []string{"/scan/root/alpha/"}, []string{"/scan/root/alpha"}},
-		{"absolute dot-dot cleaned", []string{"/scan/root/alpha/../beta"}, []string{"/scan/root/beta"}},
-		{"dot-dot cleaned lexically", []string{"alpha/../beta"}, []string{"/scan/root/beta"}},
-		{"multiple values each resolved", []string{"alpha", "/elsewhere/beta"}, []string{"/scan/root/alpha", "/elsewhere/beta"}},
-		{"empty input", nil, nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := absRestrict(root, tc.dirs); !slices.Equal(got, tc.want) {
-				t.Fatalf("absRestrict(%q, %v) = %v want %v", root, tc.dirs, got, tc.want)
-			}
-		})
-	}
-
-	rel := absRestrict(root, []string{"alpha"})
-	abs := absRestrict(root, []string{filepath.Join(root, "alpha")})
-	if !slices.Equal(rel, abs) {
-		t.Fatalf("relative and absolute forms differ: %v vs %v", rel, abs)
-	}
-
-	// An unclean absolute value is cleaned, so each selects the same subtree as
-	// its equivalent relative form (the process CWD never decides).
-	equivalences := []struct {
-		root, rel, abs, want string
-	}{
-		{"/scan/root/alpha", "../beta", "/scan/root/alpha/../beta", "/scan/root/beta"},
-		{"/scan/root", "alpha", "/scan/root/alpha/", "/scan/root/alpha"},
-	}
-	for _, e := range equivalences {
-		fromRel := absRestrict(e.root, []string{e.rel})
-		fromAbs := absRestrict(e.root, []string{e.abs})
-		if !slices.Equal(fromRel, fromAbs) || !slices.Equal(fromAbs, []string{e.want}) {
-			t.Fatalf("absRestrict(%q): relative %q = %v, absolute %q = %v, want both %v", e.root, e.rel, fromRel, e.abs, fromAbs, []string{e.want})
-		}
-	}
-}
-
-// TestAbsRestrictResolvesSymlinkedModuleDir is a real-I/O case (e2e by body: it
-// creates a real tree and a symlink): an absolute --module value spelled
-// through a symlink must select the same subtree as its canonical spelling.
-// dirAllowed compares against the physical dirs the scan walks, so an
-// unresolved symlink spelling would never prefix-match them and would select
-// nothing.
-func TestAbsRestrictResolvesSymlinkedModuleDir(t *testing.T) {
-	base := t.TempDir()
-	real := filepath.Join(base, "real")
-	subtree := filepath.Join(real, "crates", "a")
-	if err := os.MkdirAll(subtree, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", subtree, err)
-	}
-	link := filepath.Join(base, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("os.Symlink unavailable: %v", err)
-	}
-
-	want, err := filepath.EvalSymlinks(subtree)
-	if err != nil {
-		t.Fatalf("EvalSymlinks(%s): %v", subtree, err)
-	}
-
-	fromRel := absRestrict(real, []string{"crates/a"})
-	fromAbs := absRestrict(real, []string{subtree})
-	fromLink := absRestrict(real, []string{filepath.Join(link, "crates", "a")})
-
-	for name, got := range map[string][]string{
-		"relative":          fromRel,
-		"absolute":          fromAbs,
-		"absolute via link": fromLink,
-	} {
-		if !slices.Equal(got, []string{want}) {
-			t.Errorf("%s: absRestrict = %v, want %v", name, got, []string{want})
+		if !parents[p.PkgPath] {
+			t.Errorf("self-walk stream emitted no declaration for package %s; declaration parents = %v", p.PkgPath, parents)
 		}
 	}
 }

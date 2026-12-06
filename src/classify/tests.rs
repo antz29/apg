@@ -103,7 +103,7 @@ mod unit {
         ] {
             assert_eq!(builtin_code_type(p, "sql"), want, "{p} must be {want}");
             assert_eq!(
-                classify_code_type(p, "sql.x", "sql", None),
+                classify_code_type(p, "sql"),
                 want,
                 "{p} must classify as {want}"
             );
@@ -204,23 +204,13 @@ mod unit {
         }
     }
 
-    /// With a config present, a STRUCTURAL
-    /// record takes the config's structural `code_type` (default `config`)
-    /// instead of falling through to `default`; `md` keeps its built-in
-    /// `docs` classification; a configured `code_type` overrides the non-md
-    /// default; and a code record is unchanged. An `agent` definition is a
-    /// Markdown document, so it takes the
-    /// same `docs` classification as `md` under a default config and under a
-    /// config whose `structural.code_type` is set.
+    /// The built-in classification of the bundled structural streams: the
+    /// non-Markdown structural formats classify `config`; Markdown keeps its
+    /// built-in `docs` classification; and an `agent` definition is a Markdown
+    /// document, so it also classifies `docs`. A code stream keeps its built-in
+    /// classification.
     #[test]
     fn structural_streams_take_the_configured_code_type() {
-        let default_cfg = ApgConfig {
-            default: "src".to_string(),
-            types: Vec::new(),
-            structural: Some(StructuralScope::default()),
-            cache: None,
-            ignore: vec![],
-        };
         for lang in [
             "sh",
             "yaml",
@@ -233,95 +223,41 @@ mod unit {
             "misc",
         ] {
             assert_eq!(
-                classify_code_type("a/file", "a/file", lang, Some(&default_cfg)),
+                classify_code_type("a/file", lang),
                 "config",
-                "{lang} must default to `config`"
+                "{lang} must classify `config`"
             );
         }
         assert_eq!(
-            classify_code_type("AGENTS.md", "md.AGENTS.md", "md", Some(&default_cfg)),
+            classify_code_type("AGENTS.md", "md"),
             "docs",
             "Markdown keeps its built-in docs classification"
         );
         assert_eq!(
-            classify_code_type(
-                ".opencode/agents/implementer.md",
-                ".opencode/agents/implementer.md",
-                "agent",
-                Some(&default_cfg)
-            ),
+            classify_code_type(".opencode/agents/implementer.md", "agent"),
             "docs",
             "an agent definition classifies like Markdown"
         );
-
-        // A configured structural code_type overrides the non-md default,
-        // but Markdown still keeps `docs`.
-        let custom = ApgConfig {
-            default: "src".to_string(),
-            types: Vec::new(),
-            structural: Some(StructuralScope {
-                include: Vec::new(),
-                exclude: Vec::new(),
-                code_type: Some("cfg".to_string()),
-            }),
-            cache: None,
-            ignore: vec![],
-        };
-        assert_eq!(
-            classify_code_type("ci.yml", "yaml.ci.yml", "yaml", Some(&custom)),
-            "cfg"
-        );
-        assert_eq!(
-            classify_code_type("AGENTS.md", "md.AGENTS.md", "md", Some(&custom)),
-            "docs"
-        );
-        assert_eq!(
-            classify_code_type(
-                ".opencode/agents/implementer.md",
-                ".opencode/agents/implementer.md",
-                "agent",
-                Some(&custom)
-            ),
-            "docs",
-            "the structural override leaves agent definitions `docs`"
-        );
-
-        // A code stream is unchanged: it still falls through to `default`,
-        // and with no config the built-in classifier is consulted.
-        assert_eq!(
-            classify_code_type("src/a.rs", "rust.a", "rust", Some(&custom)),
-            "src"
-        );
-        assert_eq!(
-            classify_code_type("src/a.rs", "rust.a", "rust", None),
-            "src"
-        );
+        // A code stream keeps its built-in classification.
+        assert_eq!(classify_code_type("src/a.rs", "rust"), "src");
     }
 
     /// A `context` section this crate does not declare (the navigator's
     /// context-budget policy) must not be rejected or reinterpreted: `ApgConfig`
-    /// carries no `deny_unknown_fields`, so the config still loads with every
-    /// known section intact and `classify_code_type` returns the same
-    /// `code_type` for every kind of record, with or without the section.
+    /// carries no `deny_unknown_fields`, so the config still loads with its
+    /// `cache`/`ignore` shape intact, and the built-in `classify_code_type`
+    /// returns the same `code_type` for every kind of record whatever the loaded
+    /// config — the unknown section and any legacy `default`/`types`/`structural`
+    /// keys are ignored.
     #[test]
     fn unknown_context_section_cannot_change_code_type() {
         let base = r#"{
-            "default": "src",
-            "types": [
-                { "name": "test", "globs": ["**/tests.rs"] },
-                { "name": "external", "globs": ["vendor/**"] }
-            ],
-            "structural": { "include": [], "exclude": [], "code_type": "cfg" },
-            "cache": { "project-start": "auto" }
+            "cache": { "project-start": "auto" },
+            "ignore": ["target/"]
         }"#;
         let with_context = r#"{
-            "default": "src",
-            "types": [
-                { "name": "test", "globs": ["**/tests.rs"] },
-                { "name": "external", "globs": ["vendor/**"] }
-            ],
-            "structural": { "include": [], "exclude": [], "code_type": "cfg" },
             "cache": { "project-start": "auto" },
+            "ignore": ["target/"],
             "context": {
                 "pauseAtPercent": 40,
                 "hardAtPercent": 60,
@@ -339,55 +275,28 @@ mod unit {
             .expect("a config carrying the unknown context section deserializes");
 
         // The unknown section is ignored, not folded into a known field.
-        assert_eq!(with.default, without.default);
-        assert_eq!(with.types.len(), without.types.len());
-        for (a, b) in with.types.iter().zip(&without.types) {
-            assert_eq!(a.name, b.name);
-            assert_eq!(a.globs, b.globs);
-            assert_eq!(a.names, b.names);
-        }
-        assert_eq!(
-            with.structural.as_ref().and_then(|s| s.code_type.clone()),
-            without
-                .structural
-                .as_ref()
-                .and_then(|s| s.code_type.clone())
-        );
         assert_eq!(
             with.cache.as_ref().and_then(|c| c.project_start.clone()),
             without.cache.as_ref().and_then(|c| c.project_start.clone())
         );
+        assert_eq!(with.ignore, without.ignore);
 
-        for (path, fqn, language) in [
-            // A path matching a `types` glob.
-            ("src/tests.rs", "rust.apg.tests", "rust"),
-            // A code path matching no rule (config `default`).
-            ("src/main.rs", "rust.apg.main", "rust"),
-            // A `types` glob in a different rule.
-            ("vendor/lib.rs", "rust.lib", "rust"),
-            // A non-Markdown structural stream (configured structural type).
-            ("config.yml", "yaml.config.yml", "yaml"),
-            // Markdown keeps its built-in docs classification.
-            ("README.md", "md.README.md", "md"),
-            // An agent definition classifies like Markdown.
-            (
-                ".opencode/agents/codebase-navigator.md",
-                "agent.codebase-navigator",
-                "agent",
-            ),
+        // The built-in classifier is the same with or without the section, and
+        // matches a config-free record exactly.
+        for (path, language, want) in [
+            ("src/tests.rs", "rust", "test"),
+            ("src/main.rs", "rust", "src"),
+            ("vendor/lib.rs", "rust", "external"),
+            ("config.yml", "yaml", "config"),
+            ("README.md", "md", "docs"),
+            (".opencode/agents/codebase-navigator.md", "agent", "docs"),
         ] {
             assert_eq!(
-                classify_code_type(path, fqn, language, Some(&with)),
-                classify_code_type(path, fqn, language, Some(&without)),
-                "{path} ({language}) must classify identically with and without the context section"
+                classify_code_type(path, language),
+                want,
+                "{path} ({language}) must classify {want} with or without the context section"
             );
         }
-
-        // The built-in classifier is untouched for a config-free record.
-        assert_eq!(
-            classify_code_type("src/main.rs", "rust.apg.main", "rust", None),
-            "src"
-        );
     }
 
     /// The gitignore `*`, `?` and `[...]` globs: `*` and `?` stop at `/`, a

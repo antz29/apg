@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "agentfrontend-empty-stream",
-  "body": "Target filtering assumes an absolute root and unreadable definitions are skipped; normalize roots and add read diagnostics if standalone relative-root invocation or explicit read-failure reporting is required.",
+  "body": "run claims only `.opencode/agents/`: it probes `.opencode` then `.opencode/agents` with symlink_metadata, declining (an empty stream) when a component is absent, a symlink or not a directory; otherwise it reads the directory's direct regular children with the ignore-list globs, joining each identity onto the given root and reading its bytes for the line span. The scan driver hands it a canonical absolute root and run applies no further normalisation, so a standalone relative root resolves against the process cwd. An unreadable definition is skipped with no read diagnostic. Upgrade by normalising the root for a standalone relative-root invocation, and by reporting a read failure, when either must be observable.",
   "properties": {},
   "out": [
     {

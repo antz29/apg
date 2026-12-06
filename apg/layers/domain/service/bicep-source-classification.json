@@ -2,14 +2,9 @@
   "layer": "domain",
   "type": "service",
   "name": "bicep-source-classification",
-  "body": "The capability that claims Bicep files consistently across detection, incremental mapping and the structural scanner, and assigns each its code type from its path.",
+  "body": "The capability that claims Bicep files consistently across its declared globs, incremental mapping and the structural scanner, and assigns each its code type from its path.",
   "properties": {},
   "out": [
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.bicep-auto-detection",
-      "properties": {}
-    },
     {
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-structural-handoff",

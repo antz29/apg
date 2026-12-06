@@ -29,34 +29,8 @@ class Collector extends TreePathScanner<Void, Void> {
     SourcePositions sourcePos;
     DocTrees docTrees;
 
-    // Targeted-scan mode: when true, a call/use whose
-    // target is a project symbol NOT in the emitted target packages is
-    // emitted against the target's canonical FQN — the unchanged file's
-    // cached unit supplies the node, so the edge is exact. surfaceStructs /
-    // surfaceFuncFqn are those unchanged packages' declaration surface.
-    final boolean filtered;
-    final Set<String> surfaceStructs;
-    final Map<String, String> surfaceFuncFqn;
-    // Indexes over the WHOLE walked tree's declaration
-    // surface so a degraded (error-symbol) attribution never leaks a bare
-    // project-class simple name as an unresolved target —
-    // `surfaceSimpleStruct` resolves an unambiguous simple name to its
-    // canonical FQN.
-    final Map<String, String> surfaceSimpleStruct;
-    final Map<String, String> surfaceCtorBySimple;
-
     Collector(String idPrefix) {
-        this(idPrefix, false, Set.of(), Map.of());
-    }
-
-    Collector(String idPrefix, boolean filtered,
-            Set<String> surfaceStructs, Map<String, String> surfaceFuncFqn) {
         this.idPrefix = idPrefix;
-        this.filtered = filtered;
-        this.surfaceStructs = surfaceStructs;
-        this.surfaceFuncFqn = surfaceFuncFqn;
-        this.surfaceSimpleStruct = DeclarationSurface.simpleStructIndex(surfaceStructs);
-        this.surfaceCtorBySimple = DeclarationSurface.constructorIndex(surfaceFuncFqn);
     }
 
     /** Attach the public-API attribution services for this task (call after analyze). */
@@ -64,36 +38,6 @@ class Collector extends TreePathScanner<Void, Void> {
         this.trees = Trees.instance(task);
         this.sourcePos = trees.getSourcePositions();
         this.docTrees = DocTrees.instance(task);
-    }
-
-    // The COMPLETE project-class index the resolveCall fall-through consults
-    // on the filtered path. The surface indexes cover the whole walked tree;
-    // the Collector's own target declarations live in structID (FQN -> id)
-    // and funcID (function key -> id). Both halves are unioned BY SIMPLE
-    // NAME — structID is keyed by FQN, so a raw simple name can never match
-    // it directly. Built lazily: structID/funcID are only complete after
-    // collectAll.
-    private Map<String, String> projectStructBySimpleCache;
-    private Map<String, String> projectCtorBySimpleCache;
-
-    /** Simple class name -> canonical FQN over surface UNION target declarations. */
-    Map<String, String> projectStructBySimple() {
-        if (projectStructBySimpleCache == null) {
-            Map<String, String> m = new HashMap<>(surfaceSimpleStruct);
-            m.putAll(DeclarationSurface.simpleStructIndex(structID.keySet()));
-            projectStructBySimpleCache = m;
-        }
-        return projectStructBySimpleCache;
-    }
-
-    /** Simple class name -> canonical `<init>` FQN over surface UNION target declarations. */
-    Map<String, String> projectCtorBySimple() {
-        if (projectCtorBySimpleCache == null) {
-            Map<String, String> m = new HashMap<>(surfaceCtorBySimple);
-            m.putAll(DeclarationSurface.constructorIndex(SymbolNaming.renderedFuncFqn(funcID)));
-            projectCtorBySimpleCache = m;
-        }
-        return projectCtorBySimpleCache;
     }
 
     String newNodeID() {
@@ -120,23 +64,6 @@ class Collector extends TreePathScanner<Void, Void> {
             }
             prev = cur;
         }
-    }
-
-    /**
-     * Emits the GLOBAL Module->Module scaffolding for packages outside the
-     * per-file emission filter.
-     *
-     * The targeted scan re-emits only the target files' facts, but it walks
-     * every source file (to build the class cache and package map). The
-     * module hierarchy is not per-file emission: a full scan emits a
-     * `module` record and `Module->Module` contains edge for every package it
-     * walks, and the assembled graph/export must match a full rebuild.
-     * The target packages are covered by their own re-emitted files, so this
-     * is called with the UNCHANGED packages only — the all-targets path
-     * passes an empty set and stays byte-identical to the full scan.
-     */
-    void emitGlobalPkgScaffolding(Collection<String> packages) {
-        for (String p : packages) emitPkgHierarchy(p);
     }
 
     void collectAll(List<CompilationUnitTree> units) {
@@ -398,23 +325,12 @@ class Collector extends TreePathScanner<Void, Void> {
             }
             String parent = SymbolNaming.ownerFqn(directOwner);
             String name = ms.getSimpleName().toString();
-            // In targeted mode an error-symbol parent is not a resolvable
-            // project method; the full scan keeps its exact behaviour, so this
-            // guard is filtered-only.
-            if (parent != null && (!filtered || !parent.contains("<error>"))
+            if (parent != null
                     && (name.equals("<init>") || name.indexOf('<') < 0) && !name.equals("<error>")) {
                 String key = parent + "." + name + "(" + String.join(",", SymbolNaming.paramStrings(ms)) + ")";
                 String id = funcID.get(key);
                 if (id != null) {
                     writer.emitEdge("calls", mtd, id);
-                    return;
-                }
-                // Targeted scan: the method belongs to an unchanged
-                // (non-emitted) project package — emit against its
-                // canonical FQN so the cached node resolves the edge.
-                String canon = filtered ? surfaceFuncFqn.get(key) : null;
-                if (canon != null) {
-                    writer.emitEdge("calls", mtd, canon);
                     return;
                 }
                 String fqn = name.equals("<init>") ? parent + ".<init>" : parent + "." + name;
@@ -423,40 +339,10 @@ class Collector extends TreePathScanner<Void, Void> {
                 return;
             }
         }
-        // A degraded/error-symbol call must never leak a bare project-class
-        // simple name. The COMPLETE project-class index (the declaration
-        // surface over the whole walked tree UNION the target declarations
-        // this Collector holds in structID/funcID) is consulted BY SIMPLE
-        // NAME: a constructor resolves to its canonical <init> FQN, and a
-        // project class with no declared constructor in the index resolves to
-        // the same `<FQN>.<init>` unresolved target the FULL context emits
-        // for its (implicit) constructor. A name the index cannot resolve to
-        // a single project class falls through to EXACTLY the full scan's own
-        // emission: the full scan is the exactness oracle, so suppressing a
-        // record it emits would be a divergence from it. Only a genuine error
-        // symbol is withheld. The full scan (unfiltered) keeps its
-        // byte-identical behaviour.
-        if (filtered && rawName != null && !rawName.contains("<error>")) {
-            String ctor = projectCtorBySimple().get(rawName);
-            if (ctor != null) {
-                writer.emitEdge("calls", mtd, ctor);
-                return;
-            }
-            String structFqn = projectStructBySimple().get(rawName);
-            if (structFqn != null) {
-                String fqn = structFqn + ".<init>";
-                writer.unresolved(fqn, UnresolvedCategory.categoryOf(structFqn));
-                writer.emitUnresolvedCall(mtd, fqn);
-                return;
-            }
-        }
         if (recvFqn != null && structID.containsKey(recvFqn)) {
             writer.emitEdge("uses", mtd, structID.get(recvFqn));
-        } else if (recvFqn != null && filtered && surfaceStructs.contains(recvFqn)) {
-            writer.emitEdge("uses", mtd, recvFqn);
         } else {
             String target = rawName == null ? "?" : rawName;
-            if (filtered && target.contains("<error>")) return;
             writer.unresolved(target, "unknown");
             writer.emitUnresolvedCall(mtd, target);
         }
@@ -472,26 +358,11 @@ class Collector extends TreePathScanner<Void, Void> {
         if (tfqn != null) {
             if (structID.containsKey(tfqn)) {
                 writer.emitEdge("uses", fromId, structID.get(tfqn));
-            } else if (filtered && surfaceStructs.contains(tfqn)) {
-                writer.emitEdge("uses", fromId, tfqn);
             }
             return;
         }
         String raw = SymbolNaming.typeRawName(type);
         if (raw == null) raw = "?";
-        // `recordUse` is a pure function of the tree's own attributed type:
-        // when the FULL context degraded the tree (tfqn null) the full scan
-        // emits this same fall-through, so withholding or "resolving" it here
-        // would diverge from the exactness oracle — reconstructing the
-        // unambiguous nested simple names the full context itself cannot
-        // resolve yields a deficit (DijkstraSearchFrontier /
-        // ContractionSearchFrontier / DijkstraClosestFirstIterator at
-        // jgrapht-core scale). The complete project-class index is consulted
-        // by resolveCall, where it reconstructs the correct resolved call; a
-        // type-use reference that javac could not resolve in the full context
-        // is emitted exactly as the full scan emits it. Only a genuine error
-        // symbol is withheld.
-        if (filtered && raw.contains("<error>")) return;
         writer.unresolved(raw, "unknown");
         writer.emitEdge("unresolved_use", fromId, raw);
     }

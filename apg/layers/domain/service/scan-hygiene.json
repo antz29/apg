@@ -7,11 +7,6 @@
   "out": [
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.apg-layout-scope-exclusion",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.ignore-lookup-accepts-absolute-and-relative-paths",
       "properties": {}
     },
@@ -77,7 +72,17 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.config-ignore-composes-with-narrower-exclusions",
+      "target": "requirements.requirement.scan-config-scope-is-ignore-only",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.ignore-is-the-only-configurable-scan-exclusion",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.base-set-is-the-walk-minus-the-ignore-list",
       "properties": {}
     }
   ],

@@ -5,31 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::classify::ApgConfig;
-
-/// True when the `apg/config.json` structural scope EXCLUDES the repo-relative
-/// `identity`: a non-empty `include` list requires a match, and any `exclude`
-/// match wins — the same rule the structural scanner's `in_scope` applies to
-/// its walk. An absent scope (or no config) is the default ON: nothing is
-/// excluded.
-pub(crate) fn structural_scope_excludes(identity: &str, config: Option<&ApgConfig>) -> bool {
-    let Some(scope) = config.and_then(|c| c.structural.as_ref()) else {
-        return false;
-    };
-    if !scope.include.is_empty()
-        && !scope
-            .include
-            .iter()
-            .any(|g| crate::classify::matches_glob(g, identity))
-    {
-        return true;
-    }
-    scope
-        .exclude
-        .iter()
-        .any(|g| crate::classify::matches_glob(g, identity))
-}
-
 pub(crate) fn file_basename(file: &str) -> String {
     std::path::Path::new(file)
         .file_name()
@@ -170,8 +145,8 @@ pub fn repo_relative_identity(base: &Path, path: &str) -> String {
 /// tail — so a base-level declaration's parent renders `cpp..Ns` and its FQN
 /// `cpp..Ns.Type`, never the module-dotted `cpp.Ns` phantom ancestor. This
 /// re-join lives here, not in a downstream scope/endpoint renderer, so module
-/// records, namespace `Module→Module` contains edges, file parents, declaration
-/// scopes and `--targets` endpoints all agree.
+/// records, namespace `Module→Module` contains edges, file parents and
+/// declaration scopes alone agree.
 ///
 /// The bundled structural scanner emits each module identity repo-relative to
 /// the repository base — EMPTY at the repo root. Rooting an empty identity
@@ -305,16 +280,18 @@ pub(crate) fn root_module_endpoint(
     }
 }
 
-/// Roots a scanner-fact edge endpoint that names a **project symbol**, not a
-/// module: a cross-stream (`--targets`) edge carries the target's canonical FQN
-/// instead of an opaque id, and the frontend emits that FQN
-/// UNROOTED. The endpoint is rooted by its longest module-identity prefix
-/// (walked right-to-left over `.`/`/` boundaries, so a nested module wins over
-/// its parent); an opaque id or a foreign name has no such prefix and is left
-/// unchanged. Only the CURRENT stream's language identities are consulted, so
-/// two languages that both define `apg` can never cross.
+/// Roots a streamed scanner-fact edge endpoint that names a **project symbol**,
+/// not a module: a `Calls`/`Uses` endpoint is an opaque id for an emitted unit or
+/// the target's canonical FQN, which the frontend emits UNROOTED. The endpoint
+/// is rooted by its longest module-identity prefix (walked right-to-left over
+/// `.`/`/` boundaries, so a nested module wins over its parent); an opaque id or
+/// a foreign name has no such prefix and is left unchanged. Only the CURRENT
+/// stream's language identities are consulted, so two languages that both define
+/// `apg` can never cross.
 ///
-/// A C++ base-fused endpoint (`/base.Ns.Type`) is matched by the base module
+/// A psfrontend opaque record id is never a symbol name and is left unchanged
+/// even when a directory module shares its spelling ([`is_ps_opaque_id`]). A
+/// C++ base-fused endpoint (`/base.Ns.Type`) is matched by the base module
 /// identity and roots through [`root_module_fqn`] to `cpp..Ns.Type`, exactly the
 /// declaration parent's rendering; an under-base endpoint keeps the ordinary
 /// path-component strip (`/base/src/cpplib.Ns.Name` → `cpp.src/cpplib.Ns.Name`).
@@ -324,12 +301,10 @@ pub(crate) fn root_edge_endpoint(
     module_identities: &HashMap<String, HashSet<String>>,
     base: &Path,
 ) -> String {
-    // A ps `--targets` endpoint is already its full identity key: root it verbatim.
-    if language == "ps" {
-        if is_ps_opaque_id(endpoint) {
-            return endpoint.to_string();
-        }
-        return format!("ps.{endpoint}");
+    // A psfrontend opaque record id is never a module identity: leave it
+    // unchanged even beside a directory module of the same spelling.
+    if language == "ps" && is_ps_opaque_id(endpoint) {
+        return endpoint.to_string();
     }
     let Some(identities) = module_identities.get(language) else {
         return endpoint.to_string();

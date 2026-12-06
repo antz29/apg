@@ -857,10 +857,11 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/state files/git/database); run via cargo test-e2e"]
-    fn ps_change_widens_targets_to_every_ps_file() {
-        // A change to any ps file re-targets EVERY manifest ps file (the ps
-        // stream is whole-tree, `apg::ps::widen_targets`), so none is reused;
-        // a non-ps change pulls in no ps file.
+    fn ps_change_narrows_targets_to_the_changed_file_set() {
+        // prepare() does not widen targets: a ps change re-targets only the
+        // changed file set, so unchanged ps files stay reuse candidates. The ps
+        // stream is emitted whole by psfrontend's own self-walk, not by a
+        // prepare-side target widening; a non-ps change pulls in no ps file.
         use apg::cache::{CacheKey, Manifest, ModuleScaffolding, ScanConfigKey};
         use apg::impact::OverloadIndex;
 
@@ -924,8 +925,8 @@ mod e2e {
             manifest.save(&store).unwrap();
             // Model a COMPLETE store: a fact unit per manifest file, so
             // `prepare`'s per-file completeness promotion re-emits none of the
-            // unchanged files. Only the whole-tree ps widening then moves ps
-            // files into the target set.
+            // unchanged files. The ps stream is emitted whole by psfrontend's
+            // own self-walk, so prepare adds no per-file ps widening.
             let mut facts = FactStore::at(store.clone()).load();
             for (rel, oid) in &manifest.entries {
                 let frag = FileFragment {
@@ -1019,7 +1020,8 @@ mod e2e {
             (dir, repo_dir, apg_root, repo)
         };
 
-        // (1) Renaming F to G in a.ps1 widens to every ps file, nothing else.
+        // (1) Renaming F to G in a.ps1 narrows targets_rel to that one changed
+        // file; the unchanged ps files become reuse candidates.
         {
             let (dir, repo_dir, apg_root, repo) = fixture("rename");
             std::fs::write(repo_dir.join("a.ps1"), "function G { 1 }\n").unwrap();
@@ -1027,17 +1029,25 @@ mod e2e {
 
             let prepared = prepare(&repo_dir, &apg_root, &config, false);
             assert!(prepared.full_scan.is_none(), "{:?}", prepared.full_scan);
+            let changed: BTreeSet<String> = ["a.ps1".to_string()].into();
             assert_eq!(
-                prepared.targets_rel, ps_files,
-                "every ps file, no x.go/README.md"
+                prepared.targets_rel, changed,
+                "targets narrow to the changed file, no unchanged ps/x.go/README.md"
+            );
+            let reused: BTreeSet<String> = prepared
+                .reuse_candidates
+                .iter()
+                .map(|r| r.rel.clone())
+                .collect();
+            assert!(
+                ps_files
+                    .difference(&changed)
+                    .all(|rel| reused.contains(rel)),
+                "the unchanged ps files stay reuse candidates: {reused:?}"
             );
             assert!(
-                prepared
-                    .reuse_candidates
-                    .iter()
-                    .all(|r| !ps_files.contains(&r.rel)),
-                "no ps file is reused: {:?}",
-                prepared.reuse_candidates
+                !reused.contains("a.ps1"),
+                "the changed file is not reused: {reused:?}"
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -1418,11 +1428,15 @@ mod e2e {
                 .expect("the cold scan records this worktree's scan row"),
         )
         .expect("decode the scan record");
+        // The whole-base scan selects every installed frontend, cobol included,
+        // so `cmd_scan` resolves the effective dialect (the fixture config names
+        // none, so the default) and folds it into the key.
         let config = ScanConfigKey {
             languages,
             classification: apg::cache::classification_digest(
                 apg::classify::ApgConfig::load(&repo.root).as_ref(),
             ),
+            cobol_dialect: Some(apg::cobol::DEFAULT_DIALECT.to_string()),
             ..Default::default()
         };
         assert_eq!(
@@ -1837,11 +1851,15 @@ mod e2e {
         // A changed README makes `md` the sole stage-1 target, so `json` keeps a
         // non-empty observed set with no target of its own and is exactly the
         // language the promotion block decides on.
+        // The whole-base scan selects every installed frontend, cobol included,
+        // so `cmd_scan` resolves the effective dialect (the fixture config names
+        // none, so the default) and folds it into the key.
         let config = ScanConfigKey {
             languages: scan_languages,
             classification: apg::cache::classification_digest(
                 apg::classify::ApgConfig::load(&repo.root).as_ref(),
             ),
+            cobol_dialect: Some(apg::cobol::DEFAULT_DIALECT.to_string()),
             ..Default::default()
         };
         assert_eq!(

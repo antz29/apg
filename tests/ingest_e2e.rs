@@ -1,5 +1,6 @@
 mod common;
 
+use apg::classify::gitignore::Gitignore;
 use apg::graph::NodeKind;
 use apg::ingest::*;
 use apg::layers::NodeProperties;
@@ -647,7 +648,6 @@ mod e2e {
                 git_sha: Some("abc123".to_string()),
                 git_clean: Some(true),
                 content_key: Some("deadbeef".to_string()),
-                modules: String::new(),
                 scanned_at: "2026-09-07T00:00:00Z".to_string(),
             },
             Record::Module {
@@ -683,7 +683,6 @@ mod e2e {
                 git_sha: None,
                 git_clean: None,
                 content_key: None,
-                modules: String::new(),
                 scanned_at: "2026-09-07T00:00:00Z".to_string(),
             }],
             &IngestOptions {
@@ -903,6 +902,14 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp spool dir); run via cargo test-e2e"]
     fn blacklisted_nodes_and_edges_dropped() {
+        // The user-`blacklist` arm of `is_blacklisted` was removed; the
+        // surviving config-driven exclusion is the `ignore` matcher built from
+        // `apg/config.json`'s `ignore` list. It is the authoritative drop for
+        // every path-carrying record AND for a path-less module identity (a
+        // repo-relative tree in disguise), so this restates the original
+        // drop test over that mechanism: an ignored tree loses its module,
+        // its file, its unit and every edge that touched it, while the
+        // surviving tree keeps its module, file and containment edges.
         let records = vec![
             Record::Module {
                 fqn: "keep.mod".to_string(),
@@ -910,46 +917,55 @@ mod e2e {
             Record::Module {
                 fqn: "drop.mod".to_string(),
             },
-            srec("n1", "keep.mod", "A", "/x/a.go"),
-            srec("n2", "drop.mod", "B", "/x/b.go"),
-            file_rec("/x/a.go", "keep.mod", 10),
-            file_rec("/x/b.go", "drop.mod", 10),
+            srec("n1", "keep.mod", "A", "/keep.mod/a.go"),
+            srec("n2", "drop.mod", "B", "/drop.mod/b.go"),
+            file_rec("/keep.mod/a.go", "keep.mod", 10),
+            file_rec("/drop.mod/b.go", "drop.mod", 10),
+            // An edge into the ignored tree dangles once its endpoint is
+            // dropped, and the final cleanup prunes it.
             Record::Contains {
                 from: "drop.mod".to_string(),
-                to: "/x/b.go".to_string(),
+                to: "/drop.mod/b.go".to_string(),
                 properties: NodeProperties::default(),
             },
         ];
+        let ignore = Gitignore::parse(&["drop.mod/"]);
         let (graph, report) = ingest(
             records,
             &IngestOptions {
-                blacklist: &["go.drop.mod".to_string()],
+                blacklist: &[],
                 language: "go",
                 config: None,
                 base: None,
-                ignore: None,
+                ignore: Some(&ignore),
             },
             None,
         );
+        // The ignored module identity, its file and its unit are all dropped.
         assert!(report.skipped >= 3);
-        // PHASE_09: every module FQN is rooted (`go.`), and
-        // `is_blacklisted` matches the ROOTED FQN — hence the rooted pattern.
         assert!(graph.nodes.contains_key("go.keep.mod"));
         assert!(!graph.nodes.contains_key("go.drop.mod"));
         assert!(!graph.nodes.contains_key("go.drop.mod.B"));
-        // A file whose parent module is blacklisted is dropped along with its
-        // units; the surviving file keeps its module and unit edges.
-        assert!(!graph.nodes.contains_key("/x/b.go"));
-        assert!(graph.nodes.contains_key("/x/a.go"));
+        assert!(!graph.nodes.contains_key("/drop.mod/b.go"));
+        // The surviving tree keeps its file and unit edges.
+        assert!(graph.nodes.contains_key("/keep.mod/a.go"));
         assert!(
             graph
                 .contains
-                .contains(&("go.keep.mod".to_string(), "/x/a.go".to_string()))
+                .contains(&("go.keep.mod".to_string(), "/keep.mod/a.go".to_string()))
         );
         assert!(
             graph
                 .contains
-                .contains(&("/x/a.go".to_string(), "go.keep.mod.A".to_string()))
+                .contains(&("/keep.mod/a.go".to_string(), "go.keep.mod.A".to_string()))
+        );
+        // No edge still references the dropped tree, and the surviving set is
+        // non-empty (the dropped edge did not empty it).
+        assert!(
+            !graph
+                .contains
+                .iter()
+                .any(|(a, b)| a.contains("drop.mod") || b.contains("drop.mod"))
         );
         assert!(!graph.contains.is_empty());
     }
@@ -2538,7 +2554,6 @@ mod e2e {
             git_sha: Some("abc123".to_string()),
             git_clean: Some(true),
             content_key: Some("deadbeef".to_string()),
-            modules: String::new(),
             scanned_at: "2026-10-27T00:00:00Z".to_string(),
         };
         // The four realized identities the warm fact unit holds. A File FQN is
@@ -4048,8 +4063,10 @@ mod e2e {
     /// side, addressed only by the digest of the file set each writer observed.
     /// An incremental scan of one tree must therefore assemble exactly the
     /// nodes and containment a FORCED full scan of that same tree assembles —
-    /// even when the skipped language's record for another observed file set (a
-    /// second worktree's) is the most recently written one.
+    /// even when another worktree's record for a different observed file set is
+    /// the most recently written one. The scan is whole-base: every installed
+    /// frontend runs on every scan, so no language is skipped and none is
+    /// replayed from a foreign record.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/two worktrees/spawned apg/db.lbug); run via cargo test-e2e"]
     fn incremental_scan_equals_a_forced_full_scan_across_a_shared_store() {
@@ -4071,8 +4088,8 @@ mod e2e {
         let home = scratch.join(format!("{tag}-home"));
         std::fs::create_dir_all(&home).unwrap();
 
-        // Three structural languages: the edit targets `md`, so the incremental
-        // scan SKIPS `yaml` and must replay its scaffolding.
+        // Three structural languages: the whole-base scan runs every installed
+        // frontend (md, sh and yaml) over the edit's base on every scan.
         repo.write("docs/a.md", "# A\n\nfirst\n");
         repo.write("scripts/run.sh", "#!/bin/sh\necho hi\n");
         repo.write("conf/app.yaml", "app: one\n");
@@ -4100,8 +4117,8 @@ mod e2e {
                 .join("db.lbug")
         };
 
-        // (1) The main checkout's cold scan records the yaml scaffolding under
-        // the file set it observed.
+        // (1) The main checkout's cold scan records every structural stream's
+        // scaffolding under the file set it observed.
         let cold = scan(&repo.root, &["scan", "."]);
         assert!(
             cold.contains("[load] writing parquet load files"),
@@ -4125,8 +4142,9 @@ mod e2e {
             "the second worktree must land its own database"
         );
 
-        // (3) A localized md body edit in main: md re-emits and yaml is skipped,
-        // so its scaffolding is replayed from main's digest-addressed record.
+        // (3) A localized md body edit in main: the whole-base incremental scan
+        // re-emits md and also runs every other installed frontend, yaml
+        // included, over the whole base — no language is skipped or replayed.
         repo.write("docs/a.md", "# A\n\nsecond\n");
         let incremental = scan(&repo.root, &["scan", "."]);
         assert!(
@@ -4138,8 +4156,8 @@ mod e2e {
             "the splice path must skip the full load: {incremental}"
         );
         assert!(
-            incremental.contains("[scan] yaml: no changed targets"),
-            "yaml must be skipped, replaying its record for this file set: {incremental}"
+            incremental.contains("[scan] running yaml frontend..."),
+            "every installed frontend runs on the whole-base scan, yaml included: {incremental}"
         );
 
         let snapshot = scratch.join(format!("{tag}-snapshot"));

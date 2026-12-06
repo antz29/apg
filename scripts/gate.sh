@@ -65,8 +65,8 @@
 # when it needs one of the ten per-language frontends (`gofrontend`,
 # `javafrontend`, `cppfrontend`, `rustfrontend`, `tsfrontend`,
 # `csharpfrontend`, `pyfrontend`, `cobolfrontend`, `sqlfrontend`,
-# `psfrontend`) — via an explicit `--language <lang>` or an auto-detected
-# fixture carrying that language's sources — or when it is the pinned-scale
+# `psfrontend`) — a fixture carrying that language's sources (every installed
+# frontend runs on the flagless whole-base scan) — or when it is the pinned-scale
 # 50k-file one-file-rescan acceptance. HERMETIC_E2E_EXCLUDES below holds one
 # entry per scenario, never a glob: an unclassified NEW test therefore runs
 # in BOTH modes until it is classified there.
@@ -737,8 +737,7 @@ HERMETIC_E2E_EXCLUDES=(
   # bundled structural and agent frontends) over a scratch repo.
   ignore_scan_e2e
 
-  # main_e2e — Go fixtures (auto-detected, or an explicit `--language go`):
-  # each scan spawns gofrontend.
+  # main_e2e — Go fixtures: each scan spawns gofrontend.
   main_e2e:acceptance_scratch_repo_real_init_scan_burst_read_your_writes_and_session
   main_e2e:acceptance_scan_freshness_fast_path_noop_and_content_edit_fallback
   main_e2e:acceptance_scan_emits_per_phase_timing_report_with_fast_path_skip_marker
@@ -764,8 +763,8 @@ HERMETIC_E2E_EXCLUDES=(
   main_e2e:java_first_targeted_scan_after_a_seeded_full_scan_compiles_no_unchanged_package
   main_e2e:java_default_package_identity_end_to_end
 
-  # main_e2e — Rust fixtures (`--language rust`, or a directly spawned
-  # rustfrontend) for the Cargo-project and planned-node-realization scans.
+  # main_e2e — Rust fixtures (spawned rustfrontend) for the Cargo-project and
+  # planned-node-realization scans.
   main_e2e:rust_all_manifest_discovery_nested_workspace_and_exclusions
   main_e2e:rust_nested_fqn_clean_and_unshadowed
   main_e2e:rust_default_libbin_crate_roots_are_distinct
@@ -773,14 +772,6 @@ HERMETIC_E2E_EXCLUDES=(
   main_e2e:planned_node_of_every_kind_realizes_on_a_full_scan
   main_e2e:planned_node_in_a_separate_cargo_project_realizes_like_the_root_crate
   main_e2e:planned_node_realizes_when_its_file_is_reused
-
-  # module_flag_e2e — the two scenarios that spawn real frontends: a
-  # rustfrontend over a cargo workspace (and cargo metadata), and the
-  # per-language `--module` admission scan that spawns every code frontend.
-  # The suite's md-fixture scenarios (missing/non-directory, recorded
-  # selection, the `..`-crossing symlink) stay hermetic.
-  module_flag_e2e:rust_module_value_excludes_the_prefix_sibling_crate
-  module_flag_e2e:per_language_relative_and_absolute_admission
 
   # main_e2e — TypeScript fixtures (spawned tsfrontend).
   main_e2e:js_only_repo_accepts_all_four_js_extensions

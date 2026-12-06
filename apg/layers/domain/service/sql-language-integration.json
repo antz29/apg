@@ -47,11 +47,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.sql-scan-language-flag",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.sql-scan-self-contained",
       "properties": {}
     },

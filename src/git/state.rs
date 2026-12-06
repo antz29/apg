@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -271,9 +270,6 @@ pub struct RecordedScan {
     /// The content-identity key; `None` on a pre-hardening record (freshness
     /// cannot be verified then).
     pub content_key: Option<String>,
-    /// The scan's resolved `--module` selection — canonical absolute roots,
-    /// newline-joined; empty for a whole-tree scan.
-    pub modules: String,
 }
 
 /// The outcome of **one** freshness evaluation: the verdict plus the captured
@@ -510,9 +506,8 @@ fn freshness_read<T>(
 /// - `Ok(Some(_))` — one usable row.
 ///
 /// Every field is parsed from the row itself: an empty `git_sha` means
-/// non-git, `git_clean` is `"true"`/`"false"`, an empty `content_key` is
-/// `None`, and the module selection is the `modules` column verbatim (empty for
-/// a whole-tree scan).
+/// non-git, `git_clean` is `"true"`/`"false"`, and an empty `content_key` is
+/// `None`.
 ///
 /// This is the freshness-scoped read: the retry/contention arm distinguishes
 /// "unreadable now" from "nothing recorded" instead of collapsing both into an
@@ -522,7 +517,7 @@ pub fn db_recorded_scan_result(apg_root: &Path) -> anyhow::Result<Option<Recorde
     let conn = Connection::new(&db)?;
     let (_, rows) = query_rows(
         &conn,
-        "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key, s.modules AS modules",
+        "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key",
     )?;
     let Some(row) = rows.first() else {
         return Ok(None);
@@ -541,7 +536,6 @@ pub fn db_recorded_scan_result(apg_root: &Path) -> anyhow::Result<Option<Recorde
         sha,
         clean,
         content_key: (!key.is_empty()).then_some(key),
-        modules: cell(row, 3),
     }))
 }
 
@@ -679,7 +673,6 @@ pub fn seed_freshness_inputs(
 fn freshness_facts(
     apg_root: &Path,
     state: &GitState,
-    requested: Option<&[String]>,
 ) -> Result<(bool, Option<RecordedScan>, Vec<&'static str>), FreshnessReadFailure> {
     if !db_presence(apg_root)? {
         return Ok((false, None, vec!["database"]));
@@ -704,7 +697,7 @@ fn freshness_facts(
     let Some(rec) = freshness_read(&database, || -> anyhow::Result<Option<RecordedScan>> {
         let (_, rows) = query_rows(
             &conn,
-            "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key, s.modules AS modules",
+            "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key",
         )?;
         let Some(row) = rows.first() else {
             return Ok(None);
@@ -723,7 +716,6 @@ fn freshness_facts(
             sha,
             clean,
             content_key: (!key.is_empty()).then_some(key),
-            modules: cell(row, 3),
         }))
     })?
     else {
@@ -754,11 +746,6 @@ fn freshness_facts(
     }
     if rec.clean != state.clean {
         differing.push("cleanliness");
-    }
-    if let Some(requested) = requested
-        && modules_differ(&rec.modules, requested)
-    {
-        differing.push("modules");
     }
     Ok((true, Some(rec), differing))
 }
@@ -803,10 +790,6 @@ pub fn classify_freshness(
 /// re-reads, so a later projection derives its refusal message from this one
 /// capture rather than re-evaluating freshness.
 ///
-/// The module-selection comparison is not applied (`requested` is `None`):
-/// this is the gate-shaped evaluation, whose callers carry no `--module`
-/// selection.
-///
 /// A facts read failure ([`FreshnessReadFailure`]) — a transient lock/busy read
 /// that exhausted the bounded retry, or a terminal read (or presence-probe)
 /// error that never retried — is
@@ -817,7 +800,7 @@ pub fn classify_freshness(
 /// [`classify_freshness`] exactly as before.
 pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
     let current = git_state(apg_root);
-    match freshness_facts(apg_root, &current, None) {
+    match freshness_facts(apg_root, &current) {
         Ok((database_present, recorded, differing)) => {
             classify_freshness(current, recorded, database_present, differing)
         }
@@ -839,16 +822,13 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 /// stale.
 ///
 /// The verdict is exactly [`freshness_differences_with`]'s — the body is
-/// `matches!(freshness_differences_with(apg_root, state, requested),
+/// `matches!(freshness_differences_with(apg_root, state),
 /// FreshnessSnapshot::Fresh { .. })` — so the predicate and the collect-all
 /// form can never disagree. It is the **`Fresh`-only** predicate and fails
 /// closed: [`NotApplicable`](FreshnessSnapshot::NotApplicable),
 /// [`Stale`](FreshnessSnapshot::Stale) and
 /// [`Contended`](FreshnessSnapshot::Contended) are all NOT fresh, so only the
 /// `Fresh` arm reuses the DB and an unreadable database is never fresh.
-/// `requested` is the caller's resolved
-/// `--module` selection: `None` skips the module comparison (the gates that
-/// carry no selection), `Some(set)` compares it to the recorded one.
 ///
 /// The DB-existence precondition comes FIRST. The fast-path's action is "reuse
 /// the existing DB", so with no `db.lbug` at all there is nothing to reuse →
@@ -889,24 +869,20 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 /// The final recorded/git comparison consumes the caller's `state` (its `sha`,
 /// `clean` and `content_key`) instead of re-reading the tree, so a caller that
 /// already captured a [`GitState`] pays for one status walk, not two.
-pub fn is_fresh_with_state(
-    apg_root: &Path,
-    state: &GitState,
-    requested: Option<&[String]>,
-) -> bool {
+pub fn is_fresh_with_state(apg_root: &Path, state: &GitState) -> bool {
     matches!(
-        freshness_differences_with(apg_root, state, requested),
+        freshness_differences_with(apg_root, state),
         FreshnessSnapshot::Fresh { .. }
     )
 }
 
-/// The no-selection freshness evaluation: the direct delegation
-/// `freshness_differences_with(apg_root, state, None)`, so this entry point and
-/// the selection-aware one return the **same** [`FreshnessSnapshot`] verdict and
-/// the contention arm propagates unchanged. It is the collect-all form of
+/// The collect-all freshness evaluation: the shared gather ([`freshness_facts`])
+/// folded by the pure [`classify_freshness`] with the caller's already-captured
+/// `state`, returning the shared [`FreshnessSnapshot`] verdict. The contention
+/// arm propagates unchanged. It is the collect-all form of
 /// [`is_fresh_with_state`] — that predicate and this form can never disagree,
-/// because both consume the one [`freshness_differences_with`] evaluation; the
-/// STALE refusal / scan preamble can name every reported input.
+/// because both consume the one [`freshness_facts`] evaluation; the STALE
+/// refusal / scan preamble can name every reported input.
 ///
 /// A [`Contended`](FreshnessSnapshot::Contended) database is a read failure,
 /// never a differing-input label and never stale: the arm carries the captured
@@ -929,15 +905,7 @@ pub fn is_fresh_with_state(
 /// - `"content key"` — the recorded content-identity key is absent
 ///   (pre-hardening) or differs from the current tree's;
 /// - `"sha"` — the recorded HEAD sha differs from the current one;
-/// - `"cleanliness"` — the recorded cleanliness differs from the current one;
-/// - `"modules"` — the requested resolved `--module` set differs from the
-///   recorded module selection (order- and duplicate-insensitive). Reported only
-///   by [`freshness_differences_with`] with a `Some` requested set; the two-arg
-///   [`freshness_differences`] passes `None` and never reports it.
-///
-/// [`freshness_differences`] is the no-requested-set comparison: it delegates
-/// with `None`, so `refusal_message` and `plan_verify_at` keep their existing
-/// calls and are unaffected by the module selection.
+/// - `"cleanliness"` — the recorded cleanliness differs from the current one.
 ///
 /// The `NotApplicable` preconditions are `"database"` and `"git sha"` only:
 /// without them the remaining inputs cannot be evaluated, so each is reported
@@ -947,37 +915,13 @@ pub fn is_fresh_with_state(
 /// are collected together, each read from one read-only per-invocation session;
 /// there is no live-session read skip.
 pub fn freshness_differences(apg_root: &Path, state: &GitState) -> FreshnessSnapshot {
-    freshness_differences_with(apg_root, state, None)
+    freshness_differences_with(apg_root, state)
 }
 
-/// Whether the requested resolved module set differs from the recorded
-/// canonical selection (`\n`-joined, empty for a whole-tree scan). Both sides
-/// compare as sets, so request order and duplicates never change the verdict:
-/// empty recorded + empty requested is equal; empty versus non-empty differs.
-fn modules_differ(recorded: &str, requested: &[String]) -> bool {
-    let recorded: BTreeSet<&str> = recorded
-        .split('\n')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let requested: BTreeSet<&str> = requested
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    recorded != requested
-}
-
-/// [`freshness_differences`] with the caller's resolved `--module` selection,
-/// returning the shared [`FreshnessSnapshot`] verdict. `requested` `None` skips
-/// the module comparison (the gates that carry no selection); `Some(set)`
-/// additionally reports `"modules"` when the requested resolved set differs
-/// from the recorded module selection.
-///
-/// This is the collect-all projection of the one shared freshness evaluation:
-/// the snapshot is built from the shared gather ([`freshness_facts`], also used
+/// The collect-all projection of the one shared freshness evaluation: the
+/// snapshot is built from the shared gather ([`freshness_facts`], also used
 /// by [`freshness_snapshot`]) folded by the pure [`classify_freshness`] with the
-/// caller's already-captured `state` and `requested` selection.
+/// caller's already-captured `state`.
 /// [`NotApplicable`](FreshnessSnapshot::NotApplicable) is NOT short-circuited:
 /// it carries its precondition label (`"database"` or `"git sha"`) exactly as
 /// the collect-all form always has. The label set and the `Fresh`
@@ -989,12 +933,8 @@ fn modules_differ(recorded: &str, requested: &[String]) -> bool {
 /// differing-input label — carrying the captured [`GitState`], the path the
 /// read targeted, the rendered cause and the waited/budget pair (both populated
 /// only by a retried read; zero for a no-retry presence failure).
-pub fn freshness_differences_with(
-    apg_root: &Path,
-    state: &GitState,
-    requested: Option<&[String]>,
-) -> FreshnessSnapshot {
-    match freshness_facts(apg_root, state, requested) {
+pub fn freshness_differences_with(apg_root: &Path, state: &GitState) -> FreshnessSnapshot {
+    match freshness_facts(apg_root, state) {
         Ok((database_present, recorded, differing)) => {
             classify_freshness(state.clone(), recorded, database_present, differing)
         }
@@ -1016,7 +956,7 @@ pub fn freshness_differences_with(
 /// [`Contended`](FreshnessSnapshot::Contended), also not fresh. Every
 /// non-[`Fresh`](FreshnessSnapshot::Fresh) arm is not fresh.
 pub fn is_fresh(apg_root: &Path) -> bool {
-    is_fresh_with_state(apg_root, &git_state(apg_root), None)
+    is_fresh_with_state(apg_root, &git_state(apg_root))
 }
 
 /// The refuse-on-stale predicate, projected from the one shared freshness
@@ -1153,10 +1093,8 @@ pub fn refusal_message(apg_root: &Path) -> Option<String> {
 ///   the pre-collect-all line, with no parenthetical;
 /// - `Git state: recorded <rec> vs current <cur> → STALE (differing: <labels>)`
 ///   — `<labels>` is [`freshness_differences_with`]'s differing list joined by
-///   `, `, so every differing freshness input is named, the `modules` selection
-///   included when `requested` is `Some` and differs from the recorded one. A DB
-///   with no readable `Scan` row reports the single `recorded scan` label with
-///   recorded `-@-`.
+///   `, `, so every differing freshness input is named. A DB with no readable
+///   `Scan` row reports the single `recorded scan` label with recorded `-@-`.
 /// - `Git state: recorded -@- vs current <cur> → database `<path>` is
 ///   unreadable: <cause>` — the snapshot's data read failed terminally (it never
 ///   retried) after the presence probe passed, so the line names the database
@@ -1176,15 +1114,15 @@ pub fn refusal_message(apg_root: &Path) -> Option<String> {
 ///   cause, never a wait/budget it did not spend.
 ///
 /// The verdict is the SAME content-identity rule [`is_fresh_with_state`] uses —
-/// it is [`freshness_differences_with`] with the same `requested` selection — so
-/// the printed line and the fast-path decision can never disagree (a
+/// it is [`freshness_differences_with`]'s verdict — so the printed line and the
+/// fast-path decision can never disagree (a
 /// recorded-dirty tree whose content digest changed at the same sha prints
 /// STALE, never FRESH followed by a full pipeline run). The one exception is
 /// `apg scan --force`: it prints this pre-force verdict and then discards the
 /// index and rebuilds anyway, so a FRESH line there is followed by a full
 /// pipeline run by design — the forced scan is the only path that overrides the
 /// verdict it just printed.
-pub fn staleness_line(apg_root: &Path, current: &GitState, requested: Option<&[String]>) -> String {
+pub fn staleness_line(apg_root: &Path, current: &GitState) -> String {
     let Some(cur_sha) = current.sha.as_deref() else {
         return "Git state: N/A (not a git repo)".to_string();
     };
@@ -1207,7 +1145,7 @@ pub fn staleness_line(apg_root: &Path, current: &GitState, requested: Option<&[S
         Some(rec) => state_str(Some(&rec.sha), rec.clean),
         None => state_str(None, false),
     };
-    match freshness_differences_with(apg_root, current, requested) {
+    match freshness_differences_with(apg_root, current) {
         FreshnessSnapshot::Fresh { recorded, .. } => {
             format!(
                 "Git state: recorded {} vs current {cur} → FRESH",

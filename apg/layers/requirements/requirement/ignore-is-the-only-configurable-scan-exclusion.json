@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "ignore-is-the-only-configurable-scan-exclusion",
+  "body": "`ignore` is the only repository-configurable scan exclusion, and a path it or a built-in prune matches stays out of the base set.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-hygiene",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    }
+  ]
+}

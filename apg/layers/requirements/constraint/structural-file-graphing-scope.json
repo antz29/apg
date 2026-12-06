@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "constraint",
   "name": "structural-file-graphing-scope",
-  "body": "A scan emits a file node for every git-tracked file except those the standard exclusions remove, the tool-owned `apg/` layout, or those the config scope narrows away, no tracked file unclaimed and none claimed twice.",
+  "body": "The structural scanner claims base-set files by its declared explicit format globs and a residual `*` under a single-owner precedence, with no repository-configurable structural scope.",
   "properties": {},
   "out": [],
   "in": []

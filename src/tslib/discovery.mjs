@@ -123,7 +123,7 @@ export function discoverPackages() {
       if (hasSourcesOutside(config.root, wsDirs)) {
         add(config.root, rootFallback(packages));
       }
-      return finish();
+      return packages;
     }
   }
 
@@ -158,20 +158,13 @@ export function discoverPackages() {
     // No package.json anywhere: one module for the whole scan, identified from
     // the repo-relative base (never the checkout/scan-root basename).
     add(config.root, rootFallback(packages));
-    return finish();
+    return packages;
   }
   for (const n of named) add(n.dir, n.name);
   if (hasSourcesOutside(config.root, named.map((n) => n.dir))) {
     add(config.root, rootFallback(packages));
   }
-  return finish();
-
-  function finish() {
-    if (config.moduleDirAbs.length > 0) {
-      return packages.filter((p) => config.moduleDirAbs.some((m) => p.dir === m || p.dir.startsWith(m + path.sep)));
-    }
-    return packages;
-  }
+  return packages;
 }
 
 // ── source collection ────────────────────────────────────────────────

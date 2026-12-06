@@ -23,25 +23,22 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--self-test") == 0) {
         return run_self_test();
     }
+    if (argc == 2 && strcmp(argv[1], "--list-globs") == 0) {
+        fputs("{\"streams\":[{\"language\":\"cpp\",\"globs\":[\"*.cpp\",\"*.cc\",\"*.cxx\",\"*.c++\",\"*.h\",\"*.hpp\",\"*.hh\",\"*.hxx\",\"*.tpp\",\"*.ipp\"],\"residual\":false}]}\n", stdout);
+        return 0;
+    }
     if (argc < 2) {
-        fprintf(stderr, "Usage: cppfrontend <dir> [--module <dir>]... [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [exclude...]\n");
+        fprintf(stderr, "Usage: cppfrontend <dir> [--cache-dir <dir>] [--cache-key <key>] [exclude...]\n");
         return 1;
     }
 
-    // Parse --module <dir> pairs, --id-prefix, and the pinned target-set
-    // hand-off flags; remaining args are excludes.
-    std::vector<std::string> module_dirs;
+    // Parse --id-prefix and the pinned artifact-location flags; remaining args
+    // are excludes.
     std::vector<std::string> excludes;
-    std::string targets_path, cache_dir, cache_key;
+    std::string cache_dir, cache_key;
     for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--module") == 0 && i + 1 < argc) {
-            module_dirs.push_back(argv[i + 1]);
-            i++;
-        } else if (strcmp(argv[i], "--id-prefix") == 0 && i + 1 < argc) {
+        if (strcmp(argv[i], "--id-prefix") == 0 && i + 1 < argc) {
             idPrefix = argv[i + 1];
-            i++;
-        } else if (strcmp(argv[i], "--targets") == 0 && i + 1 < argc) {
-            targets_path = argv[i + 1];
             i++;
         } else if (strcmp(argv[i], "--cache-dir") == 0 && i + 1 < argc) {
             cache_dir = argv[i + 1];
@@ -61,5 +58,5 @@ int main(int argc, char **argv) {
     (void)cache_dir;
     (void)cache_key;
 
-    return scan_root(argv[1], module_dirs, targets_path, excludes);
+    return scan_root(argv[1], excludes);
 }

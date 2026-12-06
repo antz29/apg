@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "scan-config-scope-is-ignore-only",
+  "body": "The scan scope in `apg/config.json` is the `ignore` key alone, beside the non-scan keys `version`, `durable`, `cache` and `context`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-hygiene",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    }
+  ]
+}

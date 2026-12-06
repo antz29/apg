@@ -248,9 +248,10 @@ structural scanner graphs (shell, YAML, JSON, TOML, XML, Dockerfile, Makefile, I
 rest of its per-format streams).
 **Not in the graph (no symbols, not no node):** a file no frontend claims — a source language
 without a frontend, and `binaries` — appears only as a residual `misc` `File` node with no
-Module/Struct/Function facts. Only paths the `config scope` (`apg/config.json`) or the standard
-exclusions — `.git`, `target`, `node_modules`, `.gitignore`, `--exclude-path` — remove have no
-node at all. For either class the ordering holds: a fact the graph carries is queried first.
+Module/Struct/Function facts. Only paths the built-in prunes (`.gitignore`, `.git`, `target`,
+`node_modules`, `.worktrees`, and the top-level `apg/`) or the config scope (`apg/config.json`
+`ignore` list) remove have no node at all. For either class the ordering holds: a fact the
+graph carries is queried first.
 ## Permissions
 Your grants are an ordered `{action, resource, effect}` rule list, deny-by-default, last match winning. Patterns
 match a resource's whole value (`*` spans `/`, `?` matches one character). Two gates stand between a call and
@@ -663,8 +664,8 @@ and resolves inconsistencies — autonomously when unambiguous, via `question` w
 judgment call). After it returns, verify the materialization: re-check the spine and `contains`
 edges (no lost requirements, no cycles) via `apg_query`.
 ### CLI and tests
-`apg init [dir]` scaffolds `apg/` and installs the suite plus the ten agents; `apg scan [dir]
-[--language …] [--exclude-path …] [--module …]` rebuilds the one derived database,
+`apg init [dir]` scaffolds `apg/` and installs the suite plus the ten agents; a plain `apg scan
+[dir]` (or the `apg_scan` tool with `project` and `force`) rebuilds the one derived database,
 `apg/.trans/db.lbug` (from the `apg/layers/**` node files and the scanned code); `apg query
 [--json] "<cypher>"`; `apg node`/`apg edge` are the durable surface (each write takes the
 blocking worktree lock); `apg plan …`; `apg project start|sync|merge`; `apg review add|action|resolve|reject|list`; `apg --version`.

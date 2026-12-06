@@ -530,81 +530,6 @@ impl Emitter {
         diag::error_summary(self.errored)
     }
 
-    /// Keeps only the facts of the `targets` files (File records and the Struct/Function
-    /// records located in them); a Module stays when a kept File sits in it, a Contains edge
-    /// when both its ends are kept, a Uses/UnresolvedUse/Calls/UnresolvedCall when its source is
-    /// kept (a Calls or Uses into a dropped record retargeted to that record's full-run identity
-    /// key; a File target is a path, never rewritten), an Unresolved when a kept UnresolvedUse or
-    /// UnresolvedCall names it.
-    pub fn retain_targets(&mut self, targets: &HashSet<String>) {
-        let keys: HashMap<String, String> = self
-            .recs
-            .iter()
-            .filter_map(|r| match r {
-                Rec::Struct {
-                    id, parent, name, ..
-                }
-                | Rec::Function {
-                    id, parent, name, ..
-                } => Some((id.clone(), identity::record_key(parent, name))),
-                _ => None,
-            })
-            .collect();
-        self.recs.retain(|r| match r {
-            Rec::File { path, .. } | Rec::Struct { path, .. } | Rec::Function { path, .. } => {
-                targets.contains(path)
-            }
-            _ => true,
-        });
-        let ids: HashSet<String> = self
-            .recs
-            .iter()
-            .filter_map(|r| match r {
-                Rec::Struct { id, .. } | Rec::Function { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
-        self.recs.retain(|r| match r {
-            Rec::Contains { from, to } => ids.contains(from) && ids.contains(to),
-            Rec::Uses { from, .. }
-            | Rec::UnresolvedUse { from, .. }
-            | Rec::Calls { from, .. }
-            | Rec::UnresolvedCall { from, .. } => ids.contains(from),
-            _ => true,
-        });
-        for r in &mut self.recs {
-            if let Rec::Calls { to, .. } | Rec::Uses { to, .. } = r {
-                if let Some(key) = keys.get(to.as_str()).filter(|_| !ids.contains(to.as_str())) {
-                    *to = key.clone();
-                }
-            }
-        }
-        let named: HashSet<String> = self
-            .recs
-            .iter()
-            .filter_map(|r| match r {
-                Rec::UnresolvedUse { to, .. } | Rec::UnresolvedCall { to, .. } => Some(to.clone()),
-                _ => None,
-            })
-            .collect();
-        self.recs.retain(|r| match r {
-            Rec::Unresolved { fqn, .. } => named.contains(fqn),
-            _ => true,
-        });
-        let parents: BTreeSet<String> = self
-            .recs
-            .iter()
-            .filter_map(|r| match r {
-                Rec::File { parent, .. } => Some(parent.clone()),
-                _ => None,
-            })
-            .collect();
-        self.recs.retain(|r| match r {
-            Rec::Module { fqn } => parents.contains(fqn),
-            _ => true,
-        });
-    }
-
     /// Writes every record as one JSON line.
     pub fn write_jsonl(&self, w: &mut impl Write) -> io::Result<()> {
         for rec in &self.recs {
@@ -615,30 +540,32 @@ impl Emitter {
     }
 }
 
-const USAGE: &str = "usage: psfrontend <dir> [--module <dir>]... [--id-prefix <p>] \
-     [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [exclude...]";
+const USAGE: &str = "usage: psfrontend <dir> [--id-prefix <p>] \
+     [--cache-dir <dir>] [--cache-key <key>] [exclude...]";
 
 /// The parsed command line (see [`run`]).
 #[derive(Debug)]
 pub(crate) struct Args {
     pub(crate) root: String,
-    pub(crate) modules: Vec<String>,
     pub(crate) id_prefix: String,
-    pub(crate) targets: Option<String>,
     pub(crate) excludes: Vec<String>,
 }
 
 /// Parses the argv after the program name. A value flag left without its value, and any
 /// unknown argument, is an exclude substring.
 pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
+    if argv.len() == 1 && argv[0] == "--list-globs" {
+        println!(
+            "{{\"streams\":[{{\"language\":\"ps\",\"globs\":[\"*.ps1\",\"*.psm1\",\"*.psd1\"],\"residual\":false}}]}}"
+        );
+        std::process::exit(0);
+    }
     let Some((root, rest)) = argv.split_first() else {
         return Err(USAGE.to_string());
     };
     let mut args = Args {
         root: root.clone(),
-        modules: Vec::new(),
         id_prefix: "n".to_string(),
-        targets: None,
         excludes: Vec::new(),
     };
     let mut i = 0;
@@ -650,12 +577,10 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             continue;
         };
         i += 1;
-        match arg {
-            "--module" => args.modules.push(value),
-            "--id-prefix" => args.id_prefix = value,
-            "--targets" => args.targets = Some(value),
-            // Accepted for the pinned hand-off, then ignored (no native cache).
-            _ => {}
+        // --cache-dir/--cache-key are accepted for the pinned hand-off, then ignored (no
+        // native cache).
+        if arg == "--id-prefix" {
+            args.id_prefix = value;
         }
     }
     Ok(args)
@@ -663,10 +588,7 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
 
 /// True for the flags that consume the following argument.
 fn value_flag(arg: &str) -> bool {
-    matches!(
-        arg,
-        "--module" | "--id-prefix" | "--targets" | "--cache-dir" | "--cache-key"
-    )
+    matches!(arg, "--id-prefix" | "--cache-dir" | "--cache-key")
 }
 
 /// `path` made absolute and symlink-resolved when it exists (so the walk and the target list
@@ -713,46 +635,18 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The `--targets` list: absolute paths, one per line, blanks ignored. An absent, unreadable
-/// or empty list is no filter (the full scan).
-fn read_targets(path: Option<&str>) -> Option<HashSet<String>> {
-    let path = path?;
-    let Ok(text) = std::fs::read_to_string(path) else {
-        eprintln!("warning: could not read targets {path}; scanning unfiltered");
-        return None;
-    };
-    let set: HashSet<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| absolutize(Path::new(l)).to_string_lossy().into_owned())
-        .collect();
-    if set.is_empty() {
-        eprintln!("warning: targets {path} is empty; scanning unfiltered");
-    }
-    (!set.is_empty()).then_some(set)
-}
-
 /// Runs the PowerShell frontend over `argv` (the process arguments after the program name):
-/// walks the tree under the positional directory, scans every claimed file writing its
-/// diagnostics to stderr, then writes the facts to stdout, filtered to the `--targets` files
-/// when given.
+/// walks the whole tree under the positional directory, scans every claimed file writing its
+/// diagnostics to stderr, then writes the facts to stdout.
 pub fn run(argv: &[String]) -> Result<(), String> {
     let args = parse_args(argv)?;
     let root = absolutize(Path::new(&args.root));
-    let module_dirs: Vec<PathBuf> = args
-        .modules
-        .iter()
-        .map(|m| absolutize(&root.join(m)))
-        .collect();
-    let targets = read_targets(args.targets.as_deref());
 
     let mut files = Vec::new();
     walk(&root, &root, &mut files);
     files.retain(|p| {
         let s = p.to_string_lossy();
-        (module_dirs.is_empty() || module_dirs.iter().any(|m| p.starts_with(m)))
-            && !args.excludes.iter().any(|x| s.contains(x.as_str()))
+        !args.excludes.iter().any(|x| s.contains(x.as_str()))
     });
     files.sort();
 
@@ -789,13 +683,10 @@ pub fn run(argv: &[String]) -> Result<(), String> {
             write_diagnostic(&mut err, &diag).map_err(|e| e.to_string())?;
         }
     }
-    // Ids, ordinals and names over the whole claimed tree, before any --targets filter.
+    // Ids, ordinals and names over the whole claimed tree.
     emitter.finish();
 
     writeln!(err, "{}", emitter.error_summary()).map_err(|e| e.to_string())?;
-    if let Some(set) = &targets {
-        emitter.retain_targets(set);
-    }
     let mut out = BufWriter::new(io::stdout().lock());
     emitter.write_jsonl(&mut out).map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())

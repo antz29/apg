@@ -299,7 +299,6 @@ mod unit {
             sha: "0123456789abcdef0123456789abcdef01234567".into(),
             clean: true,
             content_key: Some("0123456789abcdef".into()),
-            modules: String::new(),
         };
 
         // No database: N/A even with a captured HEAD sha; the precondition's
@@ -362,8 +361,8 @@ mod unit {
         ));
         for labels in [
             vec!["sha"],
-            vec!["sha", "clean"],
-            vec!["sha", "clean", "content", "modules"],
+            vec!["sha", "cleanliness"],
+            vec!["sha", "cleanliness", "content key", "schema"],
         ] {
             match classify_freshness(current.clone(), None, true, labels.clone()) {
                 FreshnessSnapshot::Stale { differing, .. } => {

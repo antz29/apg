@@ -47,11 +47,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.java-class-cache-needs-its-surface-marker",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.manifest-entries-come-from-index-oids-and-status-paths",
       "properties": {}
     },

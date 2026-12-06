@@ -71,6 +71,97 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: spawns the built frontend over a scratch temp dir; run via cargo test-e2e"]
+    fn self_walk_emits_facts_for_every_package_without_a_target_list() {
+        // The frontend walks the whole base itself: with NO target list (no
+        // `--targets`, no `--module`) every package/module anywhere under the
+        // scan root must emit its identity, file and declaration facts.
+        let root = scratch_dir("self-walk");
+        let fixture = [
+            ("alpha/__init__.py", ""),
+            (
+                "alpha/a.py",
+                "class Alpha:\n    pass\n\n\ndef alpha_fn():\n    return 1\n",
+            ),
+            ("alpha/sub/__init__.py", ""),
+            ("alpha/sub/b.py", "def beta_fn():\n    return 2\n"),
+            ("beta/__init__.py", ""),
+            ("beta/c.py", "class Gamma:\n    pass\n"),
+            // A PEP-420 namespace package with no `__init__.py`.
+            ("gamma/d.py", "def delta_fn():\n    return 4\n"),
+            ("top.py", "def top_fn():\n    return 5\n"),
+        ];
+        for (rel, contents) in fixture {
+            write_file(&root, rel, contents);
+        }
+
+        let recs = records(&run_frontend(&root, &[]));
+
+        // Every package/module across the whole base is emitted.
+        let modules = module_fqns(&recs);
+        for expected in [
+            "alpha",
+            "alpha.a",
+            "alpha.sub",
+            "alpha.sub.b",
+            "beta",
+            "beta.c",
+            "gamma",
+            "gamma.d",
+            "top",
+        ] {
+            assert!(
+                modules.contains(expected),
+                "self-walk must emit module {expected}: {modules:?}"
+            );
+        }
+
+        // Every fixture file emits its file node — nothing is filtered out.
+        let file_paths: Vec<String> = recs
+            .iter()
+            .filter(|r| r["type"] == "file")
+            .filter_map(|r| r["path"].as_str().map(str::to_string))
+            .collect();
+        for (rel, _) in fixture {
+            assert!(
+                file_paths.iter().any(|p| p.ends_with(rel)),
+                "self-walk must emit a file node for {rel}: {file_paths:?}"
+            );
+        }
+        assert_eq!(
+            file_paths.len(),
+            fixture.len(),
+            "the whole base emits exactly one file node per source file: {file_paths:?}"
+        );
+
+        // Each package's declarations land under its own module identity.
+        assert!(
+            node_id(&recs, "struct", "alpha.a", "Alpha").is_some(),
+            "alpha.a class declaration missing"
+        );
+        assert!(
+            node_id(&recs, "function", "alpha.a", "alpha_fn").is_some(),
+            "alpha.a function declaration missing"
+        );
+        assert!(
+            node_id(&recs, "function", "alpha.sub.b", "beta_fn").is_some(),
+            "alpha.sub.b declaration missing"
+        );
+        assert!(
+            node_id(&recs, "struct", "beta.c", "Gamma").is_some(),
+            "beta.c declaration missing"
+        );
+        assert!(
+            node_id(&recs, "function", "gamma.d", "delta_fn").is_some(),
+            "namespace package declaration missing"
+        );
+        assert!(
+            node_id(&recs, "function", "top", "top_fn").is_some(),
+            "top-level module declaration missing"
+        );
+    }
+
+    #[test]
+    #[ignore = "e2e tier: spawns the built frontend over a scratch temp dir; run via cargo test-e2e"]
     fn namespace_packages_fold_directory_components_into_module_identity() {
         let root = scratch_dir("namespace");
         // PEP-420 namespace packages: no `__init__.py`, same-stem modules.
@@ -317,39 +408,33 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: spawns the built frontend over a scratch temp dir; run via cargo test-e2e"]
-    fn target_filter_emits_only_target_modules_with_canonical_endpoints() {
-        let root = scratch_dir("targets");
+    fn whole_base_walk_emits_every_module_with_canonical_endpoints() {
+        // No target/selection list exists: the frontend walks the whole base
+        // and claims every `.py` source. Each cross-module `calls`/`uses`
+        // edge therefore resolves to the *emitted* declaration's opaque id
+        // (a canonical endpoint) rather than a foreign FQN, because every
+        // referenced module is emitted by the same walk.
+        let root = scratch_dir("whole-base-endpoints");
         write_file(&root, "pkg/__init__.py", "");
         write_file(&root, "pkg/base.py", "class Base:\n    pass\n");
         write_file(&root, "pkg/helpers.py", "def helper(x):\n    return x\n");
-        let app = write_file(
+        write_file(
             &root,
             "pkg/app.py",
             "from pkg.base import Base\nfrom pkg.helpers import helper\n\n\n\
              class Foo(Base):\n    def run(self):\n        return helper(1)\n",
         );
-        let targets = write_file(&root, "targets.txt", &format!("{}\n", app.display()));
 
-        let recs = records(&run_frontend(
-            &root,
-            &["--targets", &targets.to_string_lossy()],
-        ));
+        let recs = records(&run_frontend(&root, &[]));
 
-        // Module records are global scaffolding, present in full.
+        // Whole-base presence: every module and source file is emitted.
         let modules = module_fqns(&recs);
         for expected in ["pkg", "pkg.base", "pkg.helpers", "pkg.app"] {
-            assert!(modules.contains(expected), "module {expected} missing");
+            assert!(
+                modules.contains(expected),
+                "module {expected} missing: {modules:?}"
+            );
         }
-
-        // Only the target module's per-file facts are emitted.
-        assert!(
-            node_id(&recs, "struct", "pkg.base", "Base").is_none(),
-            "non-target module declarations must not be emitted"
-        );
-        assert!(
-            node_id(&recs, "function", "pkg.helpers", "helper").is_none(),
-            "non-target module declarations must not be emitted"
-        );
         let file_paths: Vec<String> = recs
             .iter()
             .filter(|r| r["type"] == "file")
@@ -357,22 +442,36 @@ mod e2e {
             .collect();
         assert_eq!(
             file_paths.len(),
-            1,
-            "only the target file emits: {file_paths:?}"
+            4,
+            "the whole base emits one file node per source file: {file_paths:?}"
         );
-        assert!(file_paths[0].ends_with("pkg/app.py"));
+        for expected in [
+            "pkg/__init__.py",
+            "pkg/base.py",
+            "pkg/helpers.py",
+            "pkg/app.py",
+        ] {
+            assert!(
+                file_paths.iter().any(|p| p.ends_with(expected)),
+                "file {expected} missing: {file_paths:?}"
+            );
+        }
 
-        // Edges to non-emitted targets carry the canonical FQN, not a
-        // dangling opaque id.
+        // Canonical endpoints: each cross-module edge points at the opaque id
+        // of the declaration it names, not a bare foreign FQN string.
         let run = node_id(&recs, "function", "pkg.app.Foo", "run").expect("Foo.run");
         let foo = node_id(&recs, "struct", "pkg.app", "Foo").expect("Foo");
+        let helper = node_id(&recs, "function", "pkg.helpers", "helper").expect("helper");
+        let base = node_id(&recs, "struct", "pkg.base", "Base").expect("Base");
         assert_eq!(
             edge_target(&recs, "calls", &run).as_deref(),
-            Some("pkg.helpers.helper")
+            Some(helper.as_str()),
+            "run's calls endpoint must be the emitted helper declaration id"
         );
         assert_eq!(
             edge_target(&recs, "uses", &foo).as_deref(),
-            Some("pkg.base.Base")
+            Some(base.as_str()),
+            "Foo's uses endpoint must be the emitted Base declaration id"
         );
     }
 
@@ -433,25 +532,23 @@ mod e2e {
     }
 
     #[test]
-    #[ignore = "e2e tier: spawns the built frontend over a scratch temp dir; run via cargo test-e2e"]
-    fn relative_module_value_resolves_against_the_scan_root() {
-        // A relative `--module A` (cwd = the tree, scan root given as `.`)
-        // and the absolute form must emit the identical restricted record
-        // set: A's records and no B record. The value resolves against the
-        // scan root, not the process CWD.
-        let root = scratch_dir("module-relative");
+    #[ignore = "e2e tier: spawns the built frontend over scratch temp dirs; run via cargo test-e2e"]
+    fn relative_and_absolute_scan_roots_emit_identical_whole_base_facts() {
+        // No selection flag exists: the frontend self-walks the scan root the
+        // same way whether the root is a relative `.` (cwd == the tree) or
+        // its absolute form, and it emits BOTH sibling packages — nothing is
+        // filtered out. The root resolves against the tree, not the process
+        // CWD's text spelling.
+        let root = scratch_dir("scan-root");
         write_file(&root, "A/__init__.py", "");
         write_file(&root, "A/mod_a.py", "def a():\n    return 1\n");
         write_file(&root, "B/__init__.py", "");
         write_file(&root, "B/mod_b.py", "def b():\n    return 2\n");
-        let abs_a = root.join("A").to_string_lossy().into_owned();
 
-        let run = |scan_root: &std::ffi::OsStr, module: &str| -> String {
+        let run = |scan_root: &std::ffi::OsStr| -> String {
             let output = std::process::Command::new(frontend_bin())
                 .current_dir(&root)
                 .arg(scan_root)
-                .arg("--module")
-                .arg(module)
                 .env("PATH", "")
                 .output()
                 .expect("spawn pyfrontend");
@@ -463,8 +560,8 @@ mod e2e {
             String::from_utf8_lossy(&output.stdout).into_owned()
         };
 
-        let relative = run(std::ffi::OsStr::new("."), "A");
-        let absolute = run(root.as_os_str(), &abs_a);
+        let relative = run(std::ffi::OsStr::new("."));
+        let absolute = run(root.as_os_str());
 
         let mut relative_recs = records(&relative);
         let mut absolute_recs = records(&absolute);
@@ -472,10 +569,18 @@ mod e2e {
         absolute_recs.sort_by_key(|r| r.to_string());
         assert_eq!(
             relative_recs, absolute_recs,
-            "a relative `--module` and its absolute form must select the identical records"
+            "a relative scan root and its absolute form must emit the identical whole-base record set"
         );
 
-        // The restricted set contains A's file and no B record.
+        // Whole-base presence: both sibling packages and both source files
+        // emit — a relative root selects nothing away.
+        let modules = module_fqns(&relative_recs);
+        for expected in ["A", "A.mod_a", "B", "B.mod_b"] {
+            assert!(
+                modules.contains(expected),
+                "whole-base walk must emit module {expected}: {modules:?}"
+            );
+        }
         let file_paths: Vec<String> = relative_recs
             .iter()
             .filter(|r| r["type"] == "file")
@@ -483,11 +588,11 @@ mod e2e {
             .collect();
         assert!(
             file_paths.iter().any(|p| p.ends_with("A/mod_a.py")),
-            "the selected subtree's file must be emitted: {file_paths:?}"
+            "package A's file must be emitted: {file_paths:?}"
         );
         assert!(
-            file_paths.iter().all(|p| !p.contains("mod_b.py")),
-            "no file outside the selected subtree may be emitted: {file_paths:?}"
+            file_paths.iter().any(|p| p.ends_with("B/mod_b.py")),
+            "package B's file must be emitted (no selection drops it): {file_paths:?}"
         );
     }
 }

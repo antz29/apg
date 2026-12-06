@@ -79,9 +79,9 @@ fn module_files(repo: &Repo) -> Vec<(String, String)> {
 
 /// The full-vs-incremental parity fixture: a scratch repo (whose `Repo::new`
 /// `.gitignore` covers `apg/.trans/`, `apg/.worktrees/`, `apg/.scratch/`) with
-/// `apg init .` committed, a full main `apg scan . --language ps`, and project
-/// `demo` started; every later scan runs in the `demo` worktree. The isolated
-/// HOME sits outside the repo.
+/// `apg init .` committed, a full main `apg scan .`, and project `demo`
+/// started; every later scan runs in the `demo` worktree. The isolated HOME
+/// sits outside the repo.
 struct Parity {
     repo: Repo,
     home: PathBuf,
@@ -97,15 +97,10 @@ impl Drop for Parity {
 
 impl Parity {
     fn new(tag: &str, files: &[(&str, &str)]) -> Parity {
-        Parity::with_languages(tag, files, "ps")
-    }
-
-    /// [`Parity::new`] whose main full scan passes `--language <languages>`.
-    fn with_languages(tag: &str, files: &[(&str, &str)], languages: &str) -> Parity {
         let p = Parity::scratch(tag, files);
         p.apg(&p.repo.root, &["init", "."]);
         p.repo.commit_all("apg init");
-        p.apg(&p.repo.root, &["scan", ".", "--language", languages]);
+        p.apg(&p.repo.root, &["scan", "."]);
         p.apg(&p.repo.root, &["project", "start", "demo"]);
         p
     }
@@ -147,7 +142,7 @@ impl Parity {
     }
 
     /// One parity step in the worktree: write and commit `files`, run the
-    /// incremental `--language ps` scan (it must splice), check
+    /// incremental whole-base scan (it must splice), check
     /// `precondition(before, after)` on the ps graphs, then a `--force` full
     /// scan (it must not splice) must reproduce the incremental ps graph.
     fn step(&self, files: &[(&str, &str)], precondition: impl FnOnce(&[String], &[String])) {
@@ -159,11 +154,11 @@ impl Parity {
         }
         let rels: Vec<&str> = files.iter().map(|(r, _)| *r).collect();
         wt_commit(&self.wt, &rels, "parity edit");
-        let log = self.apg(&self.wt, &["scan", ".", "--language", "ps"]);
+        let log = self.apg(&self.wt, &["scan", "."]);
         assert!(spliced(&log), "incremental scan must splice: {log}");
         let incremental = ps_graph(&self.wt);
         precondition(&before, &incremental);
-        let log = self.apg(&self.wt, &["scan", ".", "--language", "ps", "--force"]);
+        let log = self.apg(&self.wt, &["scan", ".", "--force"]);
         assert!(!spliced(&log), "--force must full-rebuild: {log}");
         let force = ps_graph(&self.wt);
         assert_eq!(
@@ -402,8 +397,9 @@ mod e2e {
     /// import-module Struct-to-File Uses (beside PROGA's COBOL copy edge) hold
     /// with their kinds through every assembly of an auto-detected scan: the
     /// cold full scan, the warm-cache path (db.lbug deleted, every file from
-    /// cached units, zero frontends), the spec-only full-load fallback
-    /// (`ingest_with_reuse`, ps files reused) and a `--force` rebuild. The
+    /// cached units, zero frontends), the spec-only full-load fallback (every
+    /// installed frontend runs on the changed-tree scan, so ps re-emits its
+    /// whole stream) and a `--force` rebuild. The
     /// whole `apg/` layout is ignored and untracked so every tracked path is
     /// a located File with a fact unit (the warm path needs one per entry).
     #[test]
@@ -480,10 +476,12 @@ mod e2e {
         );
         assert_eq!(file_edge_rows(root), expected, "(2) warm cache");
 
-        // (3) Full-load fallback: a COBOL-only edit (ps files reused) beside a
-        // spec-only durable delta (one hand-written node file) re-assembles
-        // through ingest_with_reuse — the splice guard refuses the authored
-        // row the seed db.lbug does not represent, with no session socket.
+        // (3) Full-load fallback: a COBOL-only edit beside a spec-only durable
+        // delta (one hand-written node file) re-assembles through
+        // ingest_with_reuse — the splice guard refuses the authored row the
+        // seed db.lbug does not represent, with no session socket. Every
+        // installed frontend runs on the changed-tree scan, so ps re-emits its
+        // whole stream (no per-language skip).
         std::fs::write(
             root.join("PROGA.cbl"),
             PROGA.replacen("\n", "\n      * edited\n", 1),
@@ -505,8 +503,12 @@ mod e2e {
             assert!(log.contains(line), "(3) log must contain `{line}`: {log}");
         }
         assert!(
-            !log.contains("[scan] running ps frontend"),
-            "(3) no ps file is targeted, so ps is reused: {log}"
+            log.contains("[scan] running ps frontend"),
+            "(3) every frontend runs on a changed-tree scan, ps included: {log}"
+        );
+        assert!(
+            !log.contains("no changed targets"),
+            "(3) a changed-tree scan must not skip any language: {log}"
         );
         assert_eq!(file_edge_rows(root), expected, "(3) full-load fallback");
 
@@ -524,7 +526,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/psfrontend, db.lbug); run via cargo test-e2e"]
     fn file_dependency_edges_survive_full_and_spliced_builds() {
-        let p = Parity::with_languages(
+        let p = Parity::new(
             "ps-file-deps",
             &[
                 (
@@ -536,12 +538,11 @@ mod e2e {
                 ("mods/Foo/Foo.psd1", "@{\n    RootModule = 'Foo.psm1'\n}\n"),
                 ("README.md", "# scratch\n"),
             ],
-            "ps,md",
         );
         assert_ps_file_edges(&p.repo.root, "main full scan");
         assert_ps_file_edges(&p.wt, "branch seed");
         let scan = |args: &[&str]| {
-            let mut full = vec!["scan", ".", "--language", "ps,md"];
+            let mut full = vec!["scan", "."];
             full.extend_from_slice(args);
             p.apg(&p.wt, &full)
         };
@@ -578,14 +579,14 @@ mod e2e {
         );
     }
 
-    /// `--language ps` selects the PowerShell frontend: every PowerShell File
-    /// exists, root scripts sit in `ps.`, the subdirectory module is a
-    /// non-root `ps.` module, and the `ps` Language contains `ps.`.
+    /// The whole-base scan renders every PowerShell File: root scripts sit in
+    /// `ps.`, the subdirectory module is a non-root `ps.` module, and the
+    /// `ps` Language contains `ps.`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
-    fn language_flag_selects_ps_and_renders_file_modules() {
+    fn whole_base_scan_renders_ps_file_modules() {
         let repo = ps_repo("ps-lang");
-        let (out, log) = scan(&repo, &["--language", "ps"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(
             languages(&log).contains(&"ps".to_string()),
@@ -626,18 +627,19 @@ mod e2e {
         );
     }
 
-    /// Auto-detection (no `--language`) selects ps, and each PowerShell File is
-    /// claimed by the ps frontend alone — exactly one, ps-rooted, containing
-    /// Module — while README.md stays in the md stream.
+    /// The whole-base scan runs every installed frontend, so ps is present and
+    /// each PowerShell File is claimed by the ps frontend alone — exactly one,
+    /// ps-rooted, containing Module — while README.md is present in the md
+    /// stream beside it.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
-    fn auto_detect_selects_ps_and_claims_every_ps_file() {
+    fn whole_base_scan_claims_every_ps_file() {
         let repo = ps_repo("ps-auto");
         let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(
             languages(&log).contains(&"ps".to_string()),
-            "auto-detection must select ps: {log}"
+            "the whole-base scan must include ps: {log}"
         );
 
         let pairs = module_files(&repo);

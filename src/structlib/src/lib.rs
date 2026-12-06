@@ -25,12 +25,11 @@
 //! `misc`.
 //!
 //! Usage:
-//! `structfrontend <dir> [--stream <id>] [--module <dir>]... [--id-prefix <p>]
-//!  [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [exclude...]`.
+//! `structfrontend <dir> [--stream <id>] [--id-prefix <p>] [--cache-dir <dir>]
+//!  [--cache-key <key>] [exclude...]`.
 
 mod builder;
 mod cli;
-mod config;
 mod discovery;
 mod formats;
 mod lines;
@@ -43,8 +42,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use crate::cli::{parse_args, Args};
-use crate::config::load_structural_scope;
-use crate::discovery::{in_scope, read_target_set, stream_for_path, walk};
+use crate::discovery::{in_scope, walk};
 use crate::formats::dockerfile::emit_dockerfile;
 use crate::formats::emit_misc;
 use crate::formats::ini::emit_ini;
@@ -63,35 +61,11 @@ use crate::record::{write_rec, Rec};
 fn run(args: Args) -> io::Result<()> {
     let root = absolutize(&args.root);
     let base = repo_base(&root);
-    let scope = load_structural_scope(&base);
-    let module_dirs: Vec<PathBuf> = args
-        .module_dirs
-        .iter()
-        .map(|d| absolutize(&root.join(d)))
-        .collect();
-    let target_set = read_target_set(args.targets_path.as_deref());
     let selected = args.stream.as_deref();
 
-    // The configured structural `code_type` names the structural classification
-    // — Markdown keeps `docs`, every other structural stream defaults to
-    // `config`. The scanner emits facts only (the ingestor computes `code_type`
-    // from the stream id + the same config section), so this read completes the
-    // scope section's consumption without emitting a `code_type` field.
-    let _structural_code_type = scope.code_type.as_deref().unwrap_or("config");
-
-    let mut files: Vec<(PathBuf, &'static str)> = match &target_set {
-        Some(set) => set
-            .iter()
-            .filter_map(|p| stream_for_path(p).map(|s| (p.clone(), s)))
-            .filter(|(p, _)| p.is_file() && p.starts_with(&root))
-            .collect(),
-        None => {
-            let mut out = Vec::new();
-            walk(&root, &root, &mut out);
-            out
-        }
-    };
-    files.retain(|(p, _)| in_scope(p, &root, &base, &module_dirs, &args.excludes, &scope));
+    let mut files: Vec<(PathBuf, &'static str)> = Vec::new();
+    walk(&root, &root, &mut files);
+    files.retain(|(p, _)| in_scope(p, &root, &base, &args.excludes));
     // The per-stream selector: a spawn emits only its own stream's records.
     if let Some(sel) = selected {
         files.retain(|(_, s)| *s == sel);

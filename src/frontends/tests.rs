@@ -21,7 +21,6 @@ mod unit {
             "cpp",
             "rust",
             "ts",
-            "js",
             "csharp",
             "md",
             "sh",
@@ -60,7 +59,6 @@ mod unit {
             "cpp",
             "rust",
             "ts",
-            "js",
             "csharp",
             "md",
             "sh",
@@ -102,73 +100,9 @@ mod unit {
         assert!(scan_time_tools("sln").is_empty());
     }
 
-    /// Only the COBOL candidate matches its
-    /// suffixes in any letter case; every other language stays exact-case,
-    /// so `Thing.JAVA` is not a java source.
-    #[test]
-    fn ext_matches_is_case_insensitive_only_when_asked() {
-        let cobol = [".cob", ".cbl", ".cobol", ".cpy"];
-        assert!(ext_matches("prog.CBL", &cobol, true));
-        assert!(ext_matches("copy.Cpy", &cobol, true));
-        assert!(!ext_matches("prog.CBL", &cobol, false));
-        let java = [".java"];
-        assert!(ext_matches("Thing.java", &java, false));
-        assert!(!ext_matches("Thing.JAVA", &java, false));
-    }
-
-    /// Terraform's single and compound suffixes match a whole file name by
-    /// dot-suffix in any letter case, while a plain `.hcl`, a non-Terraform
-    /// `.json` and a near-miss suffix are rejected; Bicep's two suffixes match
-    /// the same way.
-    #[test]
-    fn ext_matches_covers_terraform_and_bicep_suffixes() {
-        let terraform = [
-            ".tf",
-            ".tfvars",
-            ".tf.json",
-            ".tfvars.json",
-            ".tofu",
-            ".tofu.json",
-            ".tftest.hcl",
-            ".tofutest.hcl",
-            ".terraform.lock.hcl",
-        ];
-        for (name, suffix) in [
-            ("main.tf", ".tf"),
-            ("prod.tfvars", ".tfvars"),
-            ("main.tofu", ".tofu"),
-        ] {
-            assert!(ext_matches(name, &[suffix], true), "{name} vs {suffix}");
-        }
-        for (name, suffix) in [
-            ("main.tf.json", ".tf.json"),
-            ("prod.tfvars.json", ".tfvars.json"),
-            ("main.tofu.json", ".tofu.json"),
-            ("x.tftest.hcl", ".tftest.hcl"),
-            ("x.tofutest.hcl", ".tofutest.hcl"),
-            (".terraform.lock.hcl", ".terraform.lock.hcl"),
-        ] {
-            assert!(ext_matches(name, &[suffix], true), "{name} vs {suffix}");
-        }
-        // Terraform is a case-insensitive candidate.
-        assert!(ext_matches("MAIN.TF", &terraform, true));
-        assert!(ext_matches("X.TFTEST.HCL", &terraform, true));
-        assert!(!ext_matches("MAIN.TF", &terraform, false));
-        assert!(!ext_matches("X.TFTEST.HCL", &terraform, false));
-        let bicep = [".bicep", ".bicepparam"];
-        assert!(ext_matches("main.bicep", &bicep, true));
-        assert!(ext_matches("prod.bicepparam", &bicep, true));
-        // The suffix list is exact: plain `.hcl`, a non-Terraform `.json` and
-        // a near-miss extension are all rejected.
-        assert!(!ext_matches("plain.hcl", &terraform, true));
-        assert!(!ext_matches("config.json", &[".tf.json"], true));
-        assert!(!ext_matches("x.tf.jsonc", &terraform, true));
-        assert!(!ext_matches("x.tftest.hclx", &terraform, true));
-    }
-
     /// `terraform` and `bicep` each carry a distinct short opaque-id prefix
-    /// (`tf` / `bp`) so a merged `--language terraform,bicep` scan cannot
-    /// collide ids; neither shares another root's prefix nor the `x` fallback.
+    /// (`tf` / `bp`) so a merged multi-language scan cannot collide ids;
+    /// neither shares another root's prefix nor the `x` fallback.
     #[test]
     fn id_prefix_for_terraform_and_bicep_are_distinct_and_non_fallback() {
         let roots = crate::layers::LANGUAGE_ROOTS;
@@ -192,11 +126,10 @@ mod unit {
     }
 
     /// `sql` is a language root whose `sq`
-    /// opaque-id prefix collides with no other root's nor the `x` fallback, it
-    /// needs no scan-time tool on PATH, and `.sql` matches in any letter case
-    /// only when the candidate asks for it.
+    /// opaque-id prefix collides with no other root's nor the `x` fallback, and
+    /// it needs no scan-time tool on PATH.
     #[test]
-    fn sql_registration_is_distinct_tool_less_and_case_insensitive() {
+    fn sql_registration_is_distinct_and_tool_less() {
         let roots = crate::layers::LANGUAGE_ROOTS;
         assert!(roots.contains(&"sql"), "sql is not a language root");
         let prefix = id_prefix_for("sql");
@@ -206,18 +139,13 @@ mod unit {
             assert_ne!(prefix, id_prefix_for(language), "sql vs {language}");
         }
         assert!(scan_time_tools("sql").is_empty());
-        assert!(ext_matches("query.SQL", &[".sql"], true));
-        assert!(ext_matches("query.Sql", &[".sql"], true));
-        assert!(!ext_matches("query.SQL", &[".sql"], false));
     }
 
     /// `ps` is a language root whose
     /// `ps` opaque-id prefix collides with no other root's (sql's `sq`
-    /// included) nor the `x` fallback, it needs no scan-time tool on PATH,
-    /// uses the default `--targets` hand-off, and matches `.ps1`/`.psm1`/
-    /// `.psd1` in any letter case.
+    /// included) nor the `x` fallback, and it needs no scan-time tool on PATH.
     #[test]
-    fn ps_registration_is_distinct_tool_less_and_case_insensitive() {
+    fn ps_registration_is_distinct_and_tool_less() {
         let roots = crate::layers::LANGUAGE_ROOTS;
         assert!(roots.contains(&"ps"), "ps is not a language root");
         let prefix = id_prefix_for("ps");
@@ -228,32 +156,12 @@ mod unit {
         }
         assert!(prefix.len() <= 3, "{prefix:?} is not a short prefix");
         assert!(scan_time_tools("ps").is_empty());
-        assert!(!passes_targets_flag("ps", false));
-        let ps = [".ps1", ".psm1", ".psd1"];
-        assert!(ext_matches("script.PS1", &ps, true));
-        assert!(ext_matches("script.Psm1", &ps, true));
-        assert!(ext_matches("script.psd1", &ps, true));
-        assert!(!ext_matches("script.ps", &ps, true));
-        assert!(!ext_matches("script.ps1xml", &ps, true));
     }
 
-    /// `sql` always carries `--targets` (its
-    /// list is its emission universe); every other language only when enabled.
+    /// Any `.sql`/`.sqlproj` change (any case) widens to every tracked `.sql`
+    /// path; a non-sql change widens to nothing.
     #[test]
-    fn passes_targets_flag_is_always_on_for_sql() {
-        assert!(passes_targets_flag("sql", false));
-        assert!(passes_targets_flag("sql", true));
-        assert!(!passes_targets_flag("go", false));
-        assert!(!passes_targets_flag("xml", false));
-        assert!(!passes_targets_flag("csharp", false));
-        assert!(passes_targets_flag("go", true));
-    }
-
-    /// Any `.sql`/`.sqlproj` change (any case)
-    /// widens to every tracked `.sql` path; the sql target list carries `.sql`
-    /// and `.sqlproj` paths only, while `.sqlproj` stays in the xml list too.
-    #[test]
-    fn sql_targets_cover_the_whole_stream() {
+    fn sql_whole_language_widening_covers_the_whole_stream() {
         use std::collections::BTreeSet;
         let set =
             |paths: &[&str]| -> BTreeSet<String> { paths.iter().map(|p| p.to_string()).collect() };
@@ -280,63 +188,6 @@ mod unit {
         }
         let non_sql = set(&["main.go", "App/App.cs", "pom.xml"]);
         assert!(whole_language_targets(&non_sql, &tracked).is_empty());
-
-        let root = Path::new("/root");
-        let abs = |rel: &str| root.join(rel).to_string_lossy().into_owned();
-        let mut expected: Vec<String> = [
-            "Db/Tables/A.sql",
-            "Db/Views/B.SQL",
-            "scripts/c.Sql",
-            "Db/Db.sqlproj",
-        ]
-        .iter()
-        .map(|r| abs(r))
-        .collect();
-        expected.sort();
-        let sql = targets_for_language(&tracked, root, "sql");
-        assert_eq!(sql, expected);
-        assert!(!sql.contains(&abs("main.go")));
-        assert!(!targets_for_language(&set(&["Db/Db.sqlproj"]), root, "sql").is_empty());
-        let xml = targets_for_language(&tracked, root, "xml");
-        assert!(xml.contains(&abs("Db/Db.sqlproj")));
-        let go = targets_for_language(&tracked, root, "go");
-        for rel in all_sql.iter() {
-            assert!(!go.contains(&abs(rel)), "{rel} reached go");
-            assert!(!xml.contains(&abs(rel)), "{rel} reached xml");
-        }
-    }
-
-    /// The sqlfrontend `--targets` universe is
-    /// every manifest `.sql`/`.sqlproj` path (any case), absolute and sorted;
-    /// non-sql keys contribute nothing.
-    #[test]
-    fn sql_stream_targets_list_every_tracked_sql_file() {
-        use std::collections::BTreeSet;
-        let set =
-            |paths: &[&str]| -> BTreeSet<String> { paths.iter().map(|p| p.to_string()).collect() };
-        let root = Path::new("/root");
-        let keys = set(&[
-            "Db/Tables/A.sql",
-            "Db/Views/B.SQL",
-            "scripts/c.Sql",
-            "Db/Db.sqlproj",
-            "Legacy/L.SQLPROJ",
-            "main.go",
-            "Db/x.xml",
-        ]);
-        let expected: Vec<String> = [
-            "Db/Db.sqlproj",
-            "Db/Tables/A.sql",
-            "Db/Views/B.SQL",
-            "Legacy/L.SQLPROJ",
-            "scripts/c.Sql",
-        ]
-        .iter()
-        .map(|rel| root.join(rel).to_string_lossy().into_owned())
-        .collect();
-        assert_eq!(sql_stream_targets(keys.iter(), root), expected);
-        assert!(sql_stream_targets(set(&[]).iter(), root).is_empty());
-        assert!(sql_stream_targets(set(&["main.go", "Db/x.xml"]).iter(), root).is_empty());
     }
 
     /// The agent frontend is self-contained
@@ -376,34 +227,72 @@ mod unit {
         );
     }
 
-    /// `honours_module_flag` admits a
-    /// shipped code frontend, the agent frontend and a structural stream, and
-    /// refuses a language the driver ships no frontend for — so a `--module`
-    /// selection can never spawn a frontend that would accept and ignore the
-    /// flag. The pure `module_flag_error` builder names that language and every
-    /// requested value, so the operator can correct the selection.
+    /// The spawn verdict is the two-case rule: a warm-complete hit reuses the
+    /// recorded row and spawns no frontend, while every changed-tree scan (full
+    /// or incremental) spawns every installed frontend — no per-language
+    /// target filter.
     #[test]
-    fn module_flag_honour_admits_shipped_and_refuses_unshipped() {
-        for shipped in ["go", "agent", "md", "terraform", "bicep"] {
-            assert!(
-                honours_module_flag(shipped),
-                "the shipped `{shipped}` frontend must honour --module"
-            );
-        }
-        // `ruby` has no frontend in the driver's registry and is not a
-        // structural stream id, so it is a genuinely unshipped refusal arm.
+    fn should_spawn_language_only_skips_the_warm_complete_reuse() {
         assert!(
-            !classify::is_structural_language("ruby"),
-            "the refusal arm must not be a structural stream id"
+            !should_spawn_language(true),
+            "a warm-complete hit is a reuse, not a scan: zero frontends"
         );
         assert!(
-            !honours_module_flag("ruby"),
-            "a language with no shipped frontend must refuse --module"
+            should_spawn_language(false),
+            "every changed-tree scan runs every installed frontend"
         );
+    }
 
-        let message = module_flag_error("ruby", &["pkg/one".to_string(), "pkg/two".to_string()]);
-        assert!(message.contains("`ruby`"), "{message}");
-        assert!(message.contains("`pkg/one`"), "{message}");
-        assert!(message.contains("`pkg/two`"), "{message}");
+    /// The base-set claim partition follows the code > agent > explicit
+    /// structural > residual precedence: a path can match several streams, and
+    /// `claim_owner` reports only the highest. A residual `*` match never
+    /// outranks a code, agent or explicit-structural claim, so those files stay
+    /// silent; an empty stream slice claims nothing (the unclaimed branch,
+    /// which the installed structfrontend `misc` residual makes unobservable in
+    /// an e2e scan).
+    #[test]
+    fn claim_owner_partitions_base_set_by_precedence() {
+        fn stream(language: &str, residual: bool, globs: &[&str]) -> DeclaredStream {
+            DeclaredStream {
+                language: language.to_string(),
+                residual,
+                globs: globs.iter().map(|g| g.to_string()).collect(),
+            }
+        }
+        let streams = vec![
+            stream("go", false, &["*.go"]),
+            stream("agent", false, &[".opencode/agents/*"]),
+            stream("md", false, &["*.md"]),
+            stream("misc", true, &["*"]),
+        ];
+
+        // A code+residual match picks Code.
+        assert!(
+            matches!(claim_owner("main.go", &streams), ClaimOwner::Code),
+            "a code claim outranks the residual `*`"
+        );
+        // An agent+structural+residual match picks Agent.
+        assert!(
+            matches!(
+                claim_owner(".opencode/agents/x.md", &streams),
+                ClaimOwner::Agent
+            ),
+            "the agent claim outranks the explicit .md format and the residual `*`"
+        );
+        // A structural+residual match picks Structural.
+        assert!(
+            matches!(claim_owner("README.md", &streams), ClaimOwner::Structural),
+            "an explicit structural format outranks the residual `*`"
+        );
+        // Residual-only match picks Residual.
+        assert!(
+            matches!(claim_owner("foo.bin", &streams), ClaimOwner::Residual),
+            "a path only the residual `*` claims is a wildcard-only leftover"
+        );
+        // No installed stream matches: the claimed-by-nobody branch.
+        assert!(
+            matches!(claim_owner("foo.bin", &[]), ClaimOwner::Unclaimed),
+            "an empty stream slice claims nothing"
+        );
     }
 }

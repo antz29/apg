@@ -59,25 +59,20 @@
 // site-packages) is `external`; in-root unbound/dynamic residue is `unknown`.
 // A reference is never guessed into a fabricated FQN or edge.
 //
-// Incremental contract:
-// `--targets <file>` is a UTF-8 newline-delimited list of absolute source
-// paths. It is an EMISSION filter at package/module granularity: every target
-// is resolved against the FULL ty project context, but only the target
-// modules' per-file facts are emitted. Module records are GLOBAL scaffolding
-// (they carry no location) and are emitted verbatim for the whole project so
-// the incremental graph equals a full scan; an edge whose target is outside
-// the emitted set carries that target's canonical FQN instead of an opaque id,
-// which the ingestor's cached-fact splice resolves against the reused unit.
-// `--cache-dir`/`--cache-key` locate `<cache-dir>/py/<cache-key>/`: ty
-// resolves through an in-process salsa database, so (exactly as the Rust
-// frontend does for rust-analyzer) the directory carries no separate on-disk
-// compiler cache and creating it keeps the shared store's Python location
-// keyed by the global cache key. Cross-scan fact reuse rides the shared
-// content-addressed per-file fact store, and a fact unit is reusable only when
-// the file's bytes AND its resolution inputs are unchanged.
+// Discovery is a self-walk: the frontend walks the scan root itself, with no
+// target list or module restriction.
 //
-// Usage: pyfrontend <dir> [--module <dir>]... [--id-prefix <p>]
-//        [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [exclude...]
+// Incremental contract: `--cache-dir`/`--cache-key` locate
+// `<cache-dir>/py/<cache-key>/`: ty resolves through an in-process salsa
+// database, so (exactly as the Rust frontend does for rust-analyzer) the
+// directory carries no separate on-disk compiler cache and creating it keeps
+// the shared store's Python location keyed by the global cache key. Cross-scan
+// fact reuse rides the shared content-addressed per-file fact store, and a fact
+// unit is reusable only when the file's bytes AND its resolution inputs are
+// unchanged.
+//
+// Usage: pyfrontend <dir> [--id-prefix <p>]
+//        [--cache-dir <dir>] [--cache-key <key>] [exclude...]
 
 mod environment;
 mod exclusions;
@@ -86,34 +81,11 @@ mod jsonl;
 mod scanner;
 mod unresolved;
 
-use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
 use crate::environment::detect_project_kind;
-use crate::identity::identities_from_targets;
 use crate::scanner::Scanner;
-
-/// Reads the `--targets` list: absolute source paths,
-/// one per line, blanks ignored. `None` — an absent flag, an unreadable file or
-/// an empty list — means NO emission filter (the byte-identical full scan).
-fn read_target_set(path: Option<&str>) -> Option<HashSet<PathBuf>> {
-    let path = path?;
-    let Ok(text) = std::fs::read_to_string(path) else {
-        eprintln!("warning: could not read targets {path}; scanning unfiltered");
-        return None;
-    };
-    let set: HashSet<PathBuf> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            let p = PathBuf::from(l);
-            std::fs::canonicalize(&p).unwrap_or(p)
-        })
-        .collect();
-    if set.is_empty() { None } else { Some(set) }
-}
 
 /// The per-language native-artifact location for the Python frontend,
 /// `<cache-dir>/py/<cache-key>/`. ty
@@ -139,30 +111,32 @@ fn ensure_artifact_dir(cache_dir: Option<&str>, cache_key: Option<&str>) {
 
 pub struct Args {
     root: PathBuf,
-    module_dirs: Vec<PathBuf>,
     excludes: Vec<String>,
     id_prefix: String,
-    targets_path: Option<String>,
     cache_dir: Option<String>,
     cache_key: Option<String>,
 }
 
 fn usage() -> String {
-    "usage: pyfrontend <dir> [--module <dir>]... [--id-prefix <p>] \
-     [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [exclude...]"
+    "usage: pyfrontend <dir> [--id-prefix <p>] \
+     [--cache-dir <dir>] [--cache-key <key>] [exclude...]"
         .to_string()
 }
 
 pub fn parse_args(argv: &[String]) -> Result<Args, String> {
+    // `--list-globs` declares this frontend's claim without scanning.
+    if argv.len() == 1 && argv[0] == "--list-globs" {
+        let json = r#"{"streams":[{"language":"py","globs":["*.py","*.pyi"],"residual":false}]}"#;
+        println!("{json}");
+        std::process::exit(0);
+    }
     let Some(first) = argv.first() else {
         return Err(usage());
     };
     let mut args = Args {
         root: PathBuf::from(first),
-        module_dirs: Vec::new(),
         excludes: Vec::new(),
         id_prefix: "n".to_string(),
-        targets_path: None,
         cache_dir: None,
         cache_key: None,
     };
@@ -170,34 +144,9 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
     while i < argv.len() {
         let next = argv.get(i + 1).cloned();
         match argv[i].as_str() {
-            "--module" => match next {
-                Some(v) => {
-                    let p = if v == "." {
-                        args.root.clone()
-                    } else {
-                        args.root.join(v)
-                    };
-                    args.module_dirs.push(p);
-                    i += 2;
-                }
-                None => {
-                    args.excludes.push(argv[i].clone());
-                    i += 1;
-                }
-            },
             "--id-prefix" => match next {
                 Some(v) => {
                     args.id_prefix = v;
-                    i += 2;
-                }
-                None => {
-                    args.excludes.push(argv[i].clone());
-                    i += 1;
-                }
-            },
-            "--targets" => match next {
-                Some(v) => {
-                    args.targets_path = Some(v);
                     i += 2;
                 }
                 None => {
@@ -240,48 +189,12 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
 
 pub fn run(args: Args) -> io::Result<()> {
     let root = std::fs::canonicalize(&args.root).unwrap_or_else(|_| args.root.clone());
-    let module_dirs: Vec<PathBuf> = args
-        .module_dirs
-        .iter()
-        .map(|d| {
-            // A relative `--module` value resolves against the canonicalised
-            // scan root, never the process CWD; an absolute value passes
-            // through unchanged. `parse_args` composed each relative value as
-            // `args.root.join(value)`, so strip that (possibly relative) root
-            // prefix first — otherwise a relative scan root would be joined
-            // twice. A value that did not come from `args.root` (already raw)
-            // falls through to the direct join.
-            let anchored = if d.is_absolute() {
-                d.clone()
-            } else {
-                match d.strip_prefix(&args.root) {
-                    Ok(rel) => root.join(rel),
-                    Err(_) => root.join(d),
-                }
-            };
-            std::fs::canonicalize(&anchored).unwrap_or(anchored)
-        })
-        .collect();
-    let target_set = read_target_set(args.targets_path.as_deref());
     ensure_artifact_dir(args.cache_dir.as_deref(), args.cache_key.as_deref());
 
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
 
-    // Resolve the target paths to module identities with the same rule the
-    // discovery walk uses (package/module granularity).
-    let mut scanner = Scanner::new(
-        root.clone(),
-        module_dirs,
-        args.excludes,
-        args.id_prefix,
-        None,
-    );
-    let target_identities = target_set.as_ref().map(|set| {
-        let targets: Vec<PathBuf> = set.iter().cloned().collect();
-        identities_from_targets(&targets, |p| scanner.module_fqn_for(p))
-    });
-    scanner.target_identities = target_identities;
+    let mut scanner = Scanner::new(root.clone(), args.excludes, args.id_prefix, None);
 
     let kind = detect_project_kind(&root);
     let file_count = scanner.discover_files().len();

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "sqlfrontend-spike-main-limits",
-  "body": "Program.Main accepts --cache-dir and --cache-key and ignores them, so sqlfrontend keeps no per-language artifact cache of its own, unlike csharpfrontend; and a flag given without a following value is ignored as in the C# frontend, so a trailing --targets with no file reports missing --targets. Upgrade if the sql stream ever needs cached artifacts or a valueless flag must be its own usage error.",
+  "body": "Program.Main accepts --cache-dir and --cache-key and ignores them, so sqlfrontend keeps no per-language artifact cache of its own, unlike csharpfrontend; a valued flag such as --id-prefix given without a following value is silently ignored rather than reported as a missing-value usage error; and Program.Main self-walks the base tree for .sql sources and .sqlproj membership, passing the resulting file list to SchemaEmitter.Run. Upgrade if the sql stream ever needs cached artifacts, or if a valueless flag must be its own usage error.",
   "properties": {},
   "out": [
     {

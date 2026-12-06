@@ -27,12 +27,12 @@
     },
     {
       "kind": "realises",
-      "target": "domain.service.module-selection",
+      "target": "domain.service.structural-file-graphing",
       "properties": {}
     },
     {
       "kind": "realises",
-      "target": "domain.service.structural-file-graphing",
+      "target": "domain.service.scan-orchestration",
       "properties": {}
     }
   ],

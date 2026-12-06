@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -13,7 +12,15 @@ public static class Program
 {
     public static int Main(string[] args)
     {
-        const string usage = "Usage: csharpfrontend <project_dir> [--module <dir>]... [--id-prefix <p>] [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [exclude_globs...]";
+        // `--list-globs` reports this frontend's claimed streams as one JSON
+        // object and exits without scanning.
+        if (args.Length == 1 && args[0] == "--list-globs")
+        {
+            Console.WriteLine("{\"streams\":[{\"language\":\"csharp\",\"globs\":[\"*.cs\",\"*.csx\",\"*.cshtml\",\"*.razor\"],\"residual\":false}]}");
+            return 0;
+        }
+
+        const string usage = "Usage: csharpfrontend <project_dir> [--id-prefix <p>] [--cache-dir <dir>] [--cache-key <key>] [exclude_globs...]";
         if (args.Length == 0 || args[0] == "-h" || args[0] == "--help")
         {
             Console.Error.WriteLine(usage);
@@ -21,44 +28,26 @@ public static class Program
         }
 
         string rootDir = PhysicalPath(args[0]);
-        var moduleDirs = new List<string>();
         var excludePatterns = new List<string>();
         // `--id-prefix <p>` (default "n") keeps opaque ids unique across
         // frontends when a scan merges multiple languages (each frontend
         // starts its counter at `n1`).
         string idPrefix = "n";
-        // The target-set hand-off (the pinned interface): `--targets`
-        // is an emission filter, `--cache-dir`/`--cache-key` locate the shared
-        // per-language artifact directory.
-        string? targetsPath = null;
+        // `--cache-dir`/`--cache-key` locate the shared per-language artifact
+        // directory. There is no target list and no module restriction: the
+        // frontend self-walks the ignore-scoped base tree.
         string? cacheDir = null;
         string? cacheKey = null;
 
         int i = 1;
         while (i < args.Length)
         {
-            if (args[i] == "--module")
-            {
-                i++;
-                if (i < args.Length)
-                {
-                    moduleDirs.Add(PhysicalPath(Path.Combine(rootDir, args[i])));
-                }
-            }
-            else if (args[i] == "--id-prefix")
+            if (args[i] == "--id-prefix")
             {
                 i++;
                 if (i < args.Length)
                 {
                     idPrefix = args[i];
-                }
-            }
-            else if (args[i] == "--targets")
-            {
-                i++;
-                if (i < args.Length)
-                {
-                    targetsPath = args[i];
                 }
             }
             else if (args[i] == "--cache-dir")
@@ -97,14 +86,9 @@ public static class Program
         // front so the location exists and is shared across scans/worktrees.
         EnsureArtifactDir(cacheDir, cacheKey);
 
-        // The target set is an EMISSION filter only. An absent flag, an empty
-        // file, or a file that cannot be read yields "no filter" (the
-        // byte-identical full-scan path) — never "emit nothing".
-        var targetFiles = ReadTargetSet(targetsPath);
-
         try
         {
-            var scanner = new Scanner(rootDir, moduleDirs, excludePatterns, idPrefix, targetFiles);
+            var scanner = new Scanner(rootDir, excludePatterns, idPrefix);
             scanner.Run();
             return 0;
         }
@@ -168,30 +152,6 @@ public static class Program
             Console.Error.WriteLine($"Warning: could not create C# artifact dir under {cacheDir}: {ex.Message}");
         }
     }
-
-    /// Reads the pinned `--targets` list: a UTF-8, newline-delimited file of
-    /// absolute source-file paths, one per line, no header; blank (and
-    /// whitespace-only) lines are ignored. A missing/unreadable file warns and
-    /// yields the empty set, which the caller treats as "no filter".
-    private static HashSet<string> ReadTargetSet(string? path)
-    {
-        var set = new HashSet<string>(StringComparer.Ordinal);
-        if (string.IsNullOrEmpty(path)) return set;
-        try
-        {
-            foreach (var raw in File.ReadLines(path, Encoding.UTF8))
-            {
-                var line = raw.Trim();
-                if (line.Length == 0) continue;
-                set.Add(Path.GetFullPath(line));
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"Warning: could not read targets {path}: {ex.Message}");
-        }
-        return set;
-    }
 }
 
 /// <summary>
@@ -199,29 +159,13 @@ public static class Program
 /// (<see cref="DeclarationEmitter"/> / <see cref="EdgeEmitter"/>) take this
 /// Scanner as a collaborator and use the internal accessors below for id
 /// allocation, the symbol/decl maps, module registration, and unresolved
-/// marking. The state stays on Scanner so the test harness's reflection over
-/// <c>_projectSymbols</c> / <c>CanonicalFqn</c> is preserved.
+/// marking.
 /// </summary>
 public class Scanner
 {
     private readonly string _rootDir;
-    private readonly List<string> _moduleDirs;
     private readonly List<string> _excludePatterns;
     private readonly string _idPrefix;
-
-    // The target-set emission filter (the pinned hand-off). Non-empty
-    // means only the target files' per-file facts are emitted; the full
-    // compilation is still built so every reference resolves exactly.
-    private readonly HashSet<string> _targetFiles;
-    private readonly bool _filtered;
-
-    // Filtered-scan support, populated in a registration prepass over the whole
-    // project (all files, target or not): every declared project symbol (so a
-    // cross-file edge endpoint declared in a non-emitted file is recognised as
-    // project code, not a foreign reference) and the `(parent,name)` groups the
-    // ingestor renders with an overload suffix.
-    private readonly HashSet<ISymbol> _projectSymbols = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<string, int> _methodGroups = new();
 
     private int _nodeCounter = 0;
     private readonly object _lock = new();
@@ -231,15 +175,11 @@ public class Scanner
     private readonly HashSet<string> _emittedModules = new();
     private readonly HashSet<string> _emittedUnresolved = new();
 
-    public Scanner(string rootDir, List<string> moduleDirs, List<string> excludePatterns, string idPrefix,
-                   HashSet<string>? targetFiles = null)
+    public Scanner(string rootDir, List<string> excludePatterns, string idPrefix)
     {
         _rootDir = rootDir;
-        _moduleDirs = moduleDirs;
         _excludePatterns = excludePatterns;
         _idPrefix = idPrefix;
-        _targetFiles = targetFiles ?? new HashSet<string>(StringComparer.Ordinal);
-        _filtered = _targetFiles.Count > 0;
     }
 
     internal string NextId()
@@ -253,7 +193,7 @@ public class Scanner
 
     public void Run()
     {
-        var discovery = new SourceDiscovery(_moduleDirs, _excludePatterns);
+        var discovery = new SourceDiscovery(new List<string>(), _excludePatterns);
         var files = discovery.DiscoverFiles(_rootDir).ToList();
         if (files.Count == 0)
         {
@@ -403,49 +343,27 @@ public class Scanner
             foreach (var u in CompilationLoader.BuildModels(CompilationLoader.CreateCompilation(one), one)) byPath.TryAdd(u.Tree.FilePath, u);
         }
 
-        // An all-targets request (every discovered file selected) is the full
-        // path, so it stays byte-identical to a plain full scan.
-        bool filtered = _filtered && !files.All(f => _targetFiles.Contains(f));
-
         // One semantic model per file, from its emitting compilation, joined
         // back in discovery order.
         var unitModels = files.Where(byPath.ContainsKey).Select(f => byPath[f]).ToList();
 
-        // Collision qualification over every emitted unit (target or not), before
-        // any naming, so a filtered scan names exactly as the full scan does.
+        // Collision qualification over every emitted unit, before any naming.
         CollisionQualifier.Compute(unitModels.Select(u => (u.Model, u.Root, owners.GetValueOrDefault(u.Tree.FilePath))));
 
-        if (filtered)
-        {
-            // Register the whole project's declaration universe and overload
-            // groups before emitting, so a target file's edge to a symbol
-            // declared in a non-emitted file lands on that symbol's canonical
-            // FQN (the cached unit supplies the node).
-            Console.Error.WriteLine($"Target set in force: emitting facts for {files.Count(f => IsTargetFile(f))} of {files.Count} files.");
-            RegisterUniverse(unitModels, owners, compiled);
-        }
-
-        // Pass 1: Collect declarations & emit nodes. Module scaffolding is
-        // global (it is not part of a per-file fact unit), so a non-target file
-        // still contributes its module hierarchy; only its declarations and
-        // edges are withheld.
+        // Pass 1: Collect declarations & emit nodes.
         var declarations = new DeclarationEmitter(this);
         declarations.EmitProjectModules(solutions, projects.Values);
         foreach (var (tree, model, root) in unitModels)
         {
-            declarations.EmitFileAndDeclarations(tree, model, root, emit: !filtered || IsTargetFile(tree.FilePath),
+            declarations.EmitFileAndDeclarations(tree, model, root, emit: true,
                 owner: owners.GetValueOrDefault(tree.FilePath));
         }
 
-        // Pass 2: Semantic walk for edges (calls & uses) — target files only
-        // when a filter is in force.
+        // Pass 2: Semantic walk for edges (calls & uses).
         var edges = new EdgeEmitter(this);
         foreach (var (tree, model, root) in unitModels)
         {
-            if (!filtered || IsTargetFile(tree.FilePath))
-            {
-                edges.EmitEdges(tree, model, root);
-            }
+            edges.EmitEdges(tree, model, root);
         }
     }
 
@@ -490,112 +408,11 @@ public class Scanner
         return compilation.RemoveSyntaxTrees(unpaired.Values);
     }
 
-    /// True when `path` is in the target set (always true with no filter).
-    private bool IsTargetFile(string path) => !_filtered || _targetFiles.Contains(path);
-
-    /// Filtered-scan registration prepass over every compilation: records
-    /// each declared project symbol and counts each method-like declaration's
-    /// `(parent,name)` group so the canonical FQN carries the ingestor's
-    /// overload suffix. `units` holds one entry per emitted file, bound to the
-    /// one compilation that file is emitted from, and only each unit's own
-    /// syntax root is walked — so a file compiled by several projects counts
-    /// its methods once and the group sizes match the emitted records.
-    /// With the SourceOwnership.AssignOwners result (`owners`) and the project
-    /// compilations by project path (`compiled`), a project file registers
-    /// only from its owner's compilation; a file with no owner (projectless
-    /// .cs, or a .csx script) registers from its one compilation.
-    private void RegisterUniverse(List<(SyntaxTree Tree, SemanticModel Model, CompilationUnitSyntax Root)> units,
-                                  Dictionary<string, CsharpProject>? owners = null,
-                                  Dictionary<string, CSharpCompilation>? compiled = null)
-    {
-        foreach (var (tree, model, root) in units)
-        {
-            if (owners != null && compiled != null && owners.TryGetValue(tree.FilePath, out var owner)
-                && (!compiled.TryGetValue(owner.Path, out var ownerCompilation) || model.Compilation != ownerCompilation)) continue;
-            foreach (var member in root.DescendantNodes())
-            {
-                if (member is BaseTypeDeclarationSyntax typeDecl)
-                {
-                    var sym = model.GetDeclaredSymbol(typeDecl);
-                    if (sym != null) _projectSymbols.Add(sym);
-                }
-                else if (member is MethodDeclarationSyntax methodDecl)
-                {
-                    var sym = model.GetDeclaredSymbol(methodDecl);
-                    if (sym != null)
-                    {
-                        _projectSymbols.Add(sym);
-                        CountMethodGroup(sym);
-                    }
-                }
-                else if (member is ConstructorDeclarationSyntax ctorDecl)
-                {
-                    var sym = model.GetDeclaredSymbol(ctorDecl);
-                    if (sym != null)
-                    {
-                        _projectSymbols.Add(sym);
-                        CountMethodGroup(sym);
-                    }
-                }
-                else if (member is PropertyDeclarationSyntax propDecl)
-                {
-                    var propSym = model.GetDeclaredSymbol(propDecl);
-                    if (propSym == null) continue;
-                    if (propSym.GetMethod != null)
-                    {
-                        _projectSymbols.Add(propSym.GetMethod);
-                        CountMethodGroup(propSym.GetMethod);
-                    }
-                    if (propSym.SetMethod != null)
-                    {
-                        _projectSymbols.Add(propSym.SetMethod);
-                        CountMethodGroup(propSym.SetMethod);
-                    }
-                }
-            }
-        }
-    }
-
-    private void CountMethodGroup(IMethodSymbol method)
-    {
-        string key = SymbolNaming.MethodGroupKey(method);
-        _methodGroups[key] = _methodGroups.TryGetValue(key, out var count) ? count + 1 : 1;
-    }
-
-    /// The canonical FQN the ingestor renders for a symbol declared in this
-    /// project, computed from the same `parent`/`name`/`params` the frontend
-    /// emits (SPEC §4 overload rendering).
-    private string CanonicalFqn(ISymbol symbol)
-    {
-        if (symbol is IMethodSymbol method)
-        {
-            string parent = SymbolNaming.GetParentScopeFqn(method);
-            string name = SymbolNaming.EmittedMethodName(method);
-            string fqn = $"{parent}.{name}";
-            if (_methodGroups.TryGetValue(SymbolNaming.MethodGroupKey(method), out var group) && group > 1)
-            {
-                var ps = method.Parameters.Select(SymbolNaming.GetParameterTypeString);
-                fqn += $"({string.Join(",", ps)})";
-            }
-            return fqn;
-        }
-        // A type renders `parent.name`, where `parent` is exactly what the
-        // emitted struct record carries (the containing type's FQN, the
-        // collision-qualified project scope, or the namespace); an empty
-        // (global-namespace) parent renders the bare name, never `.name`.
-        string typeParent = SymbolNaming.GetParentScopeFqn(symbol);
-        string typeName = SymbolNaming.GetTypeNameWithArity((INamedTypeSymbol)symbol);
-        return typeParent.Length == 0 ? typeName : $"{typeParent}.{typeName}";
-    }
-
-    /// Resolves an edge endpoint: the opaque id when the target symbol is part
-    /// of the emitted (target) set, else the canonical FQN when it is project
-    /// code declared in a non-emitted file (the cached unit supplies its node).
-    /// A shared file's declaration seen from any compiling project maps by its
-    /// declaration site to the one emitted/registered symbol — the owning
-    /// project's — so every project's references land on one identity.
-    /// Returns false for a foreign symbol (external/stdlib), which becomes an
-    /// unresolved edge exactly as in a full scan.
+    /// Resolves an edge endpoint to the emitted symbol's opaque id. A shared
+    /// file's declaration seen from any compiling project maps by its
+    /// declaration site to the one emitted instance — the owning project's — so
+    /// every project's references land on one identity. Returns false for a
+    /// foreign symbol (external/stdlib), which becomes an unresolved edge.
     internal bool TryResolveEndpoint(ISymbol symbol, out string endpoint)
     {
         // A constructed generic member maps to its definition.
@@ -607,22 +424,17 @@ public class Scanner
                 endpoint = id;
                 return true;
             }
-            if (_filtered && _projectSymbols.Contains(symbol))
-            {
-                endpoint = CanonicalFqn(symbol);
-                return true;
-            }
             if (attempt == 1 || symbol.DeclaringSyntaxReferences.IsEmpty) break;
 
             // A symbol seen through another compilation (a project reference,
             // retargeted or not, or another project's copy of a shared file)
             // is a different instance: map it back by its declaration site —
             // text offsets, so independent of the compilation that parsed it.
-            int known = _symbolToId.Count + _projectSymbols.Count;
+            int known = _symbolToId.Count;
             if (_declSitesCount != known)
             {
                 _declSites.Clear();
-                foreach (var s in _symbolToId.Keys.Concat(_projectSymbols))
+                foreach (var s in _symbolToId.Keys)
                 {
                     foreach (var r in s.DeclaringSyntaxReferences)
                         _declSites.TryAdd((r.SyntaxTree.FilePath, r.Span.Start, s.Kind, s.MetadataName), s);
@@ -642,7 +454,7 @@ public class Scanner
     }
 
     // Declaration-site index (path, start, kind, metadata name) -> the emitted
-    // or registered symbol, rebuilt lazily when either set has grown.
+    // symbol, rebuilt lazily when the emitted set has grown.
     private readonly Dictionary<(string, int, SymbolKind, string), ISymbol> _declSites = new();
     private int _declSitesCount = -1;
 

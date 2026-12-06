@@ -15,11 +15,6 @@
     },
     {
       "kind": "contains",
-      "target": "domain.entity.classification-config",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "domain.entity.java-package",
       "properties": {}
     },

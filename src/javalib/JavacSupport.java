@@ -1,4 +1,3 @@
-import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.util.*;
 import javax.tools.*;
 import java.nio.file.*;
@@ -119,65 +118,4 @@ class JavacSupport {
         }
     }
 
-    /** Options-aware crash isolation (the targeted scan's classpath probe). */
-    static List<Path> findCrashingFiles(JavaCompiler compiler, StandardJavaFileManager fm,
-            List<Path> files, List<String> opts) {
-        System.err.println("[" + Progress.elapsed() + "] binary-searching " + files.size()
-            + " files; each probe re-parses+re-attributes a chunk (slow)...");
-        List<Path> crashing = new ArrayList<>();
-        findCrashingFiles(compiler, fm, files, 0, files.size(), crashing, opts);
-        return crashing;
-    }
-
-    static void findCrashingFiles(JavaCompiler compiler, StandardJavaFileManager fm,
-            List<Path> files, int lo, int hi, List<Path> out, List<String> opts) {
-        if (lo >= hi) return;
-        if (hi - lo == 1) {
-            System.err.println("  [" + Progress.elapsed() + "] crashing file: " + files.get(lo));
-            out.add(files.get(lo));
-            return;
-        }
-        int mid = (lo + hi) / 2;
-        System.err.println("[" + Progress.elapsed() + "] probing chunk [" + lo + "," + mid + ") of "
-            + files.size() + " (" + (mid - lo) + " files)...");
-        if (chunkCrashes(compiler, fm, files.subList(lo, mid), opts)) {
-            findCrashingFiles(compiler, fm, files, lo, mid, out, opts);
-        }
-        System.err.println("[" + Progress.elapsed() + "] probing chunk [" + mid + "," + hi + ") of "
-            + files.size() + " (" + (hi - mid) + " files)...");
-        if (chunkCrashes(compiler, fm, files.subList(mid, hi), opts)) {
-            findCrashingFiles(compiler, fm, files, mid, hi, out, opts);
-        }
-    }
-
-    static boolean chunkCrashes(JavaCompiler compiler, StandardJavaFileManager fm,
-            List<Path> chunk, List<String> opts) {
-        if (chunk.isEmpty()) return false;
-        try {
-            var task = newTask(compiler, fm, chunk, opts);
-            for (var u : task.parse()) {}
-            for (var u : task.analyze()) {}
-            return false;
-        } catch (Throwable t) {
-            return true;
-        }
-    }
-
-    /** Parses every file and maps its absolute path to its package name. */
-    static Map<Path, String> packageMap(JavaCompiler compiler, List<Path> files) {
-        Map<Path, String> out = new LinkedHashMap<>();
-        if (files.isEmpty()) return out;
-        var fm = compiler.getStandardFileManager(null, null, null);
-        try {
-            var task = newTask(compiler, fm, files);
-            for (CompilationUnitTree u : task.parse()) {
-                String p = u.getPackageName() == null ? "" : u.getPackageName().toString();
-                out.put(Paths.get(u.getSourceFile().toUri()).toAbsolutePath().normalize(), p);
-            }
-        } catch (Throwable t) {
-            System.err.println("WARNING: package parse failed: " + t);
-            for (Path f : files) out.putIfAbsent(f.toAbsolutePath().normalize(), "");
-        }
-        return out;
-    }
 }

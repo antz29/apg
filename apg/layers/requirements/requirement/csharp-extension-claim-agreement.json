@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "csharp-extension-claim-agreement",
-  "body": "Language detection, the incremental language map, the C# frontend and the structural scanner share one csharp claim of `.cs`, `.csx`, `.cshtml` and `.razor`, the C# frontend parsing `.csx` as a C# script.",
+  "body": "The C# frontend's declared globs and the incremental language map share one csharp claim of `.cs`, `.csx`, `.cshtml` and `.razor`, the C# frontend parsing `.csx` as a C# script.",
   "properties": {
     "feature": "csharp-projects"
   },

@@ -22,16 +22,15 @@ fn open_worktree_sha(wt: &Path) -> String {
 }
 
 /// The live database's own single `Scan` row, as
-/// `(git_sha, git_clean, content_key, scanned_at, modules)` — the recorded state
-/// the DB accounts for itself. `apg::git::db_recorded_scan` reads the same row;
-/// this also exposes the scan's `scanned_at` (a re-anchor must preserve it) and
-/// its `--module` selection (a re-anchor must preserve that too).
-fn db_scan_row(apg: &Path) -> (String, String, String, String, String) {
+/// `(git_sha, git_clean, content_key, scanned_at)` — the recorded state the DB
+/// accounts for itself. `apg::git::db_recorded_scan` reads the same row; this
+/// also exposes the scan's `scanned_at` (a re-anchor must preserve it).
+fn db_scan_row(apg: &Path) -> (String, String, String, String) {
     let db = apg::artifacts::ArtifactDb::open(apg).unwrap();
     let conn = db.conn().unwrap();
     let (_, rows) = apg::splice::seed::query_rows(
         &conn,
-        "MATCH (s:Scan) RETURN s.git_sha, s.git_clean, s.content_key, s.scanned_at, s.modules",
+        "MATCH (s:Scan) RETURN s.git_sha, s.git_clean, s.content_key, s.scanned_at",
     )
     .unwrap();
     assert_eq!(rows.len(), 1, "the database carries exactly one Scan row");
@@ -41,7 +40,6 @@ fn db_scan_row(apg: &Path) -> (String, String, String, String, String) {
         apg::splice::seed::cell(row, 1),
         apg::splice::seed::cell(row, 2),
         apg::splice::seed::cell(row, 3),
-        apg::splice::seed::cell(row, 4),
     )
 }
 
@@ -72,7 +70,7 @@ mod e2e {
         assert!(refusal_message(&apg).is_none());
         let cur = git_state(&apg);
         assert_eq!(
-            staleness_line(&apg, &cur, None),
+            staleness_line(&apg, &cur),
             format!("Git state: recorded {sha}@true vs current {sha}@true → FRESH")
         );
         testutil::remove(&repo);
@@ -95,7 +93,7 @@ mod e2e {
             "refusal message: {msg}"
         );
         assert!(msg.contains("run `apg scan` before mutating"), "{msg}");
-        assert!(staleness_line(&apg, &git_state(&apg), None).contains("→ STALE"));
+        assert!(staleness_line(&apg, &git_state(&apg)).contains("→ STALE"));
         testutil::remove(&repo);
     }
 
@@ -179,7 +177,7 @@ mod e2e {
         assert!(!is_fresh(&apg), "not a git repo → nothing to reuse");
         assert!(refusal_message(&apg).is_none());
         assert_eq!(
-            staleness_line(&apg, &git_state(&apg), None),
+            staleness_line(&apg, &git_state(&apg)),
             "Git state: N/A (not a git repo)"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -197,7 +195,7 @@ mod e2e {
         // !is_fresh for this N/A gate case.
         assert!(!is_fresh(&apg));
         assert_eq!(
-            staleness_line(&apg, &git_state(&apg), None),
+            staleness_line(&apg, &git_state(&apg)),
             format!("Git state: no scan yet (current {}@true)", repo.head_sha())
         );
         testutil::remove(&repo);
@@ -307,7 +305,7 @@ mod e2e {
         );
         assert!(!is_fresh(&apg), "a byte edit must invalidate freshness");
         assert!(is_stale(&apg));
-        assert!(staleness_line(&apg, &git_state(&apg), None).contains("→ STALE"));
+        assert!(staleness_line(&apg, &git_state(&apg)).contains("→ STALE"));
         testutil::remove(&repo);
     }
 
@@ -343,7 +341,7 @@ mod e2e {
         );
         assert!(is_fresh(&apg), "adding an ignored file must stay fresh");
         assert!(!is_stale(&apg), "an ignored file is never stale");
-        let line = staleness_line(&apg, &after_add, None);
+        let line = staleness_line(&apg, &after_add);
         assert!(
             line.ends_with("→ FRESH"),
             "an ignored file must print FRESH: {line}"
@@ -362,7 +360,7 @@ mod e2e {
         );
         assert!(is_fresh(&apg), "editing an ignored file must stay fresh");
         assert!(!is_stale(&apg), "an ignored file is never stale");
-        let line = staleness_line(&apg, &after_edit, None);
+        let line = staleness_line(&apg, &after_edit);
         assert!(
             line.ends_with("→ FRESH"),
             "an edited ignored file must print FRESH: {line}"
@@ -391,7 +389,7 @@ mod e2e {
             "a tracked byte edit must invalidate freshness"
         );
         assert!(is_stale(&apg));
-        let line = staleness_line(&apg, &git_state(&apg), None);
+        let line = staleness_line(&apg, &git_state(&apg));
         assert!(line.contains("→ STALE"), "{line}");
         assert!(line.contains("differing: content key"), "{line}");
         testutil::remove(&repo);
@@ -419,7 +417,7 @@ mod e2e {
             "an untracked, unignored file must invalidate freshness"
         );
         assert!(is_stale(&apg));
-        let line = staleness_line(&apg, &git_state(&apg), None);
+        let line = staleness_line(&apg, &git_state(&apg));
         assert!(line.contains("→ STALE"), "{line}");
         assert!(line.contains("differing: content key"), "{line}");
         testutil::remove(&repo);
@@ -442,7 +440,7 @@ mod e2e {
         // Fresh agreement: the captured state is exactly what is_fresh reads.
         let fresh = git_state(&apg);
         assert!(
-            is_fresh(&apg) && is_fresh_with_state(&apg, &fresh, None),
+            is_fresh(&apg) && is_fresh_with_state(&apg, &fresh),
             "a fresh tree must read fresh through both entry points"
         );
 
@@ -454,7 +452,7 @@ mod e2e {
         drop(f);
         let touched = git_state(&apg);
         assert!(
-            is_fresh(&apg) && is_fresh_with_state(&apg, &touched, None),
+            is_fresh(&apg) && is_fresh_with_state(&apg, &touched),
             "a touch without a byte change must stay fresh through both entry points"
         );
 
@@ -468,7 +466,7 @@ mod e2e {
             "the untracked file must dirty the tree"
         );
         assert!(
-            is_fresh_with_state(&apg, &s1, None),
+            is_fresh_with_state(&apg, &s1),
             "the predicate must consume the captured state, not re-read the tree"
         );
         assert!(
@@ -490,7 +488,7 @@ mod e2e {
         );
         let edited = git_state(&apg);
         assert!(
-            !is_fresh(&apg) && !is_fresh_with_state(&apg, &edited, None),
+            !is_fresh(&apg) && !is_fresh_with_state(&apg, &edited),
             "a one-byte edit at the same sha must read stale through both entry points"
         );
         testutil::remove(&repo);
@@ -543,19 +541,19 @@ mod e2e {
             "an empty pending set and a matching shape is fresh"
         );
         assert!(
-            staleness_line(&apg, &git_state(&apg), None).contains("→ FRESH"),
+            staleness_line(&apg, &git_state(&apg)).contains("→ FRESH"),
             "the baseline line must print FRESH"
         );
         assert_eq!(
             is_fresh(&apg),
-            staleness_line(&apg, &git_state(&apg), None).contains("→ FRESH")
+            staleness_line(&apg, &git_state(&apg)).contains("→ FRESH")
         );
         // Recorded DIRTY tree, then its dirty content changes at the same sha.
         repo.write("scratch.txt", "one");
         testutil::write_scan_meta(&apg, Some(&sha), false, "2026-09-07T00:00:00Z");
         assert!(is_fresh(&apg));
         repo.write("scratch.txt", "two");
-        let line = staleness_line(&apg, &git_state(&apg), None);
+        let line = staleness_line(&apg, &git_state(&apg));
         assert!(!is_fresh(&apg), "content digest changed at the same sha");
         assert!(line.contains("→ STALE"), "printed line: {line}");
         assert!(!line.contains("→ FRESH"), "printed line: {line}");
@@ -600,7 +598,7 @@ mod e2e {
         drop(db);
         assert!(!is_fresh(&apg), "a dirty durable row must never read fresh");
         assert!(is_stale(&apg));
-        let line = staleness_line(&apg, &git_state(&apg), None);
+        let line = staleness_line(&apg, &git_state(&apg));
         assert!(line.contains("→ STALE"), "printed line: {line}");
         assert_eq!(is_fresh(&apg), line.contains("→ FRESH"));
         testutil::remove(&repo);
@@ -624,7 +622,7 @@ mod e2e {
             "a pending-removal identity must never read fresh"
         );
         assert!(is_stale(&apg));
-        let line = staleness_line(&apg, &git_state(&apg), None);
+        let line = staleness_line(&apg, &git_state(&apg));
         assert!(line.contains("→ STALE"), "printed line: {line}");
         assert_eq!(is_fresh(&apg), line.contains("→ FRESH"));
         testutil::remove(&repo);
@@ -649,7 +647,7 @@ mod e2e {
             "a table shape this binary does not recognise must never read fresh"
         );
         assert!(is_stale(&apg));
-        let line = staleness_line(&apg, &git_state(&apg), None);
+        let line = staleness_line(&apg, &git_state(&apg));
         assert!(line.contains("→ STALE"), "printed line: {line}");
         assert_eq!(is_fresh(&apg), line.contains("→ FRESH"));
         testutil::remove(&repo);
@@ -690,65 +688,12 @@ mod e2e {
             vec!["sha", "cleanliness"],
             "collect-all must report BOTH differing inputs in its single result"
         );
-        let line = staleness_line(&apg, &state, None);
+        let line = staleness_line(&apg, &state);
         assert!(
             line.contains("differing: sha, cleanliness"),
             "printed line: {line}"
         );
         assert_eq!(is_fresh(&apg), line.contains("→ FRESH"));
-        testutil::remove(&repo);
-
-        // MODULE SELECTION: a requested set differing from the recorded one is
-        // STALE, and the printed line agrees with the requested-set predicate
-        // (not the flagless `is_fresh`, which skips the comparison). Recording
-        // that same selection makes it FRESH; a whole-tree request (empty) then
-        // differs from the subtree record once more. Both directions hold.
-        let repo = fixture_repo("fresh-modules");
-        let sha = repo.head_sha();
-        let apg = repo.apg_root();
-        testutil::touch_db(&apg);
-        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
-        let requested = vec!["/abs/module/a".to_string()];
-        let state = git_state(&apg);
-        assert!(
-            is_fresh(&apg),
-            "a whole-tree recorded scan with no requested set is fresh"
-        );
-        assert!(
-            !is_fresh_with_state(&apg, &state, Some(requested.as_slice())),
-            "a requested subtree against a whole-tree record is not fresh"
-        );
-        let line = staleness_line(&apg, &state, Some(requested.as_slice()));
-        assert!(
-            line.contains("→ STALE (differing: modules)"),
-            "printed line: {line}"
-        );
-        assert_eq!(
-            is_fresh_with_state(&apg, &state, Some(requested.as_slice())),
-            line.contains("→ FRESH")
-        );
-        // The recorded selection now equals the requested one → FRESH.
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.conn()
-            .unwrap()
-            .query("MATCH (s:Scan) SET s.modules = '/abs/module/a'")
-            .unwrap();
-        drop(db);
-        let state = git_state(&apg);
-        let fresh_line = staleness_line(&apg, &state, Some(requested.as_slice()));
-        assert!(fresh_line.contains("→ FRESH"), "printed line: {fresh_line}");
-        assert_eq!(
-            is_fresh_with_state(&apg, &state, Some(requested.as_slice())),
-            fresh_line.contains("→ FRESH")
-        );
-        // A whole-tree request (empty set) against the subtree record differs.
-        let whole: Vec<String> = Vec::new();
-        let whole_line = staleness_line(&apg, &state, Some(whole.as_slice()));
-        assert!(
-            whole_line.contains("→ STALE (differing: modules)"),
-            "printed line: {whole_line}"
-        );
-        assert!(!is_fresh_with_state(&apg, &state, Some(whole.as_slice())));
         testutil::remove(&repo);
     }
 
@@ -1089,44 +1034,40 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/db.lbug); run via cargo test-e2e"]
     fn staleness_line_names_each_differing_freshness_input() {
         // The printed STALE line's `differing:` list is exactly the predicate's
-        // list: the same inputs, in the same order, joined by `, `. The
-        // requested-set form threads the module selection into both.
-        let assert_line_names_with =
-            |apg: &Path, labels: &[&'static str], requested: Option<&[String]>| {
-                let state = git_state(apg);
-                let differing = match freshness_differences_with(apg, &state, requested) {
-                    FreshnessSnapshot::Stale { differing, .. } => differing,
-                    FreshnessSnapshot::NotApplicable { .. } => {
-                        panic!("a flipped input must never be not-applicable")
-                    }
-                    FreshnessSnapshot::Fresh { .. } => {
-                        panic!("a differing input must never read fresh")
-                    }
-                    FreshnessSnapshot::Contended { .. } => {
-                        panic!("a differing input must never read contended")
-                    }
-                };
-                assert!(
-                    !differing.is_empty(),
-                    "a stale verdict always names at least one differing input"
-                );
-                assert_eq!(
-                    differing,
-                    labels.to_vec(),
-                    "the predicate must report exactly the flipped inputs"
-                );
-                let line = staleness_line(apg, &state, requested);
-                assert!(
-                    line.contains(&format!("→ STALE (differing: {})", labels.join(", "))),
-                    "the printed STALE line must name the same inputs the predicate reports: {line}"
-                );
-                assert!(
-                    !line.contains("→ FRESH"),
-                    "a line naming a differing input must never read FRESH: {line}"
-                );
+        // list: the same inputs, in the same order, joined by `, `.
+        let assert_line_names = |apg: &Path, labels: &[&'static str]| {
+            let state = git_state(apg);
+            let differing = match freshness_differences(apg, &state) {
+                FreshnessSnapshot::Stale { differing, .. } => differing,
+                FreshnessSnapshot::NotApplicable { .. } => {
+                    panic!("a flipped input must never be not-applicable")
+                }
+                FreshnessSnapshot::Fresh { .. } => {
+                    panic!("a differing input must never read fresh")
+                }
+                FreshnessSnapshot::Contended { .. } => {
+                    panic!("a readable fixture must never read contended")
+                }
             };
-        let assert_line_names =
-            |apg: &Path, labels: &[&'static str]| assert_line_names_with(apg, labels, None);
+            assert!(
+                !differing.is_empty(),
+                "a stale verdict always names at least one differing input"
+            );
+            assert_eq!(
+                differing,
+                labels.to_vec(),
+                "the predicate must report exactly the flipped inputs"
+            );
+            let line = staleness_line(apg, &state);
+            assert!(
+                line.contains(&format!("→ STALE (differing: {})", labels.join(", "))),
+                "the printed STALE line must name the same inputs the predicate reports: {line}"
+            );
+            assert!(
+                !line.contains("→ FRESH"),
+                "a line naming a differing input must never read FRESH: {line}"
+            );
+        };
 
         // FRESH stays bare: the byte-identical pre-collect-all line, no
         // parenthetical.
@@ -1136,7 +1077,7 @@ mod e2e {
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert_eq!(
-            staleness_line(&apg, &git_state(&apg), None),
+            staleness_line(&apg, &git_state(&apg)),
             format!("Git state: recorded {sha}@true vs current {sha}@true → FRESH"),
             "FRESH must stay bare (no differing parenthetical)"
         );
@@ -1154,7 +1095,7 @@ mod e2e {
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         std::fs::write(&socket, b"retired daemon artifact").unwrap();
         assert_eq!(
-            staleness_line(&apg, &git_state(&apg), None),
+            staleness_line(&apg, &git_state(&apg)),
             format!("Git state: recorded {sha}@true vs current {sha}@true → FRESH"),
             "a stray socket artifact must not add a differing label"
         );
@@ -1277,28 +1218,6 @@ mod e2e {
         .unwrap();
         drop(db);
         assert_line_names(&apg, &["content key", "sha"]);
-        testutil::remove(&repo);
-
-        // `modules`: the requested resolved `--module` set differs from the
-        // recorded selection. A whole-tree record (empty modules) read with one
-        // requested subtree names `modules` and only it.
-        let repo = fixture_repo("stale-line-modules");
-        let sha = repo.head_sha();
-        let apg = repo.apg_root();
-        testutil::touch_db(&apg);
-        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
-        let requested = vec!["/abs/module/a".to_string()];
-        assert_line_names_with(&apg, &["modules"], Some(requested.as_slice()));
-        // A recorded subtree selection read with a whole-tree request (empty
-        // set) differs the same way, in the other direction.
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.conn()
-            .unwrap()
-            .query("MATCH (s:Scan) SET s.modules = '/abs/module/a'")
-            .unwrap();
-        drop(db);
-        let whole: Vec<String> = Vec::new();
-        assert_line_names_with(&apg, &["modules"], Some(whole.as_slice()));
         testutil::remove(&repo);
     }
 
@@ -1844,9 +1763,8 @@ mod e2e {
 
     /// A durable commit re-anchors the staleness gate's recorded state: the
     /// database's own `Scan` row is rewritten to the post-commit git state
-    /// (sha, clean, content-identity key), while the scan's `scanned_at` and
-    /// its resolved `--module` selection are preserved — a re-anchor never
-    /// re-scans.
+    /// (sha, clean, content-identity key), while the scan's `scanned_at` is
+    /// preserved — a re-anchor never re-scans.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/process); run via cargo test-e2e"]
     fn reanchor_rewrites_the_database_scan_row() {
@@ -1856,23 +1774,7 @@ mod e2e {
         let sha0 = repo.head_sha();
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha0), true, "2026-09-07T00:00:00Z");
-        // A narrowed scan records its resolved `--module` selection on the row;
-        // record one here so the re-anchor has a non-empty value to carry.
-        let selection = "/tmp/one\n/tmp/two";
-        {
-            let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-            let conn = db.conn().unwrap();
-            conn.query(&format!(
-                "MATCH (s:Scan) SET s.modules = {}",
-                apg::artifacts::lit(selection)
-            ))
-            .unwrap();
-        }
-        let (_, _, _, scanned_at, recorded_modules) = db_scan_row(&apg);
-        assert_eq!(
-            recorded_modules, selection,
-            "the fixture row records the module selection before the re-anchor"
-        );
+        let (_, _, _, scanned_at) = db_scan_row(&apg);
         let new_sha = "abcd1234";
         reanchor_scan_meta(
             &apg,
@@ -1883,7 +1785,7 @@ mod e2e {
             },
         )
         .unwrap();
-        let (sha, clean, key, at, modules) = db_scan_row(&apg);
+        let (sha, clean, key, at) = db_scan_row(&apg);
         assert_eq!(sha, new_sha, "the row records the re-anchored sha");
         assert_eq!(
             clean, "false",
@@ -1894,10 +1796,6 @@ mod e2e {
             "the content-identity key is rewritten across the re-anchor"
         );
         assert_eq!(at, scanned_at, "a re-anchor preserves the scan's timestamp");
-        assert_eq!(
-            modules, selection,
-            "a re-anchor preserves the recorded module selection byte-for-byte"
-        );
         // The recorded state now matches the new state → fresh.
         assert_eq!(
             db_recorded_scan(&apg),
@@ -1905,7 +1803,6 @@ mod e2e {
                 sha: new_sha.to_string(),
                 clean: false,
                 content_key: Some("reanchored-key".to_string()),
-                modules: selection.to_string(),
             })
         );
         testutil::remove(&repo);
@@ -2472,7 +2369,7 @@ mod e2e {
             "a scan is not the contention fix: {msg}"
         );
 
-        let line = staleness_line(&apg, &git_state(&apg), None);
+        let line = staleness_line(&apg, &git_state(&apg));
         assert!(
             line.contains(&db_display),
             "the terminal line must name the database path: {line}"
@@ -2527,7 +2424,7 @@ mod e2e {
                 "the refusal message must name `{label}`: {msg}"
             );
         }
-        let line = staleness_line(&apg, &git_state(&apg), None);
+        let line = staleness_line(&apg, &git_state(&apg));
         assert!(
             line.contains("→ STALE (differing: "),
             "a genuine difference must print the stale line: {line}"
@@ -2568,7 +2465,7 @@ mod e2e {
             other => panic!("a missing db.lbug must read NotApplicable, got {other:?}"),
         }
 
-        let line = staleness_line(&apg, &state, None);
+        let line = staleness_line(&apg, &state);
         assert!(
             line.contains("no scan yet"),
             "an absent database reads as no scan yet: {line}"
@@ -2640,7 +2537,7 @@ mod e2e {
         let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let snapshot = freshness_differences(&apg, &state);
             let refusal = refusal_message(&apg);
-            let line = staleness_line(&apg, &state, None);
+            let line = staleness_line(&apg, &state);
             let fresh = is_fresh(&apg);
             let stale = is_stale(&apg);
             (snapshot, refusal, line, fresh, stale)

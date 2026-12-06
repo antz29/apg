@@ -85,38 +85,50 @@ test("each ES-module file is its own namespace (same class name in two files)", 
   assert.notEqual(parents[0], parents[1], "the two files are distinct namespaces")
 })
 
-// A two-package npm workspace: the module selection cases select package `a`.
+// A two-package npm workspace: the self-walk discovers both packages. Each
+// package carries a declaration, and between them the fixture covers every
+// JavaScript/TypeScript extension the one ts stream claims
+// (`.ts/.tsx/.js/.jsx/.mjs/.cjs`), so the flagless run proves it emits facts
+// for every package and every source — not just `.ts`.
 const workspace = {
   "package.json": JSON.stringify({ name: "root", private: true, workspaces: ["packages/*"] }),
   "packages/a/package.json": JSON.stringify({ name: "a", private: true }),
-  "packages/a/a.ts": "export const a = 1\n",
+  "packages/a/a.ts": "export class A {}\n",
+  "packages/a/extra.js": "function aJs() {}\n",
+  "packages/a/extra.mjs": "function aMjs() {}\n",
   "packages/b/package.json": JSON.stringify({ name: "b", private: true }),
-  "packages/b/b.ts": "export const b = 2\n",
+  "packages/b/b.tsx": "export class B {}\n",
+  "packages/b/extra.jsx": "function bJsx() {}\n",
+  "packages/b/extra.cjs": "function bCjs() {}\n",
 }
 
 const filePaths = (records: any[]) =>
   records.filter((r) => r.type === "file").map((r) => r.path).sort()
 
-test("--module selects the named workspace package in relative and absolute form", () => {
+test("self-walks the whole base tree: no flags emit every workspace package", () => {
   fixture(workspace, (dir) => {
-    const relative = filePaths(run(dir, ["--module", "packages/a"]))
-    assert.equal(relative.length, 1, "only package a's file record is emitted")
-    assert.ok(relative[0].endsWith(path.join("packages", "a", "a.ts")))
+    const records = run(dir)
 
-    const absolute = filePaths(run(dir, ["--module", path.join(dir, "packages", "a")]))
-    assert.deepEqual(absolute, relative, "the absolute form admits the identical set")
-  })
-})
+    // Both workspace packages become modules, with no flags selecting them.
+    const modules = records.filter((r) => r.type === "module").map((r) => r.fqn).sort()
+    assert.deepEqual(modules, ["a", "b"], "both workspace packages become modules")
 
-test("--module spelled through a symlinked package dir selects the same package", (t) => {
-  fixture(workspace, (dir) => {
-    try {
-      fs.symlinkSync(path.join(dir, "packages", "a"), path.join(dir, "alias"), "dir")
-    } catch {
-      t.skip("symlink creation denied on this platform")
-      return
+    // Every source file is claimed across every JS/TS extension.
+    const files = filePaths(records)
+    assert.equal(files.length, 6, "every workspace source file is emitted")
+    for (const rel of ["a/a.ts", "a/extra.js", "a/extra.mjs", "b/b.tsx", "b/extra.jsx", "b/extra.cjs"]) {
+      assert.ok(files.some((p) => p.endsWith(path.join(...rel.split("/")))), `packages/${rel} emitted`)
     }
-    const linked = filePaths(run(dir, ["--module", "alias"]))
-    assert.deepEqual(linked, filePaths(run(dir, ["--module", "packages/a"])))
+
+    // Every package's declarations appear (JS/JSX included), proving the walk
+    // emits facts for both discovered packages, not only the first.
+    const declared = new Set(
+      records
+        .filter((r) => r.type === "struct" || r.type === "function")
+        .map((r) => `${r.parent}.${r.name}`),
+    )
+    for (const fqn of ["a.a.A", "a.extra.aJs", "a.extra.aMjs", "b.b.B", "b.extra.bJsx", "b.extra.bCjs"]) {
+      assert.ok(declared.has(fqn), `${fqn} declaration emitted`)
+    }
   })
 })

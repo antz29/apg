@@ -1,8 +1,7 @@
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::builder::Structure;
-use crate::config::{glob_match, StructuralScope};
 use crate::discovery::{in_scope, is_pruned_dir, stream_for_path, under_excluded_tree};
 use crate::formats::dockerfile::emit_dockerfile;
 use crate::formats::emit_misc;
@@ -615,94 +614,32 @@ mod unit {
         let wt = Path::new("/repo/.worktrees/proj");
         assert!(!under_excluded_tree(wt, wt));
 
-        // `--exclude-path` substrings and the config-scope include/exclude globs.
-        let scope = StructuralScope {
-            include: vec!["src/**".into()],
-            exclude: vec!["src/gen/**".into()],
-            code_type: None,
-        };
+        // `--exclude-path` substrings and the pruned-tree boundary.
         let base = Path::new("/repo");
-        assert!(in_scope(
-            Path::new("/repo/src/a.sh"),
-            root,
-            base,
-            &[],
-            &[],
-            &scope
-        ));
-        assert!(!in_scope(
-            Path::new("/repo/src/gen/a.sh"),
-            root,
-            base,
-            &[],
-            &[],
-            &scope
-        ));
-        assert!(!in_scope(
-            Path::new("/repo/docs/a.md"),
-            root,
-            base,
-            &[],
-            &[],
-            &scope
-        ));
+        assert!(in_scope(Path::new("/repo/src/a.sh"), root, base, &[]));
         assert!(!in_scope(
             Path::new("/repo/src/a.sh"),
             root,
             base,
-            &[],
-            &["src".into()],
-            &scope
+            &["src".into()]
         ));
-        assert!(!in_scope(
-            Path::new("/repo/target/a.sh"),
-            root,
-            base,
-            &[],
-            &[],
-            &scope
-        ));
-        let modules = vec![PathBuf::from("/repo/src")];
-        assert!(in_scope(
-            Path::new("/repo/src/a.sh"),
-            root,
-            base,
-            &modules,
-            &[],
-            &StructuralScope::default()
-        ));
-        assert!(!in_scope(
-            Path::new("/repo/docs/a.md"),
-            root,
-            base,
-            &modules,
-            &[],
-            &StructuralScope::default()
-        ));
-
-        // glob_match
-        assert!(glob_match("**/*.md", "docs/a.md"));
-        assert!(glob_match("a?c", "abc"));
-        assert!(glob_match("*.md", "a.md"));
-        assert!(!glob_match("*.md", "a.txt"));
+        assert!(!in_scope(Path::new("/repo/target/a.sh"), root, base, &[]));
     }
 
-    /// The structural scope predicate declines the repo-relative
-    /// `.opencode/agents/` tree — each definition there is the agent frontend's
-    /// sole claim — while the rest of `.opencode` (its Markdown included) stays
-    /// claimed.
+    /// The claim predicate declines the repo-relative `.opencode/agents/` tree
+    /// — each definition there is the agent frontend's sole claim — while the
+    /// rest of `.opencode` (its Markdown included) stays claimed.
     #[test]
     fn scope_rejects_agent_definitions_but_claims_other_opencode_markdown() {
         let root = Path::new("/repo");
         let base = Path::new("/repo");
-        let scope = StructuralScope::default();
 
         for rel in [
             ".opencode/agents/implementer.md",
             ".opencode/agents/nested/notes.md",
         ] {
             assert!(
-                !in_scope(&base.join(rel), root, base, &[], &[], &scope),
+                !in_scope(&base.join(rel), root, base, &[]),
                 "{rel} must be excluded from the structural claim scope"
             );
         }
@@ -713,9 +650,66 @@ mod unit {
             ".opencode/agents.md",
         ] {
             assert!(
-                in_scope(&base.join(rel), root, base, &[], &[], &scope),
+                in_scope(&base.join(rel), root, base, &[]),
                 "{rel} must stay claimed by the structural scanner"
             );
+        }
+    }
+
+    /// The `--list-globs` declaration covers every structural stream, has one
+    /// residual `misc` catch-all, and leaves code extensions to the code
+    /// frontends. (Never calls `parse_args(["--list-globs"])` — it exits.)
+    #[test]
+    fn declared_globs_cover_structural_streams_and_leave_code_to_frontends() {
+        let table = crate::cli::DECLARED_GLOBS;
+
+        // (a) every structural stream id is declared.
+        let ids: BTreeSet<&str> = table.iter().map(|(id, ..)| *id).collect();
+        for want in [
+            "md",
+            "sh",
+            "yaml",
+            "json",
+            "toml",
+            "xml",
+            "dockerfile",
+            "makefile",
+            "ini",
+            "sln",
+            "misc",
+        ] {
+            assert!(ids.contains(want), "missing stream {want}");
+        }
+
+        // (b) exactly one residual entry, and it is the final `misc` `*`.
+        let residuals: Vec<&(&str, &[&str], bool)> =
+            table.iter().filter(|(_, _, residual)| *residual).collect();
+        assert_eq!(residuals.len(), 1, "exactly one residual stream");
+        let (residual_id, residual_globs, _) = *residuals[0];
+        assert_eq!(residual_id, "misc");
+        assert_eq!(residual_globs, ["*"]);
+        assert_eq!(table.last().unwrap().0, "misc", "residual must be last");
+
+        // (c) every non-residual entry is non-residual with non-empty globs.
+        for (id, globs, residual) in table {
+            if *residual {
+                continue;
+            }
+            assert!(!globs.is_empty(), "stream {id} declares no globs");
+        }
+
+        // (d) no declared glob is a code-frontend extension.
+        let code_exts = [
+            "*.go", "*.rs", "*.java", "*.py", "*.ts", "*.cs", "*.cob", "*.sql", "*.ps1", "*.tf",
+            "*.bicep", "*.cpp",
+        ];
+        for (id, globs, _) in table {
+            for glob in *globs {
+                assert!(
+                    !code_exts.contains(glob),
+                    "stream {id} declares code glob {glob}"
+                );
+            }
         }
     }
 }
@@ -892,6 +886,7 @@ mod int {
             ("Dockerfile", Some("dockerfile")),
             ("Makefile", Some("makefile")),
             ("app.ini", Some("ini")),
+            ("App.sln", Some("sln")),
             ("LICENSE", Some("misc")),
             (".gitignore", Some("misc")),
             ("Cargo.lock", Some("toml")),
@@ -901,64 +896,99 @@ mod int {
             assert_eq!(stream_for_path(Path::new(path)), want, "routing for {path}");
         }
 
-        // The config scope narrows the claim and a pruned tree is never claimed.
-        let scope = StructuralScope {
-            include: vec!["src/**".into()],
-            exclude: vec!["src/gen/**".into()],
-            code_type: None,
-        };
+        // A pruned tree is never claimed.
         let root = Path::new("/repo");
-        assert!(in_scope(
-            Path::new("/repo/src/a.sh"),
-            root,
-            root,
-            &[],
-            &[],
-            &scope
-        ));
-        assert!(!in_scope(
-            Path::new("/repo/target/a.sh"),
-            root,
-            root,
-            &[],
-            &[],
-            &scope
-        ));
-        assert!(!in_scope(
-            Path::new("/repo/src/gen/a.sh"),
-            root,
-            root,
-            &[],
-            &[],
-            &scope
-        ));
+        assert!(in_scope(Path::new("/repo/src/a.sh"), root, root, &[]));
+        assert!(!in_scope(Path::new("/repo/target/a.sh"), root, root, &[]));
 
-        // (b) A per-stream `--stream <id>` selection emits only that stream's
-        // records; the full walk emits the union.
-        let files: [(&str, &str, &str); 3] = [
-            ("a.sh", "sh", "foo() { :; }\n"),
-            ("b.yaml", "yaml", "key: 1\n"),
-            ("c.ini", "ini", "[s]\nk = 1\n"),
+        // (b) The whole-base self-walk: with no target list, one file per
+        // claim stream routes to its stream, and a no-selector assembly emits
+        // every routed file exactly once — each explicit format's emitter runs
+        // for its file, the residual `misc` emits a File only, and no file is
+        // double-claimed.
+        let fixture: [(&str, &str, &str); 11] = [
+            ("README.md", "md", "# Title\n"),
+            ("build.sh", "sh", "foo() { :; }\n"),
+            ("ci.yml", "yaml", "key: 1\n"),
+            ("data.json", "json", "{\"a\": 1}\n"),
+            ("Cargo.toml", "toml", "[package]\nname = \"x\"\n"),
+            (
+                "pom.xml",
+                "xml",
+                "<project>\n  <name>x</name>\n</project>\n",
+            ),
+            (
+                "Dockerfile",
+                "dockerfile",
+                "FROM rust:1.98 AS builder\nRUN cargo build\n",
+            ),
+            ("Makefile", "makefile", "all:\n\techo hi\n"),
+            ("app.ini", "ini", "[server]\nport = 8080\n"),
+            (
+                "App.sln",
+                "sln",
+                "Project(\"{GUID}\") = \"App\", \"App.csproj\", \"{GUID}\"\nEndProject\n",
+            ),
+            ("LICENSE", "misc", "MIT License\n"),
         ];
-        let full = assemble(root, &files, None);
-        let sh_only = assemble(root, &files, Some("sh"));
+        for &(path, want, _) in &fixture {
+            assert_eq!(
+                stream_for_path(Path::new(path)),
+                Some(want),
+                "self-walk routing for {path}"
+            );
+        }
+        let full = assemble(root, &fixture, None);
         let full_files: Vec<&str> = full
             .iter()
             .filter(|r| r["type"] == "file")
             .filter_map(|r| r["path"].as_str())
             .collect();
-        assert_eq!(full_files, vec!["a.sh", "b.yaml", "c.ini"]);
-        let sh_files: Vec<&str> = sh_only
-            .iter()
-            .filter(|r| r["type"] == "file")
-            .filter_map(|r| r["path"].as_str())
-            .collect();
-        assert_eq!(sh_files, vec!["a.sh"]);
-        assert!(sh_only
-            .iter()
-            .all(|r| r["type"] != "file" || r["path"] == "a.sh"));
-        // The union's struct set is the per-stream sets concatenated.
-        assert_eq!(full.iter().filter(|r| r["type"] == "struct").count(), 4);
-        assert_eq!(sh_only.iter().filter(|r| r["type"] == "struct").count(), 1);
+        // Every fixture file is emitted exactly once, in fixture order.
+        assert_eq!(
+            full_files,
+            fixture.iter().map(|entry| entry.0).collect::<Vec<_>>()
+        );
+        // Each explicit format's emitter claimed its file (it carries Struct
+        // facts); the residual misc emits no Struct.
+        for &(path, want, _) in &fixture {
+            let structs = full
+                .iter()
+                .filter(|r| r["type"] == "struct" && r["path"].as_str() == Some(path))
+                .count();
+            if want == "misc" {
+                assert_eq!(structs, 0, "residual misc {path} must emit no Struct");
+            } else {
+                assert!(structs > 0, "{want} {path} must emit its Struct facts");
+            }
+        }
+
+        // (c) The per-stream `--stream <id>` spawn (no target list) claims only
+        // its own stream's files; the no-selector walk is their union.
+        for stream in [
+            "md",
+            "sh",
+            "yaml",
+            "json",
+            "toml",
+            "xml",
+            "dockerfile",
+            "makefile",
+            "ini",
+            "sln",
+            "misc",
+        ] {
+            let only = assemble(root, &fixture, Some(stream));
+            let got: Vec<&str> = only
+                .iter()
+                .filter(|r| r["type"] == "file")
+                .filter_map(|r| r["path"].as_str())
+                .collect();
+            let expected: Vec<&str> = fixture
+                .iter()
+                .filter_map(|&(p, s, _)| (s == stream).then_some(p))
+                .collect();
+            assert_eq!(got, expected, "stream {stream} must claim only its files");
+        }
     }
 }

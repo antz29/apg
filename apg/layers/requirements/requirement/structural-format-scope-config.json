@@ -2,17 +2,11 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "structural-format-scope-config",
-  "body": "A repository scopes what the structural scanner graphs through its configuration's include and exclude globs and assigned code type, graphed by default so every tracked file is a graph citizen.",
+  "body": "The structural scanner's declared explicit format globs and residual `*` alone decide which base-set files it claims, with zero repository-configurable scope.",
   "properties": {
     "feature": "structural-graphing"
   },
-  "out": [
-    {
-      "kind": "contains",
-      "target": "requirements.requirement.apg-layout-scope-exclusion",
-      "properties": {}
-    }
-  ],
+  "out": [],
   "in": [
     {
       "kind": "contains",

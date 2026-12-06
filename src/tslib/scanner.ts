@@ -34,25 +34,16 @@
 // same convention the Java frontend uses (javac's UTF-16 char positions);
 // start_line/end_line are 1-based inclusive line numbers.
 //
-// Usage: node scanner.mjs <dir> [--module <dir>]... [--targets <file>]
-//        [--cache-dir <dir>] [exclude...]
+// Usage: node scanner.mjs <dir> [--cache-dir <dir>] [exclude...]
+//   The scanner self-walks the whole base tree for npm packages and sources;
 //   node_modules is always skipped (dependency code, like Go's module cache);
-//   --module restricts scanning to the given package dirs; remaining args are
-//   substring path excludes.
+//   remaining args are substring path excludes (the core's ignore list).
 //
-// Full-context-targeted emission (`--targets`/`--cache-dir`):
-//   --targets <file>   UTF-8, newline-delimited absolute source-file paths;
-//                      absent/empty = no emission filter (the byte-identical
-//                      full scan). Every target is still resolved against the
-//                      FULL program context; only the target files' facts are
-//                      emitted, and a reference into a non-emitted (cached)
-//                      file carries that declaration's canonical FQN.
-//   --cache-dir <dir>  the per-worktree toolchain cache root
-//                      (`<checkout>/apg/.trans/cache`). The TypeScript
-//                      compiler's native incremental build-info is persisted at
-//                      <cache-dir>/ts/tsconfig.tsbuildinfo, so a re-scan of the
-//                      same worktree reuses it — the compiler version, options
-//                      and file signatures decide reuse.
+// `--cache-dir <dir>` is the per-worktree toolchain cache root
+// (`<checkout>/apg/.trans/cache`). The TypeScript compiler's native incremental
+// build-info is persisted at <cache-dir>/ts/tsconfig.tsbuildinfo, so a re-scan
+// of the same worktree reuses it — the compiler version, options and file
+// signatures decide reuse.
 //
 // The scanner is a thin orchestrator: the cohesive concerns live in plain-ESM
 // sidecar modules (the `identity.mjs` precedent — a `.mjs` split keeps
@@ -89,34 +80,42 @@ import { collectFile } from "./declarations.mjs";
 import { walkNode } from "./walk.mjs";
 
 const args = process.argv.slice(2);
+// `--list-globs` declares this frontend's source-extension claim as one JSON
+// object on stdout, before any directory/scan requirement.
+if (args.length === 1 && args[0] === "--list-globs") {
+  process.stdout.write(
+    JSON.stringify({
+      streams: [
+        {
+          language: "ts",
+          globs: ["*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"],
+          residual: false,
+        },
+      ],
+    }) + "\n",
+  );
+  process.exit(0);
+}
 if (args.length < 1) {
-  console.error("Usage: tsfrontend <dir> [--module <dir>]... [--targets <file>] [--cache-dir <dir>] [exclude...]");
+  console.error("Usage: tsfrontend <dir> [--cache-dir <dir>] [exclude...]");
   process.exit(1);
 }
 const rootArg = args[0];
-let moduleDirs = [];
 let excludes = [];
 let idPrefix = "n";
-let targetsPath = "";
 let cacheDir = "";
 for (let i = 1; i < args.length; i++) {
-  if (args[i] === "--module" && i + 1 < args.length) {
-    moduleDirs.push(args[++i]);
-  } else if (args[i] === "--id-prefix" && i + 1 < args.length) {
+  if (args[i] === "--id-prefix" && i + 1 < args.length) {
     idPrefix = args[++i];
-  } else if (args[i] === "--targets" && i + 1 < args.length) {
-    targetsPath = args[++i];
   } else if (args[i] === "--cache-dir" && i + 1 < args.length) {
     cacheDir = args[++i];
   } else {
     excludes.push(args[i]);
   }
 }
-// The scan root and every `--module` dir are compared against each other and
-// against the walk's package dirs, so all three are spelled physically: a
-// symlinked root or package dir then selects the same subtree as its real
-// path. `realpathSync` needs the path to exist; the lexical resolve is the
-// fallback (the driver already validates a `--module` dir exists).
+// The scan root is compared against the walk's package dirs, so it is spelled
+// physically: a symlinked root then selects the same subtree as its real path.
+// `realpathSync` needs the path to exist; the lexical resolve is the fallback.
 const physical = (p) => {
   try {
     return fs.realpathSync(p);
@@ -129,45 +128,18 @@ const root = physical(rootArg);
 config.root = root;
 config.idPrefix = idPrefix;
 config.excludes = excludes;
-config.moduleDirAbs = moduleDirs.map((d) => physical(d === "." ? root : path.resolve(root, d)));
-
-// The target set filters EMISSION of the surviving files' declarations and
-// file records. With `--module` the package walk is already narrowed to the
-// selected dirs and their subtrees (`src/tslib/discovery.mjs` `finish()`), and
-// an unselected scan walks every package. `null` means no filter is in force,
-// so every declaration is emitted — the byte-identical full-scan stream. A
-// missing/unreadable file degrades to no filter (with a warning), never to an
-// empty scan.
-config.targetFiles = null;
-if (targetsPath) {
-  try {
-    const set = new Set();
-    for (const line of fs.readFileSync(targetsPath, "utf8").split(/\r?\n/)) {
-      const t = line.trim();
-      if (t) set.add(path.resolve(t));
-    }
-    if (set.size > 0) config.targetFiles = set;
-  } catch {
-    process.stderr.write(`warning: could not read targets ${targetsPath}; scanning unfiltered\n`);
-  }
-}
 
 // ── main: packages → sources → program ───────────────────────────────
 ctx.packages = discoverPackages();
-if (ctx.packages.length === 0) {
-  console.error(`Error: no TypeScript/JavaScript packages found under ${root}`);
-  process.exit(1);
-}
-
 for (const pkg of ctx.packages) {
   for (const f of collectSources(pkg.dir, ctx.packages.map((p) => p.dir))) {
     ctx.allFiles.push({ file: f, pkg });
   }
 }
-if (ctx.allFiles.length === 0) {
-  console.error(`Error: no TypeScript/JavaScript source files found under ${root}`);
-  process.exit(1);
-}
+// A base with no TypeScript/JavaScript sources (e.g. an ignore-scoped whole-base
+// scan) emits nothing and exits 0 — both the `ts` and `js` streams are this one
+// binary. Zero packages implies zero sources, so this covers both.
+if (ctx.allFiles.length === 0) process.exit(0);
 
 const programCompilerOptions = {
   target: ts.ScriptTarget.ESNext,
@@ -268,12 +240,12 @@ for (const d of allDecls) {
   if (d.name === "constructor" && idByFqn.has(d.parent)) ctorIdByParent.set(d.parent, d.id);
 }
 
-// Map every id to its canonical FQN and record which ids are part of the
-// emitted stream (the target set, or all of them when no filter is in force).
+// Map every id to its canonical FQN and mark it emitted (the self-walk emits
+// every discovered file's declarations).
 for (const fqn of structOrder) {
   const d = structs.get(fqn);
   idToFqn.set(d.id, fqn);
-  if (config.targetFiles === null || config.targetFiles.has(path.resolve(d.path))) emittedID.add(d.id);
+  emittedID.add(d.id);
 }
 for (const key of funcOrder) {
   const d = funcs.get(key);
@@ -281,13 +253,11 @@ for (const key of funcOrder) {
     ? d.parent + "." + d.name + "(" + d.params.join(",") + ")"
     : d.parent + "." + d.name;
   idToFqn.set(d.id, fqn);
-  if (config.targetFiles === null || config.targetFiles.has(path.resolve(d.file))) emittedID.add(d.id);
+  emittedID.add(d.id);
 }
 
-// The files whose per-file facts are emitted (every file with no filter).
-const emitFileList = config.targetFiles === null
-  ? ctx.allFiles
-  : ctx.allFiles.filter(({ file }) => config.targetFiles.has(path.resolve(file)));
+// Every discovered file's per-file facts are emitted.
+const emitFileList = ctx.allFiles;
 
 // Emit module records (scaffolding — no location, never filtered) and the
 // emitted files' file records.
@@ -344,7 +314,7 @@ for (const key of funcOrder) {
 }
 
 // ── pass 2: per-file edge walk ───────────────────────────────────────
-// Edge walk over the emitted (target) files. Progress on stderr (captured to
+// Edge walk over every discovered file. Progress on stderr (captured to
 // apg-frontend.log).
 const total = emitFileList.length;
 let done = 0;

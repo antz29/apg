@@ -5982,6 +5982,12 @@ mod e2e {
     /// (`rust.agentfrontend.collect_definitions`) — the tolerance this test
     /// exists to pin.
     ///
+    /// Both scans are flagless over the whole base: every installed frontend
+    /// runs (the structural streams claim the fixture's `Cargo.toml`, and the
+    /// agent frontend claims nothing because `.opencode/agents/` is absent),
+    /// while the Rust nodes stay the assertions' subject — a presence contract,
+    /// never a Rust-only graph.
+    ///
     /// A SECOND planned Function (`agentfrontend.never_lands`) that no code
     /// realizes is then authored in the same crate: the gate must refuse
     /// naming exactly that awaiting FQN, with the realized one still satisfied
@@ -5993,7 +5999,7 @@ mod e2e {
     /// masking defect (a placeholder admitted ahead of a cached
     /// real declaration at the SAME FQN) cannot apply here.
     #[test]
-    #[ignore = "e2e tier: real I/O (scratch git repo/spawned apg/rust frontend/db.lbug/plan store); run via cargo test-e2e"]
+    #[ignore = "e2e tier: real I/O (scratch git repo/spawned apg/frontends/db.lbug/plan store); run via cargo test-e2e"]
     fn apply_gate_realizes_a_planned_node_in_a_separate_crate() {
         /// `count(*)` for `query` over the branch database.
         fn count(conn: &Connection, query: &str) -> i64 {
@@ -6103,10 +6109,26 @@ mod e2e {
         );
 
         // Pre-code scan: the placeholders are recorded; the crate-prefixed
-        // declaration's FQN is nowhere in the graph yet.
-        run(&wt, &["scan", ".", "--language", "rust"]);
+        // declaration's FQN is nowhere in the graph yet. The scan is flagless
+        // (whole base, no language selector), so every installed frontend runs
+        // over the fixture rather than Rust alone.
+        run(&wt, &["scan", "."]);
         let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
         let conn = db.conn().unwrap();
+        // Whole-base end state: a non-Rust stream claims `Cargo.toml` beside
+        // the Rust sources, so the graph is not Rust-only.
+        assert_eq!(
+            count(&conn, "MATCH (n:File {fqn: 'Cargo.toml'}) RETURN count(*)"),
+            1,
+            "the whole-base scan graphs the structural toml claim"
+        );
+        // The agent frontend claims `.opencode/agents/` alone; this base holds
+        // no definition, so it contributes no Agent node.
+        assert_eq!(
+            count(&conn, "MATCH (n:Agent) RETURN count(*)"),
+            0,
+            "no `.opencode/agents/` definition exists in the fixture base"
+        );
         let planned = function_row(&conn, PLANNED_FN)
             .unwrap_or_else(|| panic!("`{PLANNED_FN}` must be a branch-DB Function row"));
         assert_eq!(
@@ -6136,7 +6158,9 @@ mod e2e {
         )
         .unwrap();
         wt_commit_paths(&wt, &["src/agentlib"], "implement the separate crate");
-        run(&wt, &["scan", ".", "--language", "rust"]);
+        // Flagless re-scan of the whole base: the landed declaration joins the
+        // same graph every installed frontend rebuilds.
+        run(&wt, &["scan", "."]);
 
         // The scanned implementation node is the crate-prefixed identity —
         // real, located, no planned status.
@@ -6302,12 +6326,12 @@ mod e2e {
     ///
     /// One scratch `/tmp` repo carries NO language source (only the `.md`
     /// fixture written at realization time) plus one
-    /// `.opencode/agents/implementer.md` definition, so its branch scan runs
-    /// only the bundled structural (`md`) and agent frontends — the scenario is
-    /// hermetic (no per-language frontend spawn). The planned File is authored
-    /// at its repo-relative path (`docs/helper.md`) BEFORE the code exists (a
-    /// plan never plans real code); writing that markdown file and re-scanning
-    /// realizes the File node at the same identity.
+    /// `.opencode/agents/implementer.md` definition; the branch scan is
+    /// flagless, so every installed frontend runs over the whole base. The
+    /// planned File is authored at its repo-relative path (`docs/helper.md`)
+    /// BEFORE the code exists (a plan never plans real code); writing that
+    /// markdown file and re-scanning realizes the File node at the same
+    /// identity.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch git repo/spawned apg/struct+agent frontends/db.lbug/plan store); run via cargo test-e2e"]
     fn task_modifies_of_planned_node_requires_an_earlier_create() {
@@ -6360,8 +6384,6 @@ mod e2e {
 
         let repo = Repo::new("plan-modifies-licensing");
         // The branch graph's Agent roster supplies the task's `assigned-to`.
-        // No language source exists, so the scan spawns only the bundled
-        // structural + agent frontends.
         repo.write(".opencode/agents/implementer.md", "# implementer\n");
         repo.commit_all("agent roster");
 
@@ -6415,32 +6437,10 @@ mod e2e {
         run(&wt, &["plan", "add", "demo", "planned", "file", PLANNED]);
 
         // The branch scan: the structural code graph (no `docs/helper.md` yet)
-        // plus the Agent roster the task assignment resolves against. Pin the
-        // language set to the two bundled frontends so no per-language binary
-        // is ever selected (auto-detect would fall back to every installed
-        // frontend on this source-less tree).
-        let first_scan = run(&wt, &["scan", ".", "--language", "md,agent"]);
-        let first_log = format!(
-            "{}{}",
-            String::from_utf8_lossy(&first_scan.stdout),
-            String::from_utf8_lossy(&first_scan.stderr)
-        );
-        let languages = first_log
-            .lines()
-            .find_map(|l| l.strip_prefix("Languages: "))
-            .unwrap_or_else(|| panic!("the scan log must name its Languages: {first_log}"));
-        for code in [
-            "java", "go", "cpp", "rust", "ts", "js", "csharp", "py", "cobol", "sql", "ps",
-        ] {
-            assert!(
-                !languages.split(", ").any(|l| l == code),
-                "the scan must spawn no per-language frontend, got `{languages}`"
-            );
-        }
-        assert!(
-            languages.split(", ").any(|l| l == "md") && languages.split(", ").any(|l| l == "agent"),
-            "the scan must run the bundled structural and agent frontends: {languages}"
-        );
+        // plus the Agent roster the task assignment resolves against. The scan
+        // is flagless (whole base, no language selector); `run` asserts it
+        // succeeded.
+        run(&wt, &["scan", "."]);
 
         // LEG 1 — authoring accepts BOTH a phase-1 `creates` of the planned FQN
         // and a phase-2 `modifies` of it.
@@ -6573,7 +6573,7 @@ mod e2e {
         std::fs::create_dir_all(wt.join("docs")).unwrap();
         std::fs::write(wt.join("docs/helper.md"), "# helper\n\nPlanned helper.\n").unwrap();
         wt_commit_paths(&wt, &["docs/helper.md"], "implement helper");
-        run(&wt, &["scan", ".", "--language", "md,agent"]);
+        run(&wt, &["scan", "."]);
 
         // The scanned markdown file is real code at its repo-relative identity.
         let db = artifacts::ArtifactDb::open(&apg_root).unwrap();

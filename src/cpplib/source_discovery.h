@@ -3,12 +3,10 @@
 #include <filesystem>
 #include <algorithm>
 #include <cstdio>
-#include <fstream>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
-// ── Filesystem discovery + target-list read ──────────────────────────
+// ── Filesystem discovery ─────────────────────────────────────────────
 
 static bool is_cpp_ext(const std::string &ext) {
     return ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c++" ||
@@ -127,26 +125,5 @@ static std::string read_file(const fs::path &path) {
     std::string out((size_t)len, '\0');
     fread(&out[0], 1, (size_t)len, f);
     fclose(f);
-    return out;
-}
-
-// Reads the pinned `--targets` list: a UTF-8,
-// newline-delimited file of absolute source-file paths, one per line, no
-// header; blank (and whitespace-only) lines are ignored. A missing/unreadable
-// file warns and yields an empty set, which the caller treats as "no filter".
-static std::unordered_set<std::string> read_target_set(const std::string &path) {
-    std::unordered_set<std::string> out;
-    std::ifstream in(path);
-    if (!in) {
-        fprintf(stderr, "Warning: could not read targets %s\n", path.c_str());
-        return out;
-    }
-    std::string line;
-    while (std::getline(in, line)) {
-        size_t a = line.find_first_not_of(" \t\r");
-        if (a == std::string::npos) continue;
-        size_t b = line.find_last_not_of(" \t\r");
-        out.insert(normalized_path(line.substr(a, b - a + 1)));
-    }
     return out;
 }

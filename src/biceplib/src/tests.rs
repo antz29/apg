@@ -4,7 +4,6 @@
 //! tree in `tests/biceplib_e2e.rs`, under `mod e2e`.
 
 use crate::{diag, parse, resolve, scan, source, units};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 fn parse_text(text: &str) -> parse::File {
@@ -720,41 +719,6 @@ mod int {
                 {"type": "module", "fqn": "app/dup.bicep"},
                 {"type": "file", "path": "/repo/app/dup.bicep", "parent": "app/dup.bicep", "start_line": 1, "end_line": 3},
                 {"type": "struct", "id": "bp1", "parent": "app/dup.bicep", "name": "param.p", "path": "/repo/app/dup.bicep", "start": 0, "end": 14, "start_line": 1, "end_line": 1},
-            ])
-        );
-    }
-
-    #[test]
-    fn targets_retain_drops_other_files_and_keeps_file_paths_unrewritten() {
-        let main = "param location string\nmodule net './net/vnet.bicep' = {\n  name: 'net'\n}\n";
-        let (recs, _, _) = records(&[("app/main.bicep", main), ("app/net/vnet.bicep", VNET_RES)]);
-        let targets = HashSet::from(["/repo/app/main.bicep".to_string()]);
-        assert_eq!(
-            serde_json::to_value(scan::retain(recs, &targets)).unwrap(),
-            serde_json::json!([
-                {"type": "module", "fqn": "app/main.bicep"},
-                {"type": "file", "path": "/repo/app/main.bicep", "parent": "app/main.bicep", "start_line": 1, "end_line": 4},
-                {"type": "struct", "id": "bp1", "parent": "app/main.bicep", "name": "param.location", "path": "/repo/app/main.bicep", "start": 0, "end": 21, "start_line": 1, "end_line": 1},
-                {"type": "struct", "id": "bp2", "parent": "app/main.bicep", "name": "module.net", "path": "/repo/app/main.bicep", "start": main.find("module net").unwrap(), "end": main.rfind('}').unwrap() + 1, "start_line": 2, "end_line": 4},
-                {"type": "uses", "from": "bp2", "to": "/repo/app/net/vnet.bicep", "properties": {"kind": "module"}},
-            ])
-        );
-    }
-
-    #[test]
-    fn retain_retargets_a_uses_into_a_dropped_file_to_its_struct_key() {
-        let import = "import { skuName } from '../shared/store.bicep'\n";
-        let store = "type skuName = string\n";
-        let (recs, _, _) = records(&[("app/main.bicep", import), ("shared/store.bicep", store)]);
-        let targets = HashSet::from(["/repo/app/main.bicep".to_string()]);
-        assert_eq!(
-            serde_json::to_value(scan::retain(recs, &targets)).unwrap(),
-            serde_json::json!([
-                {"type": "module", "fqn": "app/main.bicep"},
-                {"type": "file", "path": "/repo/app/main.bicep", "parent": "app/main.bicep", "start_line": 1, "end_line": 1},
-                {"type": "struct", "id": "bp1", "parent": "app/main.bicep", "name": "import.skuName", "path": "/repo/app/main.bicep", "start": 0, "end": import.trim_end().len(), "start_line": 1, "end_line": 1},
-                {"type": "uses", "from": "bp1", "to": "/repo/shared/store.bicep", "properties": {"kind": "import"}},
-                {"type": "uses", "from": "bp1", "to": "shared/store.bicep.type.skuName"},
             ])
         );
     }

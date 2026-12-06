@@ -3,7 +3,7 @@
 //! `$HOME` or real project is read.
 
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -188,82 +188,6 @@ fn contains(recs: &[Value]) -> Vec<(String, String)> {
         .collect();
     v.sort();
     v
-}
-
-/// Every record as its canonical JSON text, sorted: the order-free set of a run.
-fn sorted(recs: &[Value]) -> Vec<String> {
-    let mut v: Vec<String> = recs.iter().map(Value::to_string).collect();
-    v.sort();
-    v
-}
-
-/// The records `scan::retain` keeps for `targets` (absolute paths), derived from the full
-/// scan's records: the kept Files and Structs, their Module, the Contains and Uses between
-/// kept Structs (a Uses into a dropped Struct retargeted to that Struct's key), and the
-/// unresolved uses they name.
-fn retained(full: &[Value], targets: &[String]) -> Vec<String> {
-    let hit = |r: &Value| targets.iter().any(|t| r["path"] == t.as_str());
-    let kept: HashSet<String> = of(full, "struct")
-        .into_iter()
-        .filter(|r| hit(r))
-        .map(|r| text(r, "id").to_string())
-        .collect();
-    let dirs: HashSet<String> = of(full, "file")
-        .into_iter()
-        .filter(|r| hit(r))
-        .map(|r| text(r, "parent").to_string())
-        .collect();
-    let keys: HashMap<String, String> = of(full, "struct")
-        .into_iter()
-        .map(|r| {
-            (
-                text(r, "id").to_string(),
-                format!("{}.{}", text(r, "parent"), text(r, "name")),
-            )
-        })
-        .collect();
-    let named: HashSet<String> = of(full, "unresolved_use")
-        .into_iter()
-        .filter(|r| kept.contains(text(r, "from")))
-        .map(|r| text(r, "to").to_string())
-        .collect();
-    let mut out = Vec::new();
-    for r in full {
-        let mut r = r.clone();
-        let kind = text(&r, "type").to_string();
-        let keep = match kind.as_str() {
-            "module" => dirs.contains(text(&r, "fqn")),
-            "file" | "struct" => hit(&r),
-            "contains" => kept.contains(text(&r, "from")) && kept.contains(text(&r, "to")),
-            "uses" => {
-                let from_kept = kept.contains(text(&r, "from"));
-                let to = text(&r, "to").to_string();
-                if let Some(k) = keys.get(&to).filter(|_| !kept.contains(&to)) {
-                    r["to"] = k.clone().into();
-                }
-                from_kept
-            }
-            "unresolved_use" => kept.contains(text(&r, "from")),
-            "unresolved" => named.contains(text(&r, "fqn")),
-            _ => false,
-        };
-        if keep {
-            out.push(r.to_string());
-        }
-    }
-    out.sort();
-    out
-}
-
-/// The two-module fixture: a root `a.tf` and `b.tf` (an output reading `var.v`, which lives
-/// in `a.tf`, and a module call to `./net`), and `net/main.tf`.
-fn split_tree(dir: &Scratch) {
-    dir.write("a.tf", "variable \"v\" {}\n");
-    dir.write(
-        "b.tf",
-        "output \"o\" {\n  value = var.v\n}\nmodule \"net\" {\n  source = \"./net\"\n}\n",
-    );
-    dir.write("net/main.tf", "variable \"c\" {}\n");
 }
 
 mod e2e {
@@ -470,43 +394,64 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test-e2e"]
-    fn targets_of_every_file_equal_the_full_scan() {
-        let dir = Scratch::new("targets-all");
-        split_tree(&dir);
-        let root = dir.root();
-        let full = tf(&[&root]);
-        assert!(full.ok, "{:?}", full.stderr);
-        let side = Scratch::new("targets-all-side");
-        let list = side.write(
-            "targets.txt",
-            format!("{root}/a.tf\n{root}/b.tf\n{root}/net/main.tf\n"),
+    fn self_walk_claims_every_file_across_directories() {
+        let dir = Scratch::new("selfwalk");
+        dir.write("main.tf", "variable \"region\" {}\n");
+        dir.write("main.tfvars", "region = \"us-east-1\"\n");
+        dir.write("net/main.tf", "variable \"cidr\" {}\n");
+        dir.write("net/terraform.tfvars", "cidr = \"10.0.0.0/16\"\n");
+        dir.write(
+            "modules/db/main.tf",
+            "resource \"aws_db_instance\" \"main\" {}\n",
         );
-        let run = tf(&[&root, "--targets", list.to_str().expect("UTF-8 path")]);
+        dir.write(
+            "modules/db/terraform.tfvars.json",
+            "{\"engine\": \"postgres\"}\n",
+        );
+        let root = dir.root();
+        // The one positional argument is the whole base: no target list narrows the walk.
+        let run = tf(&[&root]);
         assert!(run.ok, "{:?}", run.stderr);
+        assert_eq!(run.stderr, ["terraform: 0 files had syntax errors"]);
+        let recs = records(&run.stdout);
+        assert_eq!(modules(&recs), ["", "modules/db", "net"]);
         assert_eq!(
-            sorted(&records(&run.stdout)),
-            sorted(&records(&full.stdout))
+            files(&recs),
+            [
+                (format!("{root}/main.tf"), String::new(), 1, 1),
+                (format!("{root}/main.tfvars"), String::new(), 1, 1),
+                (
+                    format!("{root}/modules/db/main.tf"),
+                    "modules/db".to_string(),
+                    1,
+                    1
+                ),
+                (
+                    format!("{root}/modules/db/terraform.tfvars.json"),
+                    "modules/db".to_string(),
+                    1,
+                    1
+                ),
+                (format!("{root}/net/main.tf"), "net".to_string(), 1, 1),
+                (
+                    format!("{root}/net/terraform.tfvars"),
+                    "net".to_string(),
+                    1,
+                    1
+                ),
+            ]
         );
-    }
-
-    #[test]
-    #[ignore = "e2e tier: real filesystem and process; run via cargo test-e2e"]
-    fn single_target_keeps_its_facts_and_retargets_dropped_uses() {
-        let dir = Scratch::new("targets-one");
-        split_tree(&dir);
-        let root = dir.root();
-        let full = tf(&[&root]);
-        assert!(full.ok, "{:?}", full.stderr);
-        let target = format!("{root}/b.tf");
-        let side = Scratch::new("targets-one-side");
-        let list = side.write("targets.txt", format!("{target}\n"));
-        let run = tf(&[&root, "--targets", list.to_str().expect("UTF-8 path")]);
-        assert!(run.ok, "{:?}", run.stderr);
-        // output.o reads var.v, which lives in a.tf: dropped, so the use names its key
-        assert!(run.stdout.contains("\".var.v\""), "{}", run.stdout);
-        let mut got: Vec<String> = records(&run.stdout).iter().map(Value::to_string).collect();
-        got.sort();
-        assert_eq!(got, retained(&records(&full.stdout), &[target]));
+        assert_eq!(
+            structs(&recs),
+            [
+                pair("aws_db_instance.main", "modules/db"),
+                pair("tfvars.main.tfvars", ""),
+                pair("tfvars.terraform.tfvars", "net"),
+                pair("tfvars.terraform.tfvars.json", "modules/db"),
+                pair("var.cidr", "net"),
+                pair("var.region", ""),
+            ]
+        );
     }
 
     #[test]

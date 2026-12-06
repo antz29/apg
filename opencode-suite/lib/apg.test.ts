@@ -1073,25 +1073,15 @@ test("apg_scan declares a boolean force input and names the from-scratch rebuild
   expect(tool.description ?? "").toContain("from-scratch rebuild")
 })
 
-// The `apg_scan` tool declares a `dialect` string input and lists `cobol` among
-// the scannable languages. The argv it forwards as `--std <dialect>` is pinned
-// in the opt-in boundary e2e (it spawns a stub binary).
-test("apg_scan declares a string dialect input and lists cobol as a language", async () => {
+// The `apg_scan` tool declares a `dialect` string input forwarded as
+// `--std <dialect>`. The removed scan flags (`language`, `modules`,
+// `blacklist`, `excludePath`) are gone from the input schema. The argv it
+// forwards is pinned in the opt-in boundary e2e (it spawns a stub binary).
+test("apg_scan declares a string dialect input and no removed scan-flag inputs", async () => {
   const tool = await registeredTool(apgScan)
   expect(tool.input?.properties?.dialect?.type).toBe("string")
   expect(tool.input?.properties?.dialect?.description).toContain("--std")
-  expect(tool.input?.properties?.language?.description).toContain("cobol")
-})
-
-// The `apg_scan` language list names `sql` as a list item.
-test("apg_scan lists sql as a language", async () => {
-  const tool = await registeredTool(apgScan)
-  expect(tool.input?.properties?.language?.description ?? "").toMatch(/[:,]\s*sql\s*,/)
-})
-
-// The `apg_scan` language list names `ps` as a comma-delimited id, so a
-// substring of another word cannot satisfy it.
-test("apg_scan lists ps as a language", async () => {
-  const tool = await registeredTool(apgScan)
-  expect(tool.input?.properties?.language?.description ?? "").toContain("ps,")
+  for (const gone of ["language", "modules", "blacklist", "excludePath"]) {
+    expect(tool.input?.properties?.[gone]).toBeUndefined()
+  }
 })

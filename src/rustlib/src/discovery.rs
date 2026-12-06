@@ -1,6 +1,4 @@
-//! Cargo-manifest / local-crate-root source discovery and target-set reading.
-
-use std::collections::HashSet;
+//! Cargo-manifest / local-crate-root source discovery.
 
 use hir::Crate;
 use ide_db::RootDatabase;
@@ -86,33 +84,6 @@ pub(crate) fn local_crate_root_files(db: &RootDatabase, vfs: &Vfs) -> Vec<std::p
         .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from)
         .collect()
-}
-
-/// The absolute target set read from the pinned `--targets <file>` hand-off.
-/// An absent flag, a missing/unreadable file, or an empty
-/// file yields `None` — "no emission filter", the byte-identical full scan.
-pub(crate) fn read_target_set(path: Option<&str>) -> Option<HashSet<std::path::PathBuf>> {
-    let path = path?;
-    let Ok(text) = std::fs::read_to_string(path) else {
-        eprintln!("warning: could not read targets {path}; scanning unfiltered");
-        return None;
-    };
-    let set: HashSet<std::path::PathBuf> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| {
-            let p = std::path::PathBuf::from(l);
-            // The VFS exposes canonical paths; normalize the target list the
-            // same way so a symlinked scan root still matches.
-            std::fs::canonicalize(&p).unwrap_or(p)
-        })
-        .collect();
-    if set.is_empty() {
-        None
-    } else {
-        Some(set)
-    }
 }
 
 /// The pinned per-language native-artifact location for the Rust frontend,

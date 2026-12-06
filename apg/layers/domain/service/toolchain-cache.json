@@ -12,11 +12,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.java-class-cache-needs-its-surface-marker",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.project-start-clones-the-toolchain-cache",
       "properties": {}
     },
@@ -35,11 +30,6 @@
     {
       "kind": "realises",
       "source": "solution.component.go-build-cache",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.java-class-cache",
       "properties": {}
     },
     {

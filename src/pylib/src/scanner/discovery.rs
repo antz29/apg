@@ -11,19 +11,11 @@ impl Scanner {
         self.excludes.iter().any(|pat| s.contains(pat.as_str()))
     }
 
-    /// Discovers every `.py`/`.pyi` file under the scan roots (the project
-    /// root, or the `--module` dirs when given), skipping non-project
-    /// directories and any CLI-excluded path.
+    /// Discovers every `.py`/`.pyi` file under the scan root, skipping
+    /// non-project directories and any CLI-excluded path.
     pub(crate) fn discover_files(&self) -> Vec<PathBuf> {
-        let roots: Vec<PathBuf> = if self.module_dirs.is_empty() {
-            vec![self.root.clone()]
-        } else {
-            self.module_dirs.clone()
-        };
         let mut files = Vec::new();
-        for r in &roots {
-            self.walk_dir(r, &mut files);
-        }
+        self.walk_dir(&self.root, &mut files);
         files.sort();
         files.dedup();
         files

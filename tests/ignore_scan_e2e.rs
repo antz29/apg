@@ -405,25 +405,21 @@ mod e2e {
         common::remove(&deleted);
     }
 
-    /// (c) `ignore` composes with `--exclude-path`, the positional FQN
-    /// blacklist and `structural.exclude`: the ignore target is gone AND each
-    /// narrower exclusion still removes its own target, while kept siblings
-    /// (including the `ignored2/` prefix sibling) survive.
+    /// (c) `ignore` removes only its own target: the ignored directory's files
+    /// and module scaffolding are gone, while every kept sibling (including the
+    /// `ignored2/` prefix sibling) survives. `ignore` no longer composes with
+    /// the retired `--exclude-path` or the positional blacklist.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo, spawned apg/gofrontend/structfrontend, db.lbug); run via cargo test-e2e"]
-    fn ignore_composes_with_exclude_path_blacklist_and_structural_exclude() {
+    fn ignore_removes_only_its_own_target() {
         let config = format!(
-            "{{\n  \"default\": \"src\",\n  \"types\": [],\n  \"ignore\": [\"ignored/\"],\n  \
-             \"structural\": {{\"exclude\": [\"svc/structout/**\"]}},\n  \"version\": \"{}\"\n}}\n",
+            "{{\n  \"ignore\": [\"ignored/\"],\n  \"version\": \"{}\"\n}}\n",
             env!("CARGO_PKG_VERSION"),
         );
         let repo = Repo::new("ignore-compose");
         for (rel, text) in [
             ("go.mod", GO_MOD),
-            (
-                "main.go",
-                "package main\n\nfunc Kept() int { return 1 }\n\nfunc Blacklisted() {}\n",
-            ),
+            ("main.go", "package main\n\nfunc Kept() int { return 1 }\n"),
             ("keep/keep.go", "package keep\n\nfunc Also() {}\n"),
             (
                 "ignored/ignored.go",
@@ -433,62 +429,30 @@ mod e2e {
                 "ignored2/keep.go",
                 "package ignored2\n\nfunc PrefixSibling() {}\n",
             ),
-            (
-                "flagout/by_flag.go",
-                "package flagout\n\nfunc ByFlag() {}\n",
-            ),
             ("svc/kept.yaml", "kept: true\n"),
-            ("svc/structout/thing.yaml", "excluded: true\n"),
             ("README.md", "# Kept\n\nbody\n"),
         ] {
             repo.write(rel, text);
         }
         repo.write("apg/config.json", &config);
-        repo.commit_all("compose fixture");
+        repo.commit_all("ignore fixture");
         let root = &repo.root;
 
-        let out = scan(
-            root,
-            &["--exclude-path", "flagout/", "go.scratch.Blacklisted"],
-        );
-        assert_ok(&out, "compose scan");
+        let out = scan(root, &[]);
+        assert_ok(&out, "ignore scan");
 
         let files = column(root, "MATCH (f:File) RETURN f.fqn");
         let modules = column(root, "MATCH (m:Module) RETURN m.fqn");
         let functions = query_rows(root, "MATCH (f:Function) RETURN f.fqn, f.path");
 
-        // The config `ignore` target.
+        // The config `ignore` target is gone.
         assert!(
             !files.iter().any(|f| f.starts_with("ignored/")),
             "the config ignore target must be gone: {files:#?}"
         );
         expect_absent(&modules, "go.scratch/ignored", "ignored Go module");
-        // `--exclude-path` still removes its own target.
-        assert!(
-            !files.iter().any(|f| f.starts_with("flagout/")),
-            "--exclude-path target must be gone: {files:#?}"
-        );
-        expect_absent(&modules, "go.scratch/flagout", "flagout Go module");
-        // The positional blacklist still removes its own FQN (the File stays).
-        expect_absent_at(
-            &functions,
-            0,
-            "go.scratch.Blacklisted",
-            "blacklisted Function",
-        );
-        // `structural.exclude` still removes its own target.
-        expect_absent(
-            &files,
-            "svc/structout/thing.yaml",
-            "structurally excluded File",
-        );
-        expect_absent(
-            &modules,
-            "yaml.svc/structout",
-            "structurally excluded module scaffolding",
-        );
 
-        // Kept siblings survive every exclusion.
+        // Kept siblings survive.
         for file in [
             "main.go",
             "keep/keep.go",

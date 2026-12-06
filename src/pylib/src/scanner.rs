@@ -51,7 +51,6 @@ pub(crate) enum DeclKind {
 
 pub(crate) struct Scanner {
     root: PathBuf,
-    module_dirs: Vec<PathBuf>,
     excludes: Vec<String>,
     id_prefix: String,
     next_id: u64,
@@ -79,14 +78,12 @@ pub(crate) struct Scanner {
 impl Scanner {
     pub(crate) fn new(
         root: PathBuf,
-        module_dirs: Vec<PathBuf>,
         excludes: Vec<String>,
         id_prefix: String,
         target_identities: Option<HashSet<String>>,
     ) -> Self {
         Scanner {
             root,
-            module_dirs,
             excludes,
             id_prefix,
             next_id: 1,

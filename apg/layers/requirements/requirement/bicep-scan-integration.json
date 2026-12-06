@@ -39,17 +39,7 @@
     },
     {
       "kind": "contains",
-      "target": "requirements.requirement.bicep-auto-detection",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "requirements.requirement.bicep-code-type",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "requirements.requirement.bicep-scan-language-flag",
       "properties": {}
     },
     {

@@ -7,11 +7,6 @@
   "out": [
     {
       "kind": "requires",
-      "target": "requirements.requirement.apg-layout-scope-exclusion",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.bare-identifier-target-identity-preserved",
       "properties": {}
     },

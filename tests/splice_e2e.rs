@@ -1092,7 +1092,6 @@ fn cs_records(
             git_sha: Some(sha.into()),
             git_clean: Some(true),
             content_key: Some(format!("{sha}-key")),
-            modules: String::new(),
             scanned_at: "2026-01-02T00:00:00Z".into(),
         },
         Record::LangSwitch {
@@ -2285,7 +2284,6 @@ mod e2e {
                 git_sha: Some("newsha".into()),
                 git_clean: Some(true),
                 content_key: Some("newkey".into()),
-                modules: String::new(),
                 scanned_at: "2026-01-02T00:00:00Z".into(),
             },
             Record::LangSwitch {
@@ -2514,7 +2512,6 @@ mod e2e {
             git_sha: Some("newsha".into()),
             git_clean: Some(true),
             content_key: Some("newkey".into()),
-            modules: String::new(),
             scanned_at: "2026-01-02T00:00:00Z".into(),
         };
 
@@ -3664,7 +3661,7 @@ mod e2e {
         run(&repo.root, &["init", "."]);
         repo.commit_all("apg init");
         // Main's full scan: the branch DB is seeded from it on `project start`.
-        let main_scan = run(&repo.root, &["scan", ".", "--language", "rust"]);
+        let main_scan = run(&repo.root, &["scan", "."]);
         assert!(
             String::from_utf8_lossy(&main_scan.stderr)
                 .contains("[load] writing parquet load files"),
@@ -3761,7 +3758,7 @@ mod e2e {
         );
 
         // The localized re-scan takes the SPLICE path against the seeded DB.
-        let spliced_scan = run(&wt, &["scan", ".", "--language", "rust"]);
+        let spliced_scan = run(&wt, &["scan", "."]);
         let spliced_err = String::from_utf8_lossy(&spliced_scan.stderr).into_owned();
         assert!(
             spliced_err.contains("[load] splice:"),
@@ -3975,7 +3972,7 @@ mod e2e {
         repo.commit_all("apg init");
         // Main's full scan includes the `agent` stream so the branch graph
         // carries the Agent roster a task assignment resolves against.
-        let main_scan = run(&repo.root, &["scan", ".", "--language", "rust,agent"]);
+        let main_scan = run(&repo.root, &["scan", "."]);
         assert!(
             String::from_utf8_lossy(&main_scan.stderr)
                 .contains("[load] writing parquet load files"),
@@ -4249,7 +4246,7 @@ mod e2e {
             "implement the planned nodes",
         );
 
-        let spliced_scan = run(&wt, &["scan", ".", "--language", "rust,agent"]);
+        let spliced_scan = run(&wt, &["scan", "."]);
         let spliced_err = String::from_utf8_lossy(&spliced_scan.stderr).into_owned();
         assert!(
             spliced_err.contains("[load] splice:"),
@@ -4457,7 +4454,7 @@ mod e2e {
         repo.commit_all("apg init");
         // Main's full scan includes the `agent` stream so the branch graph
         // carries the Agent roster a task assignment resolves against.
-        let main_scan = run(&repo.root, &["scan", ".", "--language", "rust,agent"]);
+        let main_scan = run(&repo.root, &["scan", "."]);
         assert!(
             String::from_utf8_lossy(&main_scan.stderr)
                 .contains("[load] writing parquet load files"),
@@ -4657,7 +4654,7 @@ mod e2e {
         // incremental preparation unable to splice, so the whole tree is
         // re-emitted and re-assembled from scratch.
         std::fs::remove_file(wt.join("apg/.trans/db.lbug")).unwrap();
-        let full = run(&wt, &["scan", ".", "--language", "rust,agent"]);
+        let full = run(&wt, &["scan", "."]);
         let full_err = String::from_utf8_lossy(&full.stderr).into_owned();
         assert!(
             full_err.contains("[load] writing parquet load files"),
@@ -4695,7 +4692,7 @@ mod e2e {
             &["src/lib.rs", "src/realized.rs"],
             "land the planned function in unrelated files",
         );
-        let spliced_scan = run(&wt, &["scan", ".", "--language", "rust,agent"]);
+        let spliced_scan = run(&wt, &["scan", "."]);
         let spliced_err = String::from_utf8_lossy(&spliced_scan.stderr).into_owned();
         assert!(
             spliced_err.contains("[load] splice:"),
@@ -5307,10 +5304,10 @@ mod e2e {
             out
         }
 
-        /// `apg scan . --language cobol --copy-path lib` (plus `extra`) in
+        /// `apg scan . --copy-path lib` (plus `extra`) in
         /// `dir`; returns its stderr log (the `[load]` decision lines).
         fn scan_log(dir: &Path, home: &str, extra: &[&str]) -> String {
-            let mut args = vec!["scan", ".", "--language", "cobol", "--copy-path", "lib"];
+            let mut args = vec!["scan", ".", "--copy-path", "lib"];
             args.extend_from_slice(extra);
             String::from_utf8_lossy(&apg_cli(dir, home, &args).stderr).into_owned()
         }
@@ -5459,11 +5456,12 @@ mod e2e {
     }
 
     /// A program Struct's Struct-to-File `copy` Uses edge to
-    /// a statement-only copybook survives the cached-fact reassembly: a
-    /// spec-only delta skips the cobol frontend, the splice guard refuses, and
-    /// the full-load fallback (`ingest_with_reuse` → `splice_cached`) restores
-    /// each edge's cached `{"kind":"copy"}` property from the fact store alone,
-    /// equal to the full scan and to a `--force` rebuild.
+    /// a statement-only copybook survives a spec-only delta rescan: the
+    /// changed-tree incremental scan runs every installed frontend over the
+    /// whole base (cobol included, so it re-emits its whole stream), the splice
+    /// guard refuses the unrepresented authored row, and the full-load fallback
+    /// re-assembles the full graph — equal to the full scan and to a `--force`
+    /// rebuild.
     ///
     /// Scratch /tmp repo + candidate binary + spawned cobol frontend: real I/O,
     /// so this is `#[ignore]`d e2e.
@@ -5475,7 +5473,7 @@ mod e2e {
         const PROG_A: &str = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. PROGA.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n       COPY STMTS.\n           STOP RUN.\n";
         const PROG_B: &str = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. PROGB.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n       COPY STMTS.\n           STOP RUN.\n";
         let scan = |dir: &Path, home: &str, extra: &[&str]| -> String {
-            let mut args = vec!["scan", ".", "--language", "cobol", "--copy-path", "lib"];
+            let mut args = vec!["scan", ".", "--copy-path", "lib"];
             args.extend_from_slice(extra);
             String::from_utf8_lossy(&apg_ok(dir, home, &args).stderr).into_owned()
         };
@@ -5530,9 +5528,11 @@ mod e2e {
         assert_copy("(1) full scan", &full);
 
         // (2) A spec-only delta (one hand-written durable node file, no COBOL
-        // change): cobol is skipped, the splice guard refuses the unrepresented
-        // authored row, and the full-load fallback re-assembles from the fact
-        // store — so the copy edges can only come from the cached facts.
+        // change): every installed frontend runs over the whole base, so cobol
+        // re-emits its whole stream (no per-language skip); the splice guard
+        // refuses the unrepresented authored row and the full-load fallback
+        // re-assembles the full graph — the copy edges survive from cobol's
+        // fresh stream, not a cached-fact replay.
         let layers_dir = wt.join("apg/layers/global/constraint");
         std::fs::create_dir_all(&layers_dir).unwrap();
         std::fs::write(
@@ -5543,15 +5543,15 @@ mod e2e {
         let log2 = scan(&wt, &home_s, &[]);
         for line in [
             "[scan] incremental:",
-            "[scan] cobol: no changed targets — frontend skipped (facts reused)",
+            "[scan] running cobol frontend",
             "does not represent the assembled graph's authored/transient rows",
             "[load] full-load fallback: re-assembling the full graph",
         ] {
             assert!(log2.contains(line), "(2) log must contain `{line}`: {log2}");
         }
         assert!(
-            !log2.contains("running cobol frontend"),
-            "(2) cobol must not re-run: {log2}"
+            !log2.contains("no changed targets"),
+            "(2) a changed-tree scan must not skip any language: {log2}"
         );
         let warm = copy_rows(&wt, &home_s);
         assert_copy("(2) warm reassembly", &warm);
@@ -5579,7 +5579,7 @@ mod e2e {
         const SQLPROJ: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project DefaultTargets=\"Build\" ToolsVersion=\"4.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n  <PropertyGroup>\n    <Name>Db</Name>\n    <DefaultSchema>dbo</DefaultSchema>\n  </PropertyGroup>\n  <ItemGroup>\n    <Build Include=\"*.sql\" />\n  </ItemGroup>\n</Project>\n";
         let spliced = |log: &str| log.contains("full load skipped");
         let sql_scan = |dir: &Path, home: &str, extra: &[&str]| -> String {
-            let mut args = vec!["scan", ".", "--language", "sql"];
+            let mut args = vec!["scan", "."];
             args.extend_from_slice(extra);
             String::from_utf8_lossy(&apg_ok(dir, home, &args).stderr).into_owned()
         };
@@ -5690,7 +5690,7 @@ mod e2e {
         apg_ok(&rrepo.root, &rhome_s, &["init", "."]);
         rrepo.commit_all("apg init");
         let rscan = |dir: &Path, extra: &[&str]| -> String {
-            let mut args = vec!["scan", ".", "--language", "rust"];
+            let mut args = vec!["scan", "."];
             args.extend_from_slice(extra);
             String::from_utf8_lossy(&apg_ok(dir, &rhome_s, &args).stderr).into_owned()
         };
@@ -5767,10 +5767,10 @@ mod e2e {
             out
         }
 
-        /// `apg scan . --language rust` (plus `extra`) in `dir`; returns its
+        /// `apg scan .` (plus `extra`) in `dir`; returns its
         /// stderr log (the `[load]` decision lines).
         fn scan_log(dir: &Path, home: &str, extra: &[&str]) -> String {
-            let mut args = vec!["scan", ".", "--language", "rust"];
+            let mut args = vec!["scan", "."];
             args.extend_from_slice(extra);
             String::from_utf8_lossy(&apg_cli(dir, home, &args).stderr).into_owned()
         }
@@ -9091,7 +9091,6 @@ mod e2e {
             git_sha: Some("force-sha".into()),
             git_clean: Some(true),
             content_key: Some("force-key".into()),
-            modules: String::new(),
             scanned_at: "2026-01-02T00:00:00Z".into(),
         }];
         let (assembled, _) = ingest_with_reuse(
@@ -9208,7 +9207,6 @@ mod e2e {
                 git_sha: Some("newsha".into()),
                 git_clean: Some(true),
                 content_key: Some("newkey".into()),
-                modules: String::new(),
                 scanned_at: "2026-01-02T00:00:00Z".into(),
             }]
         };

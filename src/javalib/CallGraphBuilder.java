@@ -1,59 +1,28 @@
-import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
 public class CallGraphBuilder {
     public static void main(String[] args) throws Exception {
+        // `--list-globs` (that single flag, no directory) declares the frontend's
+        // claim for the scan driver: one code stream, `*.java`, no residual.
+        if (args.length == 1 && args[0].equals("--list-globs")) {
+            System.out.println(
+                    "{\"streams\":[{\"language\":\"java\",\"globs\":[\"*.java\"],\"residual\":false}]}");
+            return;
+        }
         Path dir = Paths.get(args[0]);
         // `--id-prefix <p>` (default "n") keeps opaque ids unique across
-        // frontends when a scan merges multiple languages. The targeted-scan
-        // hand-off flags are appended beside it on the incremental path (the
-        // pinned target-set interface), and `--cache-dir <dir>` is
-        // the per-worktree toolchain cache root. `--module <dir>` (repeatable)
-        // is a scan-root-resolved subtree root: it SELECTS the walk, so it
-        // never joins `excludePaths`.
+        // frontends when a scan merges multiple languages; the core's
+        // `--cache-dir <dir>` hand-off is consumed but the Java frontend no
+        // longer persists a cache. The trailing bare args are the caller's
+        // ignore paths — never a target list or a module root: the frontend
+        // self-walks the whole base tree.
         String idPrefix = "n";
         List<String> excludePaths = new ArrayList<>();
-        List<Path> moduleRoots = new ArrayList<>();
-        String targetsPath = null;
-        String cacheDir = null;
         for (int i = 1; i < args.length; i++) {
             if (args[i].equals("--id-prefix") && i + 1 < args.length) {
                 idPrefix = args[i + 1];
                 i++;
-            } else if (args[i].equals("--targets") && i + 1 < args.length) {
-                targetsPath = args[i + 1];
-                i++;
             } else if (args[i].equals("--cache-dir") && i + 1 < args.length) {
-                cacheDir = args[i + 1];
-                i++;
-            } else if (args[i].equals("--module") && i + 1 < args.length) {
-                // An absolute value passes through unchanged; a relative value
-                // resolves against the scan root argument, never the process
-                // working directory. Resolve the REAL path (before any lexical
-                // normalize) so a symlinked value — or a `..` that crosses a
-                // symlink — selects the subtree the non-following walk emits.
-                Path joined = dir.resolve(args[i + 1]);
-                Path physical;
-                try {
-                    physical = joined.toRealPath();
-                } catch (IOException e) {
-                    physical = joined.toAbsolutePath().normalize();
-                }
-                // The walk emits lexical paths, so re-express the physical
-                // module root in the scan root's lexical spelling. A root
-                // outside the scan root keeps its physical spelling: no walked
-                // path can lie under it either way.
-                Path moduleRoot = physical;
-                try {
-                    Path realDir = dir.toRealPath();
-                    if (physical.startsWith(realDir)) {
-                        moduleRoot = dir.toAbsolutePath().normalize()
-                                .resolve(realDir.relativize(physical));
-                    }
-                } catch (IOException e) {
-                    // Scan root unreadable: keep the physical spelling.
-                }
-                moduleRoots.add(moduleRoot);
                 i++;
             } else {
                 excludePaths.add(args[i]);
@@ -61,24 +30,14 @@ public class CallGraphBuilder {
         }
         String prefix = idPrefix;
 
-        List<Path> files = SourceDiscovery.collect(dir, excludePaths, moduleRoots);
+        List<Path> files = SourceDiscovery.collect(dir, excludePaths);
+        // An empty source set is a clean no-op: no records, exit 0, rather
+        // than letting javac fail the scan with "no source files".
+        if (files.isEmpty()) {
+            return;
+        }
 
-        // The target set is an EMISSION filter only. An
-        // absent flag or an empty file means NO filter — the byte-identical
-        // full-scan path below. A non-empty list in force selects its packages
-        // for re-emission (a list matching no walked file emits nothing).
-        List<Path> targets = null;
-        if (targetsPath != null) {
-            targets = SourceDiscovery.readTargetList(Paths.get(targetsPath));
-            if (targets.isEmpty()) targets = null;
-        }
-        if (targets == null) {
-            // The pinned --cache-dir hand-off reaches the full-scan path too
-            // (the full scan seeds the class cache); the incremental dispatch
-            // and the emission filter are unchanged.
-            ScanRunner.runFullScan(dir, files, prefix, cacheDir);
-        } else {
-            ScanRunner.runIncrementalScan(dir, files, targets, prefix, cacheDir);
-        }
+        // The self-walk's file set is the whole emission scope.
+        ScanRunner.runFullScan(files, prefix);
     }
 }

@@ -231,11 +231,10 @@ fn agent_node(
     start_line: u32,
     end_line: u32,
     base: &Path,
-    config: Option<&ApgConfig>,
 ) -> (String, Node) {
     let fqn = format!("agent.{name}");
     let identity = repo_relative_identity(base, path);
-    let code_type = classify_code_type(path, &fqn, "agent", config);
+    let code_type = classify_code_type(path, "agent");
     (
         fqn,
         Node {
@@ -846,7 +845,7 @@ fn ingest_records(
                         skipped += 1;
                         continue;
                     }
-                    let code_type = classify_code_type(&path, &fqn, &lang, opts.config);
+                    let code_type = classify_code_type(&path, &lang);
                     insert_node(
                         &mut graph,
                         fqn,
@@ -932,7 +931,7 @@ fn ingest_records(
                     }
                     if !files.contains_key(&identity) {
                         files.insert(identity.clone(), parent.clone());
-                        let code_type = classify_code_type(&path, &identity, &lang, opts.config);
+                        let code_type = classify_code_type(&path, &lang);
                         insert_node(
                             &mut graph,
                             identity.clone(),
@@ -962,8 +961,7 @@ fn ingest_records(
                     start_line,
                     end_line,
                 } => {
-                    let (fqn, node) =
-                        agent_node(&name, &path, start_line, end_line, base, opts.config);
+                    let (fqn, node) = agent_node(&name, &path, start_line, end_line, base);
                     let identity = repo_relative_identity(base, &path);
                     if is_blacklisted(&fqn, Some(&identity), &lang, opts) {
                         skipped += 1;
@@ -993,7 +991,6 @@ fn ingest_records(
                     git_sha,
                     git_clean,
                     content_key,
-                    modules,
                     scanned_at,
                 } => insert_node(
                     &mut graph,
@@ -1002,7 +999,6 @@ fn ingest_records(
                         git_sha,
                         git_clean,
                         content_key,
-                        modules,
                         scanned_at: Some(scanned_at),
                         ..spec_node(NodeKind::Scan)
                     },
@@ -1519,7 +1515,7 @@ fn ingest_records(
             skipped += 1;
             continue;
         }
-        let code_type = classify_code_type(&f.path, &fqn, &f.language, opts.config);
+        let code_type = classify_code_type(&f.path, &f.language);
         select_language(&mut progress, &f.language);
         insert_node(
             &mut graph,

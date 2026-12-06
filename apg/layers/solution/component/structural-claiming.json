@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "structural-claiming",
-  "body": "The claim and scope boundary of the structural scanner: it skips code-frontend-claimed extensions, prunes the scan root's tool-owned `apg/` layout, honours the standard exclusions, and applies the config scope and structural code type.",
+  "body": "The claim boundary of the structural scanner: it declares explicit format globs and a residual `*`, prunes the scan root's tool-owned `apg/` layout, and leaves code- and agent-frontend-claimed files to their owners.",
   "properties": {},
   "out": [
     {
@@ -63,6 +63,11 @@
     {
       "kind": "realises",
       "target": "domain.service.bicep-source-classification",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.leftover-detection",
       "properties": {}
     }
   ],

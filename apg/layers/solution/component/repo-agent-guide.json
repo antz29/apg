@@ -24,11 +24,6 @@
       "kind": "realises",
       "target": "domain.service.agent-roster",
       "properties": {}
-    },
-    {
-      "kind": "realises",
-      "target": "domain.service.module-selection",
-      "properties": {}
     }
   ],
   "in": [

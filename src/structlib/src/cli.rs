@@ -2,37 +2,109 @@
 
 use std::path::PathBuf;
 
-/// Parsed command line (the pinned frontend hand-off plus `--module` /
-/// `--id-prefix` / the per-stream selector). The cache flags are consumed and
-/// dropped — there is no native artifact to key.
+/// The structural claim declaration served by `--list-globs`: one entry per
+/// stream id with its simple lower-case globs over the repo-relative path, and
+/// a final residual `*` catch-all. Mirrors `discovery::stream_for_path`.
+pub(crate) const DECLARED_GLOBS: &[(&str, &[&str], bool)] = &[
+    ("md", &["*.md", "*.markdown"], false),
+    ("sh", &["*.sh", "*.bash", "*.zsh", "*.ksh"], false),
+    ("yaml", &["*.yaml", "*.yml"], false),
+    ("json", &["*.json"], false),
+    ("toml", &["*.toml", "cargo.lock"], false),
+    (
+        "xml",
+        &[
+            "*.xml",
+            "*.csproj",
+            "*.vbproj",
+            "*.vcxproj",
+            "*.sqlproj",
+            "*.props",
+            "*.targets",
+            "*.config",
+            "*.resx",
+        ],
+        false,
+    ),
+    (
+        "dockerfile",
+        &["dockerfile", "dockerfile.*", "*.dockerfile"],
+        false,
+    ),
+    ("makefile", &["makefile", "gnumakefile", "*.mk"], false),
+    (
+        "ini",
+        &[
+            ".editorconfig",
+            ".gitconfig",
+            ".env",
+            ".env.*",
+            "*.ini",
+            "*.cfg",
+            "*.conf",
+            "*.properties",
+            "*.env",
+        ],
+        false,
+    ),
+    ("sln", &["*.sln"], false),
+    ("misc", &["*"], true),
+];
+
+/// Parsed command line (the pinned frontend hand-off plus `--id-prefix` and the
+/// per-stream selector). The cache flags are consumed and dropped — there is no
+/// native artifact to key.
 pub(crate) struct Args {
     pub(crate) root: PathBuf,
     /// Per-stream selector: `Some(id)` emits only that stream's records (how
     /// the scan driver spawns one stream at a time); `None` runs the full
     /// structural walk and emits the union of every stream's records.
     pub(crate) stream: Option<String>,
-    pub(crate) module_dirs: Vec<String>,
     pub(crate) id_prefix: String,
-    pub(crate) targets_path: Option<String>,
     pub(crate) excludes: Vec<String>,
 }
 
 fn usage() -> String {
-    "usage: structfrontend <dir> [--stream <id>] [--module <dir>]... [--id-prefix <p>] \
-     [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [exclude...]"
+    "usage: structfrontend <dir> [--stream <id>] [--id-prefix <p>] \
+     [--cache-dir <dir>] [--cache-key <key>] [exclude...]"
         .to_string()
 }
 
 pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
+    // `--list-globs` is a single flag: declare the streams as one JSON object
+    // and exit without scanning.
+    if argv.len() == 1 && argv[0] == "--list-globs" {
+        let mut out = String::from("{\"streams\":[");
+        for (i, (language, globs, residual)) in DECLARED_GLOBS.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"language\":\"");
+            out.push_str(language);
+            out.push_str("\",\"globs\":[");
+            for (j, glob) in globs.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                out.push('"');
+                out.push_str(glob);
+                out.push('"');
+            }
+            out.push_str("],\"residual\":");
+            out.push_str(if *residual { "true" } else { "false" });
+            out.push('}');
+        }
+        out.push_str("]}");
+        println!("{out}");
+        std::process::exit(0);
+    }
     let Some(first) = argv.first() else {
         return Err(usage());
     };
     let mut args = Args {
         root: PathBuf::from(first),
         stream: None,
-        module_dirs: Vec::new(),
         id_prefix: "n".to_string(),
-        targets_path: None,
         excludes: Vec::new(),
     };
     let mut i = 1;
@@ -49,29 +121,9 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
                     i += 1;
                 }
             },
-            "--module" => match next {
-                Some(v) => {
-                    args.module_dirs.push(v);
-                    i += 2;
-                }
-                None => {
-                    args.excludes.push(argv[i].clone());
-                    i += 1;
-                }
-            },
             "--id-prefix" => match next {
                 Some(v) => {
                     args.id_prefix = v;
-                    i += 2;
-                }
-                None => {
-                    args.excludes.push(argv[i].clone());
-                    i += 1;
-                }
-            },
-            "--targets" => match next {
-                Some(v) => {
-                    args.targets_path = Some(v);
                     i += 2;
                 }
                 None => {

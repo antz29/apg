@@ -192,11 +192,11 @@ fn assert_facts_eq(got: &BTreeSet<String>, want: &BTreeSet<String>, ctx: &str) {
     );
 }
 
-/// A plain incremental `--language sql` scan (asserting the delta path, no
+/// A plain incremental whole-base scan (asserting the delta path, no
 /// sql failure and — when `sql_runs` — the sql frontend re-run) followed by a
 /// `--force` full scan; returns both fact sets.
 fn incremental_then_full(repo: &Repo, sql_runs: bool) -> (BTreeSet<String>, BTreeSet<String>) {
-    let (out, log) = scan(repo, &["--language", "sql"]);
+    let (out, log) = scan(repo, &[]);
     assert!(out.status.success(), "incremental scan: {log}");
     assert!(log.contains("[scan] incremental:"), "{log}");
     assert!(!log.contains("sql frontend failed"), "{log}");
@@ -204,7 +204,7 @@ fn incremental_then_full(repo: &Repo, sql_runs: bool) -> (BTreeSet<String>, BTre
         assert!(log.contains("running sql frontend"), "{log}");
     }
     let inc = sql_facts(repo);
-    let (out, log) = scan(repo, &["--language", "sql", "--force"]);
+    let (out, log) = scan(repo, &["--force"]);
     assert!(out.status.success(), "full scan: {log}");
     assert!(!log.contains("sql frontend failed"), "{log}");
     (inc, sql_facts(repo))
@@ -225,7 +225,7 @@ fn graphed_at(repo: &Repo, path: &str) -> Vec<String> {
 mod e2e {
     use super::*;
 
-    /// A full `--language sql` scan graphs the project/schema/loose modules,
+    /// A full whole-base scan graphs the project/schema/loose modules,
     /// the files, declarations with their fixture lines, and the
     /// calls/uses/unresolved edges the fixtures spell.
     #[test]
@@ -233,7 +233,7 @@ mod e2e {
     fn full_scan_graph_shape() {
         sql_frontend_bin(); // fail loudly when the frontend is not staged
         let repo = sql_repo("sql-shape");
-        let (out, log) = scan(&repo, &["--language", "sql"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(!log.contains("sql frontend failed"), "{log}");
 
@@ -360,25 +360,33 @@ mod e2e {
         assert!(types.iter().all(|t| t == "src"), "code_type: {types:?}");
     }
 
-    /// `--language sql` selects sql as the only code language (the staged
-    /// structural streams follow it); a plain scan auto-detects an upper-case
-    /// `.SQL` file.
+    /// A whole-base scan runs every installed frontend, so the sql frontend
+    /// runs and its nodes appear beside the other streams; a plain scan
+    /// auto-detects an upper-case `.SQL` file.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn language_flag_and_auto_detect_select_sql() {
         sql_frontend_bin();
         let repo = sql_repo("sql-langflag");
-        let (out, log) = scan(&repo, &["--language", "sql"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         let langs = languages(&log);
-        assert_eq!(langs.first().map(String::as_str), Some("sql"), "{langs:?}");
         assert!(
-            langs[1..]
-                .iter()
-                .all(|l| apg::frontends::STRUCTURAL_LANGUAGES.contains(&l.as_str())),
-            "only structural streams may follow sql: {langs:?}"
+            langs.iter().any(|l| l == "sql"),
+            "every installed frontend runs, sql included: {langs:?}"
         );
         assert!(log.contains("running sql frontend"), "{log}");
+        let modules = column(
+            &query_rows(
+                &repo,
+                "MATCH (m:Module) WHERE m.fqn STARTS WITH 'sql.' RETURN m.fqn",
+            ),
+            "m.fqn",
+        );
+        assert!(
+            !modules.is_empty(),
+            "the whole-base scan graphed the SQL modules: {log}"
+        );
 
         let upper = Repo::new("sql-autodetect");
         upper.write("DB/T.SQL", CUSTOMERS_SQL);
@@ -463,7 +471,7 @@ mod e2e {
         let repo = sql_repo("sql-syntax");
         repo.write("scripts/broken.sql", BROKEN_SQL);
         repo.commit_all("broken batch");
-        let (out, log) = scan(&repo, &["--language", "sql"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(!log.contains("sql frontend failed"), "{log}");
 
@@ -510,7 +518,7 @@ mod e2e {
     fn incremental_scan_equals_full_scan() {
         sql_frontend_bin();
         let repo = sql_repo("sql-incremental");
-        let (out, log) = scan(&repo, &["--language", "sql"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         let mut prev = sql_facts(&repo);
 
@@ -600,7 +608,7 @@ mod e2e {
         };
 
         // (i) a full scan graphs nothing from the ignored script.
-        let (out, log) = scan(&repo, &["--language", "sql"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(
             graphed_at(&repo, publish).is_empty(),
@@ -636,7 +644,7 @@ mod e2e {
         index.update_all(["*"], None).expect("stage deletion");
         index.write().expect("write index");
         repo.commit_all("delete Helper.sql");
-        let (out, log) = scan(&repo, &["--language", "sql"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "(iii) incremental scan: {log}");
         assert!(log.contains("[scan] incremental:"), "{log}");
         assert!(log.contains("running sql frontend"), "{log}");
@@ -654,7 +662,7 @@ mod e2e {
         );
         let inc = sql_facts(&repo);
         assert_ne!(inc, before, "(iii) the deletion must be observed");
-        let (out, log) = scan(&repo, &["--language", "sql", "--force"]);
+        let (out, log) = scan(&repo, &["--force"]);
         assert!(out.status.success(), "(iii) full scan: {log}");
         assert_facts_eq(&inc, &sql_facts(&repo), "(iii) deletion");
     }

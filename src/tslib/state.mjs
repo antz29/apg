@@ -35,10 +35,9 @@ export const structByParentName = new Map(); // `${parent}\0${name}` → fqn (de
 
 // ── emission maps ────────────────────────────────────────────────────
 // idToFqn maps every declared id to its canonical FQN; emittedID holds the ids
-// whose declaration node records are actually part of the emitted stream (the
-// target set, or every declaration when no filter is in force). emitEdge's
-// id→FQN fallback depends on both being fully populated before the struct/
-// function/contains/edge emission.
+// whose declaration node records are actually part of the emitted stream (every
+// declaration the self-walk sees). emitEdge's id→FQN fallback depends on both
+// being fully populated before the struct/function/contains/edge emission.
 export const idToFqn = new Map();
 export const emittedID = new Set();
 
@@ -47,6 +46,4 @@ export const config = {
   idPrefix: "n",
   root: "",
   excludes: [],
-  moduleDirAbs: [],
-  targetFiles: null, // Set<string> | null (null = no emission filter)
 };

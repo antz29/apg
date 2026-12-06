@@ -76,9 +76,10 @@ pub(crate) struct Decl {
     pub(crate) start_line: u32,
     pub(crate) end_line: u32,
     pub(crate) src_key: (String, u32),
-    /// Whether this declaration belongs to a crate selected for emission.
-    /// With no `--targets` filter every declaration is emitted, so the stream
-    /// is byte-identical to a full scan.
+    /// Whether this declaration belongs to the frontend's own file set: the
+    /// whole Cargo base it walks itself, with no target list handed in. A
+    /// declaration outside that set (a generated or dependency tree, or a
+    /// user-excluded path) is withheld from the stream.
     pub(crate) emit: bool,
 }
 

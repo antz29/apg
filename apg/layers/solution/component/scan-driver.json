@@ -52,16 +52,6 @@
     },
     {
       "kind": "implemented-by",
-      "target": "rust.apg.frontends.passes_targets_flag",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.frontends.should_spawn_language",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "rust.apg.frontends.spawn_frontend_args",
       "properties": {}
     },
@@ -122,11 +112,6 @@
     },
     {
       "kind": "realises",
-      "target": "domain.service.module-selection",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
       "target": "domain.service.scan-hygiene",
       "properties": {}
     },
@@ -163,6 +148,16 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.cache.manifest.classification_digest",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.scan-orchestration",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.leftover-detection",
       "properties": {}
     }
   ],

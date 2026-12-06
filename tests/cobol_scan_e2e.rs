@@ -158,18 +158,19 @@ fn column(rows: &[serde_json::Value], col: &str) -> Vec<String> {
 mod e2e {
     use super::*;
 
-    /// `--language cobol` selects the COBOL frontend; the program identities
+    /// The flagless whole-base scan runs every installed frontend, so the COBOL
+    /// frontend claims the `.cob`/`.CBL`/`.cpy` sources; the program identities
     /// follow the language-identity rule: a root-level program roots at
     /// `cobol..PROG`, and each COBOL directory is the module `cobol.<dir>`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
-    fn language_flag_selects_cobol_and_renders_dir_modules() {
+    fn whole_base_scan_runs_cobol_and_renders_dir_modules() {
         let repo = cobol_repo("cobol-lang");
-        let (out, log) = scan(&repo, &["--language", "cobol"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(
             languages(&log).contains(&"cobol".to_string()),
-            "Languages line must list cobol: {log}"
+            "every installed frontend runs, so the Languages line lists cobol: {log}"
         );
 
         let structs = column(&query_rows(&repo, "MATCH (n:Struct) RETURN n.fqn"), "n.fqn");
@@ -188,17 +189,17 @@ mod e2e {
         }
     }
 
-    /// Auto-detection (no `--language`) selects COBOL for a tree carrying
-    /// `.cob`, `.CBL` and `.cpy` sources.
+    /// The flagless whole-base scan covers COBOL sources with the `.cob`,
+    /// `.CBL` and `.cpy` extensions (every installed frontend runs).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
-    fn auto_detect_selects_cobol_for_cob_cbl_and_cpy() {
+    fn whole_base_scan_covers_cob_cbl_and_cpy() {
         let repo = cobol_repo("cobol-auto");
         let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(
             languages(&log).contains(&"cobol".to_string()),
-            "auto-detection must select cobol: {log}"
+            "every installed frontend runs, so the Languages line lists cobol: {log}"
         );
         let files = column(&query_rows(&repo, "MATCH (f:File) RETURN f.fqn"), "f.fqn");
         for f in ["HELLO.cob", "src/cobol/PROG.CBL", "lib/COPYDEF.cpy"] {
@@ -216,7 +217,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn copy_path_resolves_the_copybook() {
         let with = cobol_repo("cobol-copy-on");
-        let (out, log) = scan(&with, &["--language", "cobol", "--copy-path", "lib"]);
+        let (out, log) = scan(&with, &["--copy-path", "lib"]);
         assert!(out.status.success(), "scan with --copy-path: {log}");
         let rows = query_rows(&with, "MATCH (n:Function) RETURN n.fqn, n.path");
         let found: Vec<(String, String)> = rows
@@ -237,7 +238,7 @@ mod e2e {
         );
 
         let without = cobol_repo("cobol-copy-off");
-        let (out, log) = scan(&without, &["--language", "cobol"]);
+        let (out, log) = scan(&without, &[]);
         assert!(out.status.success(), "scan without --copy-path: {log}");
         let paths = column(
             &query_rows(&without, "MATCH (n:Function) RETURN n.path"),
@@ -255,7 +256,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn std_cobol2023_is_refused_with_its_message() {
         let repo = cobol_repo("cobol-2023");
-        let (out, log) = scan(&repo, &["--language", "cobol", "--std", "cobol2023"]);
+        let (out, log) = scan(&repo, &["--std", "cobol2023"]);
         assert!(!out.status.success(), "cobol2023 must refuse: {log}");
         assert!(
             log.contains("dialect cobol2023 is a placeholder with no features yet"),
@@ -271,11 +272,11 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn std_cobol2002_changes_the_cache_key() {
         let repo = cobol_repo("cobol-cache");
-        let (out, log) = scan(&repo, &["--language", "cobol"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "first scan: {log}");
 
         repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI1'"));
-        let (out, log) = scan(&repo, &["--language", "cobol", "--std", "cobol85"]);
+        let (out, log) = scan(&repo, &["--std", "cobol85"]);
         assert!(out.status.success(), "cobol85 scan: {log}");
         assert!(
             !log.contains("cache key drifted"),
@@ -283,7 +284,7 @@ mod e2e {
         );
 
         repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI2'"));
-        let (out, log) = scan(&repo, &["--language", "cobol", "--std", "cobol2002"]);
+        let (out, log) = scan(&repo, &["--std", "cobol2002"]);
         assert!(out.status.success(), "cobol2002 scan: {log}");
         assert!(
             log.contains("cache key drifted"),
@@ -291,7 +292,7 @@ mod e2e {
         );
 
         repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI3'"));
-        let (out, log) = scan(&repo, &["--language", "cobol", "--std", "cobol2002"]);
+        let (out, log) = scan(&repo, &["--std", "cobol2002"]);
         assert!(out.status.success(), "repeat cobol2002 scan: {log}");
         assert!(
             !log.contains("cache key drifted"),
@@ -366,7 +367,7 @@ mod e2e {
                 .collect()
         };
 
-        let (out, log) = scan(&repo, &["--language", "cobol", "--copy-path", "lib"]);
+        let (out, log) = scan(&repo, &["--copy-path", "lib"]);
         assert!(out.status.success(), "scan: {log}");
         let first = edges(&query_rows(&repo, cypher));
         let expected = vec![
@@ -384,7 +385,7 @@ mod e2e {
         assert_eq!(first, expected, "copy edges after first scan");
 
         repo.write("lib/STMTS.cpy", "           DISPLAY 'T'.\n");
-        let (out, log) = scan(&repo, &["--language", "cobol", "--copy-path", "lib"]);
+        let (out, log) = scan(&repo, &["--copy-path", "lib"]);
         assert!(out.status.success(), "re-scan: {log}");
         let second = edges(&query_rows(&repo, cypher));
         assert_eq!(second, expected, "copybook-only re-scan keeps both rows");
@@ -406,7 +407,7 @@ mod e2e {
             "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. ROOTP.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n           STOP RUN.\n",
         );
         repo.commit_all("fixture");
-        let (out, log) = scan(&repo, &["--language", "cobol", "--std", "cobol2002"]);
+        let (out, log) = scan(&repo, &["--std", "cobol2002"]);
         assert!(out.status.success(), "scan: {log}");
 
         let structs = column(&query_rows(&repo, "MATCH (n:Struct) RETURN n.fqn"), "n.fqn");

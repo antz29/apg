@@ -1,5 +1,5 @@
 use super::*;
-use crate::classify::{ApgConfig, CodeTypeRule, StructuralScope};
+use crate::classify::ApgConfig;
 use crate::graph::Graph;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -23,24 +23,6 @@ fn module_node() -> Node {
     Node {
         kind: NodeKind::Module,
         ..Node::default()
-    }
-}
-
-/// A one-glob `types` rule for the cache-key classification test.
-fn code_type_rule(name: &str, glob: &str) -> CodeTypeRule {
-    CodeTypeRule {
-        name: name.to_string(),
-        globs: vec![glob.to_string()],
-        names: vec!["Test*".to_string()],
-    }
-}
-
-/// A present structural scope for the cache-key classification test.
-fn structural_scope() -> StructuralScope {
-    StructuralScope {
-        include: vec!["**/*.yml".to_string()],
-        exclude: vec!["vendor/**".to_string()],
-        code_type: Some("config".to_string()),
     }
 }
 
@@ -263,30 +245,16 @@ mod unit {
         assert!(rendered.get("binary_version").is_none());
     }
 
-    /// The loaded classification config
-    /// (`apg/config.json`) is part of the global cache key. `classify_code_type`
-    /// runs at ingest and only a FULL load reclassifies, so a classification
-    /// change must force a full scan rather than silently reuse cached
-    /// `code_type`s. Equal configs fold to equal keys and the digest is
-    /// deterministic; a change to the `types` rules (or their order), the
-    /// `default`, or the structural scope moves the key; and the existing
+    /// The classification identity is part of the global cache key. Code-type
+    /// classification is built-in-only, so the key folds a built-in identity
+    /// constant plus the config `ignore` list — never the removed
+    /// `default`/`types`/`structural` keys. Equal inputs fold to equal keys and
+    /// the digest is deterministic; the ignore list (added, removed or
+    /// reordered) moves the key, a legacy config carrying the removed keys
+    /// digests the same as one without them, and the existing
     /// language/exclude/module identity is unchanged.
     #[test]
     fn cache_key_folds_the_classification_config() {
-        let a = ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("test", "**/tests/**")],
-            structural: Some(structural_scope()),
-            cache: None,
-            ignore: vec![],
-        };
-        let a_again = ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("test", "**/tests/**")],
-            structural: Some(structural_scope()),
-            cache: None,
-            ignore: vec![],
-        };
         let key = |cfg: Option<&ApgConfig>| {
             CacheKey::compute(&ScanConfigKey {
                 languages: vec!["go".into()],
@@ -296,129 +264,24 @@ mod unit {
                 cobol_dialect: None,
             })
         };
-
-        // (a) Equal configs → the same key; the digest is deterministic, and an
-        // absent config has its own distinct, stable identity.
-        let ka = key(Some(&a));
-        let digest_a = classification_digest(Some(&a));
-        let digest_none = classification_digest(None);
-        assert!(ka.matches(&key(Some(&a_again))));
-        assert_eq!(classification_digest(Some(&a_again)), digest_a);
-        assert_eq!(classification_digest(None), digest_none);
-        assert_ne!(digest_a, digest_none);
-        assert!(!ka.matches(&key(None)));
-
-        // (b) Each graph-affecting field moves the key.
-        // `types`: a different glob, a different rule name, a different `names`
-        // list, and a different rule ORDER (first-match wins) each matter.
-        let glob_changed = ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("test", "**/spec/**")],
-            structural: Some(structural_scope()),
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(!ka.matches(&key(Some(&glob_changed))));
-        let name_changed = ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("generated", "**/tests/**")],
-            structural: Some(structural_scope()),
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(!ka.matches(&key(Some(&name_changed))));
-        let names_changed = ApgConfig {
-            default: "src".into(),
-            types: vec![CodeTypeRule {
-                names: vec!["Other*".into()],
-                ..code_type_rule("test", "**/tests/**")
-            }],
-            structural: Some(structural_scope()),
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(!ka.matches(&key(Some(&names_changed))));
-        let ordered = |first: (&str, &str), second: (&str, &str)| ApgConfig {
-            default: "src".into(),
-            types: vec![
-                code_type_rule(first.0, first.1),
-                code_type_rule(second.0, second.1),
-            ],
-            structural: Some(structural_scope()),
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(
-            !key(Some(&ordered(
-                ("test", "**/tests/**"),
-                ("generated", "**/*.pb.go")
-            )))
-            .matches(&key(Some(&ordered(
-                ("generated", "**/*.pb.go"),
-                ("test", "**/tests/**")
-            ))))
-        );
-        // `default`.
-        let default_changed = ApgConfig {
-            default: "lib".into(),
-            types: vec![code_type_rule("test", "**/tests/**")],
-            structural: Some(structural_scope()),
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(!ka.matches(&key(Some(&default_changed))));
-        // Structural scope: include, exclude, code_type, and absence vs presence.
-        let include_changed = ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("test", "**/tests/**")],
-            structural: Some(StructuralScope {
-                include: vec!["**/*.yaml".into()],
-                ..structural_scope()
-            }),
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(!ka.matches(&key(Some(&include_changed))));
-        let exclude_changed = ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("test", "**/tests/**")],
-            structural: Some(StructuralScope {
-                exclude: vec!["third_party/**".into()],
-                ..structural_scope()
-            }),
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(!ka.matches(&key(Some(&exclude_changed))));
-        let code_type_changed = ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("test", "**/tests/**")],
-            structural: Some(StructuralScope {
-                code_type: Some("cfg".into()),
-                ..structural_scope()
-            }),
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(!ka.matches(&key(Some(&code_type_changed))));
-        let no_structural = ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("test", "**/tests/**")],
-            structural: None,
-            cache: None,
-            ignore: vec![],
-        };
-        assert!(!ka.matches(&key(Some(&no_structural))));
-        // `ignore`: a differing list (an entry added, removed or reordered)
-        // moves the digest and the key, an identical list folds to the same
-        // identity, and an absent key renders exactly like an empty list.
         let with_ignore = |ignore: Vec<String>| ApgConfig {
-            default: "src".into(),
-            types: vec![code_type_rule("test", "**/tests/**")],
-            structural: Some(structural_scope()),
             cache: None,
             ignore,
         };
+
+        // (a) Equal inputs → the same key; an absent config folds the same
+        // built-in identity and empty ignore list as a bare config.
+        let bare = ApgConfig::default();
+        let ka = key(Some(&bare));
+        let digest_a = classification_digest(Some(&bare));
+        assert!(ka.matches(&key(Some(&ApgConfig::default()))));
+        assert_eq!(classification_digest(None), digest_a);
+        assert!(ka.matches(&key(None)));
+
+        // (b) The built-in identity constant is folded in (the digest is a
+        // non-empty identity), and each differing ignore list moves the digest
+        // and the key.
+        assert!(!digest_a.is_empty());
         let ignore_changed = with_ignore(vec!["target/".into()]);
         let digest_ignore = classification_digest(Some(&ignore_changed));
         assert_ne!(digest_ignore, digest_a);
@@ -434,21 +297,24 @@ mod unit {
             classification_digest(Some(&with_ignore(vec!["target/".into(), "*.log".into()]))),
             classification_digest(Some(&with_ignore(vec!["*.log".into(), "target/".into()])))
         );
-        let absent: ApgConfig = serde_json::from_str(
-            r#"{"default":"src","types":[{"name":"test","globs":["**/tests/**"],"names":["Test*"]}],"structural":{"include":["**/*.yml"],"exclude":["vendor/**"],"code_type":"config"}}"#,
+
+        // (c) The removed `default`/`types`/`structural` keys are ignored: a
+        // legacy config carrying them digests the same as one without them.
+        let legacy: ApgConfig = serde_json::from_str(
+            r#"{"default":"lib","types":[{"name":"test","globs":["**/tests/**"],"names":["Test*"]}],"structural":{"include":["**/*.yml"],"exclude":["vendor/**"],"code_type":"cfg"}}"#,
         )
         .unwrap();
-        assert_eq!(classification_digest(Some(&absent)), digest_a);
-        assert!(key(Some(&absent)).matches(&ka));
+        assert_eq!(classification_digest(Some(&legacy)), digest_a);
+        assert!(key(Some(&legacy)).matches(&ka));
 
-        // (c) The language/exclude/module identity still holds: each moves the
+        // (d) The language/exclude/module identity still holds: each moves the
         // key on its own, independent of the classification digest, while an
         // identical config stays stable.
         let base = ScanConfigKey {
             languages: vec!["go".into()],
             excludes: vec![],
             modules: vec![],
-            classification: classification_digest(Some(&a)),
+            classification: digest_a,
             cobol_dialect: None,
         };
         let built = CacheKey::compute(&base);

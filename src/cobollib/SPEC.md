@@ -94,8 +94,8 @@ Modules, indicative: `lexer`, `format`, `preprocess` (with `copy_resolver`, `rep
   2. the scan root;
   3. `copybooks/` and `copy/` under the scan root.
 
-  Extra directories are given with a repeatable `--copy-path` flag on `apg scan`, the same way
-  `--exclude-path` is passed today. GnuCOBOL takes the same kind of setting from `-I` (§19.2).
+  Extra directories are given with a repeatable `--copy-path` flag on `apg scan`, forwarded to
+  the frontend, which self-walks the whole base tree. GnuCOBOL takes the same kind of setting from `-I` (§19.2).
   `COB_COPY_DIR` does not appear in the manual, so it is not cited here. The manual documents `-I` only; the `copybooks/` and `copy/` defaults are our convention, not cobc's. No `apg/config.json` key is added for the copybook path.
 
 ## 6. Dialect scope
@@ -248,7 +248,7 @@ Verified in `src/load/tables.rs`:
 | `INTERFACE-ID … USING Param` | `uses` to the parameter's class or interface when in scan; otherwise `unresolved_use`, category `external` |
 | `REPOSITORY CLASS "java…"` | `unresolved_use`, category `external`, from the program's Struct |
 | `COPY` of a copybook | `File` node for the copybook; its declarations located in it |
-| `COPY` of a copybook, resolved | `uses` from the program Struct whose span contains the outermost COPY site, to the copybook's `File` (`to` = its path as in its File record), one per (program, copybook), with properties `{"kind":"copy"}`. A nested COPY gives the outer program an edge to each copybook in the chain. This is the only `uses` record with properties. The ingestor keeps a Struct→File `uses` only when `kind` = `copy`, so a copybook change reaches every program that COPYs it (requirement cobol-impact-unit). Under `--targets` the edge goes with its source program |
+| `COPY` of a copybook, resolved | `uses` from the program Struct whose span contains the outermost COPY site, to the copybook's `File` (`to` = its path as in its File record), one per (program, copybook), with properties `{"kind":"copy"}`. A nested COPY gives the outer program an edge to each copybook in the chain. This is the only `uses` record with properties. The ingestor keeps a Struct→File `uses` only when `kind` = `copy`, so a copybook change reaches every program that COPYs it (requirement cobol-impact-unit). In the whole-base self-walk the edge is emitted with its source program |
 | `COPY` in a file with no program, or an unresolved `COPY` | No edge |
 | `INTERFACE-ID` | `Struct`, contained by its File (as `CLASS-ID`). Its method prototypes are `Function`s contained by it (decided, O11) |
 | `RAISE EXCEPTION` with a standard condition name (for example `EC-USER`) | No fact (decided, O13) |
@@ -301,7 +301,7 @@ Every test sits in one of the three tiers defined by `global.constraint.test-tie
 | **EXEC scan** | e2e | IBM samples: `LINK`/`XCTL` become program calls; `START TRANSID` does not; `INVOKE SERVICE` and `EXEC SQL CALL` to external targets are `unresolved_call` |
 | **Accessor and exception facts** | e2e | a `PROPERTY` item produces `GET-` and `SET-` Functions with the `AS` name, and `with no set` drops `SET-`; `RESUME AT p` produces a `calls` edge with kind `resume` (§10) |
 | Error recovery | e2e | a file with one bad paragraph keeps its other declarations; the error names the file and line |
-| Frontend plumbing | e2e | `--language cobol` is accepted; `.CBL` (uppercase) is detected; the scan writes the expected graph in a scratch repo |
+| Frontend plumbing | e2e | the flagless whole-base scan runs the COBOL frontend; `.CBL` (uppercase) is detected; the scan writes the expected graph in a scratch repo |
 
 Corpora:
 
@@ -329,7 +329,7 @@ Registration touchpoints (all follow the existing per-language pattern):
 | `src/cache/manifest.rs` | add the effective dialect to `ScanConfigKey`, so a change to `cobol.dialect` or `--std` invalidates the cached COBOL facts |
 | `src/impact/signature.rs` | `"cobol" => Granularity::File` in `granularity()` |
 | `src/structlib` discovery | stop claiming `.cob`, `.cbl`, `.cobol`, `.cpy` |
-| `src/lib.rs` | accept `cobol` in the `--language` usage text; accept `--copy-path` and `--std` on `apg scan`; read and write `cobol.dialect` in `apg/config.json` |
+| `src/lib.rs` | accept `--copy-path` and `--std` on `apg scan`; read and write `cobol.dialect` in `apg/config.json` |
 | `opencode-suite` (`apg_scan`) | accept the dialect parameter and pass it to `apg scan --std` |
 | Packaging | `Formula/apg-cobol.rb`; `scripts/release.sh` and `release.yml` at 9 formulae; `install.sh` `cobol` component; `apg-cobol-linux` tarball |
 | Docs | README frontend dependency table; CHANGELOG |

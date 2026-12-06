@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "terraform-source-classification",
-  "body": "The capability that claims Terraform and OpenTofu files consistently across detection, incremental mapping and the structural scanner, prunes .terraform directories, and assigns each file its code type.",
+  "body": "The capability that claims Terraform and OpenTofu files consistently across its declared globs, incremental mapping and the structural scanner, prunes .terraform directories, and assigns each file its code type.",
   "properties": {},
   "out": [
     {
@@ -18,11 +18,6 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.terraform-source-claim",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.terraform-auto-detection",
       "properties": {}
     },
     {

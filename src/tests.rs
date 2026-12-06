@@ -146,122 +146,29 @@ mod unit {
             force_line.contains("re-run every frontend") && force_line.contains("fact cache"),
             "the --force line names the frontend re-run over the shared fact cache: {force_line}"
         );
-        // sql-frontend phase-06 task-11: the --language line names sql after cobol.
-        let language_line = scan_options
-            .lines()
-            .skip_while(|l| !l.contains("--language"))
-            .take(2)
-            .collect::<Vec<_>>()
-            .join("\n");
+        // The scan is flagless: the retired runtime source filters
+        // (`--language`, `--exclude-path`, `--module`, positional blacklist)
+        // are gone from the help.
         assert!(
-            language_line.contains("csharp, py, cobol, sql"),
-            "the --language line names sql after cobol: {language_line}"
-        );
-        // powershell-frontend phase-07 task-11: the --language line names ps after sql.
-        assert!(
-            language_line.contains("sql, ps"),
-            "the --language line names ps after sql: {language_line}"
-        );
-    }
-
-    /// The per-language spawn verdict. On the incremental
-    /// path, in the PARTIAL case (the scan has other changed languages) a
-    /// language whose target set is empty is SKIPPED entirely (no process
-    /// spawn), while a language with targets spawns. When the whole target set
-    /// is empty the unfiltered path runs every language, and on a full
-    /// scan every language spawns. The verdict is derived from the SAME
-    /// `targets_rel` set that drives the DB splice, via
-    /// `targets_for_language`, never a fresh detection walk.
-    #[test]
-    fn spawn_verdict_skips_unchanged_languages_only_on_the_incremental_path() {
-        // A partial (win-C) delta: go changed, ts untouched.
-        let mut rel = BTreeSet::new();
-        rel.insert("a/a.go".to_string());
-        let go_targets = targets_for_language(&rel, Path::new("/root"), "go");
-        let ts_targets = targets_for_language(&rel, Path::new("/root"), "ts");
-        let any = !rel.is_empty();
-
-        // Incremental PARTIAL case: the changed language spawns; the unchanged
-        // one is skipped entirely (not merely emission-filtered).
-        assert!(should_spawn_language(
-            false,
-            go_targets.is_empty(),
-            any,
-            false
-        ));
-        assert!(!should_spawn_language(
-            false,
-            ts_targets.is_empty(),
-            any,
-            false
-        ));
-
-        // Incremental with NO targets anywhere: phase-02's unfiltered path runs
-        // every language (an empty target file means "no filter"), so the
-        // frontends still emit their global module scaffolding + full universe.
-        assert!(should_spawn_language(false, true, false, false));
-        assert!(should_spawn_language(false, false, false, false));
-
-        // Full scan: every detected/requested language still spawns, even with
-        // an empty target set (no emission filter is passed on this path).
-        assert!(should_spawn_language(true, true, false, false));
-        assert!(should_spawn_language(
-            true,
-            go_targets.is_empty(),
-            any,
-            false
-        ));
-
-        // phase-06 task-2: a COMPLETE warm cache skips EVERY language even on
-        // the empty-target case phase-02's unfiltered path would otherwise
-        // spawn — the recorded facts + scaffolding reconstruct the graph.
-        assert!(!should_spawn_language(false, true, false, true));
-        assert!(!should_spawn_language(false, false, false, true));
-        // A full scan still spawns every language (the warm flag never
-        // overrides the correctness full-scan gate).
-        assert!(should_spawn_language(true, true, false, true));
-
-        // Phase-08 task-23: the `py` scan id receives its `.py`/`.pyi`
-        // targets — `language_of` renders the scan-side token `py`, not the
-        // stale `python`, so the filter matches.
-        let mut py_rel = BTreeSet::new();
-        py_rel.insert("pkg/a.py".to_string());
-        py_rel.insert("pkg/stub.pyi".to_string());
-        assert_eq!(
-            targets_for_language(&py_rel, Path::new("/root"), "py"),
-            vec![
-                "/root/pkg/a.py".to_string(),
-                "/root/pkg/stub.pyi".to_string(),
-            ],
-            "the py scan id must receive its .py/.pyi targets"
+            !scan_options.contains("--language"),
+            "the retired --language flag is gone: {scan_options}"
         );
         assert!(
-            targets_for_language(&py_rel, Path::new("/root"), "go").is_empty(),
-            "a py target must not be delivered to another language"
+            !scan_options.contains("--exclude-path"),
+            "the retired --exclude-path flag is gone: {scan_options}"
         );
-
-        // Phase-08 task-24: the unified js/ts artifact is ONE `language_of`
-        // bucket under TWO scan ids. A JS-only repo scans under `js`, and a
-        // TS-containing repo under `ts`; both must receive the js-family
-        // targets even though `language_of` renders the single token `ts`.
-        let mut js_rel = BTreeSet::new();
-        js_rel.insert("web/app.js".to_string());
-        js_rel.insert("web/widget.jsx".to_string());
-        js_rel.insert("web/esm.mjs".to_string());
-        js_rel.insert("web/cjs.cjs".to_string());
-        js_rel.insert("web/typed.ts".to_string());
-        for id in ["js", "ts"] {
-            let got = targets_for_language(&js_rel, Path::new("/root"), id);
-            for suffix in ["web/app.js", "web/widget.jsx", "web/esm.mjs", "web/cjs.cjs"] {
-                assert!(
-                    got.iter().any(|p| p.ends_with(suffix)),
-                    "the `{id}` scan id must receive its {suffix} target: {got:?}"
-                );
-            }
-        }
         assert!(
-            targets_for_language(&js_rel, Path::new("/root"), "go").is_empty(),
-            "a js/ts target must not be delivered to another language"
+            !scan_options.contains("--module"),
+            "the retired --module flag is gone: {scan_options}"
+        );
+        assert!(
+            !scan_options.contains("<blacklist"),
+            "the retired positional blacklist is gone: {scan_options}"
+        );
+        assert!(
+            scan_options.contains("Every installed frontend")
+                && scan_options.contains("whole base tree"),
+            "the scan options document the flagless whole-base surface: {scan_options}"
         );
     }
 
@@ -382,7 +289,7 @@ mod unit {
         ];
         for (path, expected) in cases {
             for id in ["ts", "js"] {
-                let got = classify::classify_code_type(path, path, id, None);
+                let got = classify::classify_code_type(path, id);
                 assert_eq!(
                     got, *expected,
                     "{id} id: {path} must classify {expected}, got {got}"
@@ -393,18 +300,21 @@ mod unit {
                 );
             }
         }
-        // The `js` arm also recognises the JS filename test suffixes
-        // (`*.test.js`/`*.spec.js` and the other JS extensions).
+        // The JS filename test suffixes now classify `test` under BOTH the
+        // `ts` id (folded in — the one stream a JS file is scanned under) and
+        // the tolerated `js` id, so the fold loses no classification.
         for (path, expected) in [
             ("/proj/src/app.test.js", "test"),
             ("/proj/src/app.spec.mjs", "test"),
             ("/proj/src/app_test.cjs", "test"),
         ] {
-            assert_eq!(
-                classify::classify_code_type(path, path, "js", None),
-                expected,
-                "js id: {path} must classify {expected}"
-            );
+            for id in ["ts", "js"] {
+                assert_eq!(
+                    classify::classify_code_type(path, id),
+                    expected,
+                    "{id} id: {path} must classify {expected}"
+                );
+            }
         }
     }
 
@@ -437,7 +347,7 @@ mod unit {
             ("/proj/vendor/lib/mod.py", "external"),
         ];
         for (path, expected) in cases {
-            let got = classify::classify_code_type(path, path, "py", None);
+            let got = classify::classify_code_type(path, "py");
             assert_eq!(got, *expected, "py id: {path} must classify {expected}");
             assert!(
                 ["src", "test", "generated", "external"].contains(&got.as_str()),
@@ -528,75 +438,6 @@ mod unit {
                 "{kind:?} is not a file-edge kind"
             );
         }
-    }
-}
-
-/// An in-memory manifest holding `paths` (OIDs irrelevant to widening).
-fn ps_manifest(paths: &[&str]) -> cache::Manifest {
-    cache::Manifest {
-        root: String::new(),
-        entries: paths
-            .iter()
-            .map(|p| (p.to_string(), "oid".to_string()))
-            .collect(),
-    }
-}
-
-/// Owned target set from string literals.
-fn set_of(paths: &[&str]) -> BTreeSet<String> {
-    paths.iter().map(|p| p.to_string()).collect()
-}
-
-/// The manifest the `ps::widen_targets` int tests share.
-const PS_MANIFEST: &[&str] = &[
-    "build.ps1",
-    "LEGACY.PS1",
-    "sub/Util.Psm1",
-    "data/Settings.psd1",
-    "a.go",
-    "README.md",
-    "x.ps1xml",
-];
-
-mod int {
-    use super::*;
-
-    /// `ps::widen_targets` (with the real `incremental::language_of`) leaves a
-    /// set holding no ps file exactly as given, the empty set included.
-    #[test]
-    fn ps_widen_targets_leaves_a_ps_free_set_unchanged() {
-        let manifest = ps_manifest(PS_MANIFEST);
-        for given in [set_of(&["a.go", "README.md"]), set_of(&[])] {
-            let mut targets = given.clone();
-            ps::widen_targets(&mut targets, &manifest);
-            assert_eq!(targets, given);
-        }
-    }
-
-    /// One ps target widens to every manifest ps file in any letter case;
-    /// non-ps targets and a deleted ps path absent from the manifest are kept,
-    /// and no non-ps manifest file (nor `x.ps1xml`) is added.
-    #[test]
-    fn ps_widen_targets_widens_one_ps_file_to_every_manifest_ps_file() {
-        let manifest = ps_manifest(PS_MANIFEST);
-        let ps_files = [
-            "build.ps1",
-            "LEGACY.PS1",
-            "sub/Util.Psm1",
-            "data/Settings.psd1",
-        ];
-
-        let mut targets = set_of(&["a.go", "sub/Util.Psm1"]);
-        ps::widen_targets(&mut targets, &manifest);
-        let mut want = set_of(&ps_files);
-        want.insert("a.go".to_string());
-        assert_eq!(targets, want);
-
-        let mut targets = set_of(&["gone.ps1"]);
-        ps::widen_targets(&mut targets, &manifest);
-        let mut want = set_of(&ps_files);
-        want.insert("gone.ps1".to_string());
-        assert_eq!(targets, want);
     }
 }
 

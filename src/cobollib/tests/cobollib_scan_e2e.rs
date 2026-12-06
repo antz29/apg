@@ -1,6 +1,6 @@
 //! End-to-end tests for the `cobolfrontend` binary over real scratch trees: the emitted
-//! records, the diagnostic summary line, the dialect refusal, source claims and `--targets`.
-//! Each test writes its own scratch tree under the platform temp dir and removes it on drop;
+//! records, the diagnostic summary line, the dialect refusal, source claims and the whole-base
+//! self-walk. Each test writes its own scratch tree under the platform temp dir and removes it on drop;
 //! run via `cargo test e2e:: -- --ignored --test-threads=4`.
 
 use std::path::{Path, PathBuf};
@@ -296,13 +296,31 @@ mod e2e {
                 "END PROGRAM BTWO.",
             ]),
         );
+        scratch.write(
+            "f.COB",
+            &source(&[
+                ">>SOURCE FREE",
+                "IDENTIFICATION DIVISION.",
+                "PROGRAM-ID. CTHREE.",
+                "END PROGRAM CTHREE.",
+            ]),
+        );
+        scratch.write(
+            "g.Cobol",
+            &source(&[
+                ">>SOURCE FREE",
+                "IDENTIFICATION DIVISION.",
+                "PROGRAM-ID. DFOUR.",
+                "END PROGRAM DFOUR.",
+            ]),
+        );
         scratch.write("c.CPY", "       01 C-REC PIC X.\n");
         scratch.write("d.cpy", "       01 D-REC PIC X.\n");
         scratch.write("e.txt", "not cobol\n");
         let out = run(&scratch.root, &[]);
         assert!(out.status.success(), "{:?}", stderr_lines(&out));
         let recs = records(&out);
-        for name in ["a.CBL", "b.Cbl", "c.CPY", "d.cpy"] {
+        for name in ["a.CBL", "b.Cbl", "f.COB", "g.Cobol", "c.CPY", "d.cpy"] {
             assert!(
                 recs.iter()
                     .any(|r| r["type"] == "file" && path_ends(r, name)),
@@ -314,13 +332,15 @@ mod e2e {
             .any(|r| r["type"] == "file" && path_ends(r, "e.txt")));
         assert_eq!(named(&recs, "struct", "AONE")["parent"], "");
         assert_eq!(named(&recs, "struct", "BTWO")["parent"], "");
+        assert_eq!(named(&recs, "struct", "CTHREE")["parent"], "");
+        assert_eq!(named(&recs, "struct", "DFOUR")["parent"], "");
     }
 
     #[test]
     #[ignore = "e2e tier: spawns cobolfrontend over a scratch tree; run via cargo test e2e:: -- --ignored"]
-    fn targets_keep_the_target_facts_and_cross_file_edges_unrooted() {
-        let scratch = Scratch::new("targets");
-        let prog = scratch.write(
+    fn self_walk_emits_every_claimed_file_and_resolves_cross_file_calls() {
+        let scratch = Scratch::new("self-walk");
+        scratch.write(
             "prog.cbl",
             &source(&[
                 ">>SOURCE FREE",
@@ -354,28 +374,37 @@ mod e2e {
                 "END PROGRAM SUB-B.",
             ]),
         );
-        let list = scratch.write("targets.txt", &format!("{}\n", prog.display()));
-        let list = list.display().to_string();
-        let out = run(&scratch.root, &["--targets", &list]);
+        let out = run(&scratch.root, &[]);
         assert!(out.status.success(), "{:?}", stderr_lines(&out));
         let recs = records(&out);
 
+        // The self-walk claims every COBOL source under the base, nested directories included.
         let files: Vec<&Value> = recs.iter().filter(|r| r["type"] == "file").collect();
-        assert_eq!(files.len(), 1, "{files:?}");
-        assert!(path_ends(files[0], "prog.cbl"));
-        assert!(recs
-            .iter()
-            .filter(|r| matches!(r["type"].as_str(), Some("struct" | "function")))
-            .all(|r| path_ends(r, "prog.cbl")));
-        assert!(!recs
-            .iter()
-            .any(|r| r["name"] == "SUB-B" || r["name"] == "OTHER"));
+        assert_eq!(files.len(), 3, "{files:?}");
+        for name in ["prog.cbl", "other.cbl", "sub-b.cbl"] {
+            assert!(
+                files.iter().any(|r| path_ends(r, name)),
+                "no File for {name}: {files:?}"
+            );
+        }
+        // A source nested below the base is parented to its module, the base to the root module.
+        for (program, parent) in [("PROG", ""), ("OTHER", ""), ("SUB-B", "src/cobol")] {
+            assert_eq!(
+                named(&recs, "struct", program)["parent"],
+                parent,
+                "{program}"
+            );
+        }
 
+        // LOCAL-PARA is a same-file PERFORM; each CALL resolves against the programs the
+        // whole-base walk found, so it is a `uses` edge to that program Struct's id.
         let start = id_of(&recs, "function", "START-PARA");
         let local = id_of(&recs, "function", "LOCAL-PARA");
         assert!(calls(&recs, &start, &local, "perform"));
-        assert!(uses(&recs, &start, "OTHER"), "{recs:?}");
-        assert!(uses(&recs, &start, "src/cobol.SUB-B"), "{recs:?}");
+        let other = id_of(&recs, "struct", "OTHER");
+        let sub_b = id_of(&recs, "struct", "SUB-B");
+        assert!(uses(&recs, &start, &other), "{recs:?}");
+        assert!(uses(&recs, &start, &sub_b), "{recs:?}");
     }
 
     #[test]

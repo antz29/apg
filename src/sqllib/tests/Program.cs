@@ -31,8 +31,9 @@ namespace SqlFrontend.Tests
                     ("EmitterFixture", TestEmitterFixture),
                     ("EmitterTargetsList", TestEmitterTargetsList),
                     ("EmitterTargetGuards", TestEmitterTargetGuards),
-                    ("EmitterModuleResolution", TestEmitterModuleResolution),
+                    ("SelfWalkScansEverySubtree", TestSelfWalkScansEverySubtree),
                     ("EmitterCli", TestEmitterCli),
+                    ("SelfWalkParity", TestSelfWalkParity),
                     ("ReferencesFixture", TestReferencesFixture),
                     ("ReferencesCli", TestReferencesCli),
                 },
@@ -1231,6 +1232,16 @@ namespace SqlFrontend.Tests
                 .Where(p => p.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".sqlproj", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(p => p, StringComparer.Ordinal).ToList();
 
+        // The .sql/.sqlproj set sqlfrontend's self-walk claims under root: every fixture target not
+        // inside a pruned directory (dot-directories, bin, obj, node_modules).
+        static List<string> SelfWalkTargets(string root) =>
+            FixtureTargets(root).Where(p =>
+            {
+                var dirs = Path.GetRelativePath(root, p).Replace('\\', '/').Split('/');
+                return !dirs.Take(dirs.Length - 1).Any(d => d.StartsWith(".", StringComparison.Ordinal)
+                    || d == "bin" || d == "obj" || d == "node_modules");
+            }).ToList();
+
         static (string, string) RunTargets(string root, IEnumerable<string> targets, IReadOnlyList<string> excludes, string prefix)
         {
             var stdout = new StringWriter();
@@ -1455,11 +1466,10 @@ namespace SqlFrontend.Tests
             }
         }
 
-        // e2e: a relative, absolute, `..`-bearing and symlinked --module value select the same subtree.
-        static void TestEmitterModuleResolution()
+        // e2e: a flagless run claims every subtree — moduleA and moduleB both emitted with no module flag.
+        static void TestSelfWalkScansEverySubtree()
         {
             string dir = Path.Combine(Path.GetTempPath(), "sqlfe-e2e-" + Guid.NewGuid().ToString("N"));
-            string listFile = Path.Combine(Path.GetTempPath(), "sqlfe-modules-" + Guid.NewGuid().ToString("N") + ".txt");
             try
             {
                 string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
@@ -1468,44 +1478,20 @@ namespace SqlFrontend.Tests
                 File.WriteAllText(Path.Combine(root, "moduleA", "a.sql"), "CREATE TABLE dbo.A (id INT)\n");
                 File.WriteAllText(Path.Combine(root, "moduleB", "b.sql"), "CREATE TABLE dbo.B (id INT)\n");
                 string physical = Physical(root);
-                File.WriteAllLines(listFile, new[]
-                {
-                    Path.GetFullPath(Path.Combine(root, "moduleA", "a.sql")),
-                    Path.GetFullPath(Path.Combine(root, "moduleB", "b.sql")),
-                });
 
-                string RunWith(string module)
-                {
-                    var (code, stdout, _) = RunMain(root, "--targets", listFile, "--module", module);
-                    Eq(0, code, "module selection exit code");
-                    return stdout;
-                }
-
-                string absolute = Path.GetFullPath(Path.Combine(root, "moduleA"));
-                string baseline = RunWith(absolute);
-                var files = Of(ParseLines(baseline), "file");
-                Eq(1, files.Count, "moduleA selection emits one file");
-                if (files.Count == 1) Eq(physical + "/moduleA/a.sql", S(files[0], "path"), "moduleA file selected");
-                Eq(0, Of(ParseLines(baseline), "struct").Count(r => S(r, "name") == "B"), "moduleB table not selected");
-
-                Eq(baseline, RunWith("moduleA"), "relative --module equals absolute");
-                Eq(baseline, RunWith(Path.Combine(root, "moduleB", "..", "moduleA")), "..-bearing --module equals absolute");
-
-                string alias = Path.Combine(root, "alias");
-                try
-                {
-                    Directory.CreateSymbolicLink(alias, absolute);
-                    Eq(baseline, RunWith(alias), "symlinked --module equals its target");
-                }
-                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is PlatformNotSupportedException)
-                {
-                    Console.WriteLine($"SKIP symlinked --module case: {e.GetType().Name}: {e.Message}");
-                }
+                var (code, stdout, errors) = RunMain(root);
+                Eq(0, code, "self-walk exit code");
+                Eq("", errors, "self-walk diagnostics");
+                var recs = ParseLines(stdout);
+                var files = Of(recs, "file").Select(r => S(r, "path")).OrderBy(p => p, StringComparer.Ordinal).ToList();
+                Eq(physical + "/moduleA/a.sql," + physical + "/moduleB/b.sql",
+                    string.Join(",", files), "both subtrees claimed with no module flag");
+                One(recs, "struct", "dbo", "A");
+                One(recs, "struct", "dbo", "B");
             }
             finally
             {
                 if (Directory.Exists(dir)) Directory.Delete(dir, true);
-                File.Delete(listFile);
             }
         }
 
@@ -1539,14 +1525,12 @@ namespace SqlFrontend.Tests
         static void TestEmitterCli()
         {
             string root = EmitterRoot();
-            var targets = FixtureTargets(root);
-            string tmp = Path.GetTempPath(), stamp = Guid.NewGuid().ToString("N");
-            string listFile = Path.Combine(tmp, "sqlfe-targets-" + stamp + ".txt");
-            string emptyFile = Path.Combine(tmp, "sqlfe-empty-" + stamp + ".txt");
+            var targets = SelfWalkTargets(root);
+            string physical = Physical(root);
+            string emptyDir = Path.Combine(Path.GetTempPath(), "sqlfe-empty-" + Guid.NewGuid().ToString("N"));
             try
             {
-                File.WriteAllLines(listFile, targets);
-                var (code, output, errors) = RunMain(root, "--targets", listFile, "--id-prefix", "q");
+                var (code, output, errors) = RunMain(root, "--id-prefix", "q");
                 Eq(0, code, "exit code");
                 var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
                 foreach (var line in lines)
@@ -1561,7 +1545,7 @@ namespace SqlFrontend.Tests
                 foreach (var proj in targets.Where(t => t.EndsWith(".sqlproj", StringComparison.OrdinalIgnoreCase)))
                     Eq(1, modules.Count(m => m == proj), $"module record for {proj}");
                 foreach (var m in modules)
-                    Eq(true, m == "dbo" || m.StartsWith(root + "/", StringComparison.Ordinal), $"module <{m}> absolute or bare schema");
+                    Eq(true, m == "dbo" || m.StartsWith(physical + "/", StringComparison.Ordinal), $"module <{m}> absolute or bare schema");
                 var sqlFiles = targets.Where(t => t.EndsWith(".sql", StringComparison.OrdinalIgnoreCase)).ToList();
                 Eq(sqlFiles.Count, Of(recs, "file").Count, "file records");
                 foreach (var f in sqlFiles)
@@ -1574,15 +1558,82 @@ namespace SqlFrontend.Tests
                     string.Join("\n", recs.Select(r => Normalise(r, "q"))), "CLI records equal SchemaEmitter.Run modulo id prefix");
                 Eq(directErrors, errors, "CLI diagnostics equal SchemaEmitter.Run");
 
-                File.WriteAllText(emptyFile, "");
-                var (emptyCode, emptyOut, _) = RunMain(root, "--targets", emptyFile, "--id-prefix", "q");
-                Eq(0, emptyCode, "empty targets exit code");
-                Eq(0, Of(ParseLines(emptyOut), "file").Count, "empty targets emits no file record");
+                Directory.CreateDirectory(emptyDir);
+                var (emptyCode, emptyOut, _) = RunMain(emptyDir, "--id-prefix", "q");
+                Eq(0, emptyCode, "empty root exit code");
+                Eq(0, Of(ParseLines(emptyOut), "file").Count, "empty root emits no file record");
             }
             finally
             {
-                File.Delete(listFile);
-                File.Delete(emptyFile);
+                if (Directory.Exists(emptyDir)) Directory.Delete(emptyDir, true);
+            }
+        }
+
+        // e2e: a multi-file/multi-.sqlproj base with no target list and no module flag — the self-walk
+        // claims every .sql source in any case and keeps .sqlproj membership.
+        static void TestSelfWalkParity()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "sqlfe-selfwalk-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
+                string physical = Physical(root);
+                Directory.CreateDirectory(Path.Combine(root, "First", "Tables"));
+                Directory.CreateDirectory(Path.Combine(root, "Second"));
+                Directory.CreateDirectory(Path.Combine(root, "Loose", "Deep"));
+                File.WriteAllText(Path.Combine(root, "First", "First.sqlproj"),
+                    "<Project><ItemGroup><Build Include=\"Tables\\*.sql\" /></ItemGroup></Project>");
+                File.WriteAllText(Path.Combine(root, "Second", "Second.sqlproj"),
+                    "<Project><ItemGroup><Build Include=\"Upper.SQL\" /></ItemGroup></Project>");
+                File.WriteAllText(Path.Combine(root, "First", "Tables", "Orders.sql"), "CREATE TABLE dbo.Orders (id INT)\n");
+                File.WriteAllText(Path.Combine(root, "Second", "Upper.SQL"), "CREATE TABLE dbo.Upper (id INT)\n");
+                File.WriteAllText(Path.Combine(root, "Second", "Extra.SQL"), "CREATE TABLE dbo.Extra (id INT)\n");
+                File.WriteAllText(Path.Combine(root, "Loose", "Deep", "Loose.sql"), "CREATE TABLE dbo.Loose (id INT)\n");
+                File.WriteAllText(Path.Combine(root, "Root.sql"), "CREATE TABLE dbo.Root (id INT)\n");
+
+                var (code, stdout, errors) = RunMain(root);
+                Eq(0, code, "self-walk exit code");
+                Eq("", errors, "self-walk diagnostics");
+                AllJsonObjects(stdout);
+                var recs = ParseLines(stdout);
+                StreamShape(recs);
+
+                // Every .sql source in any case under the base is a file record, once.
+                var sql = new[] { "First/Tables/Orders.sql", "Second/Upper.SQL", "Second/Extra.SQL", "Loose/Deep/Loose.sql", "Root.sql" }
+                    .Select(p => physical + "/" + p).OrderBy(p => p, StringComparer.Ordinal).ToList();
+                Eq(string.Join(",", sql),
+                    string.Join(",", Of(recs, "file").Select(r => S(r, "path")).OrderBy(p => p, StringComparer.Ordinal)),
+                    "self-walk claims every .sql source in any case");
+                foreach (var p in sql) Eq(1, Of(recs, "file").Count(r => S(r, "path") == p), $"file record for {p}");
+
+                string first = physical + "/First/First.sqlproj", second = physical + "/Second/Second.sqlproj";
+                Eq(string.Join(",", new[] { first, first + ".dbo", second, second + ".dbo", physical, physical + "/Second",
+                        physical + "/Loose/Deep", "dbo" }.OrderBy(f => f, StringComparer.Ordinal)),
+                    string.Join(",", Of(recs, "module").Select(r => S(r, "fqn")).OrderBy(f => f, StringComparer.Ordinal)),
+                    "readable modules");
+
+                // .sqlproj membership: project members (in any case) under their project; loose files under their directory/root.
+                foreach (var (rel, parent) in new[]
+                {
+                    ("First/Tables/Orders.sql", first),
+                    ("Second/Upper.SQL", second),
+                    ("Second/Extra.SQL", physical + "/Second"),
+                    ("Loose/Deep/Loose.sql", physical + "/Loose/Deep"),
+                    ("Root.sql", physical),
+                })
+                    Eq(parent, S(FileRec(recs, physical + "/" + rel), "parent"), $"{rel} parent");
+
+                // Every source's table (and its id column) is emitted; project members take the project's dbo schema.
+                One(recs, "struct", first + ".dbo", "Orders");
+                One(recs, "struct", second + ".dbo", "Upper");
+                One(recs, "struct", "dbo", "Extra");
+                One(recs, "struct", "dbo", "Loose");
+                One(recs, "struct", "dbo", "Root");
+                Eq(5, Of(recs, "struct").Count(r => S(r, "name") == "id"), "one id column per table");
+            }
+            finally
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
             }
         }
 
@@ -1668,27 +1719,18 @@ namespace SqlFrontend.Tests
         static void TestReferencesCli()
         {
             string root = ReferencesRoot();
-            var targets = FixtureTargets(root);
-            string listFile = Path.Combine(Path.GetTempPath(), "sqlfe-refs-" + Guid.NewGuid().ToString("N") + ".txt");
-            try
-            {
-                File.WriteAllLines(listFile, targets);
-                var (code, output, errors) = RunMain(root, "--targets", listFile);
-                Eq(0, code, "exit code");
-                Eq("", errors, "CLI diagnostics");
-                AllJsonObjects(output);
-                var recs = ParseLines(output);
-                RefShape(recs);
-                Eq(ExpectedReferences, Refs(recs, root), "CLI reference records");
-                var direct = ParseLines(RunTargets(root, targets, new List<string>(), "r").Item1);
-                Eq(string.Join("\n", direct.Where(r => RefTypes.Contains(S(r, "type"))).Select(r => Normalise(r, "r"))),
-                    string.Join("\n", recs.Where(r => RefTypes.Contains(S(r, "type"))).Select(r => Normalise(r, "n"))),
-                    "CLI reference records equal SchemaEmitter.Run modulo id prefix");
-            }
-            finally
-            {
-                File.Delete(listFile);
-            }
+            var targets = SelfWalkTargets(root);
+            var (code, output, errors) = RunMain(root);
+            Eq(0, code, "exit code");
+            Eq("", errors, "CLI diagnostics");
+            AllJsonObjects(output);
+            var recs = ParseLines(output);
+            RefShape(recs);
+            Eq(ExpectedReferences, Refs(recs, root), "CLI reference records");
+            var direct = ParseLines(RunTargets(root, targets, new List<string>(), "r").Item1);
+            Eq(string.Join("\n", direct.Where(r => RefTypes.Contains(S(r, "type"))).Select(r => Normalise(r, "r"))),
+                string.Join("\n", recs.Where(r => RefTypes.Contains(S(r, "type"))).Select(r => Normalise(r, "n"))),
+                "CLI reference records equal SchemaEmitter.Run modulo id prefix");
         }
     }
 }

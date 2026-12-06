@@ -2,37 +2,22 @@
   "layer": "solution",
   "type": "component",
   "name": "java-class-cache",
-  "body": "The Java frontend's class cache: the persistent class directory with its `surface.tsv` marker, the completeness check, and the wipe-and-reseed when the marker is absent or a class file fails its check.",
+  "body": "The Java frontend's full-context scan discovers the scan root's sources, javac parses and attributes them, and the collector emits every declared class and method with its resolved call and type edges.",
   "properties": {},
   "out": [
-    {
-      "kind": "implemented-by",
-      "target": "java.ClassSurfaceCache.classesPresent",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "java.ClassSurfaceCache.loadSurface",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "java.ClassSurfaceCache.saveSurface",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "java.ScanRunner.persistentJavaRoot",
-      "properties": {}
-    },
     {
       "kind": "is-role",
       "target": "solution.role.frontend-module",
       "properties": {}
     },
     {
+      "kind": "implemented-by",
+      "target": "java.ScanRunner.runFullScan",
+      "properties": {}
+    },
+    {
       "kind": "realises",
-      "target": "domain.service.toolchain-cache",
+      "target": "domain.service.scan-orchestration",
       "properties": {}
     }
   ],

@@ -215,6 +215,27 @@ pub(crate) fn run_pipeline_with(
         cleanup_report.span_violations_removed,
     ));
 
+    // The effective re-emission scope on the delta path: the prepared target set
+    // (changed ∪ cascade ∪ removed) UNION every file the delta graph carries.
+    // The frontends self-walk, so a spawned language emits its WHOLE stream —
+    // every one of its files, not just the changed targets — and the splice and
+    // the fact record must apply/overwrite all of them (an unchanged caller's
+    // cross-file resolution and an FQN collision re-render are fresh facts). A
+    // skipped language emits nothing, so its files stay out of the scope and its
+    // seed rows/units survive untouched. `None` on the warm/full paths, which
+    // keep their own target semantics.
+    let effective_targets: Option<BTreeSet<String>> = if delta {
+        let mut scope = input.map(|i| i.targets_rel.clone()).unwrap_or_default();
+        for (fqn, node) in &graph.nodes {
+            if node.kind == graph::NodeKind::File {
+                scope.insert(fqn.clone());
+            }
+        }
+        Some(scope)
+    } else {
+        None
+    };
+
     // Record the just-assembled graph back into the shared
     // content-addressed store (manifest, scan record, per-file fact units, the
     // portable dep/signature/overload indexes). Recording is a best-effort
@@ -223,14 +244,15 @@ pub(crate) fn run_pipeline_with(
     if let Some(input) = input
         && let Some(store_root) = &input.store_root
     {
-        // A scan that ran every frontend (`warm == false`, no target set) holds
-        // the complete scaffolding, so it REPLACES each language's record
-        // immediately before `record` observes it — `record`'s full-scan
-        // `is_none()` guard then keeps the fresh row. The warm path ran no
-        // frontend and must not persist its replay, and the delta path's graph
-        // is target-only, so neither replaces.
+        // A scan that ran every frontend (`warm == false`, empty effective
+        // target set) holds the complete scaffolding, so it REPLACES each
+        // language's record immediately before `record` observes it — `record`'s
+        // full-scan `is_none()` guard then keeps the fresh row. The warm path ran
+        // no frontend and must not persist its replay, and the delta path's scope
+        // is non-empty (it owns the emitted files), so neither replaces here.
+        let record_targets = effective_targets.as_ref().unwrap_or(&input.targets_rel);
         if !warm
-            && input.targets_rel.is_empty()
+            && record_targets.is_empty()
             && let Err(e) = incremental::replace_scaffolding(
                 store_root,
                 &input.cache_key,
@@ -257,11 +279,10 @@ pub(crate) fn run_pipeline_with(
                 &graph,
                 &input.manifest,
                 &input.sha,
-                // The SAME re-emission target set that drove the frontend
-                // hand-off and the splice, threaded through — never re-derived.
-                // Empty on the full-scan fallback, so `record` keeps its full-scan
-                // behaviour.
-                &input.targets_rel,
+                // The SAME effective re-emission scope that drove the splice,
+                // threaded through — never re-derived. Empty on the full-scan
+                // fallback, so `record` keeps its full-scan behaviour.
+                record_targets,
             ) {
                 Ok(()) => log.ln("[scan] content-addressed facts recorded"),
                 Err(err) if crate::cache::store::is_contention(&err) => return Err(err),
@@ -333,12 +354,16 @@ pub(crate) fn run_pipeline_with(
     // stays the correctness reference and runs whenever the splice is ineligible
     // or fails mid-sequence. `input.reuse` is `Some`
     // exactly on the incremental path (it is `None` on every correctness
-    // full-scan fallback), and `input.targets_rel`/`removed_fqns` are the SAME
-    // sets that drove the frontend target hand-off.
+    // full-scan fallback), and the effective target scope / `removed_fqns` are
+    // the SAME sets that drive the fact record.
     let splice_report = match (input, apg_root.as_deref()) {
-        (Some(input), Some(apg_root)) if !force_full_load => {
-            try_splice_build(&graph, input, apg_root, log)
-        }
+        (Some(input), Some(apg_root)) if !force_full_load => try_splice_build(
+            &graph,
+            input,
+            effective_targets.as_ref().unwrap_or(&input.targets_rel),
+            apg_root,
+            log,
+        ),
         _ => None,
     };
     // The graph this run actually loads: the splice branch publishes the seeded
@@ -474,8 +499,9 @@ pub(crate) fn run_pipeline_with(
 /// re-emitted target files' units, the ingested `scan_meta`/authored/transient
 /// rows, and the cross-cut rels whose far endpoint lives only in the seed. The
 /// unaffected code stays in the seed `db.lbug` and lands only as splice DML.
-/// `input` carries the same target/removed sets that drove the frontend
-/// hand-off — the delete scope is never re-derived.
+/// `input` carries the removed set; `targets_rel` is the effective delete scope
+/// (prepared targets ∪ the delta graph's own emitted files), threaded from
+/// `run_pipeline_with` — never re-derived here.
 ///
 /// The seed is EQUIVALENCE-GUARDED: the delta/manifest are
 /// shared across worktrees while `db.lbug` is local, so the splice is refused
@@ -486,6 +512,7 @@ pub(crate) fn run_pipeline_with(
 pub fn try_splice_build(
     graph: &graph::Graph,
     input: &incremental::PipelineInput,
+    targets_rel: &BTreeSet<String>,
     apg_root: &Path,
     log: &mut Log,
 ) -> Option<splice::SpliceReport> {
@@ -517,13 +544,13 @@ pub fn try_splice_build(
         log.ln("[load] splice: delta graph carries no Scan row — full load");
         return None;
     };
-    // The delete scope is the FINAL target set (stage-1 ∪ the signature
-    // cascade). The delta graph carries repo-relative identities now, so the
-    // delete scope includes each target's repo-relative identity verbatim;
-    // the absolute spelling is also included so a graph built from absolute
-    // fixture paths still matches.
-    let targets: BTreeSet<String> = input
-        .targets_rel
+    // The delete scope is the effective re-emission set the caller threaded in:
+    // the prepared targets (changed ∪ cascade ∪ removed) UNION every file the
+    // delta graph carries (each spawned self-walking language emits its whole
+    // stream — see `run_pipeline_with`). The delta graph carries repo-relative
+    // File identities; the absolute spelling is also included so a graph built
+    // from absolute fixture paths matches.
+    let targets: BTreeSet<String> = targets_rel
         .iter()
         .flat_map(|rel| [rel.clone(), incremental::absolute(&input.scan_root, rel)])
         .collect();

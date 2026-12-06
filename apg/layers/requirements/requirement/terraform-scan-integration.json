@@ -9,11 +9,6 @@
   "out": [
     {
       "kind": "contains",
-      "target": "requirements.requirement.terraform-auto-detection",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "requirements.requirement.terraform-build-deps",
       "properties": {}
     },
@@ -75,11 +70,6 @@
     {
       "kind": "contains",
       "target": "requirements.requirement.terraform-source-claim",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "requirements.requirement.terraform-scan-language-flag",
       "properties": {}
     },
     {

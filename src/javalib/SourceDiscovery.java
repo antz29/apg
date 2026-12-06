@@ -1,6 +1,5 @@
 import com.sun.source.tree.CompilationUnitTree;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
@@ -41,22 +40,15 @@ class SourceDiscovery {
 
     /**
      * The discovery walk: every non-hidden-directory `.java` file under `dir`,
-     * minus the caller's `excludePaths` substrings and, when `moduleRoots` is
-     * non-empty, outside every one of those scan-root-resolved subtree roots.
-     * Subtree admission is path containment, never a substring match: `pkg`
-     * never admits `pkgx/`, and a selected root never admits a sibling.
-     *
-     * A selected walk IS javac's entire attribution context — `newTask` passes
-     * no `-sourcepath` and no `-classpath`, with `-implicit:none` always on —
-     * so a selected subtree's cross-subtree references degrade to unresolved
-     * targets and resolve only within the selected subtree, the same narrowing
-     * every other `--module`-honouring arm applies.
+     * minus the caller's `excludePaths` substrings. The walk is the frontend's
+     * own source discovery — there is no target list and no module restriction,
+     * so the ignore-scoped base tree is scanned whole.
      *
      * Emits the opening/closing progress lines and returns the walked set
      * (module descriptors included; they are partitioned out of attribution
      * downstream).
      */
-    static List<Path> collect(Path dir, List<String> excludePaths, List<Path> moduleRoots)
+    static List<Path> collect(Path dir, List<String> excludePaths)
             throws IOException {
         System.err.println("[" + Progress.elapsed() + "] collecting source files...");
         List<Path> files = new ArrayList<>();
@@ -105,33 +97,12 @@ class SourceDiscovery {
                 if (excludePaths.stream().anyMatch(pat -> p.toString().contains(pat))) {
                     return FileVisitResult.CONTINUE;
                 }
-                Path norm = p.toAbsolutePath().normalize();
-                if (!moduleRoots.isEmpty()
-                        && moduleRoots.stream().noneMatch(norm::startsWith)) {
-                    return FileVisitResult.CONTINUE;
-                }
                 files.add(p);
                 return FileVisitResult.CONTINUE;
             }
         });
         System.err.println("[" + Progress.elapsed() + "] " + files.size() + " .java files");
         return files;
-    }
-
-    /** Reads the `--targets` list: absolute source paths, one per line, blanks ignored. */
-    static List<Path> readTargetList(Path file) {
-        List<Path> out = new ArrayList<>();
-        try {
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                String s = line.trim();
-                if (s.isEmpty()) continue;
-                out.add(Paths.get(s).toAbsolutePath().normalize());
-            }
-        } catch (IOException e) {
-            System.err.println("WARNING: could not read targets " + file + ": " + e);
-            return new ArrayList<>();
-        }
-        return out;
     }
 
     /**

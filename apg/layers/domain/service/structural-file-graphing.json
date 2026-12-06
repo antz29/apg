@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "structural-file-graphing",
-  "body": "The capability that graphs every tracked file a code frontend leaves unclaimed: format claiming, per-format emitters, the residual stream, and the bundled zero-dependency scanner.",
+  "body": "The capability that graphs the base-set files left by the code and agent frontends through declared explicit format globs and a residual `*`: per-format emitters, the residual stream, and the bundled zero-dependency scanner.",
   "properties": {},
   "out": [
     {
@@ -88,6 +88,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.bicep-structural-handoff",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.wildcard-only-files-stay-graphed",
       "properties": {}
     }
   ],

@@ -2,14 +2,9 @@
   "layer": "solution",
   "type": "component",
   "name": "language-claim-map",
-  "body": "The scan driver's extension claim map: language auto-detection and the incremental language-of map, assigning each file extension to exactly one language stream.",
+  "body": "The scan driver's incremental language-of map, assigning each file extension to exactly one language stream.",
   "properties": {},
   "out": [
-    {
-      "kind": "implemented-by",
-      "target": "rust.apg.frontends.auto_detect_languages",
-      "properties": {}
-    },
     {
       "kind": "implemented-by",
       "target": "rust.apg.incremental.language.language_of",

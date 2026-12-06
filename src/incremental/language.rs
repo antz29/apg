@@ -3,11 +3,11 @@ use std::path::Path;
 /// The C++ source/header extensions the C++ frontend recognizes — the dotless
 /// mirror of `cpplib.is_cpp_ext` (`src/cpplib/main.cpp`). This is the root
 /// crate's single source of truth for C++ membership: [`language_of`]
-/// classifies by it and `main::auto_detect_languages` derives its C++ candidate
-/// list from it. Keeping one list means a changed `.hxx`/`.tpp`/`.ipp`/`.c++`
-/// lands in the C++ target set instead of falling through to `other`, which
-/// would leave it in the impact set but in no per-language list — re-emitted by
-/// neither the frontend nor the cache, silently dropping its facts.
+/// classifies by it. Keeping one list means a changed
+/// `.hxx`/`.tpp`/`.ipp`/`.c++` lands in the `cpp` target set instead of falling
+/// through to `misc`, which would leave it in the impact set but in no
+/// per-language list — re-emitted by neither the frontend nor the cache,
+/// silently dropping its facts.
 pub const CPP_EXTENSIONS: &[&str] = &[
     "cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "hxx", "tpp", "ipp",
 ];
@@ -19,11 +19,11 @@ pub const CPP_EXTENSIONS: &[&str] = &[
 /// `csharp`, `py`, `cpp`, `sql`, `ps`, `terraform`, `bicep`, `agent`, `md`, and
 /// the bundled structural scanner's
 /// `sh`, `yaml`, `json`, `toml`, `xml`, `sln`, `dockerfile`, `makefile`, `ini`,
-/// `misc`) so it can be compared directly against the scan's detected/requested
-/// language ids — `apg.targets_for_language` filters the target set with
-/// exactly this comparison. `.py`/`.pyi` therefore return `"py"`, NOT
-/// `"python"` (the scan-side vocabulary is `py`: the detector candidate,
-/// `frontend_cmd`, `id_prefix_for` and the `lang_switch` record all use it).
+/// `misc`) so it can be compared directly against a frontend stream's language
+/// id — the incremental target set groups changed paths by exactly this token.
+/// `.py`/`.pyi` therefore return `"py"`, NOT
+/// `"python"` (the scan-side vocabulary is `py`: `frontend_cmd`,
+/// `id_prefix_for` and the `lang_switch` record all use it).
 /// The same token is the per-file/per-module label in the fact store and module
 /// scaffolding (`ReuseFile.lang`, `FileFragment`), where it is only ever
 /// compared against other `language_of`-derived labels, so the token rename is
@@ -31,9 +31,9 @@ pub const CPP_EXTENSIONS: &[&str] = &[
 ///
 /// The structural mappings mirror the bundled scanner's `stream_for_path`
 /// taxonomy exactly (its filename-keyed formats included), so each structural
-/// stream gets its own changed-file target set and `should_spawn_language` no
-/// longer skips a changed structural stream (changed structural facts were
-/// silently dropped before). The residual — an unknown extension, a dotfile,
+/// stream gets its own changed-file target set — every installed frontend runs
+/// on the whole-base scan, so no changed structural stream is skipped. The
+/// residual — an unknown extension, a dotfile,
 /// a fixture or a binary — is the `misc` stream, matching the scanner's
 /// residual, so every tracked file is graphed.
 ///

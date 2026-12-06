@@ -17,6 +17,11 @@
       "kind": "contains",
       "target": "domain.entity.derived-database",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.scan-orchestration",
+      "properties": {}
     }
   ],
   "in": []

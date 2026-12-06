@@ -2,7 +2,7 @@
 //! written to a scratch temp dir, its JSONL stdout and stderr read back. No user path,
 //! `$HOME` or real project is read.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -562,46 +562,117 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test-e2e"]
-    fn targets_of_every_file_equal_the_full_scan() {
-        let dir = Scratch::new("targets-all");
-        import_tree(&dir);
+    fn self_walk_claims_every_file_across_the_base() {
+        let dir = Scratch::new("self-walk");
+        let main = "param location string\n";
+        let vnet = "param addressPrefix string\n";
+        let params = "param sku = 'Standard_LRS'\n";
+        let upper = "param o string\n";
+        dir.write("main.bicep", main);
+        dir.write("net/vnet.bicep", vnet);
+        dir.write("deploy/app.bicepparam", params);
+        dir.write("deploy/Other.BICEP", upper);
         let root = dir.root();
-        let full = bicep(&[&root]);
-        assert!(full.ok, "{:?}", full.stderr);
-        let side = Scratch::new("targets-all-side");
-        let list = side.write(
-            "targets.txt",
-            format!("{root}/app/main.bicep\n{root}/shared/store.bicep\n"),
-        );
-        let run = bicep(&[&root, "--targets", list.to_str().expect("UTF-8 path")]);
+        // No target list: the frontend must self-walk the whole base.
+        let run = bicep(&[&root]);
         assert!(run.ok, "{:?}", run.stderr);
+        assert_eq!(run.stderr, ["bicep: 0 files had syntax errors"]);
+        let recs = records(&run.stdout);
+        // One module per repo-relative file path, nested directories included.
         assert_eq!(
-            sorted(&records(&run.stdout)),
-            sorted(&records(&full.stdout))
+            modules(&recs),
+            [
+                "deploy/Other.BICEP",
+                "deploy/app.bicepparam",
+                "main.bicep",
+                "net/vnet.bicep",
+            ]
+        );
+        // One File per claimed source, each parented by its own module.
+        assert_eq!(
+            files(&recs),
+            [
+                (
+                    format!("{root}/deploy/Other.BICEP"),
+                    "deploy/Other.BICEP".to_string(),
+                    1,
+                    upper.lines().count() as u64
+                ),
+                (
+                    format!("{root}/deploy/app.bicepparam"),
+                    "deploy/app.bicepparam".to_string(),
+                    1,
+                    params.lines().count() as u64
+                ),
+                (
+                    format!("{root}/main.bicep"),
+                    "main.bicep".to_string(),
+                    1,
+                    main.lines().count() as u64
+                ),
+                (
+                    format!("{root}/net/vnet.bicep"),
+                    "net/vnet.bicep".to_string(),
+                    1,
+                    vnet.lines().count() as u64
+                ),
+            ]
         );
     }
 
     #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test-e2e"]
-    fn single_target_keeps_its_facts_and_retargets_dropped_uses() {
-        let dir = Scratch::new("targets-one");
+    fn self_walk_records_are_stable_and_complete() {
+        let dir = Scratch::new("self-walk-stable");
         import_tree(&dir);
-        let import = IMPORT.trim_end();
+        dir.write("nested/extra.bicepparam", "param sku = 'Standard_LRS'\n");
         let root = dir.root();
-        let side = Scratch::new("targets-one-side");
-        let list = side.write("targets.txt", format!("{root}/app/main.bicep\n"));
-        let run = bicep(&[&root, "--targets", list.to_str().expect("UTF-8 path")]);
+        // With no target list every file is scanned, and a repeat run is identical.
+        let first = bicep(&[&root]);
+        assert!(first.ok, "{:?}", first.stderr);
+        let second = bicep(&[&root]);
+        assert!(second.ok, "{:?}", second.stderr);
+        assert_eq!(
+            sorted(&records(&first.stdout)),
+            sorted(&records(&second.stdout))
+        );
+        assert_eq!(
+            modules(&records(&first.stdout)),
+            [
+                "app/main.bicep",
+                "nested/extra.bicepparam",
+                "shared/store.bicep"
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem and process; run via cargo test-e2e"]
+    fn self_walk_resolves_imports_across_files() {
+        let dir = Scratch::new("self-walk-import");
+        import_tree(&dir);
+        let root = dir.root();
+        // No target list: the whole-base walk finds the imported file, so the
+        // import resolves to the store's struct rather than a dropped-target key.
+        let run = bicep(&[&root]);
         assert!(run.ok, "{:?}", run.stderr);
-        let expected = [
-            json!({"type": "module", "fqn": "app/main.bicep"}),
-            json!({"type": "file", "path": format!("{root}/app/main.bicep"), "parent": "app/main.bicep", "start_line": 1, "end_line": 1}),
-            json!({"type": "struct", "id": "bp1", "parent": "app/main.bicep", "name": "import.skuName", "path": format!("{root}/app/main.bicep"), "start": 0, "end": import.len(), "start_line": 1, "end_line": 1}),
-            json!({"type": "uses", "from": "bp1", "to": format!("{root}/shared/store.bicep"), "properties": {"kind": "import"}}),
-            // The import's symbol lives in the dropped store file: its use names the key.
-            json!({"type": "uses", "from": "bp1", "to": "shared/store.bicep.type.skuName"}),
-        ];
-        let mut expected: Vec<String> = expected.iter().map(Value::to_string).collect();
-        expected.sort();
-        assert_eq!(sorted(&records(&run.stdout)), expected);
+        let recs = records(&run.stdout);
+        assert_eq!(modules(&recs), ["app/main.bicep", "shared/store.bicep"]);
+        assert_eq!(
+            structs(&recs),
+            [
+                pair("import.skuName", "app/main.bicep"),
+                pair("type.skuName", "shared/store.bicep"),
+            ]
+        );
+        assert_eq!(uses(&recs), [pair("import.skuName", "type.skuName")]);
+        assert_eq!(
+            file_uses(&recs),
+            [(
+                "import.skuName".to_string(),
+                format!("{root}/shared/store.bicep"),
+                "import".to_string(),
+            )]
+        );
     }
 }

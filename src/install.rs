@@ -208,8 +208,9 @@ the version gate's block text points here.
 `apg/config.json` (the committed layout config at the repo root) carries a
 **binary-managed `version` field** — for example `"version": "0.10.4"`. It
 records which apg binary last initialized or upgraded the layout. It is not a
-user setting: `apg init` owns it. Your `default` / `types` (code_type rules)
-are yours; the `version` field is the binary's — never hand-edit it.
+user setting: `apg init` owns it. The rest of the file (the `cache` and
+`ignore` sections) is yours; code-type classification is built-in-only and
+needs no config — never hand-edit the `version` field.
 
 ## What checks it
 
@@ -231,10 +232,10 @@ a repo never created by `apg init` has no versioned layout at all.
 ## Upgrade steps
 
 1. Re-run **`apg init`** from the repo root. It is idempotent: writes the
-   current binary version into `apg/config.json` (your code_type rules are
-   untouched), scaffolds `apg/.worktrees/` + the `.gitignore` entries
-   (`apg/.trans/`, `apg/.worktrees/`), and installs/updates the opencode apg
-   suite (tools, agents, this guide).
+   current binary version into `apg/config.json` (every other field — `cache`
+   and `ignore` — is preserved), scaffolds `apg/.worktrees/` + the
+   `.gitignore` entries (`apg/.trans/`, `apg/.worktrees/`), and
+   installs/updates the opencode apg suite (tools, agents, this guide).
 2. Re-run the blocked command: `apg scan`, or `apg project start <name>`.
 3. **Layout newer than the binary** (the block text says so): upgrade apg
    first — `brew upgrade apg` (or the matching frontend formulae), the
@@ -267,10 +268,11 @@ a repo never created by `apg init` has no versioned layout at all.
   repo-local copy that now shadows the installed one. `apg init` never deletes
   anything, so **manually remove** the local
   `.opencode/agents/implementation-phase-reviewer.md` and re-run `apg init`.
-- **Code_type rules look reformatted** — the JSON file is rewritten when the
-  version changes; the rules' *content* is preserved (only whitespace/field
-  order may normalize). Never re-add the version by hand afterwards — re-run
-  `apg init`.
+- **`apg/config.json` looks reformatted** — the JSON file is rewritten when the
+  version changes; every other field's *content* is preserved (only
+  whitespace/field order may normalize). Code-type classification is
+  built-in-only, so there are no code_type rules to carry. Never re-add the
+  version by hand afterwards — re-run `apg init`.
 "#;
 
 /// The `codebase-navigator.md` agent file that `apg init` installs into
@@ -364,11 +366,7 @@ const OPENCODE_PACKAGE_JSON: &str = r#"{
 }
 "#;
 
-const DEFAULT_CONFIG_JSON: &str = r#"{
-  "default": "src",
-  "types": []
-}
-"#;
+const DEFAULT_CONFIG_JSON: &str = "{}\n";
 
 /// The user-level opencode config dir: `~/.config/opencode` — the opencode 2.x
 /// global config dir. `apg init` installs the tool suite here (not into the
@@ -808,9 +806,10 @@ fn write_migration_guide(apg_dir: &Path, old_version: Option<&str>) {
 /// coordinator performs the shallow claim-vs-change check and then actions the
 /// item — so a scaffolded reviewer never inherits writer-action wording. Init
 /// is the layout's versioning/upgrade act (R9/R10): it re-runs idempotently
-/// and writes the binary version into `apg/config.json` (user code_type rules
-/// untouched) only after the built-in `main` registry row and the suite install
-/// have landed — `apg scan` and `apg project start` refuse to touch a layout
+/// and writes the binary version into `apg/config.json` (every other field —
+/// `cache` and `ignore` — is preserved; classification is built-in-only)
+/// only after the built-in `main` registry row and the suite install have
+/// landed — `apg scan` and `apg project start` refuse to touch a layout
 /// whose version is missing or does not share the binary's major.minor.
 pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     let dir = if args.is_empty() {

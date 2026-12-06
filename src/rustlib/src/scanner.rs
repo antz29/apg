@@ -11,13 +11,10 @@ use vfs::FileId;
 
 use crate::decl::{adt_decl, fn_decl, process_impl, trait_decl, variant_decl};
 use crate::discovery::{
-    discover_manifest_dirs, ensure_artifact_dir, local_crate_root_files, read_target_set,
-    under_excluded_tree,
+    discover_manifest_dirs, ensure_artifact_dir, local_crate_root_files, under_excluded_tree,
 };
 use crate::emit::{emit_unresolved, rec};
-use crate::identity::{
-    crate_prefix, module_fqn_with_prefix, package_prefix_map, within_module_limit,
-};
+use crate::identity::{crate_prefix, module_fqn_with_prefix, package_prefix_map};
 use crate::load::{load_project, Ctx};
 use crate::record::{node_record, Decl, Rec};
 use crate::source::{line_count, path_excluded, path_of};
@@ -25,40 +22,37 @@ use crate::state::{push_decl, Endpoints, State};
 use crate::walk::walk_file;
 
 pub(crate) fn run(args: Vec<String>) -> Result<()> {
+    // `--list-globs`: declare this frontend's claim without scanning.
+    if args.get(1).map(String::as_str) == Some("--list-globs") {
+        let json = r#"{"streams":[{"language":"rust","globs":["*.rs"],"residual":false}]}"#;
+        println!("{json}");
+        return Ok(());
+    }
     if args.len() < 2 {
         eprintln!(
-            "Usage: rustfrontend <dir> [--module <dir>]... [--no-build-scripts] \
-             [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [exclude...]"
+            "Usage: rustfrontend <dir> [--no-build-scripts] [--cache-dir <dir>] \
+             [--cache-key <key>] [exclude...]"
         );
         std::process::exit(1);
     }
     let root = args[1].clone();
-    let mut module_dirs: Vec<String> = Vec::new();
     let mut excludes: Vec<String> = Vec::new();
     let mut no_build_scripts = false;
     // id prefix (`--id-prefix`, default "n") keeps opaque ids unique across
     // frontends when a scan merges multiple languages.
     let mut id_prefix = "n";
-    // The pinned target-set hand-off: `--targets` is an emission filter,
-    // `--cache-dir`/`--cache-key` locate the shared per-language
-    // native-artifact directory.
-    let mut targets_path: Option<String> = None;
+    // `--cache-dir`/`--cache-key` locate the shared per-language native-artifact
+    // directory.
     let mut cache_dir: Option<String> = None;
     let mut cache_key: Option<String> = None;
     {
         let mut i = 2;
         while i < args.len() {
             let a = args[i].as_str();
-            if a == "--module" && i + 1 < args.len() {
-                module_dirs.push(args[i + 1].clone());
-                i += 1;
-            } else if a == "--no-build-scripts" {
+            if a == "--no-build-scripts" {
                 no_build_scripts = true;
             } else if a == "--id-prefix" && i + 1 < args.len() {
                 id_prefix = &args[i + 1];
-                i += 1;
-            } else if a == "--targets" && i + 1 < args.len() {
-                targets_path = Some(args[i + 1].clone());
                 i += 1;
             } else if a == "--cache-dir" && i + 1 < args.len() {
                 cache_dir = Some(args[i + 1].clone());
@@ -76,27 +70,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<()> {
     let root_abs = root_abs
         .canonicalize()
         .unwrap_or_else(|_| root_abs.to_path_buf());
-    let module_dirs: Vec<std::path::PathBuf> = module_dirs
-        .iter()
-        .map(|d| {
-            let p = std::path::Path::new(d);
-            if p.is_absolute() {
-                p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
-            } else {
-                root_abs
-                    .join(p)
-                    .canonicalize()
-                    .unwrap_or_else(|_| root_abs.join(p))
-            }
-        })
-        .collect();
 
-    // The target set narrows EMISSION, not loading: every project `load_cargo`
-    // successfully loads is fully loaded and resolved whatever the selection.
-    // The `--module` selection then narrows the emitted crate set
-    // (`within_module_limit`), the target set narrows it further at crate
-    // granularity (`crate_emit`), and per-file emission is derivative of both.
-    let target_filter = read_target_set(targets_path.as_deref());
     ensure_artifact_dir(cache_dir.as_deref(), cache_key.as_deref());
 
     // ── Discover and load every Cargo project under the scan root ──────
@@ -107,18 +81,14 @@ pub(crate) fn run(args: Vec<String>) -> Result<()> {
     // mutates a manifest.
     let manifest_dirs = discover_manifest_dirs(&root_abs);
     if manifest_dirs.is_empty() {
-        eprintln!(
-            "Error: no Rust workspace found under {}",
-            root_abs.display()
-        );
-        std::process::exit(1);
+        // No Rust project here: an empty stream is a clean scan, not an error.
+        return Ok(());
     }
 
     let out = std::io::stdout();
     let mut w = std::io::BufWriter::new(out.lock());
     let mut state = State::new();
     let mut loaded_roots: Vec<std::path::PathBuf> = Vec::new();
-    let mut total_crates = 0usize;
     for dir in &manifest_dirs {
         // Dedupe by manifest root: a candidate directory a previously loaded
         // workspace already covers (its crate lives under it) is skipped, so a
@@ -148,27 +118,18 @@ pub(crate) fn run(args: Vec<String>) -> Result<()> {
         // thread-local db; run each project's scan inside it. The opaque-id
         // counter and resolution maps are shared across projects so ids stay
         // unique in the merged stream.
-        total_crates += hir::attach_db(ctx.db, || {
+        hir::attach_db(ctx.db, || {
             scan(
                 ctx,
                 &root_abs,
-                module_dirs.clone(),
                 excludes.clone(),
                 id_prefix,
-                target_filter.as_ref(),
                 &mut state,
                 &mut w,
             )
         })?;
     }
     let _ = w.flush();
-    if total_crates == 0 {
-        eprintln!(
-            "Error: no Rust workspace found under {}",
-            root_abs.display()
-        );
-        std::process::exit(1);
-    }
     Ok(())
 }
 
@@ -180,10 +141,8 @@ pub(crate) fn run(args: Vec<String>) -> Result<()> {
 pub(crate) fn scan(
     mut ctx: Ctx<'_>,
     root_abs: &std::path::Path,
-    module_dirs: Vec<std::path::PathBuf>,
     excludes: Vec<String>,
     id_prefix: &str,
-    target_filter: Option<&HashSet<std::path::PathBuf>>,
     state: &mut State,
     w: &mut impl Write,
 ) -> Result<usize> {
@@ -191,10 +150,6 @@ pub(crate) fn scan(
     let mut crates: Vec<Crate> = Crate::all(ctx.db)
         .into_iter()
         .filter(|k| k.origin(ctx.db).is_local())
-        .filter(|k| {
-            let path = path_of(&ctx, k.root_file(ctx.db));
-            within_module_limit(std::path::Path::new(&path), &module_dirs)
-        })
         .collect();
     // Prefer the cargo PACKAGE name as each crate's module prefix:
     // `src/rustlib` declares `[package] name = "apg-rustfrontend"`
@@ -212,7 +167,6 @@ pub(crate) fn scan(
         return Ok(0);
     }
 
-    let mut targeted: HashSet<Crate> = HashSet::new();
     let mut module_fqn: HashMap<Module, String> = HashMap::new();
     let mut module_nodes: Vec<String> = Vec::new();
     let mut module_edges: Vec<(String, String)> = Vec::new();
@@ -221,21 +175,9 @@ pub(crate) fn scan(
         let root_mod = krate.root_module(ctx.db);
         let mut seen: HashSet<Module> = HashSet::new();
         let mut stack: Vec<Module> = vec![root_mod];
-        // A crate is re-emitted when any of its source files is in the target
-        // set (per-crate/module granularity). No filter in
-        // force selects every crate.
-        let mut crate_emit = target_filter.is_none();
         while let Some(m) = stack.pop() {
             if !seen.insert(m) {
                 continue;
-            }
-            if !crate_emit {
-                if let Some(ed) = m.as_source_file_id(ctx.db) {
-                    let path = path_of(&ctx, ed.file_id(ctx.db));
-                    if target_filter.is_some_and(|t| t.contains(std::path::Path::new(&path))) {
-                        crate_emit = true;
-                    }
-                }
             }
             let fqn = module_fqn_with_prefix(&ctx, m, &prefix);
             module_fqn.insert(m, fqn.clone());
@@ -248,15 +190,12 @@ pub(crate) fn scan(
             }
             stack.extend(children);
         }
-        if crate_emit {
-            targeted.insert(*krate);
-        }
     }
-    // Module records are GLOBAL scaffolding, emitted for every loaded crate
-    // regardless of the emission filter: they carry no location and so are not
-    // part of any per-file fact unit, and a full scan's module set plus
-    // Module→Module hierarchy must be present verbatim for the incremental
-    // graph to equal a full scan. Only the per-file facts are filtered.
+    // Module records are GLOBAL scaffolding, emitted for every loaded crate:
+    // they carry no location and so are not part of any per-file fact unit, and
+    // a full scan's module set plus Module→Module hierarchy must be present
+    // verbatim for the incremental graph to equal a full scan. Only the per-file
+    // facts are filtered.
     module_nodes.sort();
     module_edges.sort();
     for fqn in &module_nodes {
@@ -275,9 +214,7 @@ pub(crate) fn scan(
     // ── Pass 1b: collect declarations over the FULL context. ──
     let mut decls: Vec<Decl> = Vec::new();
     let mut file_module: HashMap<FileId, String> = HashMap::new();
-    let mut file_emit: HashMap<FileId, bool> = HashMap::new();
     for krate in &crates {
-        let crate_emit = targeted.contains(krate);
         let prefix = crate_prefix(&ctx, *krate);
         let root_mod = krate.root_module(ctx.db);
         let mut seen: HashSet<Module> = HashSet::new();
@@ -293,33 +230,32 @@ pub(crate) fn scan(
             if let Some(ed) = m.as_source_file_id(ctx.db) {
                 let fid = ed.file_id(ctx.db);
                 file_module.entry(fid).or_insert(mod_fqn.clone());
-                file_emit.entry(fid).or_insert(crate_emit);
             }
 
             for def in m.declarations(ctx.db) {
                 match def {
                     ModuleDef::Function(f) => {
                         if let Some(d) = fn_decl(&ctx, f, &mod_fqn) {
-                            push_decl(state, &mut decls, d, crate_emit);
+                            push_decl(state, &mut decls, d, true);
                         }
                     }
                     ModuleDef::Adt(adt) => {
                         if let Some(d) = adt_decl(&ctx, adt, &mod_fqn) {
-                            push_decl(state, &mut decls, d, crate_emit);
+                            push_decl(state, &mut decls, d, true);
                         }
                         if let Adt::Enum(e) = adt {
                             // Enum variants hang under the enum.
                             let enum_fqn = format!("{}.{}", mod_fqn, e.name(ctx.db).as_str());
                             for v in e.variants(ctx.db) {
                                 if let Some(d) = variant_decl(&ctx, v, &enum_fqn) {
-                                    push_decl(state, &mut decls, d, crate_emit);
+                                    push_decl(state, &mut decls, d, true);
                                 }
                             }
                         }
                     }
                     ModuleDef::Trait(t) => {
                         if let Some(d) = trait_decl(&ctx, t, &mod_fqn) {
-                            push_decl(state, &mut decls, d, crate_emit);
+                            push_decl(state, &mut decls, d, true);
                         }
                         // Trait methods (declarations and defaults) hang under
                         // the trait, like Go interface methods under a type.
@@ -327,7 +263,7 @@ pub(crate) fn scan(
                         for item in t.items(ctx.db) {
                             if let AssocItem::Function(f) = item {
                                 if let Some(d) = fn_decl(&ctx, f, &trait_fqn) {
-                                    push_decl(state, &mut decls, d, crate_emit);
+                                    push_decl(state, &mut decls, d, true);
                                 }
                             }
                         }
@@ -336,7 +272,7 @@ pub(crate) fn scan(
                 }
             }
             for imp in m.impl_defs(ctx.db) {
-                process_impl(&ctx, imp, &mod_fqn, state, &mut decls, crate_emit);
+                process_impl(&ctx, imp, &mod_fqn, state, &mut decls, true);
             }
             stack.extend(m.children(ctx.db));
         }
@@ -381,7 +317,7 @@ pub(crate) fn scan(
         };
         state.id_fqn.insert(d.id.clone(), fqn.clone());
         // Generated/out-dir declarations are never code nodes, so they are
-        // withheld from the emitted set even when their crate is targeted.
+        // withheld from the emitted set.
         if d.emit && under_excluded_tree(&d.path, root_abs) {
             d.emit = false;
         }
@@ -405,19 +341,11 @@ pub(crate) fn scan(
     // ── Emission: file records, node records, structural edges, impl edges. ──
     let mut files: Vec<FileId> = file_module.keys().copied().collect();
     files.sort_by_key(|f| path_of(&ctx, *f));
-    // A file is emitted when its crate is targeted and its path is neither
-    // user-excluded nor a generated/dependency tree.
-    // The module-containment test is defence in depth: the crate-level filter
-    // above already admits only selected crates, and every emitted file of an
-    // admitted crate lies under its root, so this can only withhold a file.
+    // A file is emitted when its path is neither user-excluded nor a
+    // generated/dependency tree.
     let emitted_file = |fid: &FileId| -> bool {
-        if !file_emit.get(fid).copied().unwrap_or(false) {
-            return false;
-        }
         let path = path_of(&ctx, *fid);
-        !path_excluded(&path, &excludes)
-            && !under_excluded_tree(&path, root_abs)
-            && within_module_limit(std::path::Path::new(&path), &module_dirs)
+        !path_excluded(&path, &excludes) && !under_excluded_tree(&path, root_abs)
     };
     let total_files = files.iter().filter(|f| emitted_file(f)).count();
     let mut scanned = 0usize;

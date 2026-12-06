@@ -2,14 +2,9 @@
   "layer": "domain",
   "type": "service",
   "name": "ps-source-classification",
-  "body": "The capability that claims PowerShell source files consistently across detection, incremental mapping and the structural scanner, and assigns each its code type from its path.",
+  "body": "The capability that claims PowerShell source files consistently across its declared globs, incremental mapping and the structural scanner, and assigns each its code type from its path.",
   "properties": {},
   "out": [
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.ps-auto-detection",
-      "properties": {}
-    },
     {
       "kind": "driven-by",
       "target": "requirements.requirement.ps-code-type",

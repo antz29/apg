@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "claim-precedence-orders-glob-owners",
+  "body": "A base-set file is claimed by the highest-precedence matching owner — a code frontend, then the agent frontend, then an explicit structural format, then the structural residual `*` — so every file has exactly one owner.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.leftover-detection",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    }
+  ]
+}

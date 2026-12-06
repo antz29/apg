@@ -267,8 +267,8 @@ fn assert_module_tree(root: &str, recs: &[serde_json::Value]) {
 /// The UTF-16LE-with-BOM script of the unit-identity tree: its function after a non-ASCII line.
 const U_PS1: &str = "# ünï 😀\nfunction Get-U {\n    'é'\n}\n";
 
-/// The unit-identity tree's scripts handed to `--targets` one at a time.
-const UNIT_TARGETS: [&str; 7] = [
+/// The unit-identity tree's collision scripts, each claimed by the whole-base walk.
+const UNIT_SCRIPTS: [&str; 7] = [
     "x.a.ps1",
     ".x/a.ps1",
     "a/b.ps1",
@@ -1091,47 +1091,43 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test e2e:: -- --ignored"]
-    fn bin_targets_module_and_handoff_flags() {
+    fn bin_self_walk_and_handoff_flags() {
         let dir = Scratch::new("bin-tgt");
         dir.write("a.ps1", b"Get-A\n");
         dir.write("broken.ps1", b"$x = )\n");
         dir.write("sub/b.ps1", b"Get-B\nGet-C\n");
         let root = dir.root();
-        let b = format!("{root}/sub/b.ps1");
-        // b.ps1's records, its script Struct and <script> Function ids `n{s}`/`n{f}`, then
-        // its two external command calls
-        let only_b = |s: usize, f: usize| {
-            format!(
-                "{{\"type\":\"module\",\"fqn\":\"sub\"}}\n\
-                 {{\"type\":\"file\",\"path\":\"{b}\",\"parent\":\"sub\",\"start_line\":1,\"end_line\":2}}\n\
-                 {{\"type\":\"struct\",\"id\":\"n{s}\",\"parent\":\"sub\",\"name\":\"b.ps1\",\"path\":\"{b}\",\"start\":0,\"end\":12,\"start_line\":1,\"end_line\":2}}\n\
-                 {{\"type\":\"function\",\"id\":\"n{f}\",\"parent\":\"sub.b.ps1\",\"name\":\"<script>\",\"file\":\"{b}\",\"path\":\"{b}\",\"start\":0,\"end\":12,\"start_line\":1,\"end_line\":2}}\n\
-                 {{\"type\":\"contains\",\"from\":\"n{s}\",\"to\":\"n{f}\"}}\n\
-                 {{\"type\":\"unresolved\",\"fqn\":\"Get-B\",\"category\":\"external\"}}\n\
-                 {{\"type\":\"unresolved_call\",\"from\":\"n{f}\",\"to\":\"Get-B\"}}\n\
-                 {{\"type\":\"unresolved\",\"fqn\":\"Get-C\",\"category\":\"external\"}}\n\
-                 {{\"type\":\"unresolved_call\",\"from\":\"n{f}\",\"to\":\"Get-C\"}}\n"
-            )
-        };
-        let side = Scratch::new("bin-tgt-side");
-        let list = side.write("targets.txt", format!("{b}\n").as_bytes());
-        let list = list.to_str().expect("UTF-8 path");
 
-        let run = psfrontend(&[&root, "--targets", list]);
-        assert!(run.ok, "{:?}", run.stderr);
-        // ids are assigned over the whole tree (a.ps1 and broken.ps1 first) before filtering
-        assert_eq!(run.stdout, only_b(5, 6));
+        let plain = psfrontend(&[&root]);
+        assert!(plain.ok, "{:?}", plain.stderr);
+        let recs = records(&plain.stdout);
+        // the self-walk claims every PowerShell source under the base, subdirectories included
         assert_eq!(
-            run.stderr.last().map(String::as_str),
+            file_recs(&recs),
+            [
+                (format!("{root}/a.ps1"), String::new(), 1, 1),
+                (format!("{root}/broken.ps1"), String::new(), 1, 1),
+                (format!("{root}/sub/b.ps1"), "sub".to_string(), 1, 2),
+            ]
+        );
+        assert_eq!(sorted_modules(&recs), ["", "sub"]);
+        // one script Struct and one <script> Function per script, every external command named
+        let count = |t: &str| recs.iter().filter(|r| str_of(r, "type") == t).count();
+        assert_eq!((count("struct"), count("function")), (3, 3));
+        let mut unresolved: Vec<&str> = recs
+            .iter()
+            .filter(|r| r["type"] == "unresolved")
+            .map(|r| str_of(r, "fqn"))
+            .collect();
+        unresolved.sort();
+        assert_eq!(unresolved, ["Get-A", "Get-B", "Get-C"]);
+        // the whole walk reports the one syntax-error file
+        assert_eq!(
+            plain.stderr.last().map(String::as_str),
             Some("ps: 1 file had syntax errors")
         );
 
-        let run = psfrontend(&[&root, "--module", "sub"]);
-        assert!(run.ok, "{:?}", run.stderr);
-        assert_eq!(run.stdout, only_b(1, 2));
-        assert_eq!(run.stderr, ["ps: 0 files had syntax errors"]);
-
-        let plain = psfrontend(&[&root]);
+        let side = Scratch::new("bin-tgt-side");
         let cache = side.root();
         let run = psfrontend(&[
             &root,
@@ -1188,21 +1184,30 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test e2e:: -- --ignored"]
-    fn bin_module_identity_targets() {
+    fn bin_module_identity_whole_base() {
         let dir = Scratch::new("bin-mod-tgt");
         module_tree(&dir, false);
-        let root = dir.root();
-        let helpers = format!("{root}/mods/Foo/lib/Helpers.ps1");
-        let side = Scratch::new("bin-mod-tgt-side");
-        let list = side.write("targets.txt", format!("{helpers}\n").as_bytes());
-        let run = psfrontend(&[&root, "--targets", list.to_str().expect("UTF-8 path")]);
+        // files the PowerShell frontend never claims, beside a claimed extension in another case
+        dir.write("notes.txt", b"Get-Foo\n");
+        dir.write("weird.ps2", b"Get-Foo\n");
+        dir.write("UPPER.PS1", b"Get-Upper\n");
+        let run = psfrontend(&[&dir.root()]);
         assert!(run.ok, "{:?}", run.stderr);
         let recs = records(&run.stdout);
-        assert_eq!(sorted_modules(&recs), ["mods/Foo/Foo.psd1"]);
+        // the manifest claims its nested-module file wherever the whole walk finds it
+        let helpers = format!("{}/mods/Foo/lib/Helpers.ps1", dir.root());
         assert_eq!(
-            file_parents(&recs),
-            [(helpers, "mods/Foo/Foo.psd1".to_string())]
+            file_parents(&recs)
+                .into_iter()
+                .find(|(p, _)| *p == helpers)
+                .map(|(_, m)| m),
+            Some("mods/Foo/Foo.psd1".to_string())
         );
+        // `.ps1`/`.psm1`/`.psd1` are claimed in any letter case; any other file is not
+        let paths: Vec<String> = file_recs(&recs).into_iter().map(|f| f.0).collect();
+        assert!(paths.contains(&format!("{}/UPPER.PS1", dir.root())));
+        assert!(!paths.iter().any(|p| p.ends_with("notes.txt")));
+        assert!(!paths.iter().any(|p| p.ends_with("weird.ps2")));
     }
 
     #[test]
@@ -1372,26 +1377,34 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test e2e:: -- --ignored"]
-    fn bin_unit_targets_parity() {
+    fn bin_unit_whole_base_parity() {
         let dir = Scratch::new("bin-unit-tgt");
         unit_tree(&dir);
         let root = dir.root();
-        let full = psfrontend(&[&root]);
-        assert!(full.ok, "{:?}", full.stderr);
-        let full = records(&full.stdout);
-        let side = Scratch::new("bin-unit-tgt-side");
-        for p in UNIT_TARGETS {
-            let path = format!("{root}/{p}");
-            let list = side.write("targets.txt", format!("{path}\n").as_bytes());
-            let run = psfrontend(&[&root, "--targets", list.to_str().expect("UTF-8 path")]);
-            assert!(run.ok, "{:?}", run.stderr);
-            let want = file_units(&full, &path);
-            assert!(want.len() >= 3, "{p}");
-            let got: Vec<_> = records(&run.stdout)
-                .into_iter()
-                .filter(|r| matches!(str_of(r, "type"), "struct" | "function" | "contains"))
-                .collect();
-            assert_eq!(got, want, "{p}");
+        let run = psfrontend(&[&root]);
+        assert!(run.ok, "{:?}", run.stderr);
+        let recs = records(&run.stdout);
+        let scripts: Vec<String> = file_recs(&recs)
+            .into_iter()
+            .map(|f| f.0)
+            .filter(|p| !p.ends_with(".psd1"))
+            .collect();
+        // every claimed script's units partition the whole run exactly
+        let all = recs
+            .iter()
+            .filter(|r| matches!(str_of(r, "type"), "struct" | "function" | "contains"));
+        let total: usize = scripts
+            .iter()
+            .map(|p| {
+                let n = file_units(&recs, p).len();
+                assert!(n >= 3, "{p}");
+                n
+            })
+            .sum();
+        assert_eq!(total, all.count());
+        // the collision scripts are among those the walk claims
+        for p in UNIT_SCRIPTS {
+            assert!(scripts.contains(&format!("{root}/{p}")), "{p}");
         }
     }
 
@@ -1554,42 +1567,29 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test e2e:: -- --ignored"]
-    fn bin_file_deps_targets_parity() {
-        let (_dir, root, full) = dep_scan("bin-dep-tgt");
-        let full = records(&full.stdout);
+    fn bin_file_deps_whole_base() {
+        let (_dir, root, run) = dep_scan("bin-dep-tgt");
+        let recs = records(&run.stdout);
         let main = format!("{root}/main.ps1");
-        let id = script_id(&full, &main).to_string();
-        let named: Vec<&str> = full
-            .iter()
-            .filter(|r| r["type"] == "unresolved_use" && r["from"] == id.as_str())
-            .map(|r| str_of(r, "to"))
-            .collect();
-        let deps = |recs: &[serde_json::Value]| -> Vec<serde_json::Value> {
-            recs.iter()
-                .filter(|r| match str_of(r, "type") {
-                    "uses" | "unresolved_use" => r["from"] == id.as_str(),
-                    "unresolved" => named.contains(&str_of(r, "fqn")),
-                    _ => false,
-                })
-                .cloned()
-                .collect()
-        };
-        let want = deps(&full);
-        let side = Scratch::new("bin-dep-tgt-side");
-        let list = side.write("targets.txt", format!("{main}\n").as_bytes());
-        let run = psfrontend(&[&root, "--targets", list.to_str().expect("UTF-8 path")]);
-        assert!(run.ok, "{:?}", run.stderr);
-        let got = records(&run.stdout);
-        let dep_types = ["uses", "unresolved_use", "unresolved"];
-        let got_deps: Vec<_> = got
-            .iter()
-            .filter(|r| dep_types.contains(&str_of(r, "type")))
-            .cloned()
-            .collect();
-        assert_eq!(got_deps, want);
-        // the dropped files keep their paths as uses targets
-        assert_eq!(file_recs(&got).len(), 1);
-        assert_eq!(uses_of(&got, &id).len(), 3);
+        let id = script_id(&recs, &main);
+        let files: Vec<String> = file_recs(&recs).into_iter().map(|f| f.0).collect();
+        // every dependency edge the whole walk emits targets a claimed File
+        for r in recs.iter().filter(|r| r["type"] == "uses") {
+            assert!(files.iter().any(|f| f.as_str() == str_of(r, "to")), "{r}");
+        }
+        // the resolved imports and the whole-base File targets survive with no target list
+        let dep = |p: &str, k: &str| (format!("{root}/{p}"), k.to_string());
+        assert_eq!(
+            uses_of(&recs, id),
+            [
+                dep("lib/Util.ps1", "dot-source"),
+                dep("mods/Foo/Foo.psd1", "import-module"),
+                dep("mods/Foo/Foo.psm1", "import-module"),
+            ]
+        );
+        for p in ["lib/Util.ps1", "mods/Foo/Foo.psd1", "mods/Foo/Foo.psm1"] {
+            assert!(files.contains(&format!("{root}/{p}")), "{p}");
+        }
     }
 
     #[test]
@@ -1826,68 +1826,63 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real filesystem and process; run via cargo test e2e:: -- --ignored"]
-    fn bin_calls_targets_parity() {
-        let (_dir, root, full) = call_scan("bin-call-tgt");
-        let full = records(&full.stdout);
+    fn bin_calls_whole_base() {
+        let (_dir, root, run) = call_scan("bin-call-tgt");
+        let recs = records(&run.stdout);
         let main = format!("{root}/main.ps1");
-        let kept: Vec<&str> = full
+        let kept: Vec<&str> = recs
             .iter()
             .filter(|r| {
                 matches!(str_of(r, "type"), "struct" | "function") && str_of(r, "path") == main
             })
             .map(|r| str_of(r, "id"))
             .collect();
-        let all: Vec<&str> = full
+        assert!(!kept.is_empty());
+        let ids: std::collections::HashSet<&str> = recs
             .iter()
             .filter(|r| matches!(str_of(r, "type"), "struct" | "function"))
             .map(|r| str_of(r, "id"))
             .collect();
+        let files: Vec<String> = file_recs(&recs).into_iter().map(|f| f.0).collect();
+        let unresolved: std::collections::HashSet<&str> = recs
+            .iter()
+            .filter(|r| r["type"] == "unresolved")
+            .map(|r| str_of(r, "fqn"))
+            .collect();
+        // every whole-base edge leaving main.ps1 resolves in this same run: no filtered hand-off
         let edge_types = ["calls", "unresolved_call", "uses", "unresolved_use"];
-        let named: Vec<&str> = full
-            .iter()
-            .filter(|r| matches!(str_of(r, "type"), "unresolved_call" | "unresolved_use"))
-            .filter(|r| kept.contains(&str_of(r, "from")))
-            .map(|r| str_of(r, "to"))
-            .collect();
-        // main.ps1's records, each `to` naming a dropped record rewritten to its identity key
-        let want: Vec<serde_json::Value> = full
-            .iter()
-            .filter(|r| match str_of(r, "type") {
-                "unresolved" => named.contains(&str_of(r, "fqn")),
-                t => edge_types.contains(&t) && kept.contains(&str_of(r, "from")),
-            })
-            .map(|r| {
-                let mut r = r.clone();
-                let to = str_of(&r, "to").to_string();
-                if all.contains(&to.as_str()) && !kept.contains(&to.as_str()) {
-                    r["to"] = key_of(&full, &to).into();
+        let edges = recs.iter().filter(|r| {
+            edge_types.contains(&str_of(r, "type")) && kept.contains(&str_of(r, "from"))
+        });
+        let mut count = 0;
+        for r in edges {
+            count += 1;
+            let to = str_of(r, "to");
+            match str_of(r, "type") {
+                "calls" => assert!(ids.contains(to), "{r}"),
+                "uses" => {
+                    assert!(
+                        ids.contains(to) || files.iter().any(|f| f.as_str() == to),
+                        "{r}"
+                    );
                 }
-                r
-            })
-            .collect();
-        let side = Scratch::new("bin-call-tgt-side");
-        let list = side.write("targets.txt", format!("{main}\n").as_bytes());
-        let run = psfrontend(&[&root, "--targets", list.to_str().expect("UTF-8 path")]);
-        assert!(run.ok, "{:?}", run.stderr);
-        let got: Vec<serde_json::Value> = records(&run.stdout)
-            .into_iter()
-            .filter(|r| edge_types.contains(&str_of(r, "type")) || r["type"] == "unresolved")
-            .collect();
-        // no broken.ps1 edge survives: every kept edge leaves main.ps1
-        assert_eq!(got, want);
-        // the rewrite pinned: Util's and Base's full-run keys
-        let script = unit_id(&full, &main, "<script>");
-        let util = unit_id(&full, &format!("{root}/lib/util.ps1"), "Util");
+                _ => assert!(unresolved.contains(to), "{r}"),
+            }
+        }
+        assert!(count > 0);
+        // Util's and Base's full-run ids are reached directly, with no identity-key rewrite
+        let script = unit_id(&recs, &main, "<script>");
+        let util = unit_id(&recs, &format!("{root}/lib/util.ps1"), "Util");
         assert!(
-            edges_from(&got, "calls", script).contains(&key_of(&full, util)),
-            "{got:?}"
+            edges_from(&recs, "calls", script).contains(&util.to_string()),
+            "{util}"
         );
-        let base = unit_id(&full, &format!("{root}/types.ps1"), "Base");
+        let base = unit_id(&recs, &format!("{root}/types.ps1"), "Base");
         assert!(
-            edges_from(&got, "uses", unit_id(&full, &main, "W")).contains(&key_of(&full, base)),
-            "{got:?}"
+            edges_from(&recs, "uses", unit_id(&recs, &main, "W")).contains(&base.to_string()),
+            "{base}"
         );
-        assert_eq!(category(&got, "sort"), "unknown");
+        assert_eq!(category(&recs, "sort"), "unknown");
     }
 
     #[test]

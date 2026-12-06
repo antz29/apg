@@ -1,15 +1,13 @@
-//! The scan-hygiene predicate `is_blacklisted`: the user blacklist, the
-//! default build-output trees, the containing checkout's gitignore, the config
-//! `ignore` list, and the structural config scope.
+//! The scan-hygiene predicate `is_blacklisted`: the default build-output trees,
+//! the containing checkout's gitignore, the config `ignore` list, and the
+//! tool-owned `apg/` layout.
 
 use std::path::Path;
 
 use super::IngestOptions;
-use super::identity::structural_scope_excludes;
 
 /// The scan-hygiene predicate: a record is out of scope when
 ///
-/// - its canonical FQN carries a user blacklist prefix, or
 /// - its repo-relative source path (or identity) sits under a default
 ///   build-output tree — `.git/**` or `target/**`, via the shared
 ///   [`crate::classify::is_build_output_path`] predicate, or
@@ -26,13 +24,6 @@ use super::identity::structural_scope_excludes;
 ///   [`crate::git::path_is_ignored`], which re-discovers the repository and
 ///   re-reads the index on every call.
 ///
-/// A record on a STRUCTURAL stream (see
-/// [`crate::classify::is_structural_language`]) is additionally dropped when the
-/// config scope excludes it, so the scanner's claim walk and this blacklist
-/// agree exactly on `target`/`.git`/gitignored/config-excluded paths and a
-/// structural record is never silently kept or lost. Code streams are
-/// unaffected.
-///
 /// A record also never belongs in the graph when its repo-relative path — or,
 /// on a structural stream, its module identity — is the tool-owned top-level
 /// `apg/` layout: that directory holds config, layers and transient state,
@@ -41,31 +32,27 @@ use super::identity::structural_scope_excludes;
 /// directory legitimately named `apg` elsewhere (`src/apg/...`) survives.
 ///
 /// `path` is `None` for records that carry no source location (modules) and
-/// for edge endpoints, whose FQN prefix is still honoured. A **path-less
-/// module** identity is a repo-relative tree in disguise — a structural
-/// `misc.apg/.trans`, an agent `.opencode/agents` — so an fqn shaped
-/// `<language>.<identity>` with a non-empty identity has the config `ignore`
-/// matcher applied to its trailing-`/` form, whatever the language: an ignored
-/// tree then leaves no empty `module:<language>.<ignored-tree>` behind. The
-/// bare `<language>.` root (empty identity) is the repo root and always
-/// survives. A structural module is additionally held to the scanner's walk
-/// limits (the walk prunes only `target`/`node_modules`/`.git`/`.worktrees`
-/// and never consults `.gitignore`), so its identity is also dropped when it
-/// sits under a gitignored/build-output tree; that part stays structural-only
-/// because a code stream's module identity is not necessarily a repo-relative
-/// path. Every path-less check is scoped to an fqn actually rooted under the
-/// current language id, so a code FQN or an opaque id is never re-interpreted
-/// as a path. An edge into a dropped record dangles and is pruned by the
-/// final cleanup.
+/// for edge endpoints. A **path-less module** identity is a repo-relative tree
+/// in disguise — a structural `misc.apg/.trans`, an agent `.opencode/agents` —
+/// so an fqn shaped `<language>.<identity>` with a non-empty identity has the
+/// config `ignore` matcher applied to its trailing-`/` form, whatever the
+/// language: an ignored tree then leaves no empty
+/// `module:<language>.<ignored-tree>` behind. The bare `<language>.` root
+/// (empty identity) is the repo root and always survives. A structural module is
+/// additionally held to the scanner's walk limits (the walk prunes only
+/// `target`/`node_modules`/`.git`/`.worktrees` and never consults `.gitignore`),
+/// so its identity is also dropped when it sits under a gitignored/build-output
+/// tree; that part stays structural-only because a code stream's module identity
+/// is not necessarily a repo-relative path. Every path-less check is scoped to
+/// an fqn actually rooted under the current language id, so a code FQN or an
+/// opaque id is never re-interpreted as a path. An edge into a dropped record
+/// dangles and is pruned by the final cleanup.
 pub(crate) fn is_blacklisted(
     fqn: &str,
     path: Option<&str>,
     language: &str,
     opts: &IngestOptions,
 ) -> bool {
-    if opts.blacklist.iter().any(|p| fqn.starts_with(p.as_str())) {
-        return true;
-    }
     let Some(path) = path else {
         // The bare `<language>.` root (empty identity) is the repo root: it is
         // never config-ignored, so it always survives.
@@ -111,11 +98,6 @@ pub(crate) fn is_blacklisted(
         return true;
     }
     if under_apg_layout(path) {
-        return true;
-    }
-    if crate::classify::is_structural_language(language)
-        && structural_scope_excludes(path, opts.config)
-    {
         return true;
     }
     crate::git::with_current_probe(|probe| match probe {

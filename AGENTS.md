@@ -277,29 +277,19 @@ The project builds a single `apg` binary (package `apg`):
   them — it never deletes anything. `apg init` is a main-checkout operation: it
   refuses a target inside a linked worktree, naming the main checkout to run it
   from.
-- `apg scan [dir] [--language L[,L...]] [--exclude-path G]* [--module M]* [--no-build-scripts]
-  [--no-progress] [--force] [--std D] [--copy-path P]* [blacklist...]`
-  — run the pipeline; produces `apg/.trans/db.lbug` (derived from the durable
-  `apg/layers/**` node files and the scanned code) and
-  `apg/.trans/apg-frontend.log`. `--language` accepts one or more comma-separated
-  languages (`java`, `go`, `cpp`, `rust`, `ts`, `csharp`, `py`, `cobol`, `sql`,
-  `ps`, `terraform`, `bicep`); when omitted, `apg` auto-detects **every** language present and
-  scans them all, merging their graphs into one database (a multi-language repo
-  like a Go backend + TS frontend gets a single `apg/.trans/db.lbug`). Each frontend's
-  opaque ids are namespaced per language (`--id-prefix`), and the ingestor
-  classifies `code_type` and renders FQNs per record (a `lang_switch` control
-  record precedes each frontend's stream). `--module` restricts the scan to the
-  named directory and its subtree (repeatable): a relative value resolves
-  against the canonicalised scan root, while an absolute value passes through
-  unchanged; a value naming a missing directory or a non-directory fails the
-  scan with a named error. Every frontend apg ships honours the flag — the code
-  languages (`java`, `go`, `cpp`, `rust`, `ts`/`js`, `csharp`, `py`, `cobol`,
-  `sql`, `ps`, `terraform`, `bicep`), the agent-definition frontend and every bundled structural
-  stream (`md`, `sh`, `yaml`, `json`, `toml`, `xml`, `dockerfile`, `makefile`,
-  `ini`, `sln`, `misc`). TypeScript is the one granularity exception: its arm
-  selects whole npm packages, so a value at or above a package root selects
-  that package's subtree, while a value inside a package (e.g.
-  `packages/app/src`) selects nothing. `--no-build-scripts` is Rust-only
+- `apg scan [dir] [--no-build-scripts] [--no-progress] [--force] [--std D]
+  [--copy-path P]*`
+  — run the pipeline over the whole scan root; produces `apg/.trans/db.lbug`
+  (derived from the durable `apg/layers/**` node files and the scanned code)
+  and `apg/.trans/apg-frontend.log`. Every installed frontend runs, and their
+  graphs merge into one database (a multi-language repo like a Go backend + TS
+  frontend gets a single `apg/.trans/db.lbug`). Each frontend's opaque ids are
+  namespaced per language (`--id-prefix`), and the ingestor classifies
+  `code_type` and renders FQNs per record (a `lang_switch` control record
+  precedes each frontend's stream). A scan excludes only the built-in prunes —
+  `.gitignore`, `.git`, `target`, `node_modules`, `.worktrees`, and the
+  top-level `apg/` layout — plus the project config's `ignore` list; nothing
+  else is filtered. `--no-build-scripts` is Rust-only
   (skip cargo build scripts and the proc-macro server); the Rust frontend
   requires a Cargo manifest (C++ tolerates bare dirs; Rust scans nothing
   without one; TS needs a `package.json`/`.ts`/`.tsx` sources, and `node_modules`
@@ -1433,29 +1423,21 @@ An `apg/config.json` at the project root **replaces** the defaults. Shape:
   at the real declared method.
 - **C++ edges are heuristic** (tree-sitter + scope/type tracking). Unresolvable calls/types are recorded as `UnresolvedCall`/`UnresolvedUse` rather than guessed.
 - **The scanner never guesses**: if a call/type can't be resolved to a project symbol, it becomes an `UnresolvedTarget` edge, never a fabricated FQN.
-- **All code is included** — tests, generated, and vendored code are scanned like everything else (the only exclusions are user `--exclude-path` patterns, `node_modules`, and files the compiler/frontend can't process). Filter by `code_type` instead.
+- **All code is included** — tests, generated, and vendored code are scanned like everything else (the only exclusions are the built-in prunes — `.gitignore`, `.git`, `target`, `node_modules`, `.worktrees` and the top-level `apg/` layout — plus the project config's `ignore` list, and files the compiler/frontend can't process). Filter by `code_type` instead.
 - **Multi-module repos**: Go workspaces (`go.work`), C++ monorepos, Cargo
   workspaces, npm workspaces, and C# solutions/projects are supported. Each
   module is a top-level `Module` node, except that a C# project module nests
   under each solution module listing it; FQNs are module-prefixed so they stay unique
   across modules.
-  Pass `modules: "dir1,dir2"` to `apg_scan` to restrict scanning to specific
-  directories and their subtrees; the values are passed as `--module` under the
-  same rule — a relative value resolves against the canonicalised scan root, an
-  absolute value passes through unchanged, and a missing directory or a
-  non-directory fails the scan with a named error — and every frontend apg
-  ships honours it, not just the monorepo languages: the code languages
-  (`java`, `go`, `cpp`, `rust`, `ts`/`js`, `csharp`, `py`, `cobol`, `sql`, `ps`,
-  `terraform`, `bicep`),
-  the agent-definition frontend and every bundled structural stream. TypeScript
-  selects whole npm packages: a value at or above a package root selects that
-  package's subtree, while a value inside a package (e.g. `packages/app/src`)
-  selects nothing.
-- **Multi-language repos** (a Go backend + TS frontend, say): `apg scan`
-  auto-detects every language present and merges their graphs into one
-  database. Opaque ids are namespaced per language (`--id-prefix`, `g1`/`t1`/…);
-  a `lang_switch` control record before each stream drives per-record
-  `code_type` classification and FQN rendering.
+  The `apg_scan` suite tool scans the project's whole worktree base: its inputs
+  are `project` and `force`, beside the COBOL `dialect` passthrough (passed as
+  `--std`).
+- **Multi-language repos** (a Go backend + TS frontend, say): every installed
+  frontend runs on every scan over the whole scan root, and their graphs merge
+  into one database (a repo with only Go still runs the other installed
+  frontends, which claim nothing). Opaque ids are namespaced per language
+  (`--id-prefix`, `g1`/`t1`/…); a `lang_switch` control record before each
+  stream drives per-record `code_type` classification and FQN rendering.
 - To see what the scanner couldn't resolve: `MATCH (f)-[:UnresolvedCall]->(u) RETURN u.fqn AS target, count(f) AS n ORDER BY n DESC LIMIT 20`
 
 ### Other tools
@@ -1478,9 +1460,9 @@ An `apg/config.json` at the project root **replaces** the defaults. Shape:
   **Not in the graph (no symbols, not no node):** Ruby sources (no frontend yet
   — `apg-ruby` is pending) and binaries have no frontend, so they appear only
   as residual `misc` `File` nodes with no symbols. The only paths with no node
-  at all are those excluded by the config scope (the structural scanner's
-  include/exclude globs, `--exclude-path`, and the `.gitignore`/`target`/
-  `node_modules` prunes). The graph-first ordering above is unchanged: for a
+  at all are those under the built-in prunes (`.gitignore`, `.git`, `target`,
+  `node_modules`, `.worktrees`, the top-level `apg/` layout) or the project
+  config's `ignore` list. The graph-first ordering above is unchanged: for a
   fact either class carries, query first.
 - Extract byte ranges with: `dd if=<file> bs=1 skip=<start> count=<end-start> 2>/dev/null`
 - Use `rg` (ripgrep) via the `shell` tool for fast content search **of artifacts

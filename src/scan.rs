@@ -6,12 +6,9 @@
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, IsTerminal};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::frontends::{
-    FrontendHandoff, STRUCTURAL_LANGUAGES, auto_detect_languages, available_languages,
-    should_spawn_language, spawn_frontend_args, targets_for_language,
-};
+use crate::frontends::{FrontendHandoff, available_languages, spawn_frontend_args};
 use crate::logging::{Log, emit_timing};
 use crate::warm::{reuse_universe, warm_prepared, warm_universe};
 use crate::{
@@ -36,7 +33,6 @@ pub fn temp_dir() -> PathBuf {
 pub fn scanner_records<'a>(
     spools: &'a [(String, PathBuf)],
     git_state: &'a git::GitState,
-    modules: &[String],
 ) -> impl Iterator<Item = schema::Record> + 'a {
     let iterators = spools.iter().map(|(lang, spool)| {
         let lines = BufReader::new(std::fs::File::open(spool).unwrap()).lines();
@@ -57,26 +53,16 @@ pub fn scanner_records<'a>(
         git_sha: git_state.sha.clone(),
         git_clean: git_state.sha.as_ref().map(|_| git_state.clean),
         content_key: git_state.content_key.clone(),
-        modules: canonical_modules(modules),
         scanned_at: git::now_iso8601(),
     })
     .chain(records)
 }
 
-/// The canonical recorded module-selection identity: the resolved `--module`
-/// subtree roots deduplicated and sorted, so two equal selections compare equal
-/// regardless of request order, joined by `\n`; empty for a whole-tree scan.
-fn canonical_modules(modules: &[String]) -> String {
-    let mut paths: Vec<&str> = modules.iter().map(String::as_str).collect();
-    paths.sort_unstable();
-    paths.dedup();
-    paths.join("\n")
-}
-
-/// `apg scan [dir] [options] [blacklist...]`: run the scanner + ingestor
+/// `apg scan [dir] [options]`: run the scanner + ingestor
 /// pipeline and write the derived `db.lbug` and `apg-frontend.log` into
-/// the project's `.apg` directory. A repo may mix languages: auto-detection
-/// (or `--language a,b`) runs every frontend present and merges their graphs
+/// the project's `.apg` directory. The scan is flagless: every installed
+/// frontend runs over the whole base tree (narrowed only by the config
+/// `ignore` list and the built-in prunes) and the frontends' graphs are merged
 /// into one database. Opaque ids are namespaced per language
 /// (`--id-prefix`), and a `lang_switch` record before each stream tells the
 /// ingestor which language the following records came from (for code_type
@@ -88,9 +74,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // startup/overhead phase spans argument parsing onward.
     let scan_start = std::time::Instant::now();
     let mut timing = timing::TimingReport::new();
-    let mut language_args: Vec<String> = Vec::new();
-    let mut path_excludes: Vec<String> = Vec::new();
-    let mut module_dirs: Vec<String> = Vec::new();
     let mut no_build_scripts = false;
     let mut no_progress = false;
     let mut force = false;
@@ -100,17 +83,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--language" | "-l" => {
-                i += 1;
-                if i < args.len() {
-                    for l in args[i].split(',') {
-                        let l = l.trim();
-                        if !l.is_empty() {
-                            language_args.push(l.to_string());
-                        }
-                    }
-                }
-            }
             "--std" => {
                 i += 1;
                 if i < args.len() {
@@ -121,18 +93,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 i += 1;
                 if i < args.len() {
                     copy_paths.push(args[i].clone());
-                }
-            }
-            "--exclude-path" => {
-                i += 1;
-                if i < args.len() {
-                    path_excludes.push(args[i].clone());
-                }
-            }
-            "--module" => {
-                i += 1;
-                if i < args.len() {
-                    module_dirs.push(args[i].clone());
                 }
             }
             "--no-build-scripts" => {
@@ -154,7 +114,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     } else {
         PathBuf::from(&positional[0])
     };
-    let blacklist: Vec<String> = positional.get(1..).unwrap_or(&[]).to_vec();
     let project_dir = project_dir.canonicalize()?;
     // `--copy-path` dirs are resolved against the project so the frontend
     // always receives absolute paths.
@@ -162,33 +121,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         .iter()
         .map(|d| project_dir.join(d).display().to_string())
         .collect();
-    // `--module` values resolve against the canonical scan root, never the
-    // process CWD: a relative value joins that root, an absolute value passes
-    // through unchanged. A value naming a missing directory or a non-directory
-    // fails here — before the version gate, the fact store, the `apg/.trans`
-    // chdir and any frontend spawn — and a resolved directory is canonicalised
-    // to its physical, `..`-free absolute form, so every frontend receives one
-    // spelling and a `..` crossing a symlink selects the same subtree in all of
-    // them (lexical normalisation would name a different, possibly absent,
-    // path). The lexical path stays the fallback when an existing directory
-    // cannot be canonicalised, so a working scan never regresses.
-    let mut resolved_modules: Vec<String> = Vec::with_capacity(module_dirs.len());
-    for requested in &module_dirs {
-        let path = if PathBuf::from(requested).is_absolute() {
-            PathBuf::from(requested)
-        } else {
-            project_dir.join(requested)
-        };
-        if !path.is_dir() {
-            anyhow::bail!(
-                "`--module {requested}` does not name a directory: {} is missing or not a directory",
-                path.display()
-            );
-        }
-        let path = path.canonicalize().unwrap_or(path);
-        resolved_modules.push(path.display().to_string());
-    }
-    module_dirs = resolved_modules;
 
     // The checkout-independent identity base (`requirements.requirement.
     // repo-relative-file-identity`): the git toplevel, or the scan root when
@@ -247,14 +179,9 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
 
     let mut log = Log::new();
     log.ln(&format!("Project: {}", project_dir.display()));
-    // Staleness of the pre-scan DB vs the tree (STALE/FRESH/N-A). The resolved
-    // `--module` selection is threaded in so a requested set differing from the
-    // recorded one prints STALE here, exactly as it forces the fast path below.
-    log.ln(&git::staleness_line(
-        &apg_root,
-        &git_state,
-        Some(module_dirs.as_slice()),
-    ));
+    // Staleness of the pre-scan DB vs the tree (STALE/FRESH/N-A): the scan is
+    // whole-base, so there is no module selection to compare.
+    log.ln(&git::staleness_line(&apg_root, &git_state));
 
     // `--force` is a TRUE REBUILD: discard the derived index through the ONE
     // shared deletion mechanism, so the freshness fast path below cannot reuse
@@ -276,7 +203,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // printed verdict and the fast-path decision can never disagree. A stale
     // tree falls through to the full pipeline below, and a `--force` scan has
     // already discarded the DB, so the force override always rebuilds.
-    if git::is_fresh_with_state(&apg_root, &git_state, Some(module_dirs.as_slice())) {
+    if git::is_fresh_with_state(&apg_root, &git_state) {
         log.ln(
             "[scan] fast-path: tree unchanged since the recorded scan — reusing db.lbug (frontends skipped)",
         );
@@ -297,34 +224,11 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         );
     }
 
-    let mut languages: Vec<String> = if !language_args.is_empty() {
-        for l in &language_args {
-            if !available.iter().any(|a| a == l) {
-                panic!(
-                    "Language '{l}' is not available. Installed frontends: {}. Install it via brew (e.g. `brew install antz29/apg/apg-{l}`) or the curl installer (`install.sh {l}`).",
-                    available.join(", ")
-                );
-            }
-        }
-        language_args
-    } else {
-        let detected = auto_detect_languages(&project_dir, &available);
-        if detected.is_empty() {
-            available.clone()
-        } else {
-            detected
-        }
-    };
-    // The structural stream ids are selected whenever the bundled
-    // `structfrontend` is installed: they are not extension-detectable (the
-    // driver enumerates them), so neither `--language` nor auto-detection can
-    // name them, and the selection must not drop them. Appended in canonical
-    // order after the code languages.
-    for lang in STRUCTURAL_LANGUAGES {
-        if available.iter().any(|l| l == lang) && !languages.iter().any(|l| l == lang) {
-            languages.push(lang.to_string());
-        }
-    }
+    // The scan is flagless and whole-base: every installed frontend runs. The
+    // bundled structural stream ids and the agent-definition frontend are
+    // enumerated by `available_languages` itself, so they are included here
+    // without a detection walk.
+    let languages: Vec<String> = available;
     log.ln(&format!("Languages: {}", languages.join(", ")));
 
     // The COBOL dialect (`--std`, else `cobol.dialect` in apg/config.json, else
@@ -342,13 +246,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         .map(|d| cobol::frontend_args(d, &copy_paths))
         .unwrap_or_default();
 
-    if !blacklist.is_empty() {
-        log.ln(&format!("Blacklist: {:?}", blacklist));
-    }
-    if !path_excludes.is_empty() {
-        log.ln(&format!("Path excludes: {:?}", path_excludes));
-    }
-
     let config = classify::ApgConfig::load(&project_dir);
 
     // The config `ignore` list is wired ONCE here: one matcher the three
@@ -356,8 +253,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // the concrete repo-relative paths every frontend's exclude tail carries.
     // The ignore patterns also fold into the reuse identity via the
     // classification digest (`classification_digest` → `ScanConfigKey` /
-    // `CacheKey`); the expanded paths do not enter `ScanConfigKey.excludes`,
-    // which stays the user's `--exclude-path` values.
+    // `CacheKey`).
     let ignore = config
         .as_ref()
         .filter(|cfg| !cfg.ignore.is_empty())
@@ -367,15 +263,107 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         .map(|cfg| classify::gitignore::expand_ignored_paths(&cfg.ignore, &identity_base))
         .unwrap_or_default();
 
+    // Claim-precedence leftovers: resolve the ignore-scoped base set — every
+    // regular file under the identity base minus the built-in prunes and the
+    // config `ignore` / checkout `.gitignore` rules — against the union of every
+    // installed frontend's declared globs (its `--list-globs` declaration). The
+    // base set feeds ONLY this warning: the frontends self-walk, so no file list
+    // travels to them, and a residual-`*`-only file stays a graphed `misc` File.
+    // The walk shares `classify::gitignore::walk_ignored`'s `Gitignore` matcher
+    // but prunes the requirement's six built-ins — `.gitignore`, `.git`,
+    // `target`, `node_modules`, `.worktrees` and top-level-`apg` — deliberately
+    // minus `.terraform`, which `walk_ignored`'s `PRUNED_DIRS` also prunes;
+    // `.terraform` is normally gitignored. It also applies the ingest blacklist's
+    // build-output path verdict, so a plain scan and the `--force` rebuild
+    // resolve the base set identically. Sorted so the warning order is
+    // deterministic.
+    let pruned_dirs = [".git", ".worktrees", "target", "node_modules"];
+    let checkout_ignored = |rel: &str| {
+        git::with_current_probe(|probe| probe.is_some_and(|p| p.is_ignored(Path::new(rel))))
+    };
+    let mut base_set: Vec<String> = Vec::new();
+    let mut pending = vec![identity_base.clone()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            let Ok(rel) = path.strip_prefix(&identity_base) else {
+                continue;
+            };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if file_type.is_dir() {
+                if pruned_dirs.contains(&name.as_str()) || (dir == identity_base && name == "apg") {
+                    continue;
+                }
+                if ignore
+                    .as_ref()
+                    .is_some_and(|m| m.is_ignored(&format!("{rel}/")))
+                    || checkout_ignored(&rel)
+                {
+                    continue;
+                }
+                pending.push(path);
+            } else {
+                // `.git` is the metadata DIR in a primary checkout (pruned above)
+                // but a FILE in a linked worktree.
+                if name == ".git"
+                    || ignore.as_ref().is_some_and(|m| m.is_ignored(&rel))
+                    || classify::is_build_output_path(&rel)
+                    || checkout_ignored(&rel)
+                {
+                    continue;
+                }
+                base_set.push(rel);
+            }
+        }
+    }
+    base_set.sort();
+    let declared = crate::frontends::declared_streams();
+    let (mut wildcard_only, mut unclaimed) = (0usize, 0usize);
+    for rel in &base_set {
+        let owner = crate::frontends::claim_owner(rel, &declared);
+        if owner.is_silent() {
+            continue;
+        }
+        match owner {
+            crate::frontends::ClaimOwner::Residual => {
+                wildcard_only += 1;
+                log.ln(&format!(
+                    "[scan] warning: `{rel}` is claimed only by the structural residual `*` (graphed as a misc File)"
+                ));
+            }
+            crate::frontends::ClaimOwner::Unclaimed => {
+                unclaimed += 1;
+                log.ln(&format!(
+                    "[scan] warning: `{rel}` is claimed by no installed frontend"
+                ));
+            }
+            _ => {}
+        }
+    }
+    if wildcard_only > 0 || unclaimed > 0 {
+        log.ln(&format!(
+            "[scan] claim leftovers: {wildcard_only} file(s) claimed only by the structural residual `*`, {unclaimed} claimed by no installed frontend"
+        ));
+    }
+
     // The scan config identity shared by the warm-cache probe and the
-    // incremental preparation: the exact languages/excludes/modules this scan runs with,
-    // plus the classification-config identity (`apg/config.json`) — the
-    // ingestor folds that config into every record's `code_type`, so a config
-    // change must invalidate the incremental splice and force a full load.
+    // incremental preparation: the exact languages this scan runs with, plus
+    // the classification identity — code_type is built-in-only, so the digest
+    // folds the built-in rules and the config's `ignore` list; a change to
+    // either must invalidate the incremental splice and force a full load. The
+    // module selection and user excludes retired from the CLI, so they stay
+    // empty.
     let scan_config = cache::ScanConfigKey {
         languages: languages.clone(),
-        excludes: path_excludes.clone(),
-        modules: module_dirs.clone(),
+        excludes: Vec::new(),
+        modules: Vec::new(),
         classification: cache::classification_digest(config.as_ref()),
         cobol_dialect: cobol_dialect.map(str::to_string),
     };
@@ -414,21 +402,19 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     }
 
     // Incremental preparation: the content manifest,
-    // git delta + correctness fallbacks, impact target set, and the fact-reuse
-    // candidates. `full_scan: Some(reason)` falls through to the full pipeline
-    // (the correctness reference). The target set drives the frontend
-    // `--targets` hand-off and the fact splice in `run_pipeline`.
+    // git delta + correctness fallbacks, the impact target set, and the
+    // fact-reuse candidates. `full_scan: Some(reason)` falls through to the
+    // full pipeline (the correctness reference). The target set drives the fact
+    // splice in `run_pipeline`; every frontend runs over the whole base tree.
     //
     // Warm-cache seed: when the shared store already holds a
     // COMPLETE recorded scan for exactly this HEAD, prepare from the recorded
     // manifest and assemble from its re-based facts — no `Manifest::build`, so
-    // no full-tree walk, and zero frontends. The ordinary `prepare` runs only
-    // when the warm probe misses. A blacklist is never folded into the cache
-    // key, so a blacklisted scan falls back to the ordinary path (never a warm
-    // reuse of facts recorded under a different FQN filter). A `--force` scan
-    // gates the probe off outright: the store is never consulted for the reuse
-    // decision (the ordinary `prepare` still resolves it to record a baseline).
-    let warm = if blacklist.is_empty() && !force {
+    // no full-tree walk. The ordinary `prepare` runs only when the warm probe
+    // misses. A `--force` scan gates the probe off outright: the store is never
+    // consulted for the reuse decision (the ordinary `prepare` still resolves
+    // it to record a baseline).
+    let warm = if !force {
         warm_prepared(&project_dir, &apg_root, &git_state, &scan_config)
     } else {
         None
@@ -447,10 +433,8 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         log.ln(&format!("[scan] {}", reason.describe()));
         // Carry the pinned cache hand-off on the FULL-scan
         // path too, so each frontend's full-scan native-artifact seeding (the
-        // Java class surface) is reachable through the CLI.
-        // `targets_enabled` stays FALSE — a full scan emits everything and must
-        // carry NO `--targets`. The hand-off value is the
-        // checkout's per-worktree toolchain cache root
+        // Java class surface) is reachable through the CLI. The hand-off value
+        // is the checkout's per-worktree toolchain cache root
         // (`<checkout>/apg/.trans/cache`), never the shared fact-store root. A
         // tree outside a git repository has no `apg/` root to resolve against
         // (`FullScanReason::NotAGitRepo`), so the hand-off stays unset — never
@@ -463,9 +447,8 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             "[scan] warm cache: recorded scan at HEAD — assembling {} file(s) from re-based facts (frontends skipped)",
             incremental.reuse_candidates.len(),
         ));
-        // No `--targets`: nothing is re-emitted; the per-file units are spliced
-        // from the store and their languages' scaffolding is replayed from the
-        // store's `skipped_langs` set.
+        // The per-file units are spliced from the store and their languages'
+        // scaffolding is replayed from the store's `skipped_langs` set.
         handoff.cache_dir = Some(cache::cache_root(&apg_root));
         reuse_plan = Some(incremental::ReusePlan {
             store_root: incremental.store_root.clone(),
@@ -486,10 +469,8 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             incremental.targets_rel.len(),
             incremental.reuse_candidates.len(),
         ));
-        // The pinned target-set hand-off contract: `--targets` and
-        // `--cache-dir` on every language's argv. The target files live in the
-        // scan's own temp dir (removed with it).
-        handoff.targets_enabled = true;
+        // The cache-dir hand-off on every language's argv. The retired
+        // per-language target list no longer travels.
         handoff.cache_dir = Some(cache::cache_root(&apg_root));
         reuse_plan = Some(incremental::ReusePlan {
             store_root: incremental.store_root.clone(),
@@ -528,69 +509,34 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     let mut spools: Vec<(String, PathBuf)> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
 
-    // Stage 1: the changed files ∪ overload peers (the stage-1 target set).
-    // The signature early-cutoff is applied AFTER this pass:
-    // the stage-1 stream yields the changed files' new exported signatures, and
-    // only a genuine signature change pulls the reverse-dependency closure into
-    // stage 2. A body-only change ends after stage 1, so its dependents are
-    // reused.
-    let full_scan_path = incremental.full_scan.is_some();
+    // Stage 1: every installed frontend runs over the whole base on every
+    // changed-tree scan (full or incremental) — no per-language target filter.
+    // A warm-complete hit is a pure reuse of the recorded row, so zero
+    // frontends run (see `should_spawn_language`). The signature early-cutoff
+    // is applied AFTER this pass: the stage-1 stream yields the changed files'
+    // new exported signatures, and only a genuine signature change pulls the
+    // reverse-dependency closure into stage 2. A body-only change ends after
+    // stage 1.
     let mut phase = 1u32;
     let mut targets_rel = incremental.targets_rel.clone();
-    // Every sql spawn lists the manifest's whole tracked .sql/.sqlproj set, so
-    // a gitignored .sql is never emitted.
-    let sql_targets =
-        crate::frontends::sql_stream_targets(incremental.manifest.entries.keys(), &project_dir);
     loop {
-        // The scan as a whole has work to re-emit (the PARTIAL case). When it
-        // does not, every frontend runs unfiltered instead of skipping
-        // (see `should_spawn_language`).
-        let any_targets = !targets_rel.is_empty();
         for lang in &languages {
-            let targets = targets_for_language(&targets_rel, &project_dir, lang);
-            // The per-language spawn skip: on the
-            // incremental path an unchanged language (empty target set while
-            // the scan has other changed languages) has its frontend process
-            // skipped entirely; its per-file facts arrive via the
-            // cached-fact reuse path. On a full scan every language spawns. A
-            // stage-2 language whose only targets are its stage-1 ones still
-            // has them in the final (stage-1 ∪ cascade) set, so it re-runs and
-            // replaces its spool; only a language with no targets at all is
-            // skipped here.
-            if !should_spawn_language(
-                full_scan_path,
-                targets.is_empty(),
-                any_targets,
-                warm_complete,
-            ) {
+            if !crate::frontends::should_spawn_language(warm_complete) {
                 if phase == 1 {
-                    if warm_complete {
-                        log.ln(&format!(
-                            "[scan] {lang}: recorded scan at HEAD — frontend skipped (warm cache)"
-                        ));
-                    } else {
-                        log.ln(&format!(
-                            "[scan] {lang}: no changed targets — frontend skipped (facts reused)"
-                        ));
-                    }
+                    log.ln(&format!(
+                        "[scan] {lang}: recorded scan at HEAD — frontend skipped (warm cache)"
+                    ));
                 }
                 continue;
             }
             match spawn_frontend_args(
                 lang,
                 &project_dir,
-                &module_dirs,
-                &path_excludes,
                 &ignore_paths,
                 no_build_scripts,
                 multi,
                 &handoff,
                 &tmp,
-                if lang == "sql" {
-                    &sql_targets
-                } else {
-                    &targets
-                },
                 phase,
                 &cobol_args,
                 &mut log,
@@ -616,9 +562,9 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 languages.join(",")
             };
             let (phase1_graph, _) = ingest::ingest(
-                scanner_records(&spools[..], &git_state, &module_dirs),
+                scanner_records(&spools[..], &git_state),
                 &ingest::IngestOptions {
-                    blacklist: &blacklist,
+                    blacklist: &[],
                     language: &phase1_lang,
                     config: config.as_ref(),
                     base: Some(&identity_base),
@@ -716,7 +662,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // after that in `run_pipeline` is the db-load phase.
     let assembly_start = std::time::Instant::now();
 
-    let records = scanner_records(&spools, &git_state, &module_dirs);
+    let records = scanner_records(&spools, &git_state);
 
     // Cleanup span validation is per-language: keep the single-language value,
     // and disable it (by joining) for mixed scans where the check cannot be
@@ -753,9 +699,9 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         )
     } else if incremental.full_scan.is_some() {
         let (pre, _) = ingest::ingest(
-            scanner_records(&spools, &git_state, &module_dirs),
+            scanner_records(&spools, &git_state),
             &ingest::IngestOptions {
-                blacklist: &blacklist,
+                blacklist: &[],
                 language: &cleanup_language,
                 config: config.as_ref(),
                 base: Some(&identity_base),
@@ -780,9 +726,9 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         // The delta's emitted real code FQNs: pre-ingest the target-only spool
         // to discover exactly which FQNs this scan's frontends produced.
         let (emitted, _) = ingest::ingest(
-            scanner_records(&spools, &git_state, &module_dirs),
+            scanner_records(&spools, &git_state),
             &ingest::IngestOptions {
-                blacklist: &blacklist,
+                blacklist: &[],
                 language: &cleanup_language,
                 config: config.as_ref(),
                 base: Some(&identity_base),
@@ -846,26 +792,13 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
 
     // The whole-tree prune of `global.constraint.feedback-follows-its-target`:
     // a Feedback dies with its target, but only a scan that saw the WHOLE tree
-    // can call a target departed. The gate is whole-tree alone — `full_scan` is
-    // deliberately not consulted, so a delta, a `--force` scan and every
-    // full-scan fallback prune alike from `incremental.departed_fqns` (never the
-    // shared `removed_fqns`), while any `--module`/`--exclude-path`/blacklist
-    // restriction, a config `ignore` list, or an active structural scope narrows
-    // the tree and prunes nothing. The scan root must also BE the identity base
-    // (the git toplevel, or the scan root outside a repo), so a departed FQN is
-    // a real departure and not a path-identity mismatch.
-    let config_narrowed = config.as_ref().is_some_and(|cfg| {
-        !cfg.ignore.is_empty()
-            || cfg.structural.as_ref().is_some_and(|scope| {
-                !scope.include.is_empty() || !scope.exclude.is_empty() || scope.code_type.is_some()
-            })
-    });
-    let whole_tree = module_dirs.is_empty()
-        && path_excludes.is_empty()
-        && blacklist.is_empty()
-        && !config_narrowed
-        && std::fs::canonicalize(&project_dir)
-            .is_ok_and(|root| root == crate::git::repo_rel(&project_dir));
+    // can call a target departed. The scan is flagless and whole-base, so the
+    // only narrowing gate left is that the scan root BE the identity base (the
+    // git toplevel, or the scan root outside a repo): then a departed FQN is a
+    // real departure and not a path-identity mismatch. The config `ignore` list
+    // narrows nothing for pruning purposes.
+    let whole_tree = std::fs::canonicalize(&project_dir)
+        .is_ok_and(|root| root == crate::git::repo_rel(&project_dir));
     let mut pruned_feedback = 0usize;
     for file in specs::plan_files(&apg_root)
         .into_iter()
@@ -965,8 +898,8 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     progress.start();
     let pipeline_timings = run_pipeline(
         records,
-        &blacklist,
-        &path_excludes,
+        &[],
+        &[],
         &cleanup_language,
         config.as_ref(),
         pipeline_input.as_ref(),

@@ -5,21 +5,19 @@ using System.IO;
 namespace Apg.CsharpFrontend;
 
 /// <summary>
-/// C# source enumeration (`.cs`, `.csx`, `.cshtml`, `.razor`): walks the project root (skipping dot-dirs,
-/// <c>bin</c>/<c>obj</c>/<c>node_modules</c>), applies the <c>--module</c>
-/// restriction, and filters out exclude-glob matches.
+/// C# source enumeration (`.cs`, `.csx`, `.cshtml`, `.razor`): walks the whole
+/// scan base recursively (skipping dot-dirs, <c>bin</c>/<c>obj</c>/<c>node_modules</c>)
+/// and filters out exclude-glob matches.
 /// </summary>
 internal sealed class SourceDiscovery
 {
     // Sole owner of the C# discovery extension claim.
     private static readonly HashSet<string> SourceExtensions = new(StringComparer.OrdinalIgnoreCase) { ".cs", ".csx", ".cshtml", ".razor" };
 
-    private readonly List<string> _moduleDirs;
     private readonly List<string> _excludePatterns;
 
     public SourceDiscovery(List<string> moduleDirs, List<string> excludePatterns)
     {
-        _moduleDirs = moduleDirs;
         _excludePatterns = excludePatterns;
     }
 
@@ -60,11 +58,8 @@ internal sealed class SourceDiscovery
     }
 
     /// <summary>
-    /// The single skip/scope predicate for C# discovery and the project walk:
-    /// exclude-pattern match, the dot-dir/bin/obj/node_modules directory skip,
-    /// and the <c>--module</c> restriction on path-segment boundaries (a
-    /// directory is in scope when it is, lies inside, or is an ancestor of a
-    /// module dir; a file only when it lies inside one).
+    /// The single skip predicate for C# discovery and the project walk:
+    /// exclude-pattern match and the dot-dir/bin/obj/node_modules directory skip.
     /// </summary>
     internal bool IsExcluded(string path, bool isDirectory)
     {
@@ -82,18 +77,6 @@ internal sealed class SourceDiscovery
                 return true;
         }
 
-        if (_moduleDirs.Count == 0) return false;
-        foreach (var m in _moduleDirs)
-        {
-            var mod = Path.TrimEndingDirectorySeparator(Path.GetFullPath(m));
-            if (IsWithin(full, mod) || (isDirectory && IsWithin(mod, full)))
-                return false;
-        }
-        return true;
+        return false;
     }
-
-    // `path` equals `dir` or lies under it, matched on a separator boundary.
-    private static bool IsWithin(string path, string dir) =>
-        path.StartsWith(dir, StringComparison.Ordinal)
-        && (path.Length == dir.Length || path[dir.Length] == Path.DirectorySeparatorChar || dir.EndsWith(Path.DirectorySeparatorChar));
 }

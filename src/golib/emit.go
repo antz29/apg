@@ -10,33 +10,18 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// emitFacts assigns opaque ids over the FULL loaded package set (the full
-// resolution context) and emits the per-file declaration/reference facts for
-// the packages selected by `targets` (`nil` = every package, the byte-identical
-// full-scan stream). The id maps and resolution context are never filtered —
-// only the emitted node/declaration stream is — so a resolved reference from an
-// emitted package to a declaration in a non-emitted package still resolves.
-// Such an edge carries the target's canonical FQN instead of an opaque id
-// (edgeEndpoint), which the ingestor's cached-fact splice resolves against the
-// reused unit.
-func emitFacts(projectPkgs []*packages.Package, mods []moduleInfo, modSet map[string]bool, targets fileSet, excludes []string) {
-	// Package-granularity emission selection: a package is re-emitted when any
-	// of its Go files is in the target set. `nil` means no filter is in force,
-	// so every package is scanned (the full-scan stream).
-	targetPkgs := targetPkgPaths(projectPkgs, targets)
-	selectedPkg := func(p *packages.Package) bool {
-		return targetPkgs == nil || targetPkgs[p.PkgPath]
-	}
-
+// emitFacts assigns opaque ids over the loaded package set and emits the
+// per-file declaration/reference facts for every project file — the self-walk's
+// own file set is the only emission scope (there is no target filter). The id
+// maps and resolution context cover the full loaded package set, so a resolved
+// reference from any emitted file to a declaration still resolves.
+func emitFacts(projectPkgs []*packages.Package, mods []moduleInfo, modSet map[string]bool, excludes []string) {
 	// With Tests:true, go/packages returns test-augmented packages whose
 	// Syntax re-includes non-test files alongside *_test.go files. Count and
 	// scan each source file exactly once by absolute path.
 	seen := map[string]bool{}
 	totalFiles := 0
 	for _, p := range projectPkgs {
-		if !selectedPkg(p) {
-			continue
-		}
 		for _, f := range p.GoFiles {
 			if !seen[f] && !isEmissionExcluded(f, excludes) {
 				seen[f] = true
@@ -48,17 +33,13 @@ func emitFacts(projectPkgs []*packages.Package, mods []moduleInfo, modSet map[st
 	scanDone := 0
 	scanned := map[string]bool{}
 
-	// Pass 1: assign an opaque id to every declared struct and function over the
-	// FULL loaded package set, and record which ids belong to the emitted
-	// stream. A package that is not re-emitted still contributes ids so that an
-	// emitted package's reference to it resolves exactly; its own node records
-	// are simply never written (the cached unit supplies them).
+	// Assign an opaque id to every declared struct and function over the full
+	// loaded package set, and collect each file's declaration facts.
 	type fileScan struct {
 		file     *ast.File
 		filePath string
 		p        *packages.Package
 		decls    []fileDecl
-		emit     bool
 	}
 	structID = map[string]string{}
 	funcID = map[string]string{}
@@ -67,7 +48,6 @@ func emitFacts(projectPkgs []*packages.Package, mods []moduleInfo, modSet map[st
 
 	var scans []fileScan
 	for _, p := range projectPkgs {
-		emit := selectedPkg(p)
 		for fi, file := range p.Syntax {
 			filePath := p.GoFiles[fi]
 			if isEmissionExcluded(filePath, excludes) || scanned[filePath] {
@@ -75,20 +55,15 @@ func emitFacts(projectPkgs []*packages.Package, mods []moduleInfo, modSet map[st
 			}
 			scanned[filePath] = true
 			decls := collectDecls(file, filePath, p)
-			if emit {
-				for _, d := range decls {
-					emittedID[d.id] = true
-				}
+			for _, d := range decls {
+				emittedID[d.id] = true
 			}
-			scans = append(scans, fileScan{file: file, filePath: filePath, p: p, decls: decls, emit: emit})
+			scans = append(scans, fileScan{file: file, filePath: filePath, p: p, decls: decls})
 		}
 	}
 
-	// Pass 2: emit node records and edge records for the selected files only.
+	// Emit node records and edge records for every scanned file.
 	for _, s := range scans {
-		if !s.emit {
-			continue
-		}
 		emitFile(s.file, s.filePath, s.p, s.decls, modSet)
 		// Emit the file node: parent module comes from the package, and the
 		// line count from the token.File (a file ending in a newline counts

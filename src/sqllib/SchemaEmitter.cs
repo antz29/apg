@@ -27,13 +27,14 @@ namespace Apg.SqlFrontend
             return emission.Index;
         }
 
-        // The scan entry over the --targets list: the listed absolute paths are the only input (no directory walk).
-        // moduleDirs are absolute; returns Emit's declaration index.
+        // The scan entry over the self-walk's file set: sqlfrontend walks the base tree itself, claiming .sql
+        // sources in any case plus .sqlproj membership statically; the absolute paths it found are the only
+        // input (Run itself does no directory walk). moduleDirs are absolute; returns Emit's declaration index.
         public static Dictionary<SqlProjectReader.Scope, Dictionary<string, Declaration>> Run(string rootDir,
             IEnumerable<string> targetPaths, IReadOnlyList<string> moduleDirs, IReadOnlyList<string> excludePatterns,
             string idPrefix, TextWriter stdout, TextWriter stderr)
         {
-            // A link-spelled root or module (macOS /tmp -> /private/tmp) must see the driver's target list,
+            // A link-spelled root or module (macOS /tmp -> /private/tmp) must see the self-walk's file set,
             // whose paths resolve through the same ancestors; one physical spelling keeps IsWithin and
             // GetRelativePath consistent with the root spliced into every emitted identity.
             rootDir = Physical(rootDir).Replace('\\', '/');

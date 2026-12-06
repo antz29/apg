@@ -1,6 +1,7 @@
 //! The `psfrontend` binary: a thin wrapper over the library crate, which owns the
-//! PowerShell scanner. Run it with `psfrontend <dir> [--module <m>]... [--id-prefix <p>]
-//! [--targets <file>] [--cache-dir <d>] [--cache-key <k>] [exclude...]`.
+//! PowerShell scanner. It self-walks the whole directory tree, so the usage has no
+//! module or target list: run it with `psfrontend <dir> [--id-prefix <p>]
+//! [--cache-dir <d>] [--cache-key <k>] [exclude...]`.
 //! A failed run ends stderr with one `psfrontend: <reason>` line and exits non-zero.
 
 fn main() {

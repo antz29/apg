@@ -1,5 +1,7 @@
 //! The `cobolfrontend` binary: a thin wrapper over the library crate, which owns the
-//! COBOL scanner. Run it with `cobolfrontend <dir> [--module <m>] [--id-prefix <p>] ...`.
+//! COBOL scanner. It self-walks the whole base tree; run it with `cobolfrontend <dir>
+//! [--id-prefix <p>] [--cache-dir <dir>] [--cache-key <key>] [-std=<dialect>]
+//! [--copy-path <dir>]... [exclude...]`.
 //! A failed run ends stderr with one `cobolfrontend: <reason>` line and exits non-zero.
 
 fn main() {

@@ -11,21 +11,16 @@ using Microsoft.CodeAnalysis.CSharp;
 namespace CsharpFrontend.Tests;
 
 /// <summary>
-/// Gate tests for the targeted (file-granularity) C# scan.
+/// Gate tests for the self-walking C# scan: no target list and no --module
+/// restriction, the frontend discovers and scans EVERY .cs/.csx/.cshtml/.razor
+/// source under the base tree.
 ///
-/// The load-bearing invariant: a symbol declared in a NON-emitted file must be
-/// emitted as the ingestor's canonical FQN, so the cached unit supplies the
-/// endpoint node and the cross-file `calls`/`uses` edge survives
-/// `apg::ingest::finalize_graph`'s dangling-edge pruning — i.e. the targeted
-/// graph's edges equal a full scan's.
-///
-/// Covered directly: Scanner.TryResolveEndpoint -> Scanner.CanonicalFqn ->
-/// Scanner.EmittedMethodName, and Scanner.RegisterUniverse's overload-group
-/// counts, for the struct / constructor / property-accessor / overloaded-method
-/// canonical forms. A wrong form would be silently pruned downstream, so the
-/// assertions are made against the SAME rendering rule the Rust ingestor uses
-/// (src/ingest.rs render_function_fqns / struct rendering, re-implemented here
-/// as an independent oracle over the full-scan output).
+/// The load-bearing invariant: a cross-file `calls`/`uses` endpoint carries the
+/// ingestor's canonical FQN, so it survives `apg::ingest::finalize_graph`'s
+/// dangling-edge pruning. The assertions are made against the SAME rendering
+/// rule the Rust ingestor uses (src/ingest.rs render_function_fqns / struct
+/// rendering, re-implemented here as an independent oracle over the scan
+/// output).
 ///
 /// Run (framework-free, like the sibling Java frontend test), using `dotnet run`
 /// with the tests project path (src/csharplib/tests/CsharpFrontend.Tests.csproj).
@@ -50,16 +45,12 @@ public static class TestMain
             string proj = Path.GetFullPath(Path.Combine(baseDir, "proj"));
             WriteFixture(proj);
 
-            TestFullScanEqualsAllTargets(proj, baseDir);
-            TestEmptyTargetsMeansNoFilter(proj, baseDir);
-            TestMissingTargetsMeansNoFilter(proj, baseDir);
-            TestTargetedOmitsNonTargetDeclarations(proj, baseDir);
             TestCrossFileEndpointsAreCanonical(proj, baseDir);
-            TestTargetedEqualsFullForTargetFile(proj, baseDir);
+            TestSelfWalkClaimsEverySource(baseDir);
             TestCanonicalFormsDirectly(proj);
             TestDiscoverFilesClaimsAllExtensions(baseDir);
             TestParseTreesKindsAndHoldBack(baseDir);
-            TestRazorFilesEmittedOnceWithTargetFilter(baseDir);
+            TestRazorFilesEmittedOnce(baseDir);
             TestMixedCsCsxScan(baseDir);
             TestScriptMemberScope(baseDir);
             TestProjectSdkStyle(baseDir);
@@ -76,11 +67,10 @@ public static class TestMain
             TestSolutionReader(baseDir);
             TestPerProjectScan(baseDir);
             TestZeroProjectTree(baseDir);
-            TestFilteredSharedFileRegistration(baseDir);
+            TestSharedFileRegistration(baseDir);
             TestProjectWalkSkips(baseDir);
             TestSlnProjectScope(baseDir);
-            TestProjectWalkModuleScope(baseDir);
-            TestSymlinkedRootModuleScope(baseDir);
+            TestSymlinkedRootEquivalence(baseDir);
             TestProjectLoadedOnce(baseDir);
             TestDiscoverFilesScope(baseDir);
             TestOverloadFailureKeepsBoundMethod(baseDir);
@@ -193,21 +183,6 @@ public static class TestMain
             """, new UTF8Encoding(false));
     }
 
-    private static string APath(string proj) => Path.GetFullPath(Path.Combine(proj, "A.cs"));
-    private static string BPath(string proj) => Path.GetFullPath(Path.Combine(proj, "B.cs"));
-
-    private static IEnumerable<string> AllCsFiles(string proj)
-        => Directory.GetFiles(proj, "*.cs", SearchOption.AllDirectories)
-                    .Select(Path.GetFullPath)
-                    .OrderBy(p => p, StringComparer.Ordinal);
-
-    private static string WriteTargets(string baseDir, string name, params string[] files)
-    {
-        var path = Path.Combine(baseDir, name);
-        File.WriteAllLines(path, files);
-        return path;
-    }
-
     /// Runs the frontend in-process with stdout/stderr captured (mirrors the
     /// Java frontend test's redirect-and-call-main helper).
     private static (int Code, string Out, string Err) RunScanner(string proj, params string[] extra)
@@ -278,66 +253,16 @@ public static class TestMain
         }
     }
 
-    /// <summary>An all-targets request is byte-identical to a plain full scan.</summary>
-    private static void TestFullScanEqualsAllTargets(string proj, string baseDir)
-    {
-        var full = RunScanner(proj);
-        var allTargets = WriteTargets(baseDir, "all.targets", AllCsFiles(proj).ToArray());
-        var targeted = RunScanner(proj, "--targets", allTargets);
-        Check("all-targets scan is byte-identical to the full scan",
-            full.Out == targeted.Out, Diff(full.Out, targeted.Out) + "\nSTDERR:\n" + targeted.Err);
-    }
-
-    /// <summary>An empty targets file means NO filter (the pinned hand-off: absent/empty = full).</summary>
-    private static void TestEmptyTargetsMeansNoFilter(string proj, string baseDir)
-    {
-        var full = RunScanner(proj).Out;
-        var empty = Path.Combine(baseDir, "empty.targets");
-        File.WriteAllText(empty, "");
-        var r = RunScanner(proj, "--targets", empty);
-        Check("an empty --targets file is byte-identical to the full scan",
-            full == r.Out, Diff(full, r.Out) + "\nSTDERR:\n" + r.Err);
-    }
-
-    /// <summary>A missing targets file warns and means NO filter, never "emit nothing".</summary>
-    private static void TestMissingTargetsMeansNoFilter(string proj, string baseDir)
-    {
-        var full = RunScanner(proj).Out;
-        var missing = Path.Combine(baseDir, "absent.targets");
-        var r = RunScanner(proj, "--targets", missing);
-        Check("a missing --targets file is byte-identical to the full scan",
-            full == r.Out, Diff(full, r.Out) + "\nSTDERR:\n" + r.Err);
-    }
-
-    /// <summary>With a target set in force, only the target file's declarations are emitted.</summary>
-    private static void TestTargetedOmitsNonTargetDeclarations(string proj, string baseDir)
-    {
-        var targets = WriteTargets(baseDir, "one.targets", APath(proj));
-        var r = RunScanner(proj, "--targets", targets);
-        Check("targeted scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
-        var c = Canonicalize(ParseGraph(r.Out));
-
-        bool emitsB = c.Records.Any(s => IsDecl(s) && RecordPath(s).StartsWith(BPath(proj), StringComparison.Ordinal));
-        Check("targeted scan omits the non-target file's struct/function declarations",
-            !emitsB, Join(c.Records));
-
-        bool emitsA = c.Records.Any(s => IsDecl(s) && RecordPath(s).StartsWith(APath(proj), StringComparison.Ordinal));
-        Check("targeted scan emits the target file's declarations", emitsA, Join(c.Records));
-    }
-
     /// <summary>
-    /// The core exactness property: a target file's edge to a symbol declared
-    /// in a non-emitted file carries that symbol's canonical FQN, and every
-    /// such endpoint is a node a full scan declares (so finalize_graph keeps
-    /// it, never prunes it as dangling).
+    /// The core exactness property: a cross-file `calls`/`uses` endpoint
+    /// carries the ingestor's canonical FQN, so finalize_graph's dangling-edge
+    /// pruning keeps it.
     /// </summary>
     private static void TestCrossFileEndpointsAreCanonical(string proj, string baseDir)
     {
-        var targets = WriteTargets(baseDir, "a.targets", APath(proj));
-        var r = RunScanner(proj, "--targets", targets);
-        var g = ParseGraph(r.Out);
-        var c = Canonicalize(g);
-        var full = Canonicalize(ParseGraph(RunScanner(proj).Out));
+        var r = RunScanner(proj);
+        Check("cross-file-endpoint scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
+        var c = Canonicalize(ParseGraph(r.Out));
 
         var want = new[]
         {
@@ -348,92 +273,98 @@ public static class TestMain
             "calls|App.A.Run|App.B.Plain",            // unique method -> parent.name
             "calls|App.A.Run|App.B.Over(int)",        // overloaded -> parent.name(T1,T2)
             "calls|App.A.Run|App.B.Over(string)",
-            "unresolved_call|App.A.Run|App.B.Nested..ctor", // implicit ctor stays unresolved (both scans)
+            "unresolved_call|App.A.Run|App.B.Nested..ctor", // implicit ctor stays unresolved
         };
         foreach (var w in want)
         {
-            Check($"targeted cross-file endpoint is canonical: {w}",
+            Check($"cross-file endpoint is canonical: {w}",
                 c.Records.Contains(w), Join(c.Records) + "\nSTDERR:\n" + r.Err);
         }
-
-        // No dangling endpoints: every resolved calls/uses `to` is either an
-        // emitted local id or a canonical FQN a full scan declares.
-        foreach (var edge in g.Edges.Where(e => e.Type is "calls" or "uses"))
-        {
-            if (c.IdToFqn.ContainsKey(edge.To)) continue;
-            Check($"targeted endpoint resolves into the full-scan node set: {edge.Type} {edge.From} -> {edge.To}",
-                full.NodeFqns.Contains(edge.To),
-                $"`{edge.To}` is neither an emitted id nor a full-scan canonical FQN; finalize_graph would prune it.");
-        }
     }
 
     /// <summary>
-    /// Targeted facts for the target file equal what a full scan emits for that
-    /// file (same records, ids canonicalized), mirroring the int test's
-    /// oracle (src/main.rs acceptance_targeted_rescan_equivalence_*).
+    /// Self-walk parity: a multi-project, multi-file tree scanned with NO target
+    /// list and NO module flag claims EVERY `*.cs`/`*.csx`/`*.cshtml`/`*.razor`
+    /// source under the whole base. Both solution-listed projects, an unlisted
+    /// project, a loose .cs, a .csx script and both Razor kinds each yield
+    /// exactly one File record plus their declarations; the built-in `obj/`
+    /// prune still holds.
     /// </summary>
-    private static void TestTargetedEqualsFullForTargetFile(string proj, string baseDir)
+    private static void TestSelfWalkClaimsEverySource(string baseDir)
     {
-        var full = Canonicalize(ParseGraph(RunScanner(proj).Out));
-        var targets = WriteTargets(baseDir, "eq.targets", APath(proj));
-        var targeted = Canonicalize(ParseGraph(RunScanner(proj, "--targets", targets).Out));
+        var root = Path.GetFullPath(Path.Combine(baseDir, "self-walk"));
+        var sln = WriteSource(root, "App.sln", "Microsoft Visual Studio Solution File, Format Version 12.00\n"
+            + "Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"P1\", \"P1\\P1.csproj\", \"{11111111-1111-1111-1111-111111111111}\"\nEndProject\n"
+            + "Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"P2\", \"P2\\P2.csproj\", \"{22222222-2222-2222-2222-222222222222}\"\nEndProject\n");
+        var p1 = WriteSource(Path.Combine(root, "P1"), "P1.csproj", SdkProject);
+        var a = WriteSource(Path.Combine(root, "P1"), "A.cs", "namespace P1;\n\npublic class A\n{\n    public void Run() { }\n}\n");
+        var p2 = WriteSource(Path.Combine(root, "P2"), "P2.csproj", SdkProject);
+        var b = WriteSource(Path.Combine(root, "P2"), "B.cs", "namespace P2;\n\npublic class B\n{\n    public void Hit() { }\n}\n");
+        var tools = WriteSource(Path.Combine(root, "Tools"), "Tools.csproj", SdkProject);
+        var c = WriteSource(Path.Combine(root, "Tools"), "C.cs", "namespace ToolsNs;\n\npublic class C\n{\n    public void Ping() { }\n}\n");
+        var loose = WriteSource(Path.Combine(root, "Loose"), "Loose.cs", "namespace LooseNs;\n\npublic class Free\n{\n    public void Go() { }\n}\n");
+        var csx = WriteSource(Path.Combine(root, "Loose"), "Script.csx", "void Twice() { }\n");
+        var cshtml = WriteSource(Path.Combine(root, "Loose", "Views"), "Page.cshtml", "<h1>p</h1>\n@functions {\n    void Go() { }\n}\n");
+        var razor = WriteSource(Path.Combine(root, "Loose"), "Part.razor", "<p>p</p>\n@code {\n    void Go() { }\n}\n");
+        var skipped = WriteSource(Path.Combine(root, "obj", "Debug"), "Generated.cs", "namespace G;\n\npublic class Generated { }\n");
 
-        var expected = FilterToTarget(full, APath(proj));
-        Check("targeted facts for the target file equal the full scan's target-file facts",
-            expected.SetEquals(targeted.Records), SetDiff(expected, targeted.Records));
+        var r = RunScanner(root); // no target list, no --module
+        Check("self-walk: scan exits 0 with no target list and no module flag", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
+        var g = ParseGraph(r.Out);
+        var cg = Canonicalize(g);
+        var all = Join(cg.Records) + "\nSTDERR:\n" + r.Err;
+        List<string> FileRecs(string path) => g.Files.Where(f => f.StartsWith(path + "|", StringComparison.Ordinal)).ToList();
+
+        foreach (var source in new[] { a, b, c, loose, csx, cshtml, razor })
+        {
+            Check($"self-walk: {Path.GetFileName(source)} has exactly one File record", FileRecs(source).Count == 1, Join(g.Files));
+        }
+        Check("self-walk: the pruned obj/ source is not claimed",
+            FileRecs(skipped).Count == 0 && !g.Structs.Any(s => s.Path == skipped), Join(g.Files));
+
+        var structFqns = cg.Records.Where(s => s.StartsWith("struct|", StringComparison.Ordinal)).Select(s => s.Split('|')[1]).ToList();
+        var funcFqns = cg.Records.Where(s => s.StartsWith("function|", StringComparison.Ordinal)).Select(s => s.Split('|')[1]).ToList();
+        Check("self-walk: a solution-listed project's .cs declaration is graphed (P1.A.Run)",
+            structFqns.Contains("P1.A") && funcFqns.Contains("P1.A.Run"), all);
+        Check("self-walk: the other solution-listed project's .cs declaration is graphed (P2.B.Hit)",
+            structFqns.Contains("P2.B") && funcFqns.Contains("P2.B.Hit"), all);
+        Check("self-walk: an unlisted project's .cs declaration is graphed (ToolsNs.C.Ping)",
+            structFqns.Contains("ToolsNs.C") && funcFqns.Contains("ToolsNs.C.Ping"), all);
+        Check("self-walk: a loose .cs declaration is graphed (LooseNs.Free.Go)",
+            structFqns.Contains("LooseNs.Free") && funcFqns.Contains("LooseNs.Free.Go"), all);
+        Check("self-walk: a .csx script is graphed as its whole-path module (Script.csx.Twice)",
+            g.Modules.Contains(csx) && funcFqns.Contains(csx + ".Twice"), all);
+        Check("self-walk: both Razor kinds yield their generated declarations",
+            g.Structs.Any(s => s.Path == cshtml) && HasFuncIn(g, cshtml, "Go")
+            && g.Structs.Any(s => s.Path == razor) && HasFuncIn(g, razor, "Go"), all);
+
+        bool Contains(string from, string to) => g.Edges.Any(e => e.Type == "contains" && e.From == from && e.To == to);
+        Check("self-walk: each project module is emitted (listed and unlisted)",
+            g.Modules.Contains(p1) && g.Modules.Contains(p2) && g.Modules.Contains(tools), Join(g.Modules));
+        Check("self-walk: the .sln module contains both listed projects",
+            g.Modules.Contains(sln) && Contains(sln, p1) && Contains(sln, p2), all);
     }
 
     /// <summary>
-    /// Direct coverage of the canonical forms the cross-file path computes.
-    /// Property accessors cannot be an edge endpoint (the scanner emits no edge
-    /// for a property read/write), so the accessor form is asserted by invoking
-    /// Scanner.CanonicalFqn on the accessor symbols registered for the
-    /// non-emitted file — the exact function TryResolveEndpoint delegates to.
+    /// Direct coverage of the canonical forms the scan emits: struct, nested
+    /// type, constructor, property accessor and overloaded-method forms. A
+    /// wrong form would be silently pruned downstream, so each is asserted over
+    /// the self-walk output against the rendering rule the ingestor uses.
     /// </summary>
     private static void TestCanonicalFormsDirectly(string proj)
     {
-        var scanner = new Apg.CsharpFrontend.Scanner(
-            proj,
-            new List<string>(),
-            new List<string>(),
-            "n",
-            new HashSet<string>(StringComparer.Ordinal) { APath(proj) });
+        var r = RunScanner(proj);
+        Check("canonical-forms scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
+        var c = Canonicalize(ParseGraph(r.Out));
+        var all = Join(c.NodeFqns) + "\nSTDERR:\n" + r.Err;
 
-        // Run() populates _projectSymbols and _methodGroups via RegisterUniverse
-        // (the filtered path). Capture/discard its console output.
-        var oldOut = Console.Out;
-        var oldErr = Console.Error;
-        Console.SetOut(TextWriter.Null);
-        Console.SetError(TextWriter.Null);
-        try { scanner.Run(); }
-        finally { Console.SetOut(oldOut); Console.SetError(oldErr); }
-
-        var flags = BindingFlags.NonPublic | BindingFlags.Instance;
-        var symbolsField = typeof(Apg.CsharpFrontend.Scanner).GetField("_projectSymbols", flags)!;
-        var canonicalMethod = typeof(Apg.CsharpFrontend.Scanner).GetMethod("CanonicalFqn", flags)!;
-        var symbols = (IEnumerable<ISymbol>)symbolsField.GetValue(scanner)!;
-
-        var forms = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var s in symbols)
-        {
-            if (s is IMethodSymbol || s is INamedTypeSymbol)
-            {
-                forms.Add((string)canonicalMethod.Invoke(scanner, new object[] { s })!);
-            }
-        }
-
-        Check("canonical struct form for a non-emitted symbol: App.B", forms.Contains("App.B"), Join(forms));
-        Check("canonical nested-type form for a non-emitted symbol: App.B.Nested",
-            forms.Contains("App.B.Nested"), Join(forms));
-        Check("canonical ctor form for a non-emitted symbol: App.B.B", forms.Contains("App.B.B"), Join(forms));
-        Check("canonical accessor form for a non-emitted symbol: App.B.get_Prop",
-            forms.Contains("App.B.get_Prop"), Join(forms));
-        Check("canonical accessor form for a non-emitted symbol: App.B.set_Prop",
-            forms.Contains("App.B.set_Prop"), Join(forms));
-        Check("canonical overloaded form for a non-emitted symbol: App.B.Over(int)",
-            forms.Contains("App.B.Over(int)"), Join(forms));
-        Check("canonical overloaded form for a non-emitted symbol: App.B.Over(string)",
-            forms.Contains("App.B.Over(string)"), Join(forms));
+        Check("canonical struct form: App.B", c.NodeFqns.Contains("App.B"), all);
+        Check("canonical nested-type form: App.B.Nested", c.NodeFqns.Contains("App.B.Nested"), all);
+        Check("canonical ctor form: App.B.B", c.NodeFqns.Contains("App.B.B"), all);
+        Check("canonical accessor form: App.B.get_Prop", c.NodeFqns.Contains("App.B.get_Prop"), all);
+        Check("canonical accessor form: App.B.set_Prop", c.NodeFqns.Contains("App.B.set_Prop"), all);
+        Check("canonical overloaded form: App.B.Over(int)", c.NodeFqns.Contains("App.B.Over(int)"), all);
+        Check("canonical overloaded form: App.B.Over(string)", c.NodeFqns.Contains("App.B.Over(string)"), all);
     }
 
     // ------------------------------------------------------------------
@@ -532,11 +463,12 @@ public static class TestMain
     /// <summary>
     /// Each .cshtml/.razor file — one with a Razor error included — is
     /// emitted exactly once, through the Razor stage, as one File record
-    /// spanning 1..its own line count; the scan exits 0 and the target filter
-    /// is honoured. The Razor File record's declarations (Razor-file path) and projectless parent are asserted by
-    /// TestRazorUnboundAspNetCore, TestRazorSourceMapping and TestRazorUnmappedAnchors.
+    /// spanning 1..its own line count; the scan exits 0. The Razor File
+    /// record's declarations (Razor-file path) and projectless parent are
+    /// asserted by TestRazorUnboundAspNetCore, TestRazorSourceMapping and
+    /// TestRazorUnmappedAnchors.
     /// </summary>
-    private static void TestRazorFilesEmittedOnceWithTargetFilter(string baseDir)
+    private static void TestRazorFilesEmittedOnce(string baseDir)
     {
         var dir = Path.GetFullPath(Path.Combine(baseDir, "heldback"));
         var cs = WriteSource(dir, "A.cs", "namespace App;\n\npublic class A { }\n");
@@ -556,12 +488,6 @@ public static class TestMain
         var c = Canonicalize(g);
         Check("the .cs file beside Razor files still emits its declarations",
             c.Records.Any(s => IsDecl(s) && RecordPath(s) == cs), Join(c.Records));
-
-        var targets = WriteTargets(baseDir, "heldback.targets", cs);
-        var t = Canonicalize(ParseGraph(RunScanner(dir, "--targets", targets).Out));
-        Check("a target filter omits non-target Razor file records",
-            !t.Records.Any(s => s.StartsWith("file|", StringComparison.Ordinal) && (s.Contains(cshtml) || s.Contains(razor))),
-            Join(t.Records));
     }
 
     /// <summary>
@@ -603,8 +529,7 @@ public static class TestMain
     /// <summary>
     /// Script member scope: each .csx is one whole-path module, its members hang
     /// under that path (distinct per script), calls stay within their own script,
-    /// a targeted scan renders the same FQNs, and a .cs namespace sharing the
-    /// dotted spelling (tools.build) is unaffected.
+    /// and a .cs namespace sharing the dotted spelling (tools.build) is unaffected.
     /// </summary>
     private static void TestScriptMemberScope(string baseDir)
     {
@@ -675,14 +600,6 @@ public static class TestMain
         Check(".cs namespace chain tools -> tools.build is kept", c.Records.Contains("contains|tools|tools.build"), all);
         Check(".cs struct tools.build.Log is unaffected",
             c.Records.Any(s => s.StartsWith($"struct|tools.build.Log|{cs}|", StringComparison.Ordinal)), all);
-
-        var targets = WriteTargets(baseDir, "script-scope.targets", p1);
-        var t = Canonicalize(ParseGraph(RunScanner(dir, "--targets", targets).Out));
-        var fullP1 = c.Records.Where(s => IsDecl(s) && RecordPath(s) == p1).Select(s => s.Split('|')[1]).ToList();
-        var targetedFqns = t.Records.Where(IsDecl).Select(s => s.Split('|')[1]).ToList();
-        Check("targeted scan of tools/build.csx emits the same FQNs as the full scan",
-            fullP1.Count > 0 && new SortedSet<string>(fullP1, StringComparer.Ordinal).SetEquals(targetedFqns),
-            SetDiff(fullP1, targetedFqns));
     }
 
     // ------------------------------------------------------------------
@@ -1256,8 +1173,8 @@ public static class TestMain
     /// <summary>
     /// Razor through the pipeline: (a) a .razor component's generated type is one struct record (no
     /// declaration-only duplicate); (b) two projects sharing RootNamespace and Views/Home/Index.cshtml get
-    /// collision-qualified `<project path>.MyApp` parents, no duplicate FQN; (c) a targeted .cs calling an @code
-    /// overload of an untargeted .razor lands on the full scan's FQN, (params) suffix included.
+    /// collision-qualified `<project path>.MyApp` parents, no duplicate FQN; (c) a .cs calling an @code
+    /// overload of a .razor lands on that FQN, (params) suffix included.
     /// </summary>
     private static void TestRazorPipelineIntegration(string baseDir)
     {
@@ -1265,21 +1182,14 @@ public static class TestMain
         WriteSource(dir, "Web.csproj", SdkProject);
         var comp = WriteSource(Path.Combine(dir, "Pages"), "Counter.razor",
             "<p>c</p>\n@code {\n    public void Hit() { }\n    public void Hit(int x) { }\n}\n");
-        var caller = WriteSource(dir, "Caller.cs", "namespace C;\n\npublic class Caller\n{\n    public void Go() { new Web.Pages.Counter().Hit(1); }\n}\n");
+        WriteSource(dir, "Caller.cs", "namespace C;\n\npublic class Caller\n{\n    public void Go() { new Web.Pages.Counter().Hit(1); }\n}\n");
         var (g, all) = ScanUnique("razor pipeline", dir);
         var full = Canonicalize(g);
         Check("razor pipeline (a): the component's generated type is exactly one struct record",
             g.Structs.Count(s => s.Name == "Counter") == 1 && StructParent(g, comp, "Counter") == "Web.Pages", all);
         Check("razor pipeline (a): its @code overloads are emitted once each", g.Funcs.Count(f => f.Name == "Hit") == 2, all);
         const string call = "calls|C.Caller.Go|Web.Pages.Counter.Hit(int)";
-        Check("razor pipeline (c, full): call lands on the @code overload's FQN", full.Records.Contains(call), all);
-        var r = RunScanner(dir, "--targets", WriteTargets(baseDir, "razor-pipeline.targets", caller));
-        Check("razor pipeline (c): targeted scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
-        var tc = Canonicalize(ParseGraph(r.Out));
-        var tall = Join(tc.Records) + "\nSTDERR:\n" + r.Err;
-        Check("razor pipeline (c, targeted): untargeted .razor declarations not emitted",
-            !tc.Records.Any(s => IsDecl(s) && RecordPath(s) == comp), tall);
-        Check("razor pipeline (c, targeted): call lands on the full scan's FQN, suffix included", tc.Records.Contains(call), tall);
+        Check("razor pipeline (c): call lands on the @code overload's FQN, suffix included", full.Records.Contains(call), all);
 
         // (b) Same RootNamespace in two projects, so both views would render MyApp.Views_Home_Index unqualified.
         dir = Path.GetFullPath(Path.Combine(baseDir, "razor-collide"));
@@ -1565,9 +1475,9 @@ public static class TestMain
 
     /// <summary>
     /// App references a multi-targeted Lib defining FEATURE; loose .cs files sit
-    /// outside both projects. Cross-project calls resolve in full and targeted
-    /// scans to the same canonical FQN; DefineConstants gates per project; Lib
-    /// compiles once; projectless File parents are the first namespace or empty.
+    /// outside both projects. Cross-project calls resolve to the callee's
+    /// canonical FQN; DefineConstants gates per project; Lib compiles once;
+    /// projectless File parents are the first namespace or empty.
     /// </summary>
     private static void TestPerProjectScan(string baseDir)
     {
@@ -1580,7 +1490,7 @@ public static class TestMain
               </PropertyGroup>
             </Project>
             """);
-        var util = WriteSource(Path.Combine(dir, "Lib"), "Util.cs",
+        WriteSource(Path.Combine(dir, "Lib"), "Util.cs",
             "namespace Lib;\n\npublic class Util\n{\n    public static int Twice(int x) { return x * 2; }\n#if FEATURE\n    public void Gated() { }\n#endif\n}\n");
         WriteSource(Path.Combine(dir, "App"), "App.csproj", """
             <Project Sdk="Microsoft.NET.Sdk">
@@ -1588,7 +1498,7 @@ public static class TestMain
               <ItemGroup><ProjectReference Include="..\Lib\Lib.csproj" /></ItemGroup>
             </Project>
             """);
-        var caller = WriteSource(Path.Combine(dir, "App"), "Caller.cs",
+        WriteSource(Path.Combine(dir, "App"), "Caller.cs",
             "namespace App;\n\npublic class Caller\n{\n    public int Go() { return Lib.Util.Twice(1); }\n#if FEATURE\n    public void AppGated() { }\n#endif\n}\n");
         var loose = WriteSource(Path.Combine(dir, "Loose"), "Loose.cs",
             "namespace First.Inner { public class X { } }\nnamespace Second { public class Y { } }\n");
@@ -1622,28 +1532,15 @@ public static class TestMain
         Check("projectless .cs declarations are graphed", structFqns.Contains("First.Inner.X") && structFqns.Contains("Second.Y"), all);
         Check("namespace-less projectless .cs File record has an empty parent",
             g.Files.Any(f => f.StartsWith($"{bare}||", StringComparison.Ordinal)), Join(g.Files));
-
-        // Targeted: the calling file only; Lib's file is not emitted.
-        var targets = WriteTargets(baseDir, "per-project.targets", caller);
-        var tr = RunScanner(dir, "--targets", targets);
-        Check("targeted per-project scan exits 0", tr.Code == 0, "exit " + tr.Code + "\n" + tr.Err);
-        var tg = ParseGraph(tr.Out);
-        var tc = Canonicalize(tg);
-        var tall = Join(tc.Records) + "\nSTDERR:\n" + tr.Err;
-        Check("targeted scan omits the referenced project's declarations",
-            !tc.Records.Any(s => IsDecl(s) && RecordPath(s) == util), tall);
-        var goId = tg.Funcs.FirstOrDefault(f => f.Parent == "App.Caller" && f.Name == "Go")?.Id ?? "";
-        Check("targeted scan: cross-project call lands on the callee's canonical FQN, identical to the full scan's",
-            goId != "" && tg.Edges.Any(e => e.Type == "calls" && e.From == goId && e.To == callee), tall);
     }
 
     /// <summary>
     /// Projects A and B both compile Shared/S.cs (A owns it: first in build
-    /// order). B's target file calls S.Hit through B's copy; a filtered scan
-    /// must count S.Hit once (no overload suffix) and map B's symbol back to
-    /// the owner's, landing on the full scan's plain FQN.
+    /// order). B's caller calls S.Hit through B's copy; the scan counts S.Hit
+    /// once (no overload suffix) and maps B's symbol back to the owner's,
+    /// landing on the plain FQN.
     /// </summary>
-    private static void TestFilteredSharedFileRegistration(string baseDir)
+    private static void TestSharedFileRegistration(string baseDir)
     {
         var dir = Path.GetFullPath(Path.Combine(baseDir, "shared-file"));
         const string proj = """
@@ -1655,28 +1552,19 @@ public static class TestMain
         WriteSource(Path.Combine(dir, "A"), "A.csproj", proj);
         WriteSource(Path.Combine(dir, "B"), "B.csproj", proj);
         WriteSource(Path.Combine(dir, "Shared"), "S.cs", "namespace Sh;\n\npublic class S\n{\n    public static void Hit() { }\n}\n");
-        var caller = WriteSource(Path.Combine(dir, "B"), "Caller.cs",
+        WriteSource(Path.Combine(dir, "B"), "Caller.cs",
             "namespace Bn;\n\npublic class Caller\n{\n    public void Go() { Sh.S.Hit(); }\n}\n");
 
         const string callee = "Sh.S.Hit";
         var full = RunScanner(dir);
-        Check("shared-file full scan exits 0", full.Code == 0, "exit " + full.Code + "\n" + full.Err);
+        Check("shared-file scan exits 0", full.Code == 0, "exit " + full.Code + "\n" + full.Err);
         var fg = ParseGraph(full.Out);
         var fc = Canonicalize(fg);
         var fall = Join(fc.Records) + "\nSTDERR:\n" + full.Err;
-        Check("shared-file full scan emits Sh.S.Hit exactly once",
+        Check("shared-file scan emits Sh.S.Hit exactly once",
             fg.Funcs.Count(f => f.Parent == "Sh.S" && f.Name == "Hit") == 1 && fc.NodeFqns.Contains(callee), fall);
-        Check("shared-file full scan: calls edge to the plain FQN Sh.S.Hit",
+        Check("shared-file scan: calls edge to the plain FQN Sh.S.Hit",
             fc.Records.Contains($"calls|Bn.Caller.Go|{callee}"), fall);
-
-        var targets = WriteTargets(baseDir, "shared-file.targets", caller);
-        var tr = RunScanner(dir, "--targets", targets);
-        Check("shared-file targeted scan exits 0", tr.Code == 0, "exit " + tr.Code + "\n" + tr.Err);
-        var tg = ParseGraph(tr.Out);
-        var tall = Join(Canonicalize(tg).Records) + "\nSTDERR:\n" + tr.Err;
-        var goId = tg.Funcs.FirstOrDefault(f => f.Parent == "Bn.Caller" && f.Name == "Go")?.Id ?? "";
-        Check("shared-file targeted scan: call lands on the plain FQN Sh.S.Hit (no params suffix), as in the full scan",
-            goId != "" && tg.Edges.Any(e => e.Type == "calls" && e.From == goId && e.To == callee), tall);
     }
 
     /// <summary>A tree with no .csproj/.sln is still fully graphed: files, declarations and cross-file calls.</summary>
@@ -1782,42 +1670,10 @@ public static class TestMain
     }
 
     /// <summary>
-    /// --module src/A: a project in the module dir (below the non-module dir
-    /// src) is loaded; a project outside the module dirs and the sibling
-    /// src/AB (segment boundary) are not, and src/AB's sources are not scanned.
+    /// A scan root spelled through a symlink self-walks exactly as its physical
+    /// spelling: the same sources, symbols and byte-for-byte stream.
     /// </summary>
-    private static void TestProjectWalkModuleScope(string baseDir)
-    {
-        var dir = Path.GetFullPath(Path.Combine(baseDir, "project-module"));
-        var a = Path.Combine(dir, "src", "A");
-        WriteSource(a, "A.csproj", ScopeProject("AMOD", "A.cs"));
-        WriteSource(a, "A.cs", "namespace Ma;\n\npublic class A\n{\n" + Gated("AMOD", "InA") + "}\n");
-        WriteSource(a, "Extra.cs", "namespace Ma;\n\npublic class Extra\n{\n" + Gated("ABMOD", "FromAB") + Gated("OUTSIDE", "FromOutside") + "}\n");
-        WriteSource(Path.Combine(dir, "src", "AB"), "AB.csproj", ScopeProject("ABMOD", "../A/Extra.cs", "AB.cs"));
-        WriteSource(Path.Combine(dir, "src", "AB"), "AB.cs", "namespace Mab;\n\npublic class AB { }\n");
-        WriteSource(Path.Combine(dir, "outside"), "O.csproj", ScopeProject("OUTSIDE", "../src/A/Extra.cs"));
-        WriteSource(dir, "Root.cs", "namespace Mr;\n\npublic class Root { }\n");
-
-        var r = RunScanner(dir, "--module", "src/A");
-        Check("module-scoped project scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
-        var g = ParseGraph(r.Out);
-        var all = Join(Canonicalize(g).Records) + "\nSTDERR:\n" + r.Err;
-        Check("--module: a project in a module dir nested below a non-module dir is loaded (Ma.A.InA)",
-            g.Funcs.Any(f => f.Parent == "Ma.A" && f.Name == "InA"), all);
-        Check("--module: a project outside the module dirs is not loaded (FromOutside stays gated)",
-            !g.Funcs.Any(f => f.Name == "FromOutside"), all);
-        Check("--module src/A never admits the sibling project src/AB (FromAB stays gated)",
-            !g.Funcs.Any(f => f.Name == "FromAB"), all);
-        Check("--module src/A: src/AB and root sources are not scanned; Extra.cs is (projectless)",
-            !g.Structs.Any(s => s.Name is "AB" or "Root") && g.Structs.Any(s => s.Parent == "Ma" && s.Name == "Extra"), all);
-    }
-
-    /// <summary>
-    /// A scan root spelled through a symlink selects the same subtree as its
-    /// physical spelling: only src/A is admitted, while the sibling src/AB and a
-    /// project outside the module stay gated.
-    /// </summary>
-    private static void TestSymlinkedRootModuleScope(string baseDir)
+    private static void TestSymlinkedRootEquivalence(string baseDir)
     {
         var real = Path.GetFullPath(Path.Combine(baseDir, "symlink-module", "real"));
         var a = Path.Combine(real, "src", "A");
@@ -1839,20 +1695,16 @@ public static class TestMain
             return;
         }
 
-        var physical = RunScanner(real, "--module", "src/A");
-        var symlinked = RunScanner(link, "--module", "src/A");
-        Check("symlinked-root --module scan exits 0", symlinked.Code == 0, "exit " + symlinked.Code + "\n" + symlinked.Err);
-        Check("a symlinked scan root admits exactly the physical root's symbols/files",
+        var physical = RunScanner(real);
+        var symlinked = RunScanner(link);
+        Check("symlinked-root scan exits 0", symlinked.Code == 0, "exit " + symlinked.Code + "\n" + symlinked.Err);
+        Check("a symlinked scan root self-walks exactly the physical root's symbols/files",
             physical.Out == symlinked.Out, Diff(physical.Out, symlinked.Out) + "\nSTDERR:\n" + symlinked.Err);
 
         var g = ParseGraph(symlinked.Out);
         var all = Join(Canonicalize(g).Records) + "\nSTDERR:\n" + symlinked.Err;
-        Check("symlinked-root --module src/A selects the project in src/A (Sm.A.InA)",
+        Check("symlinked-root self-walk scans the project in src/A (Sm.A.InA)",
             g.Funcs.Any(f => f.Parent == "Sm.A" && f.Name == "InA"), all);
-        Check("symlinked-root --module src/A never admits the sibling src/AB (FromAB stays gated)",
-            !g.Funcs.Any(f => f.Name == "FromAB"), all);
-        Check("symlinked-root --module src/A never admits a project outside it (FromOutside stays gated)",
-            !g.Funcs.Any(f => f.Name == "FromOutside"), all);
     }
 
     /// <summary>A .csproj reached by the walk and through two .sln files is loaded exactly once.</summary>
@@ -1878,9 +1730,9 @@ public static class TestMain
     }
 
     /// <summary>
-    /// DiscoverFiles after the IsExcluded refactor: dot-dir/bin/obj/node_modules
-    /// skipped, exclude patterns case-insensitive, and --module matched on a
-    /// segment boundary (src/AB is not inside module src/A).
+    /// DiscoverFiles: dot-dir/bin/obj/node_modules skipped and exclude patterns
+    /// matched case-insensitively; with no module restriction the self-walk
+    /// claims every other source under the base.
     /// </summary>
     private static void TestDiscoverFilesScope(string baseDir)
     {
@@ -1890,24 +1742,24 @@ public static class TestMain
         var inSub = WriteSource(Path.Combine(a, "sub"), "s.cs", "class S { }");
         foreach (var skip in new[] { "bin", "obj", "node_modules", ".git" }) WriteSource(Path.Combine(a, skip), "x.cs", "class X { }");
         var ab = WriteSource(Path.Combine(dir, "src", "AB"), "ab.cs", "class AB { }");
-        WriteSource(Path.Combine(dir, "other"), "o.cs", "class O { }");
+        var o = WriteSource(Path.Combine(dir, "other"), "o.cs", "class O { }");
         var top = WriteSource(dir, "Top.cs", "class T { }");
 
-        SortedSet<string> Discover(List<string> modules, List<string> excludes)
+        SortedSet<string> Discover(List<string> excludes)
         {
-            var discovery = Activator.CreateInstance(FrontendType("SourceDiscovery"), modules, excludes)!;
+            var discovery = Activator.CreateInstance(FrontendType("SourceDiscovery"), new List<string>(), excludes)!;
             var found = (IEnumerable<string>)discovery.GetType().GetMethod("DiscoverFiles")!.Invoke(discovery, new object[] { dir })!;
             return new SortedSet<string>(found, StringComparer.Ordinal);
         }
 
         var want = new SortedSet<string>(StringComparer.Ordinal) { inA, inSub, ab, top };
-        var got = Discover(new List<string>(), new List<string> { "OTHER" });
+        var got = Discover(new List<string> { "OTHER" });
         Check("DiscoverFiles: dot-dir/bin/obj/node_modules skipped, exclude pattern matched case-insensitively",
             want.SetEquals(got), SetDiff(want, got));
 
-        want = new SortedSet<string>(StringComparer.Ordinal) { inA, inSub };
-        got = Discover(new List<string> { a }, new List<string>());
-        Check("DiscoverFiles: --module src/A yields only files under src/A (sibling src/AB excluded)",
+        want.Add(o);
+        got = Discover(new List<string>());
+        Check("DiscoverFiles: the self-walk claims every source under the base (no module restriction)",
             want.SetEquals(got), SetDiff(want, got));
     }
 
@@ -3025,21 +2877,12 @@ public static class TestMain
 
     /// <summary>
     /// Qualified identities end to end: collision members' records, module chains
-    /// and call/use endpoints (full and target-filtered scans), shared-file
-    /// references landing on the owner's identity, and a projectless
-    /// global-namespace filtered scan's endpoints (no leading dot, no root).
+    /// and call/use endpoints, shared-file references landing on the owner's
+    /// identity, and a projectless global-namespace scan's endpoints (no leading
+    /// dot, no root).
     /// </summary>
     private static void TestQualifiedIdentityScan(string baseDir)
     {
-        // Targeted scan of `dir` over `files`: exit 0, canonical records + failure detail.
-        (Canonical C, string All) Targeted(string label, string dir, params string[] files)
-        {
-            var r = RunScanner(dir, "--targets", WriteTargets(baseDir, label.Replace(' ', '-') + ".targets", files));
-            Check(label + ": targeted scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
-            var c = Canonicalize(ParseGraph(r.Out));
-            return (c, Join(c.Records) + "\nSTDERR:\n" + r.Err);
-        }
-
         // Two projects plus a projectless tree each declare N.Sub.Alpha (with an overload group) and call it.
         var dir = Path.GetFullPath(Path.Combine(baseDir, "qualified-calls"));
         const string alpha = "namespace N.Sub;\n\npublic class Alpha\n{\n    public void M() { }\n    public void O(int x) { }\n    public void O(string s) { }\n}\n";
@@ -3049,9 +2892,9 @@ public static class TestMain
         var a1 = WriteSource(Path.Combine(dir, "P1"), "Alpha.cs", alpha);
         var a2 = WriteSource(Path.Combine(dir, "P2"), "Alpha.cs", alpha);
         var a0 = WriteSource(Path.Combine(dir, "Loose"), "Alpha.cs", alpha);
-        var u1 = WriteSource(Path.Combine(dir, "P1"), "Use1.cs", Use("Use1"));
-        var u2 = WriteSource(Path.Combine(dir, "P2"), "Use2.cs", Use("Use2"));
-        var u0 = WriteSource(Path.Combine(dir, "Loose"), "Use0.cs", Use("Use0"));
+        WriteSource(Path.Combine(dir, "P1"), "Use1.cs", Use("Use1"));
+        WriteSource(Path.Combine(dir, "P2"), "Use2.cs", Use("Use2"));
+        WriteSource(Path.Combine(dir, "Loose"), "Use0.cs", Use("Use0"));
         var (g, all) = ScanUnique("qualified calls", dir);
         var full = Canonicalize(g);
         bool Contains(string from, string to) => g.Edges.Any(e => e.Type == "contains" && e.From == from && e.To == to);
@@ -3068,22 +2911,13 @@ public static class TestMain
 
         // Each caller's expected endpoints: its own compilation's Alpha.
         var expect = new[] { ("Use1", p1 + ".N.Sub.Alpha"), ("Use2", p2 + ".N.Sub.Alpha"), ("Use0", "N.Sub.Alpha") };
-        var (tc, tall) = Targeted("qualified calls", dir, u1, u2, u0);
-        foreach (var (scan, c, detail) in new[] { ("full", full, all), ("targeted", tc, tall) })
+        foreach (var (user, t) in expect)
         {
-            foreach (var (user, t) in expect)
+            foreach (var rec in new[] { $"calls|U.{user}.Go|{t}.M", $"calls|U.{user}.Go|{t}.O(int)", $"uses|U.{user}.Go|{t}" })
             {
-                foreach (var rec in new[] { $"calls|U.{user}.Go|{t}.M", $"calls|U.{user}.Go|{t}.O(int)", $"uses|U.{user}.Go|{t}" })
-                {
-                    Check($"qualified calls ({scan}): {rec}", c.Records.Contains(rec), detail);
-                }
+                Check($"qualified calls: {rec}", full.Records.Contains(rec), all);
             }
         }
-        Check("qualified calls (targeted): no Alpha declaration emitted",
-            !tc.Records.Any(s => IsDecl(s) && new[] { a1, a2, a0 }.Contains(RecordPath(s))), tall);
-        Check("qualified calls (targeted): every FQN endpoint is a full-scan node",
-            tc.Records.Where(s => s.StartsWith("calls|", StringComparison.Ordinal) || s.StartsWith("uses|", StringComparison.Ordinal))
-                .All(s => full.NodeFqns.Contains(s.Split('|')[2])), tall);
 
         // Shared file in B's directory, also compiled by A (first in path and build order): B owns it.
         dir = Path.GetFullPath(Path.Combine(baseDir, "qualified-shared"));
@@ -3091,7 +2925,7 @@ public static class TestMain
             "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>\n  <ItemGroup><Compile Include=\"../B/S.cs\" /></ItemGroup>\n</Project>\n");
         var pb = WriteSource(Path.Combine(dir, "B"), "B.csproj", SdkProject);
         var fs = WriteSource(Path.Combine(dir, "B"), "S.cs", "namespace Sh;\n\npublic class S\n{\n    public static void Hit() { }\n    public static void Hit(int x) { }\n}\n");
-        var ca = WriteSource(Path.Combine(dir, "A"), "CallA.cs", "namespace Ca;\n\npublic class CallA\n{\n    public void Go() { Sh.S.Hit(1); }\n}\n");
+        WriteSource(Path.Combine(dir, "A"), "CallA.cs", "namespace Ca;\n\npublic class CallA\n{\n    public void Go() { Sh.S.Hit(1); }\n}\n");
         WriteSource(Path.Combine(dir, "B"), "CallB.cs", "namespace Cb;\n\npublic class CallB\n{\n    public void Go() { Sh.S.Hit(2); }\n}\n");
         Check("shared fixture: A sorts before B (owner B is not first in path order)", string.CompareOrdinal(pa, pb) < 0, "");
         (g, all) = ScanUnique("qualified shared", dir);
@@ -3102,67 +2936,49 @@ public static class TestMain
             && g.Files.Any(f => f.StartsWith($"{fs}|{pb}|", StringComparison.Ordinal)), Join(g.Files));
         Check("qualified shared: Hit(int) emitted once with its overload suffix",
             g.Funcs.Count(f => f.Name == "Hit") == 2 && full.NodeFqns.Contains(hit), all);
-        Check("qualified shared (full): A's call lands on the owner's identity", full.Records.Contains($"calls|Ca.CallA.Go|{hit}"), all);
-        Check("qualified shared (full): B's call lands on the owner's identity", full.Records.Contains($"calls|Cb.CallB.Go|{hit}"), all);
-        (tc, tall) = Targeted("qualified shared", dir, ca);
-        Check("qualified shared (targeted A caller): shared declarations not emitted",
-            !tc.Records.Any(s => IsDecl(s) && RecordPath(s) == fs), tall);
-        Check("qualified shared (targeted A caller): call lands on the full scan's FQN, suffix included",
-            tc.Records.Contains($"calls|Ca.CallA.Go|{hit}"), tall);
+        Check("qualified shared: A's call lands on the owner's identity", full.Records.Contains($"calls|Ca.CallA.Go|{hit}"), all);
+        Check("qualified shared: B's call lands on the owner's identity", full.Records.Contains($"calls|Cb.CallB.Go|{hit}"), all);
 
-        // Projectless global namespace, only B.cs targeted: endpoints carry no leading dot and no root.
+        // Projectless global namespace: endpoints carry no leading dot and no root.
         dir = Path.GetFullPath(Path.Combine(baseDir, "qualified-global"));
         WriteSource(dir, "A.cs", "class Alpha { public void M() {} }\n");
-        var gb = WriteSource(dir, "B.cs", "class Beta { Alpha a; void Go() { new Alpha().M(); } }\n");
-        var r = RunScanner(dir, "--targets", WriteTargets(baseDir, "qualified-global.targets", gb));
-        Check("qualified global: targeted scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
-        var edges = ParseGraph(r.Out).Edges;
-        var gall = r.Out + "\nSTDERR:\n" + r.Err;
-        Check("qualified global: uses endpoint exactly `Alpha`", edges.Any(e => e.Type == "uses" && e.To == "Alpha"), gall);
-        Check("qualified global: calls endpoint exactly `Alpha.M`", edges.Any(e => e.Type == "calls" && e.To == "Alpha.M"), gall);
+        WriteSource(dir, "B.cs", "class Beta { Alpha a; void Go() { new Alpha().M(); } }\n");
+        var r = RunScanner(dir);
+        Check("qualified global: scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
+        var gc = Canonicalize(ParseGraph(r.Out));
+        var gall = Join(gc.Records) + "\nSTDERR:\n" + r.Err;
+        Check("qualified global: uses endpoint exactly `Alpha`", gc.Records.Contains("uses|Beta|Alpha"), gall);
+        Check("qualified global: calls endpoint exactly `Alpha.M`", gc.Records.Contains("calls|Beta.Go|Alpha.M"), gall);
         Check("qualified global: no endpoint with a leading dot or csharp. root",
-            !edges.Any(e => e.To.StartsWith(".", StringComparison.Ordinal) || e.To.StartsWith("csharp.", StringComparison.Ordinal)), gall);
+            !gc.Records.Where(s => s.StartsWith("calls|", StringComparison.Ordinal) || s.StartsWith("uses|", StringComparison.Ordinal))
+                .Any(s => s.Split('|')[2].StartsWith(".", StringComparison.Ordinal) || s.Split('|')[2].StartsWith("csharp.", StringComparison.Ordinal)), gall);
     }
 
     /// <summary>
     /// A nested type's parent is its containing type, never a module: projectless
     /// global, namespaced and two-project collision trees emit no module named
-    /// after a type (full and target-filtered scans).
+    /// after a type.
     /// </summary>
     private static void TestNestedTypeModules(string baseDir)
     {
-        // Targeted scan of `dir` over `files`: exit 0, raw graph + failure detail.
-        (RawGraph G, string All) Targeted(string label, string dir, params string[] files)
-        {
-            var r = RunScanner(dir, "--targets", WriteTargets(baseDir, label.Replace(' ', '-') + ".targets", files));
-            Check(label + ": targeted scan exits 0", r.Code == 0, "exit " + r.Code + "\n" + r.Err);
-            return (ParseGraph(r.Out), r.Out + "\nSTDERR:\n" + r.Err);
-        }
-
         // Projectless global namespace: Alpha with a nested Inner, and a caller in another file.
         var dir = Path.GetFullPath(Path.Combine(baseDir, "nested-global"));
         const string galpha = "class Alpha { public void M() {} class Inner {} }\n";
         WriteSource(dir, "Alpha.cs", galpha);
-        var caller = WriteSource(dir, "Caller.cs", "class Caller { Alpha a; void Go() { a.M(); } }\n");
+        WriteSource(dir, "Caller.cs", "class Caller { Alpha a; void Go() { a.M(); } }\n");
         var (g, all) = ScanUnique("nested global", dir);
-        Check("nested global (full): no `Alpha` module record", !g.Modules.Contains("Alpha"), all);
-        var (tg, tall) = Targeted("nested global", dir, caller);
-        Check("nested global (targeted): no `Alpha` module record", !tg.Modules.Contains("Alpha"), tall);
-        var callerId = tg.Structs.FirstOrDefault(s => s.Name == "Caller")?.Id ?? "<missing>";
-        Check("nested global (targeted): Caller's field-reference uses edge lands on exactly `Alpha`",
-            tg.Edges.Any(e => e.Type == "uses" && e.From == callerId && e.To == "Alpha"), tall);
-        Check("nested global (targeted): calls endpoint exactly `Alpha.M`", tg.Edges.Any(e => e.Type == "calls" && e.To == "Alpha.M"), tall);
+        Check("nested global: no `Alpha` module record", !g.Modules.Contains("Alpha"), all);
+        var ng = Canonicalize(g);
+        Check("nested global: Caller's field-reference uses edge lands on exactly `Alpha`",
+            ng.Records.Contains("uses|Caller|Alpha"), all);
+        Check("nested global: calls endpoint exactly `Alpha.M`", ng.Records.Contains("calls|Caller.Go|Alpha.M"), all);
 
         // Namespaced: Ns is a module, Ns.Outer is not.
         dir = Path.GetFullPath(Path.Combine(baseDir, "nested-ns"));
-        var outer = WriteSource(dir, "Outer.cs", "namespace Ns;\n\nclass Outer { class In {} }\n");
+        WriteSource(dir, "Outer.cs", "namespace Ns;\n\nclass Outer { class In {} }\n");
         (g, all) = ScanUnique("nested namespaced", dir);
-        (tg, tall) = Targeted("nested namespaced", dir, outer);
-        foreach (var (scan, mods, detail) in new[] { ("full", g.Modules, all), ("targeted", tg.Modules, tall) })
-        {
-            Check($"nested namespaced ({scan}): `Ns` module emitted, no `Ns.Outer` module",
-                mods.Contains("Ns") && !mods.Contains("Ns.Outer"), detail);
-        }
+        Check("nested namespaced: `Ns` module emitted, no `Ns.Outer` module",
+            g.Modules.Contains("Ns") && !g.Modules.Contains("Ns.Outer"), all);
 
         // Two-project global collision: Inner under `<P>.Alpha`, no `<P>.Alpha` module.
         dir = Path.GetFullPath(Path.Combine(baseDir, "nested-collide"));
@@ -3404,65 +3220,6 @@ public static class TestMain
         return c;
     }
 
-    /// <summary>
-    /// Keeps only the records a targeted scan of `targetFile` should emit.
-    /// Module scaffolding is global (Scanner.Run's doc comment: a non-target
-    /// file still contributes its module hierarchy), so ALL module records and
-    /// module-to-module contains edges are kept; only per-file declarations and
-    /// the edges they author are restricted to the target file.
-    /// </summary>
-    private static SortedSet<string> FilterToTarget(Canonical all, string targetFile)
-    {
-        var targetUnits = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var rec in all.Records)
-        {
-            var p = rec.Split('|');
-            if ((p[0] == "struct" || p[0] == "function") && p[2] == targetFile) targetUnits.Add(p[1]);
-        }
-
-        var keep = new SortedSet<string>(StringComparer.Ordinal);
-        var keptUnres = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var rec in all.Records)
-        {
-            var p = rec.Split('|');
-            switch (p[0])
-            {
-                case "module":
-                    keep.Add(rec);
-                    break;
-                case "file":
-                    if (p[1] == targetFile) keep.Add(rec);
-                    break;
-                case "struct":
-                case "function":
-                    if (p[2] == targetFile) keep.Add(rec);
-                    break;
-                case "contains":
-                    if ((all.ModuleFqns.Contains(p[1]) && all.ModuleFqns.Contains(p[2])) ||
-                        (targetUnits.Contains(p[1]) && targetUnits.Contains(p[2]))) keep.Add(rec);
-                    break;
-                case "calls":
-                case "uses":
-                case "unresolved_call":
-                case "unresolved_use":
-                    if (targetUnits.Contains(p[1]))
-                    {
-                        keep.Add(rec);
-                        if (p[0].StartsWith("unresolved", StringComparison.Ordinal)) keptUnres.Add(p[2]);
-                    }
-                    break;
-            }
-        }
-
-        foreach (var rec in all.Records)
-        {
-            var p = rec.Split('|');
-            if (p[0] == "unresolved" && keptUnres.Contains(p[1])) keep.Add(rec);
-        }
-        return keep;
-    }
-
     // ------------------------------------------------------------------
     // Small helpers
     // ------------------------------------------------------------------
@@ -3504,7 +3261,7 @@ public static class TestMain
         var sb = new SortedSet<string>(b, StringComparer.Ordinal);
         var onlyA = new SortedSet<string>(sa, StringComparer.Ordinal); onlyA.ExceptWith(sb);
         var onlyB = new SortedSet<string>(sb, StringComparer.Ordinal); onlyB.ExceptWith(sa);
-        return "only in full-for-target:\n" + Join(onlyA) + "\nonly in targeted:\n" + Join(onlyB);
+        return "only in expected:\n" + Join(onlyA) + "\nonly in actual:\n" + Join(onlyB);
     }
 
     private static string Diff(string a, string b) => SetDiff(a.Split('\n'), b.Split('\n'));

@@ -59,11 +59,9 @@ class SymbolNaming {
 
     /**
      * The class's in-stream declaration identity: `pkg.cls`, or the bare `cls`
-     * in the default package (no leading dot). This is the scanner's
-     * self-consistent key — shared with the member function parents and the
-     * unchanged-package declaration surface — so it deliberately keeps the
-     * bare class name for the default package even though the emitted scope
-     * parent is the default module identity. Pure.
+     * in the default package (no leading dot). It deliberately keeps the bare
+     * class name for the default package even though the emitted scope parent
+     * is the default module identity. Pure.
      */
     static String classFqnFor(String pkg, String cls) {
         return (pkg == null || pkg.isEmpty()) ? cls : pkg + "." + cls;
@@ -166,31 +164,4 @@ class SymbolNaming {
         return d >= 0 ? fqn.substring(d + 1) : fqn;
     }
 
-    static String groupKey(String funcKey) {
-        int p = funcKey.indexOf('(');
-        String prefix = p >= 0 ? funcKey.substring(0, p) : funcKey;
-        int d = prefix.lastIndexOf('.');
-        return d >= 0 ? prefix.substring(0, d) + "\u0000" + prefix.substring(d + 1) : prefix;
-    }
-
-    /**
-     * The ingestor's function-FQN rendering for a key -> id map's keys:
-     * a singleton (parent, name) group renders `parent.name`, an overloaded
-     * group `parent.name(params)` — identical to runIncrementalScan's
-     * surface rendering, so a resolved call into a target declaration
-     * matches the full scan's FQN exactly.
-     */
-    static Map<String, String> renderedFuncFqn(Map<String, String> funcKeys) {
-        Map<String, String> out = new HashMap<>();
-        Map<String, List<String>> groups = new LinkedHashMap<>();
-        for (String k : funcKeys.keySet()) {
-            groups.computeIfAbsent(groupKey(k), x -> new ArrayList<>()).add(k);
-        }
-        for (List<String> keys : groups.values()) {
-            for (String k : keys) {
-                out.put(k, keys.size() == 1 ? k.substring(0, k.indexOf('(')) : k);
-            }
-        }
-        return out;
-    }
 }

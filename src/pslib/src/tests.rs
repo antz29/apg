@@ -2310,32 +2310,24 @@ mod unit {
     fn scan_parse_args() {
         let a = parse_args(&argv(&[
             "root",
-            "--module",
-            "a",
-            "--module",
-            "b",
             "--id-prefix",
             "p",
-            "--targets",
-            "t.txt",
             "--cache-dir",
             "c",
             "--cache-key",
             "k",
             "skip",
-            "--module",
+            "--cache-dir",
         ]))
         .unwrap();
         assert_eq!(a.root, "root");
-        assert_eq!(a.modules, ["a", "b"]);
         assert_eq!(a.id_prefix, "p");
-        assert_eq!(a.targets.as_deref(), Some("t.txt"));
         // cache flags eat their values; an unknown arg and a valueless flag are excludes
-        assert_eq!(a.excludes, ["skip", "--module"]);
+        assert_eq!(a.excludes, ["skip", "--cache-dir"]);
 
         let d = parse_args(&argv(&["root"])).unwrap();
         assert_eq!(d.id_prefix, "n");
-        assert!(d.modules.is_empty() && d.targets.is_none() && d.excludes.is_empty());
+        assert!(d.excludes.is_empty());
 
         assert!(parse_args(&[])
             .unwrap_err()
@@ -2998,7 +2990,6 @@ mod unit {
 
 mod int {
     use super::*;
-    use std::collections::HashSet;
 
     #[test]
     fn diag_error_regions_over_parsed_sources() {
@@ -3090,25 +3081,6 @@ mod int {
             ]
         );
         assert_eq!(e.error_summary(), "ps: 2 files had syntax errors");
-    }
-
-    #[test]
-    fn retain_targets_keeps_target_files_and_their_modules() {
-        let mut e = Emitter::new(Path::new("/r"), "n");
-        for p in ["/r/a.ps1", "/r/sub/b.ps1", "/r/other/c.ps1"] {
-            e.scan_file(p, b"Get-A\n");
-        }
-        let targets: HashSet<String> = [s("/r/a.ps1"), s("/r/other/c.ps1")].into();
-        e.retain_targets(&targets);
-        assert_eq!(
-            e.records(),
-            [
-                Rec::Module { fqn: s("") },
-                file("/r/a.ps1", "", 1),
-                Rec::Module { fqn: s("other") },
-                file("/r/other/c.ps1", "other", 1),
-            ]
-        );
     }
 
     #[test]
@@ -3414,21 +3386,6 @@ mod int {
                     fqn: s("mods/Foo/Alt.psd1")
                 },
                 module_file("mods/Foo/Foo.psm1", "mods/Foo/Alt.psd1"),
-            ]
-        );
-    }
-
-    #[test]
-    fn retain_targets_keeps_a_target_files_manifest_module() {
-        let psd1 = MODULE_FILES.map(|p| (p, module_source(p)));
-        let mut e = module_emitter(Some(module_map(&MODULE_FILES, &psd1)), &MODULE_FILES);
-        e.retain_targets(&[s("/r/mods/Foo/lib/Helpers.ps1")].into());
-        let foo = "mods/Foo/Foo.psd1";
-        assert_eq!(
-            e.records(),
-            [
-                Rec::Module { fqn: s(foo) },
-                module_file("mods/Foo/lib/Helpers.ps1", foo),
             ]
         );
     }
@@ -4160,64 +4117,6 @@ mod int {
     }
 
     #[test]
-    fn retain_targets_keeps_one_files_records_as_the_full_run_emits_them() {
-        let full = emit_tree(&UNIQUE_TREE);
-        for (p, _) in UNIQUE_TREE {
-            let target = format!("/r/{p}");
-            let mut e = emit_tree(&UNIQUE_TREE);
-            e.retain_targets(&[target.clone()].into());
-            let module = full
-                .records()
-                .iter()
-                .find_map(|r| match r {
-                    Rec::File { path, parent, .. } if *path == target => Some(parent),
-                    _ => None,
-                })
-                .expect(p);
-            let ids: std::collections::HashSet<&String> = full
-                .records()
-                .iter()
-                .filter_map(|r| match r {
-                    Rec::Struct { id, path, .. } | Rec::Function { id, path, .. }
-                        if *path == target =>
-                    {
-                        Some(id)
-                    }
-                    _ => None,
-                })
-                .collect();
-            // an edge stays only when both ends are kept
-            let want: Vec<Rec> = full
-                .records()
-                .iter()
-                .filter(|r| match r {
-                    Rec::Module { fqn } => fqn == module,
-                    Rec::File { path, .. }
-                    | Rec::Struct { path, .. }
-                    | Rec::Function { path, .. } => *path == target,
-                    Rec::Contains { from, to } => ids.contains(from) && ids.contains(to),
-                    Rec::Uses { from, .. }
-                    | Rec::UnresolvedUse { from, .. }
-                    | Rec::Calls { from, .. }
-                    | Rec::UnresolvedCall { from, .. } => ids.contains(from),
-                    Rec::Unresolved { fqn, .. } => full.records().iter().any(|u| {
-                        matches!(u, Rec::UnresolvedUse { from, to } | Rec::UnresolvedCall { from, to }
-                            if ids.contains(from) && to == fqn)
-                    }),
-                })
-                .cloned()
-                .collect();
-            let edges = want
-                .iter()
-                .filter(|r| matches!(r, Rec::Contains { .. }))
-                .count();
-            assert!(ids.len() >= 2, "{p}");
-            assert_eq!(edges, ids.len() - 1, "{p}: one edge per unit");
-            assert_eq!(e.records(), want, "{p}");
-        }
-    }
-
-    #[test]
     fn resolve_manifest_stems_over_assigned_manifests() {
         let (_, _, stems) = resolve_fixture();
         let foo = StemMatch::One(s("mods/Foo/Foo.psd1"));
@@ -4717,39 +4616,6 @@ mod int {
         for (w, n) in wide.iter().zip(&narrow) {
             assert_ne!(w, n);
         }
-    }
-
-    #[test]
-    fn retain_targets_keeps_a_kept_scripts_dependency_records() {
-        let tree = dep_tree(DEP_MAIN.into());
-        let full = emit_tree(&tree);
-        let mut main = emit_tree(&tree);
-        main.retain_targets(&[s("/r/main.ps1")].into());
-        assert_eq!(dep_recs(main.records()), dep_recs(full.records()));
-        // a Uses survives with its source script, its target File dropped
-        for to in [
-            "/r/lib/util.ps1",
-            "/r/mods/Foo/Foo.psm1",
-            "/r/mods/Foo/Foo.psd1",
-        ] {
-            let kept = main.records();
-            assert!(!kept
-                .iter()
-                .any(|r| matches!(r, Rec::File { path, .. } if path == to)));
-            assert!(kept
-                .iter()
-                .any(|r| matches!(r, Rec::Uses { to: t, .. } if t == to)));
-        }
-        assert_eq!(main.dot_sourced("main.ps1"), ["lib/util.ps1"]);
-        // util.ps1 alone: main's edges go, and with them every Unresolved
-        let mut util = emit_tree(&tree);
-        util.retain_targets(&[s("/r/lib/util.ps1")].into());
-        assert!(full
-            .records()
-            .iter()
-            .any(|r| matches!(r, Rec::Unresolved { .. })));
-        assert_eq!(dep_recs(util.records()), []);
-        assert_eq!(util.dot_sourced("main.ps1"), ["lib/util.ps1"]);
     }
 
     /// requirements.requirement.ps-file-dependency-kind-precedence
@@ -6012,58 +5878,6 @@ mod int {
         assert_eq!(distinct.len(), fqns.len(), "{fqns:?}");
     }
 
-    /// A kept Calls/Uses into a dropped unit names that unit's full-run key.
-    #[test]
-    fn retain_targets_keeps_main_call_and_type_records_retargeting_dropped_units() {
-        let full = emit_tree(&CALL_TREE);
-        let recs = full.records();
-        let keys = record_keys(recs);
-        let mut main = emit_tree(&CALL_TREE);
-        main.retain_targets(&[s("/r/main.ps1")].into());
-        let kept = record_keys(main.records());
-        let dropped: HashMap<String, String> = keys
-            .iter()
-            .filter(|(id, _)| !kept.contains_key(*id))
-            .map(|(id, k)| (id.clone(), k.clone()))
-            .collect();
-        let at = script_at(recs, "/r/main.ps1");
-        let got = keyed_facts(main.records(), &HashMap::new());
-        assert_eq!(got, keyed_facts(&recs[at..], &dropped));
-        let retargeted: BTreeSet<&str> = got
-            .iter()
-            .filter_map(|r| match r {
-                Rec::Calls { to, .. } | Rec::Uses { to, .. }
-                    if !kept.contains_key(to) && !to.starts_with("/r/") =>
-                {
-                    Some(to.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        let get_p = key_at(recs, "/r/mods/Foo/priv.ps1", "Get-P");
-        let foo_a = key_at(recs, "/r/mods/Foo/Foo.psm1", "Get-A");
-        let bar_a = key_at(recs, "/r/mods/Bar/Bar.psm1", "Get-A");
-        let want: BTreeSet<&str> = [
-            "lib.one.ps1.Dup",
-            ".types.ps1.Pair.Add(int)",
-            "lib.two.ps1.<script>",
-            "tools.run.ps1.<script>",
-            ".types.ps1.Pair.new",
-            ".types.ps1.Color",
-            ".types.ps1.Base",
-            "lib.one.ps1.Shape",
-            &get_p,
-            &foo_a,
-            &bar_a,
-        ]
-        .into();
-        assert_eq!(retargeted, want);
-        // lib/two.ps1 alone keeps no main.ps1 call or type record
-        let mut two = emit_tree(&CALL_TREE);
-        two.retain_targets(&[s("/r/lib/two.ps1")].into());
-        assert_eq!(keyed_facts(two.records(), &HashMap::new()), []);
-    }
-
     /// requirements.requirement.ps-unresolved-category-precedence
     #[test]
     fn finish_unresolved_category_precedence_across_sites() {
@@ -6139,20 +5953,6 @@ mod int {
                 assert_eq!(named(e.records(), name), want, "{tree:?}");
             }
         }
-        // --targets: the file whose own site is the lower category keeps its edge and the
-        // whole-tree category
-        for ((name, category, trees), target) in
-            cases.iter().zip(["a.ps1", "c.ps1", "h.ps1", "i.ps1"])
-        {
-            let mut e = emit_tree(&trees[0]);
-            e.retain_targets(&[format!("/r/{target}")].into());
-            let recs = e.records();
-            assert_eq!(named(recs, name), [(s(name), s(category))], "{target}");
-            let edges = recs.iter().filter(|r| {
-                matches!(r, Rec::UnresolvedCall { to, .. } | Rec::UnresolvedUse { to, .. } if to == name)
-            });
-            assert_eq!(edges.count(), 1, "{target}");
-        }
     }
 
     /// requirements.requirement.ps-generic-type-name: property types name the generic base.
@@ -6218,23 +6018,6 @@ mod int {
             unresolved_call(".b.ps1.<script>", "Box.new"),
         ));
         assert_eq!(generic_facts(&[("b.ps1", src)]), want);
-    }
-
-    /// requirements.requirement.ps-generic-type-name: --targets keeps the generic name
-    /// and category of the full run.
-    #[test]
-    fn retain_targets_keeps_a_generic_unresolved_use_as_the_full_run_emits_it() {
-        let tree = [("g.ps1", GENERIC_G), ("h.ps1", GENERIC_H)];
-        let full = emit_tree(&tree);
-        let recs = full.records();
-        let (g, h) = (script_at(recs, "/r/g.ps1"), script_at(recs, "/r/h.ps1"));
-        let mut kept = emit_tree(&tree);
-        kept.retain_targets(&[s("/r/g.ps1")].into());
-        let got = keyed_facts(kept.records(), &record_keys(kept.records()));
-        assert_eq!(got, keyed_facts(&recs[g..h], &record_keys(recs)));
-        let list = "System.Collections.Generic.List";
-        let want = unresolved_then(list, "stdlib", unresolved_use(".g.ps1.W", list));
-        assert_eq!(got, want);
     }
 
     /// domain.constraint.ps-modelled-constructs: using, configuration, Node and resource
@@ -6330,5 +6113,38 @@ mod int {
         let m = ".k.ps1.K.M";
         let facts = generic_facts(&[("k.ps1", "class K { M() { ${this}.M() } }\n")]);
         assert_eq!(facts, [calls(m, m)]);
+    }
+
+    /// The self-walk contract: a bare base is the only selection input (no target list,
+    /// no module filter), and the walk claims exactly the three PowerShell suffixes. The
+    /// real filesystem walk and emission over a base are the e2e tier's (pslib_e2e).
+    #[test]
+    fn scan_self_walk_claims_the_whole_base_with_no_target_list() {
+        let a = parse_args(&argv(&["/base"])).unwrap();
+        assert_eq!(a.root, "/base");
+        assert_eq!(a.id_prefix, "n");
+        assert!(a.excludes.is_empty());
+
+        // The retired `--targets`/`--module` hand-off has no arm: those words are only
+        // path exclude substrings, so nothing narrows the walk.
+        let a = parse_args(&argv(&["/base", "--targets", "list", "--module", "sub"])).unwrap();
+        assert_eq!(a.root, "/base");
+        assert_eq!(a.excludes, ["--targets", "list", "--module", "sub"]);
+
+        // Exactly `.ps1`/`.psm1`/`.psd1`, in any letter case, and no near miss.
+        for p in [
+            "a.ps1",
+            "lib/Helpers.ps1",
+            "mods/Foo/Foo.psm1",
+            "mods/Foo/Foo.psd1",
+            "A.PS1",
+            "B.PSM1",
+            "C.PSD1",
+        ] {
+            assert!(is_ps_source(Path::new(p)), "{p}");
+        }
+        for p in ["a.ps", "a.ps1x", "a.psm1.txt", "a.psd1.bak", "a.ps2", "ps1"] {
+            assert!(!is_ps_source(Path::new(p)), "{p}");
+        }
     }
 }

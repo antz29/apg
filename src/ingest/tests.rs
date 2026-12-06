@@ -413,25 +413,10 @@ mod unit {
         assert_eq!(format!("{scope}.F"), "ps.m/n/N.psd1/../../x.ps1.F");
     }
 
-    /// A disambiguated `--targets` endpoint
-    /// renders `ps.` + endpoint whether or not ps identities are recorded.
-    #[test]
-    fn ps_disambiguated_targets_endpoint_renders_verbatim() {
-        let base = Path::new("/repo");
-        let ids: HashMap<String, HashSet<String>> = HashMap::from([(
-            "ps".to_string(),
-            HashSet::from(["".to_string(), "a".to_string()]),
-        )]);
-        for modules in [&ids, &HashMap::new()] {
-            assert_eq!(
-                root_stream_edge_endpoint("ps", "a/s.ps1.F//a/s.ps1:3", |_| false, modules, base),
-                "ps.a/s.ps1.F//a/s.ps1:3"
-            );
-        }
-    }
-
     /// A root `build.ps1` beside a directory
-    /// module `build` is never re-rooted under `ps.build`.
+    /// module `build` is never re-rooted under `ps.build`: its declaration
+    /// scope renders `ps..build.ps1` while the directory module renders
+    /// `ps.build`.
     #[test]
     fn ps_root_build_script_beside_build_dir_is_not_rerooted() {
         let base = Path::new("/repo");
@@ -439,19 +424,16 @@ mod unit {
             "ps".to_string(),
             HashSet::from(["".to_string(), "build".to_string()]),
         )]);
-        assert_eq!(
-            rooted_scope("ps", ".build.ps1", &ids, base),
-            "ps..build.ps1"
-        );
-        let ep = root_edge_endpoint("ps", ".build.ps1.F", &ids, base);
-        assert_eq!(ep, "ps..build.ps1.F");
-        assert!(!ep.starts_with("ps.build"), "{ep}");
+        let script = rooted_scope("ps", ".build.ps1", &ids, base);
+        assert_eq!(script, "ps..build.ps1");
+        assert_eq!(root_module_fqn("ps", "build", base), "ps.build");
+        assert!(!script.starts_with("ps.build"), "{script}");
     }
 
     /// The repo-root module/File parent is
-    /// `ps.`, the root script Struct `ps..build.ps1`, its root-level scope and
-    /// `--targets` endpoint `ps..build.ps1.F`, and a Module identity `sub`
-    /// renders `ps.sub` as a contains endpoint.
+    /// `ps.`, the root script Struct `ps..build.ps1` composes from its
+    /// root-level scope, and a Module identity `sub` renders `ps.sub` as a
+    /// contains endpoint.
     #[test]
     fn ps_root_level_file_struct_scope_and_endpoint() {
         let base = Path::new("/repo");
@@ -467,16 +449,14 @@ mod unit {
             format!("{}.F", rooted_scope("ps", ".build.ps1", &ids, base)),
             "ps..build.ps1.F"
         );
-        assert_eq!(
-            root_edge_endpoint("ps", ".build.ps1.F", &ids, base),
-            "ps..build.ps1.F"
-        );
         assert_eq!(root_module_endpoint("ps", "sub", &ids, base), "ps.sub");
     }
 
     /// Ps opaque ids (`ps<digits>`,
     /// `n<digits>`) are never rooted, even when repo-root directory modules
-    /// `ps1`/`n7` exist; `ps`, `psx1` and `ps1.F` are not opaque ids.
+    /// `ps1`/`n7` exist. A non-opaque endpoint roots only by a matching
+    /// module-identity prefix (`ps1.F` → `ps.ps1.F`); `ps` and `psx1` name none
+    /// and pass through unchanged.
     #[test]
     fn ps_opaque_ids_are_never_rooted() {
         let base = Path::new("/repo");
@@ -491,12 +471,9 @@ mod unit {
                 id
             );
         }
-        for not_id in ["ps", "psx1", "ps1.F"] {
-            assert_eq!(
-                root_edge_endpoint("ps", not_id, &ids, base),
-                format!("ps.{not_id}")
-            );
-        }
+        assert_eq!(root_edge_endpoint("ps", "ps", &ids, base), "ps");
+        assert_eq!(root_edge_endpoint("ps", "psx1", &ids, base), "psx1");
+        assert_eq!(root_edge_endpoint("ps", "ps1.F", &ids, base), "ps.ps1.F");
         assert_eq!(root_module_endpoint("ps", "ps1", &ids, base), "ps1");
         assert_eq!(root_module_endpoint("ps", "n7", &ids, base), "n7");
         assert_eq!(root_module_fqn("ps", "ps1", base), "ps.ps1");
@@ -638,7 +615,7 @@ mod unit {
         }
     }
 
-    /// A `--targets` canonical edge
+    /// A canonical cross-file edge
     /// endpoint and the declaration parent render the SAME rooted C++ FQN at
     /// both boundaries — a base-level endpoint (`/x/base.Name`,
     /// `/x/base.Ns.Type`) roots through `root_edge_endpoint` to `cpp..Name` /
@@ -1107,7 +1084,6 @@ mod unit {
             1,
             274,
             Path::new("/repo"),
-            None,
         );
         assert_eq!(fqn, "agent.go-frontend-implementer");
         assert_eq!(node.kind, NodeKind::Agent);
@@ -1872,7 +1848,7 @@ mod int {
         assert_eq!(fqns(&md_decls)["n2"], "md.README.md.intro");
 
         // The code_type: non-md structural streams are `config`, Markdown
-        // keeps its built-in `docs` (no config present).
+        // keeps its built-in `docs`.
         for lang in [
             "sh",
             "yaml",
@@ -1886,32 +1862,15 @@ mod int {
             "sln",
         ] {
             assert_eq!(
-                crate::classify::classify_code_type("run.sh", "sh.run.sh", lang, None),
+                crate::classify::classify_code_type("run.sh", lang),
                 "config",
                 "{lang} must classify config"
             );
         }
         assert_eq!(
-            crate::classify::classify_code_type("README.md", "md.README.md", "md", None),
+            crate::classify::classify_code_type("README.md", "md"),
             "docs",
             "Markdown keeps docs"
-        );
-        // With the init-style config present the structural decision is the
-        // same (the config's structural `code_type` default).
-        let cfg = crate::classify::ApgConfig {
-            default: "src".to_string(),
-            types: Vec::new(),
-            structural: Some(crate::classify::StructuralScope::default()),
-            cache: None,
-            ignore: vec![],
-        };
-        assert_eq!(
-            crate::classify::classify_code_type("ci.yml", "yaml.ci.yml", "yaml", Some(&cfg)),
-            "config"
-        );
-        assert_eq!(
-            crate::classify::classify_code_type("README.md", "md.README.md", "md", Some(&cfg)),
-            "docs"
         );
     }
 

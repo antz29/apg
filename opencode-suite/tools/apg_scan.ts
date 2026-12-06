@@ -3,11 +3,7 @@ import { apgBinary, resolveProjectWorktree, sessionAncestors, type ToolContext }
 
 type ApgScanInput = {
   project: string
-  language?: string
   dialect?: string
-  blacklist?: string
-  excludePath?: string
-  modules?: string
   force?: boolean
 }
 
@@ -27,26 +23,9 @@ export default Plugin.define({
               type: "string",
               description: "The registered project name (as recorded by `apg project start` / `apg init`). The tool resolves it to that project's worktree and scans there.",
             },
-            language: {
-              type: "string",
-              description: "Language(s) to scan: go, java, cpp, rust, ts, js, csharp, py, cobol, sql, ps, terraform, bicep, agent, plus the structural stream ids md, sh, yaml, json, toml, xml, dockerfile, makefile, ini, sln, misc — each must be an installed frontend. Comma-separated for a multi-language repo (e.g. \"go,ts\"); auto-detected for every language present if omitted.",
-            },
             dialect: {
               type: "string",
               description: "COBOL dialect passed as --std: cobol85, cobol2002, cobol2014, or ibm. Only meaningful when scanning cobol.",
-            },
-            blacklist: {
-              type: "string",
-              description: "Comma-separated list of FQN prefixes to exclude from the graph.",
-            },
-            excludePath: {
-              type: "string",
-              description: "Comma-separated glob patterns for paths to exclude.",
-            },
-            modules: {
-              type: "string",
-              description:
-                "Comma-separated `--module` dirs, each passed as its own `--module` flag and restricting the scan to that directory and its subtree. A relative value resolves against the scan root; an absolute value passes through unchanged. Honoured by every frontend apg ships — the code languages, the agent-definition frontend and every bundled structural stream — with one TypeScript granularity exception: its arm selects whole npm packages, so a value at or above a package root selects that package's subtree, while a value inside a package (e.g. packages/app/src) selects nothing. Defaults to auto-discovery of the whole tree.",
             },
             force: {
               type: "boolean",
@@ -76,20 +55,8 @@ export default Plugin.define({
           if (input.force) {
             spawnArgs.push("--force")
           }
-          if (input.language) {
-            spawnArgs.push("--language", input.language)
-          }
           if (input.dialect) {
             spawnArgs.push("--std", input.dialect)
-          }
-          for (const pat of (input.excludePath ?? "").split(",").filter(Boolean)) {
-            spawnArgs.push("--exclude-path", pat)
-          }
-          for (const m of (input.modules ?? "").split(",").filter(Boolean)) {
-            spawnArgs.push("--module", m)
-          }
-          for (const prefix of (input.blacklist ?? "").split(",").filter(Boolean)) {
-            spawnArgs.push(prefix)
           }
 
           const proc = Bun.spawn(spawnArgs, {

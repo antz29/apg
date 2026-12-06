@@ -2,36 +2,6 @@ pub mod gitignore;
 
 use std::path::Path;
 
-/// A user-defined code type rule: match a path by glob, or a node by name
-/// (simple name or full FQN).
-#[derive(serde::Deserialize, Default)]
-pub struct CodeTypeRule {
-    pub name: String,
-    #[serde(default)]
-    pub globs: Vec<String>,
-    #[serde(default)]
-    pub names: Vec<String>,
-}
-
-/// The `apg/config.json` **structural scope** section: the include/exclude
-/// globs deciding which files the bundled structural scanner
-/// (`structfrontend`) claims, plus the structural `code_type` it assigns them.
-/// It is orthogonal to the existing [`CodeTypeRule`] `types` list — scope
-/// decides *which files* are claimed, `types` decides a code record's
-/// classification — and mirrors the shape the scanner itself loads
-/// (`structfrontend`'s `StructuralScope`: `include`/`exclude`/`code_type`). An
-/// absent section is the default ON: an empty include/exclude claims
-/// everything the extension taxonomy routes.
-#[derive(serde::Deserialize, Default)]
-pub struct StructuralScope {
-    #[serde(default)]
-    pub include: Vec<String>,
-    #[serde(default)]
-    pub exclude: Vec<String>,
-    #[serde(default)]
-    pub code_type: Option<String>,
-}
-
 /// The `apg/config.json` **cache** section: the project-start cache-copy
 /// choice. An absent section is no preference (the CLI, then `APG_CACHE_COPY`,
 /// then `auto`).
@@ -43,18 +13,13 @@ pub struct CacheSection {
     pub project_start: Option<String>,
 }
 
-/// Project-level classification config (apg.json), replacing the built-in
-/// defaults when present.
+/// Project-level scan config (`apg/config.json`): the cache-copy choice and the
+/// scan `ignore` list. Code-type classification is built-in-only, so the config
+/// carries no `default`/`types`/`structural`; a legacy config that still does is
+/// accepted (serde ignores the unknown keys) and classified by the same
+/// built-in rules.
 #[derive(serde::Deserialize, Default)]
 pub struct ApgConfig {
-    #[serde(default = "default_code_type")]
-    pub default: String,
-    #[serde(default)]
-    pub types: Vec<CodeTypeRule>,
-    /// The structural-scope section (see [`StructuralScope`]); `None` means the
-    /// scanner's defaults (claim everything, `config`).
-    #[serde(default)]
-    pub structural: Option<StructuralScope>,
     /// The cache section (see [`CacheSection`]); `None` means absent.
     #[serde(default)]
     pub cache: Option<CacheSection>,
@@ -63,10 +28,6 @@ pub struct ApgConfig {
     /// so a config without it excludes nothing and scans unchanged.
     #[serde(default)]
     pub ignore: Vec<String>,
-}
-
-fn default_code_type() -> String {
-    "src".to_string()
 }
 
 impl ApgConfig {
@@ -91,10 +52,10 @@ impl ApgConfig {
 
 /// The bundled structural scanner's stream ids (`structfrontend`'s injected
 /// `lang_switch` ids): Markdown plus the per-format text/config/data streams
-/// (including the `.sln` solution stream) and
-/// the residual `misc`. A record on one of these streams takes its `code_type`
-/// from the config's [`StructuralScope`] rather than the code `types`/`default`
-/// rules; `md` keeps the built-in `docs` classification.
+/// (including the `.sln` solution stream) and the residual `misc`. These
+/// streams classify `config` by the built-in rules (`md` keeps `docs`); the
+/// predicate stays for the scan-hygiene and file-parent decisions that single
+/// them out.
 pub fn is_structural_language(language: &str) -> bool {
     matches!(
         language,
@@ -111,70 +72,15 @@ pub fn is_structural_language(language: &str) -> bool {
     )
 }
 
-/// Classifies a Struct/Function node's code type. When a config is present it
-/// fully replaces the built-in defaults: the first rule whose glob matches the
-/// path or whose name pattern matches the node name/FQN wins, else `default`.
-///
-/// A STRUCTURAL record is the one exception: instead of falling through to
-/// `default` it takes the config's structural `code_type` (default `config`),
-/// with `md` keeping its built-in `docs` classification. An `agent` stream
-/// definition is a Markdown document, so it takes that same `md` rule
-/// (`docs`) rather than the code `default`, and never the structural
-/// `code_type`: `agent` stays out of [`is_structural_language`]. The `types`
-/// rules themselves are unchanged, so a code record's classification is
-/// unaffected.
-pub fn classify_code_type(
-    path: &str,
-    fqn: &str,
-    language: &str,
-    config: Option<&ApgConfig>,
-) -> String {
-    if let Some(cfg) = config {
-        for rule in &cfg.types {
-            if rule.globs.iter().any(|g| matches_glob(g, path)) {
-                return rule.name.clone();
-            }
-            if !rule.names.is_empty() {
-                let simple = fqn.rsplit('.').next().unwrap_or(fqn);
-                if rule
-                    .names
-                    .iter()
-                    .any(|n| matches_glob(n, simple) || matches_glob(n, fqn))
-                {
-                    return rule.name.clone();
-                }
-            }
-        }
-        if is_structural_language(language) {
-            return structural_code_type(path, language, cfg);
-        }
-        if language != "agent" {
-            return cfg.default.clone();
-        }
-    }
-    // An agent definition is a Markdown document: it takes the md stream's
-    // built-in `docs` classification, after any config `types` rules and never
-    // the code `default`; `agent` stays out of `is_structural_language`, so the
-    // structural `code_type` override never applies.
+/// Classifies a Struct/Function/File node's code type from its path and
+/// language using the built-in rules only. An `agent` stream definition is a
+/// Markdown document, so it takes the `md` stream's built-in `docs`
+/// classification.
+pub fn classify_code_type(path: &str, language: &str) -> String {
     if language == "agent" {
         return builtin_code_type(path, "md").to_string();
     }
     builtin_code_type(path, language).to_string()
-}
-
-/// The structural `code_type` for a record on `language`: the config's
-/// `structural.code_type` when set, else `config` — except Markdown, which
-/// keeps the built-in `docs` classification (its generated/external segments
-/// included), matching the scanner-side decision that Markdown is documentation
-/// while the other structural formats are configuration.
-fn structural_code_type(path: &str, language: &str, cfg: &ApgConfig) -> String {
-    if language == "md" {
-        return builtin_code_type(path, "md").to_string();
-    }
-    cfg.structural
-        .as_ref()
-        .and_then(|scope| scope.code_type.clone())
-        .unwrap_or_else(|| "config".to_string())
 }
 
 /// True when a JavaScript file's FILENAME carries a genuine bundle marker:
@@ -343,7 +249,10 @@ fn builtin_code_type(path: &str, language: &str) -> &'static str {
             "src"
         }
         "rust" => {
-            if filename_lower.ends_with("_test.rs") || has_seg(&["test", "tests"]) {
+            if filename_lower.ends_with("_test.rs")
+                || filename_lower == "tests.rs"
+                || has_seg(&["test", "tests"])
+            {
                 return "test";
             }
             if has_seg(&["gen", "generated"]) {
@@ -360,12 +269,28 @@ fn builtin_code_type(path: &str, language: &str) -> &'static str {
         "terraform" => terraform_code_type(path),
         "bicep" => bicep_code_type(path),
         "ts" => {
+            // The unified JS/TS frontend scans `.ts/.tsx/.mts/.cts` AND
+            // `.js/.jsx/.mjs/.cjs` under the one `ts` id, so the JS
+            // test-suffix rules (formerly only in the retired `js` arm) fold
+            // in here: a colocated JS test file still classifies `test`.
             if filename_lower.ends_with("_test.ts")
                 || filename_lower.ends_with("_test.tsx")
+                || filename_lower.ends_with("_test.js")
+                || filename_lower.ends_with("_test.jsx")
+                || filename_lower.ends_with("_test.mjs")
+                || filename_lower.ends_with("_test.cjs")
                 || filename_lower.ends_with(".test.ts")
                 || filename_lower.ends_with(".test.tsx")
+                || filename_lower.ends_with(".test.js")
+                || filename_lower.ends_with(".test.jsx")
+                || filename_lower.ends_with(".test.mjs")
+                || filename_lower.ends_with(".test.cjs")
                 || filename_lower.ends_with(".spec.ts")
                 || filename_lower.ends_with(".spec.tsx")
+                || filename_lower.ends_with(".spec.js")
+                || filename_lower.ends_with(".spec.jsx")
+                || filename_lower.ends_with(".spec.mjs")
+                || filename_lower.ends_with(".spec.cjs")
                 || has_seg(&["test", "tests", "__tests__"])
             {
                 return "test";
@@ -464,11 +389,8 @@ fn builtin_code_type(path: &str, language: &str) -> &'static str {
             "docs"
         }
         // The bundled structural scanner's non-Markdown streams: the structural
-        // formats are configuration/data, so with no config they classify
-        // `config` — never the code default `src`. Markdown keeps its own `md`
-        // arm above (`docs`). With a config present the same decision is made
-        // by `structural_code_type` (the config's structural `code_type`,
-        // default `config`).
+        // formats are configuration/data, so they classify `config` — never the
+        // code default `src`. Markdown keeps its own `md` arm above (`docs`).
         "sh" | "yaml" | "json" | "toml" | "xml" | "dockerfile" | "makefile" | "ini" | "sln"
         | "misc" => "config",
         _ => "src",

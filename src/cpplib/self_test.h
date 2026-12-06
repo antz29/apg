@@ -1,41 +1,46 @@
 #pragma once
 
 #include <unistd.h>
-#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
-// ── --self-test: the target-set emission-exactness fixture ───────────
+// ── --self-test: the self-walk discovery fixture ─────────────────────
 //
 // src/cpplib has no test harness of its own (build.rs compiles main.cpp into
 // the cppfrontend binary and nothing else), so this mode embeds a ≥2-file
-// fixture, runs the real scan_root over it three times — no filter, all files
-// as targets, and one file as the target — and asserts the target-set
-// emission contract:
-//   (a) an all-targets run is byte-identical to the no-filter full scan;
-//   (b) a cross-file `calls`/base-class `uses` edge into a NON-target file is
-//       emitted with the ingestor's canonical FQN, not an opaque id, while the
-//       non-target file's own facts are absent;
-//   (c) the cross-file endpoint of an overloaded group carries the ingestor's
-//       `parent.name(params)` rendering (the overload suffix).
-// It also proves a relative --module value resolves against the scan-root
-// argument: it selects exactly the same subtree (the same record set) as its
-// absolute form, regardless of the process working directory.
-// It also pins the module identity: each source-holding directory's ABSOLUTE
-// path, with the module record, the file parent and the declaration scope in
-// agreement — a base-level source, a nested source-holding directory beside it,
-// a dotted directory name (one identity, no phantom ancestor) and a source
-// directory more than six levels down (the formerly depth-capped walk).
+// fixture and runs the real scan_root over it once — no target list, no module
+// selection — asserting the self-walk contract: every source file in the base
+// tree is discovered and emitted, and each source-holding directory is its own
+// module whose ABSOLUTE-path identity agrees across the module record, the file
+// parent and the declaration scope.
+//
+// The fixture pins the identity cases: a base-level source, a nested
+// source-holding directory beside it, a dotted directory name (one identity, no
+// phantom ancestor), and a source directory more than six levels down (the
+// formerly depth-capped walk).
+//
+// Parity: every extension the frontend claims (cppfrontend --list-globs) is
+// planted, so the whole-base walk must emit exactly one file record per
+// matching C++ source — all of them, and none for a non-C++ file.
 static bool json_has(const std::string &hay, const std::string &needle) {
     return hay.find(needle) != std::string::npos;
 }
 
+static size_t json_count(const std::string &hay, const std::string &needle) {
+    size_t n = 0;
+    for (size_t pos = hay.find(needle); pos != std::string::npos;
+         pos = hay.find(needle, pos + needle.size()))
+        n++;
+    return n;
+}
+
 static int run_self_test() {
     int failures = 0;
-    auto check = [&](bool ok, const char *what) {
-        fprintf(stderr, "%s: %s\n", ok ? "ok  " : "FAIL", what);
+    auto check = [&](bool ok, const std::string &what) {
+        fprintf(stderr, "%s: %s\n", ok ? "ok  " : "FAIL", what.c_str());
         if (!ok) failures++;
     };
 
@@ -52,7 +57,7 @@ static int run_self_test() {
         out << body;
     };
 
-    // Non-target file: a base class plus an overloaded free-function group.
+    // A header with a base class plus an overloaded free-function group.
     fs::path base = dir / "alpha" / "base.h";
     write_file(base,
         "#pragma once\n"
@@ -62,7 +67,7 @@ static int run_self_test() {
         "inline int helper(int x) { return x; }\n"
         "inline int helper(double x) { return (int)x; }\n");
 
-    // Target file: derives from Base and calls the overloaded helper.
+    // A source alongside it: derives from Base and calls the overloaded helper.
     fs::path mainf = dir / "alpha" / "main.cpp";
     write_file(mainf,
         "#include \"base.h\"\n"
@@ -85,19 +90,26 @@ static int run_self_test() {
     fs::path dotted = dir / "foo.bar" / "dotted.cpp";
     write_file(dotted, "struct Dotted { int x; };\n");
 
-    fs::path all_targets = dir / "all.txt";
-    write_file(all_targets, base.string() + "\n" + mainf.string() + "\n" +
-        rooted.string() + "\n" + nested.string() + "\n" + dotted.string() + "\n");
-    fs::path one_target = dir / "one.txt";
-    write_file(one_target, mainf.string() + "\n");
+    // One source per extension the frontend declares (see main.cpp's
+    // --list-globs arm), beside a non-C++ file the walk must never claim.
+    std::vector<std::string> ext_names = {
+        ".cpp", ".cc", ".cxx", ".c++", ".h",
+        ".hpp", ".hh", ".hxx", ".tpp", ".ipp",
+    };
+    fs::create_directories(dir / "exts", ec);
+    std::vector<fs::path> ext_files;
+    for (size_t i = 0; i < ext_names.size(); i++) {
+        fs::path p = dir / "exts" / ("one" + ext_names[i]);
+        write_file(p, "struct Ex" + std::to_string(i) + " { int x; };\n");
+        ext_files.push_back(p);
+    }
+    fs::path not_source = dir / "exts" / "notes.txt";
+    write_file(not_source, "not a C++ source\n");
 
-    std::string full, all, filtered;
+    // Self-walk: one scan of the base tree with no target list.
+    std::string full;
     captureOut = &full;
-    scan_root(dir, {}, "", {});
-    captureOut = &all;
-    scan_root(dir, {}, all_targets.string(), {});
-    captureOut = &filtered;
-    scan_root(dir, {}, one_target.string(), {});
+    scan_root(dir, {});
     captureOut = nullptr;
 
     std::string alpha_id = (dir / "alpha").string();
@@ -105,19 +117,45 @@ static int run_self_test() {
     std::string nested_id = (dir / "nested").string();
     std::string dotted_id = (dir / "foo.bar").string();
 
-    // (a) all targets ⇒ byte-identical to the no-filter stream.
-    check(full == all, "(a) all-targets stream is byte-identical to the full scan");
-    if (full != all) {
-        size_t n = std::min(full.size(), all.size()), i = 0;
-        while (i < n && full[i] == all[i]) i++;
-        fprintf(stderr, "  first divergence at byte %zu\n", i);
-    }
+    // Every source file is discovered and emitted with no list: the base-level,
+    // header, source, nested and dotted-source cases alike.
+    check(json_has(full, "\"type\":\"file\",\"path\":\"" + rooted.string() + "\""),
+        "the base-level source is emitted with no list");
+    check(json_has(full, "\"type\":\"file\",\"path\":\"" + base.string() + "\""),
+        "the header beside the base source is emitted with no list");
+    check(json_has(full, "\"type\":\"file\",\"path\":\"" + mainf.string() + "\""),
+        "the alpha source is emitted with no list");
+    check(json_has(full, "\"type\":\"file\",\"path\":\"" + nested.string() + "\""),
+        "the nested source is emitted with no list");
+    check(json_has(full, "\"type\":\"file\",\"path\":\"" + dotted.string() + "\""),
+        "the dotted-dir source is emitted with no list");
 
-    // (c) the full scan carries both overload declarations.
+    // Whole-base parity: exactly one file record per planted matching source
+    // (rooted, alpha's header + source, nested, dotted, and each declared
+    // extension), every extension claimed, and the non-C++ file never claimed.
+    size_t planted = 5 + ext_files.size();
+    check(json_count(full, "\"type\":\"file\"") == planted,
+        "the self-walk emits exactly one file record per matching C++ source");
+    for (const auto &p : ext_files)
+        check(json_has(full, "\"type\":\"file\",\"path\":\"" + p.string() + "\""),
+            "the walk claims a source of every declared extension: " +
+                p.filename().string());
+    check(!json_has(full, "\"type\":\"file\",\"path\":\"" + not_source.string() + "\""),
+        "a non-C++ file is never claimed");
+
+    // Declarations and cross-file edges from those files, target-free.
+    check(json_has(full, "\"name\":\"Base\""),
+        "the header's struct is emitted");
+    check(json_has(full, "\"name\":\"Derived\"") && json_has(full, "\"name\":\"add\""),
+        "the source's derived class and method are emitted");
     check(json_has(full, "\"name\":\"helper\",\"params\":[\"int\"]"),
-        "(c) full scan declares helper(int)");
+        "the header declares helper(int)");
     check(json_has(full, "\"name\":\"helper\",\"params\":[\"double\"]"),
-        "(c) full scan declares helper(double)");
+        "the header declares helper(double)");
+    check(json_has(full, "\"type\":\"calls\""),
+        "the cross-file calls edge is emitted");
+    check(json_has(full, "\"type\":\"uses\""),
+        "the base-class uses edge is emitted");
 
     // The module identity is the directory's absolute path, in agreement across
     // the module record, the file parent and the declaration scope.
@@ -128,6 +166,12 @@ static int run_self_test() {
         "the base-level file is parented by the base module");
     check(json_has(full, "\"parent\":\"" + base_id + "\",\"name\":\"Rooted\""),
         "the base-level declaration is scoped to the base module");
+
+    check(json_has(full, "\"type\":\"module\",\"fqn\":\"" + alpha_id + "\""),
+        "the source-holding alpha dir is its own module");
+    check(json_has(full, "\"type\":\"file\",\"path\":\"" + base.string() +
+            "\",\"parent\":\"" + alpha_id + "\""),
+        "the alpha header is parented by the alpha module");
 
     check(json_has(full, "\"type\":\"module\",\"fqn\":\"" + nested_id + "\""),
         "a nested source-holding dir is its own module beside the base one");
@@ -152,45 +196,6 @@ static int run_self_test() {
     check(!json_has(full, "\"type\":\"module\",\"fqn\":\"" + (dir / "foo").string() + "\""),
         "no phantom module is fabricated at the dot in a directory name");
 
-    // (b)/(c) filtered run: cross-file call into the non-target overload is the
-    // canonical parent.name(params) FQN.
-    check(json_has(filtered, "\"type\":\"calls\"") &&
-            json_has(filtered, "\"to\":\"" + alpha_id + ".helper("),
-        "(b/c) cross-file calls edge into a non-target overload uses the canonical parent.name(params) FQN");
-
-    // (b) filtered run: base-class `uses` into the non-target file is the FQN.
-    check(json_has(filtered, "\"type\":\"uses\"") &&
-            json_has(filtered, "\"to\":\"" + alpha_id + ".Base\""),
-        "(b) base-class uses edge into a non-target file uses the canonical FQN");
-
-    // (b) the non-target file's own facts are not emitted, but the target
-    // file's are.
-    check(!json_has(filtered, "\"name\":\"helper\"") &&
-            !json_has(filtered, "base.h\""),
-        "(b) non-target file's facts are absent from the filtered stream");
-    check(json_has(filtered, "\"name\":\"Derived\"") &&
-            json_has(filtered, "\"name\":\"add\""),
-        "(b) target file's declarations are still emitted");
-
-    // A relative --module value resolves against the scan-root argument, so it
-    // selects the same subtree as its absolute form whatever the process
-    // working directory is (the self-test never changes directory).
-    std::string rel_module, abs_module;
-    captureOut = &rel_module;
-    scan_root(dir, {"alpha"}, "", {});
-    captureOut = &abs_module;
-    scan_root(dir, {(dir / "alpha").string()}, "", {});
-    captureOut = nullptr;
-    check(rel_module == abs_module,
-        "a relative --module selects the same record set as the absolute form");
-    check(json_has(rel_module, "\"type\":\"file\",\"path\":\"" + base.string() + "\"") &&
-            json_has(rel_module, "\"type\":\"file\",\"path\":\"" + mainf.string() + "\""),
-        "the module selection admits the requested subtree's files");
-    check(!json_has(rel_module, rooted.string()) &&
-            !json_has(rel_module, nested.string()) &&
-            !json_has(rel_module, dotted.string()),
-        "the module selection admits no file outside the requested subtree");
-
     // The formerly depth-capped deep walk: a separate fixture root whose only
     // sources sit more than six levels down must be discovered.
     fs::path deep_root = fs::temp_directory_path() /
@@ -202,7 +207,7 @@ static int run_self_test() {
 
     std::string deep;
     captureOut = &deep;
-    scan_root(deep_root, {}, "", {});
+    scan_root(deep_root, {});
     captureOut = nullptr;
     check(json_has(deep, "\"type\":\"module\",\"fqn\":\"" + deep_dir.string() + "\""),
         "the unbounded walk finds a source dir more than six levels down");

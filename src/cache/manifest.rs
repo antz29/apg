@@ -44,20 +44,26 @@ pub const JSONL_SCHEMA_VERSION: &str = "1";
 /// scan re-records them).
 pub const PROJECTION_RULES_VERSION: &str = "6";
 
+/// The built-in classification identity folded into the cache key: a version
+/// token that MUST change when [`crate::classify::builtin_code_type`]'s rules
+/// change, so a scan whose classification behaviour drifts reruns its frontends
+/// rather than reusing units classified under the old rules.
+pub const BUILTIN_CLASSIFICATION_IDENTITY: &str = "builtin-v1";
+
 /// The scan config identity folded into the global cache key: the exact set of
 /// languages, path excludes, and module restrictions a scan ran with, plus the
-/// **classification-config identity** of the loaded `apg/config.json`. A change
-/// to any of them invalidates the whole cache (the projection or the per-record
-/// `code_type` column could differ).
+/// **classification-config identity** of whatever loaded `apg/config.json` was
+/// present. A change to any of them invalidates the whole cache (the projection
+/// or the per-record `code_type` column could differ).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanConfigKey {
     pub languages: Vec<String>,
     pub excludes: Vec<String>,
     pub modules: Vec<String>,
-    /// The digest of the graph-affecting `apg/config.json` fields (the
-    /// classification `default` + the ordered `types` rules + the structural
-    /// scope), or the distinct sentinel when no config is present — see
-    /// [`classification_digest`]. The binary-managed `version` is excluded.
+    /// The digest of the built-in classification identity ([`BUILTIN_CLASSIFICATION_IDENTITY`])
+    /// folded with the config `ignore` list — see [`classification_digest`].
+    /// Classification itself is built-in-only; only the ignore list can vary,
+    /// and the identity constant forces a rerun when the built-in rules change.
     pub classification: String,
     /// The effective COBOL dialect (`--std`, else `cobol.dialect`, else
     /// `cobol85`) when a `cobol` language is selected; `None` otherwise, so a
@@ -66,51 +72,30 @@ pub struct ScanConfigKey {
     pub cobol_dialect: Option<String>,
 }
 
-/// The classification-config identity digest folded into the cache key: a
-/// stable digest of the graph-affecting fields of a loaded `apg/config.json`,
-/// or a distinct sentinel when no config is present. Equal configs always
-/// digest equal (deterministic across processes); only a genuine change to the
-/// classification `default`, the ordered `types` rules (globs/names), or the
-/// structural `include`/`exclude`/`code_type` scope moves it. No mtime, no raw
-/// whitespace, no binary-managed `version`.
+/// The classification identity digest folded into the cache key: the built-in
+/// classification identity ([`BUILTIN_CLASSIFICATION_IDENTITY`]) folded with the
+/// loaded config's `ignore` list, or the same identity with an empty ignore list
+/// when no config is present. Equal inputs always digest equal (deterministic
+/// across processes); only a change to the built-in rules (the identity
+/// constant) or the ignore list moves it. A config carrying a legacy
+/// `default`/`types`/`structural` section digests the same as one without — the
+/// classifier ignores them. No mtime, no raw whitespace, no binary-managed
+/// `version`.
 pub fn classification_digest(config: Option<&ApgConfig>) -> String {
     let rendering = match config {
         Some(cfg) => classification_render(cfg),
-        None => "\u{0}none".to_string(),
+        None => classification_render(&ApgConfig::default()),
     };
     digest_str(&rendering)
 }
 
-/// The canonical rendering of [`ApgConfig`]'s graph-affecting fields: the
-/// `default` code type, the `types` rules in **declared order** (first-match
-/// wins), the structural scope, and the `ignore` list in declared order. Values
-/// are `\0`-separated so a value can never alias a field boundary. The rule
-/// order is preserved because it is significant; the inner list order is
-/// preserved too for a byte-stable rendering, though it does not change
-/// classification.
+/// The canonical rendering of the graph-affecting inputs: the built-in
+/// classification identity plus the `ignore` list in declared order. Values are
+/// `\0`-separated so a value can never alias a field boundary. The list order is
+/// preserved for a byte-stable rendering (it does not change classification).
 fn classification_render(cfg: &ApgConfig) -> String {
-    let mut out = String::from("default\0");
-    out.push_str(&cfg.default);
-    for rule in &cfg.types {
-        out.push_str("\0type\0");
-        out.push_str(&rule.name);
-        out.push_str("\0globs\0");
-        out.push_str(&rule.globs.join("\0"));
-        out.push_str("\0names\0");
-        out.push_str(&rule.names.join("\0"));
-    }
-    out.push_str("\0structural\0");
-    match &cfg.structural {
-        Some(scope) => {
-            out.push_str("exclude\0");
-            out.push_str(&scope.exclude.join("\0"));
-            out.push_str("\0include\0");
-            out.push_str(&scope.include.join("\0"));
-            out.push_str("\0code_type\0");
-            out.push_str(scope.code_type.as_deref().unwrap_or(""));
-        }
-        None => out.push_str("none"),
-    }
+    let mut out = String::from("builtin\0");
+    out.push_str(BUILTIN_CLASSIFICATION_IDENTITY);
     out.push_str("\0ignore\0");
     out.push_str(&cfg.ignore.join("\0"));
     out
@@ -136,8 +121,8 @@ impl CacheKey {
     /// Builds the key for a scan config: the store's explicit facts format
     /// version plus the pinned schema/projection versions plus a stable digest
     /// of the scan config (a sorted, `\0`-joined rendering so ordering never
-    /// matters). The classification-config identity is already canonical, so it
-    /// folds in as one opaque part.
+    /// matters). The classification identity is already canonical, so it folds
+    /// in as one opaque part.
     pub fn compute(config: &ScanConfigKey) -> CacheKey {
         let mut parts: Vec<String> = Vec::new();
         for (tag, vals) in [

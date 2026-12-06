@@ -74,6 +74,11 @@
       "kind": "requires",
       "target": "requirements.requirement.unresolved-target-identity-is-a-name",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.code-type-comes-from-built-in-defaults",
+      "properties": {}
     }
   ],
   "in": []

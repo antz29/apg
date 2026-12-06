@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "cobol-driver",
-  "body": "The apg scan driver's COBOL arm: the detector entry and language id, the spawn with -std and --copy-path, the cobol.dialect key, and the dialect folded into the scan cache key.",
+  "body": "The apg scan driver's COBOL arm: the language id, the spawn with -std and --copy-path, the cobol.dialect key, and the dialect folded into the scan cache key.",
   "properties": {},
   "out": [
     {

@@ -72,11 +72,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.restricted-scan-keeps-every-item",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.rename-prunes-feedback-on-the-old-fqn",
       "properties": {}
     }

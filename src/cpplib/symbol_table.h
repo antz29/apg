@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-// ── Global scanner state: opaque-id registry + target-set gate ───────
+// ── Global scanner state: opaque-id registry ─────────────────────────
 //
 // This header is the single home for the scanner's mutable globals. The
 // `fs` alias is the one filesystem alias for the whole translation unit
@@ -38,46 +38,10 @@ static std::unordered_map<std::string, std::string> funcIDByFqn;
 // unresolvedSeen deduplicates unresolved node records by fqn.
 static std::unordered_set<std::string> unresolvedSeen;
 
-// ── Target-set emission filter (the pinned hand-off) ─────────────────
-//
-// `--targets <file>` carries a UTF-8, newline-delimited list of absolute
-// source-file paths. An absent flag or an empty file means NO filter — the
-// byte-identical full-scan stream. Otherwise only the target files' facts are
-// emitted; the full parse still supplies the resolution context
-// (global.constraint.frontend-full-context: resolve against the full context,
-// filter only emission). Directory modules and namespace module records carry
-// no location and are not part of any per-file fact unit, so — like the Go
-// frontend's module hierarchy — they are emitted verbatim for the whole graph
-// (the ingestor's cached-fact splice relies on the full module set being
-// present). Only the per-file node/edge/unresolved facts are filtered.
-static bool targetFilterActive = false;
-static std::unordered_set<std::string> targetFiles;  // normalized absolute paths
-static std::unordered_set<std::string> emittedIds;   // ids of target-file decls
-// id -> the canonical FQN the ingestor will render for that node (only built
-// under a target set). Used when a cross-file edge endpoint is not emitted.
-static std::unordered_map<std::string, std::string> idFqn;
-
-// Normalizes a path for target-set comparison. Lexical only: both the hand-off
-// and the walked paths are absolute, so no filesystem resolution is needed.
-static std::string normalized_path(const std::string &p) {
-    return fs::path(p).lexically_normal().string();
-}
-
-// True when `path` is in the target set, or when no filter is in force.
-static bool is_target_file(const std::string &path) {
-    if (!targetFilterActive) return true;
-    return targetFiles.count(normalized_path(path)) > 0;
-}
-
-// The endpoint to use for an edge: the opaque id when the target node is part
-// of the emitted (target) set, else the node's canonical FQN. The ingestor
-// resolves a bare FQN against the reused cached unit, so a cross-file edge
-// authored by a target file survives the incremental splice. With no filter in
-// force this is always the id — byte-identical to the full scan.
-static std::string edge_endpoint(const std::string &fqn, const std::string &id) {
-    if (!targetFilterActive || emittedIds.count(id)) return id;
-    auto it = idFqn.find(id);
-    return it != idFqn.end() ? it->second : fqn;
+// The endpoint to use for an edge: with the target-set hand-off retired, every
+// endpoint is the emitting node's opaque id.
+static std::string edge_endpoint(const std::string & /*fqn*/, const std::string &id) {
+    return id;
 }
 
 // ── Unified-schema emission ──────────────────────────────────────────
@@ -102,9 +66,5 @@ static void reset_scan_state() {
     funcID.clear();
     funcIDByFqn.clear();
     unresolvedSeen.clear();
-    targetFilterActive = false;
-    targetFiles.clear();
-    emittedIds.clear();
-    idFqn.clear();
     parser = nullptr;
 }

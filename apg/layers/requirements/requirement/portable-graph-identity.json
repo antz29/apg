@@ -14,11 +14,6 @@
     },
     {
       "kind": "contains",
-      "target": "requirements.requirement.classification-config-in-cache-key",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "requirements.requirement.cpp-module-identity-atomicity",
       "properties": {}
     },

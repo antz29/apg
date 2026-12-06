@@ -2,17 +2,12 @@
   "layer": "domain",
   "type": "service",
   "name": "graph-identity",
-  "body": "The capability that names repository content portably: repo-relative file and module identities, the language roots, and the classification identity folded into the cache key.",
+  "body": "The capability that names repository content portably: repo-relative file and module identities, the language roots, and the built-in code-type classification.",
   "properties": {},
   "out": [
     {
       "kind": "driven-by",
       "target": "requirements.requirement.absolute-paths-at-tool-boundary",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.classification-config-in-cache-key",
       "properties": {}
     },
     {
@@ -113,6 +108,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.config-ignore-change-invalidates-recorded-reuse",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.code-type-comes-from-built-in-defaults",
       "properties": {}
     }
   ],

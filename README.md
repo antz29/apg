@@ -39,9 +39,11 @@ Scanner (per language / structural) → Rust ingestor → apg/.trans/db.lbug
   TypeScript compiler, or Roslyn); C++ is heuristic (tree-sitter), and
   unresolvable refs become
   `UnresolvedTarget` nodes rather than guessed FQNs.
-- **Multi-language codebases in one graph** — `apg scan` auto-detects every
-  language present and merges their graphs into a single `apg/.trans/db.lbug` (a Go
-  backend + TS frontend repo is one database, not two).
+- **Multi-language codebases in one graph** — every installed frontend runs on
+  every scan over the whole scan root and their graphs merge into a single
+  `apg/.trans/db.lbug` (a repo with only Go still runs the other installed
+  frontends, which claim nothing; a Go backend + TS frontend repo is one
+  database, not two).
 - **Everything is included** — tests, generated, and vendored code are scanned;
   filter by `code_type` (`src`, `test`, `generated`, `external`, and the
   structural `config`/`docs`) in queries.
@@ -233,8 +235,8 @@ apg query "MATCH (m:Module) RETURN m.fqn LIMIT 10"
 
 Sets up the project:
 
-- creates `apg/` with a default `config.json` (classification rules + a
-  binary-managed `version` field) and the gitignored `apg/.trans/`,
+- creates `apg/` with a default `config.json` (a binary-managed `version`
+  field) and the gitignored `apg/.trans/`,
   `apg/.worktrees/` and `apg/.scratch/`, and scaffolds the repo `.gitignore`
   for all three (`apg/.trans/`, `apg/.worktrees/`, `apg/.scratch/`; added if
   missing, other lines untouched),
@@ -286,47 +288,34 @@ opencode **v2** only — the `~/.config/opencode/` layout and the
 
 ### 2. `apg scan [dir] [options]`
 
-Runs the scanner + ingestor for the project in `dir` (default: current
-directory). Language is auto-detected from the source files — **every language
-present** in a multi-language repo is scanned and merged into one graph. A scan
-always includes the bundled structural streams when `structfrontend` is
-installed, and an auto-detected scan (no `--language`) also includes every
-`.opencode/agents/` definition when `agentfrontend` is installed — the
-definitions landing as `Agent` nodes. `--language` accepts one or more
-comma-separated values: `java`, `go`, `cpp`, `rust`, `ts`, `csharp`, `py`,
-`cobol`, `sql`, `ps`, `terraform`, `bicep`; PowerShell (`ps`) claims
-`.ps1`/`.psm1`/`.psd1` in any letter case, Terraform claims `.tf`/`.tfvars`/
-`.tf.json`/`.tfvars.json`/`.tofu`/`.tofu.json`/`.tftest.hcl`/`.tofutest.hcl`/
-`.terraform.lock.hcl` and Bicep claims `.bicep`/`.bicepparam`, all in any letter
-case.
+Runs the pipeline for the project in `dir` (default: current directory). There
+is no runtime source filter: **every installed frontend runs over the whole base
+tree on every scan** and merges into one `apg/.trans/db.lbug` (a Go backend + TS
+frontend repo is one database, not two). A scan includes the bundled structural
+streams when `structfrontend` is installed, and every `.opencode/agents/`
+definition when `agentfrontend` is installed — the definitions landing as
+`Agent` nodes. Each frontend self-walks the base tree and claims the files its
+declared globs match; PowerShell claims `.ps1`/`.psm1`/`.psd1`, Terraform claims
+`.tf`/`.tfvars`/`.tf.json`/`.tfvars.json`/`.tofu`/`.tofu.json`/`.tftest.hcl`/
+`.tofutest.hcl`/`.terraform.lock.hcl` and Bicep claims `.bicep`/`.bicepparam`,
+all in any letter case.
 
-`--module` restricts the scan to the named directory and its subtree
-(repeatable): a relative value resolves against the scan root, while an
-absolute value passes through unchanged. A value naming a missing directory or
-a non-directory fails the scan with a named error. Every frontend apg ships
-honours the flag — the code languages (`java`, `go`, `cpp`, `rust`, `ts`/`js`,
-`csharp`, `py`, `cobol`, `sql`, `ps`, `terraform`, `bicep`), the agent-definition frontend and every
-bundled structural stream (`md`, `sh`, `yaml`, `json`, `toml`, `xml`,
-`dockerfile`, `makefile`, `ini`, `sln`, `misc`) — so it is not confined to the
-monorepo languages. TypeScript is the one granularity exception: its arm
-selects whole npm packages, so a value at or above a package root selects that
-package's subtree, while a value inside a package (e.g. `packages/app/src`)
-selects nothing.
+The only exclusions are the built-in prunes — `.gitignore`, `.git`, `target`,
+`node_modules`, `.worktrees` and the top-level `apg/` — plus the `ignore` list in
+`apg/config.json`. There is no `--language`, `--exclude-path`, `--module` or
+positional blacklist; to exclude paths, list them in `ignore` (see
+[Configuration](#configuration)).
 
 ```
 apg scan
-apg scan --language go /path/to/project
-apg scan --language go,ts /path/to/project   # mixed repo, one graph
-apg scan --exclude-path "**/*_test.go" --exclude-path "vendor/**"
-apg scan --module dir1 --module dir2     # restrict the scan to the dir1 and dir2 subtrees
-apg scan --no-build-scripts              # Rust only: skip build scripts + proc-macro server
-apg scan --language cobol --std ibm --copy-path copybooks --copy-path shared/cpy
-                                         # COBOL: --std <dialect> overrides cobol.dialect in apg/config.json for this run
-                                         # (cobol85 default; cobol2002, cobol2014, ibm; cobol2023 refused);
-                                         # --copy-path <dir> is a repeatable copybook search directory
-apg scan --no-progress                   # silence the live progress stream
-apg scan --force                         # true rebuild: discard db.lbug, bypass the fast path and fact cache, re-run every frontend (sources and apg/layers untouched)
-apg scan . example.com/pkg other.prefix  # blacklist FQN prefixes (after the dir)
+apg scan /path/to/project                 # scan a project other than the cwd
+apg scan --no-build-scripts               # Rust only: skip build scripts + proc-macro server
+apg scan --std ibm --copy-path copybooks --copy-path shared/cpy
+                                          # COBOL: --std <dialect> overrides cobol.dialect in apg/config.json for this run
+                                          # (cobol85 default; cobol2002, cobol2014, ibm; cobol2023 refused);
+                                          # --copy-path <dir> is a repeatable copybook search directory
+apg scan --no-progress                    # silence the live progress stream
+apg scan --force                          # true rebuild: discard db.lbug, bypass the fast path and fact cache, re-run every frontend (sources and apg/layers untouched)
 ```
 
 While it runs, `apg scan` streams live progress on **stderr** (never into
@@ -751,43 +740,20 @@ operation edge.
 
 ## Configuration
 
-`apg/config.json` (or a legacy `apg.json` at the project root) customizes
-code-type classification and the structural scanner's file scope. Built-in
-defaults per language (test/generated/external) apply when no config is
-present. For Rust: `test` = `*_test.rs` or a `test`/`tests` path segment;
-`generated` = `gen`/`generated` segment; `external` = `vendor`. Shape:
+`apg/config.json` (or a legacy `apg.json` at the project root) carries only the
+scan `ignore` list (below) and the `cache` section (described under *Cache
+materialisation at project start*). There is no `default`/`types`/`structural`
+key — code-type classification is **built-in-only**: every file is classified by
+the built-in per-language rules (test/generated/external; for Rust, `test` =
+`*_test.rs` or a `test`/`tests` path segment, `generated` = `gen`/`generated`
+segment, `external` = `vendor`). A legacy config that still carries those keys
+is accepted but ignored, classified by the same built-in rules.
 
 ```json
 {
-  "default": "src",
-  "types": [
-    { "name": "test", "globs": ["**/test/**", "**/*_test.go"], "names": ["Test*"] },
-    { "name": "generated", "globs": ["**/*.pb.go", "**/gen/**"] },
-    { "name": "external", "globs": ["vendor/**"] }
-  ],
-  "ignore": ["dist/**"],
-  "structural": {
-    "include": ["docs/**", "src/**"],
-    "exclude": ["**/*.min.js"],
-    "code_type": "config"
-  }
+  "ignore": ["dist/**"]
 }
 ```
-
-First matching `types` rule wins; otherwise `default`. `globs` match the full
-path; `names` match the node simple name or FQN.
-
-The optional **`structural`** section is orthogonal to `default`/`types`: it
-scopes *which files the bundled structural scanner claims* and the `code_type`
-it assigns them. `include`/`exclude` are globs matched against the repo-relative
-path (`*` matches any run including `/`, `?` a single character); an empty
-`include` claims everything the extension taxonomy routes, a non-empty `include`
-is an allowlist, and `exclude` always wins. The section is **on by default** —
-with no `structural` section, every tracked text/config/packaging file the code
-frontends don't claim is graphed. Structural records take the `code_type`
-`config` unless `code_type` overrides it — except Markdown (`md`), which keeps
-the built-in `docs` classification; a matching `types` rule still takes
-precedence over this structural fallback.
 
 The optional **`ignore`** list excludes matching paths from the whole scan. It
 is an array of gitignore-format patterns matched against repository-relative
@@ -799,9 +765,9 @@ excludes cannot be re-opened by a later `!` entry. Matching files and
 directories — the module scaffolding of a matched directory included — are
 dropped from every code, structural and agent stream (git-tracked paths
 included) on a plain `apg scan` and on the main rebuild after `apg project
-merge`. The key is additive: an absent key excludes nothing. It composes with
-`--exclude-path`, the positional FQN blacklist and `structural.exclude`, each of
-which stays a narrower exclusion that adds to it.
+merge`. The key is additive: an absent key excludes nothing. It is the only
+repository-configurable scan exclusion — no CLI flag or other config key
+composes with it.
 
 ### Cache materialisation at project start
 

@@ -1,0 +1,61 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "scan-orchestration",
+  "body": "The capability that runs every installed frontend on every scan, each frontend exposing its declared globs through `--list-globs` and self-walking the ignore-scoped base tree, with zero runtime source filters.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scanner-self-walks-the-base-tree",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-runs-every-installed-frontend",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.frontend-exposes-declared-globs",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-cli-offers-no-runtime-source-filter",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.scan-driver",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.structural-scanner-crate",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.language-registry",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.agent-frontend-artifact",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.java-class-cache",
+      "properties": {}
+    }
+  ]
+}

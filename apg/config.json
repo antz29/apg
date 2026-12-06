@@ -15,22 +15,5 @@
     "rearmBelowPercent": 10,
     "replaceMode": "handover-plus-tail"
   },
-  "default": "src",
-  "types": [
-    {
-      "globs": [
-        "tests/**",
-        "**/tests/**",
-        "**/tests.rs",
-        "**/*.test.ts",
-        "**/*.test.tsx",
-        "**/*_test.go",
-        "**/*Test.java",
-        "**/*Tests.java",
-        "**/*_test.rs"
-      ],
-      "name": "test"
-    }
-  ],
   "version": "0.35.0"
 }

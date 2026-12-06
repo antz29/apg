@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "code-type-comes-from-built-in-defaults",
+  "body": "Every code node's `code_type` comes from the built-in per-language defaults, which the scan's reuse identity digests, so a change to those defaults reruns the frontends rather than reusing facts recorded under the other defaults.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-identity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.graph-consumer",
+      "properties": {}
+    }
+  ]
+}

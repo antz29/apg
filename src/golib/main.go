@@ -12,28 +12,26 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--list-globs" {
+		fmt.Fprintln(os.Stdout, `{"streams":[{"language":"go","globs":["*.go"],"residual":false}]}`)
+		return
+	}
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: gofrontend <dir> [--module <dir>]... [--targets <file>] [--cache-dir <dir>] [exclude...]\n")
+		fmt.Fprintf(os.Stderr, "Usage: gofrontend <dir> [--cache-dir <dir>] [exclude...]\n")
 		os.Exit(1)
 	}
 	root, _ := filepath.Abs(os.Args[1])
 
-	// Parse --module <dir> pairs, --id-prefix, and the target-set hand-off
-	// flags (the pinned interface); remaining args are excludes.
-	var moduleDirs []string
+	// The frontend self-walks the base tree: the trailing bare arguments are the
+	// core's ignore paths (and any exclude), and --cache-dir names the per-scan
+	// toolchain cache. There is no target list and no --module restriction.
 	var excludes []string
-	var targetsPath, cacheDir string
+	var cacheDir string
 	args := os.Args[2:]
 	for i := 0; i < len(args); i++ {
 		switch {
-		case args[i] == "--module" && i+1 < len(args):
-			moduleDirs = append(moduleDirs, args[i+1])
-			i++
 		case args[i] == "--id-prefix" && i+1 < len(args):
 			idPrefix = args[i+1]
-			i++
-		case args[i] == "--targets" && i+1 < len(args):
-			targetsPath = args[i+1]
 			i++
 		case args[i] == "--cache-dir" && i+1 < len(args):
 			cacheDir = args[i+1]
@@ -55,22 +53,9 @@ func main() {
 		}
 	}
 
-	// The target set is an EMISSION filter only. The full module graph below is
-	// still loaded and type-checked so every reference resolves exactly
-	// (global.constraint.frontend-full-context). An absent flag or an empty
-	// file means NO filter (the byte-identical full-scan stream).
-	var targets fileSet
-	if targetsPath != "" {
-		ts, err := readTargetSet(targetsPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not read targets %s: %v\n", targetsPath, err)
-		} else if len(ts) > 0 {
-			targets = ts
-		}
-	}
-
-	// Discover modules under root (or restricted to --module dirs).
-	mods := discoverModules(root, moduleDirs)
+	// Self-walk: discover every project module under root, then load and
+	// type-check each module's packages so every reference resolves exactly.
+	mods := discoverModules(root)
 	if len(mods) == 0 {
 		fmt.Fprintf(os.Stderr, "No Go modules found under %s; nothing to scan\n", root)
 		return
@@ -126,12 +111,11 @@ func main() {
 		return projectPkgs[i].PkgPath < projectPkgs[j].PkgPath
 	})
 
-	// Module records are GLOBAL scaffolding, emitted for every loaded package
-	// regardless of the emission filter: they carry no location and so are not
-	// part of any per-file fact unit (the shared store records units per file),
-	// and a full scan's module set + Module->Module hierarchy must be present
-	// verbatim for the incremental graph to equal a full scan. Only the
-	// per-file declaration/reference facts are filtered.
+	// Module records are GLOBAL scaffolding, emitted for every loaded package:
+	// they carry no location and so are not part of any per-file fact unit (the
+	// shared store records units per file), and a full scan's module set +
+	// Module->Module hierarchy must be present verbatim for the incremental graph
+	// to equal a full scan.
 	for _, p := range projectPkgs {
 		mod := moduleForPkg(p.PkgPath, mods)
 		if mod == "" {
@@ -140,5 +124,5 @@ func main() {
 		emitPkgHierarchy(p.PkgPath, mod, enc, emittedPkg)
 	}
 
-	emitFacts(projectPkgs, mods, modSet, targets, excludes)
+	emitFacts(projectPkgs, mods, modSet, excludes)
 }

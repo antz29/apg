@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "base-set-is-the-walk-minus-the-ignore-list",
+  "body": "The scan's base set is the walked tree minus the ignore list, which is the config `ignore` patterns plus the built-in `.gitignore`, `.git`, `target`, `node_modules`, `.worktrees` and top-level-`apg` prunes.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-hygiene",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    }
+  ]
+}

@@ -1557,9 +1557,10 @@ mod unit {
             CodeRefStatus::Real
         );
 
-        // `js` is the unified JS/TS frontend's SECOND id — a JS-only repo
-        // scans under `js` (not `ts`), and `available_languages` lists both —
-        // so the tolerance must cover it.
+        // `js` is a tolerated legacy vocabulary entry: the unified frontend now
+        // scans every `.js` file under `ts` only (it is no longer produced by
+        // `available_languages`), but a `js.`-rooted FQN from an older scan
+        // must still strip/tolerate, so `LANGUAGE_ROOTS` keeps it.
         let js_rooted = code_universe(&["js.repo.calc.jsOuter"]);
         assert_eq!(
             classify_code_ref("repo.calc.jsOuter", &js_rooted, &planned),

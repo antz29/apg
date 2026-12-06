@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-time-toolchain-preflight",
-  "body": "A scan that selects a language whose frontend artefact is installed but whose scan-time toolchain is absent from the path reports a clear, actionable error naming the missing toolchain and the language.",
+  "body": "A scan checks every installed frontend's scan-time toolchain before spawning it, and a missing toolchain fails the scan loudly with an error naming the toolchain and its language.",
   "properties": {
     "feature": "frontend-dependencies"
   },

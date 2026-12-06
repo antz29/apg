@@ -1,9 +1,6 @@
 //! Canonical identity rendering: dotted module identities and the ingestor's
 //! canonical function/struct FQNs (SPEC §4).
 
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-
 /// Dotted module identity from the file's stem and its init-bearing ancestor
 /// directory names in NEAREST-FIRST order. `__init__.py`/`__init__.pyi`
 /// contribute only their package path; every other file appends its stem.
@@ -45,13 +42,4 @@ pub(crate) fn canonical_function_fqn(
 /// Canonical FQN for a class: always `parent.name`.
 pub(crate) fn canonical_struct_fqn(parent: &str, name: &str) -> String {
     format!("{parent}.{name}")
-}
-
-/// Maps an impact-set of absolute target paths to their module identities
-/// (pure seam for the package/module-granularity emission filter).
-pub(crate) fn identities_from_targets<F>(targets: &[PathBuf], identity_of: F) -> HashSet<String>
-where
-    F: Fn(&Path) -> String,
-{
-    targets.iter().map(|p| identity_of(p.as_path())).collect()
 }

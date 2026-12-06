@@ -1386,7 +1386,9 @@ test.skipIf(!enabled)(
 )
 
 // The `apg_scan` tool forwards its `dialect` input as `--std <dialect>` (and
-// nothing when omitted), mirroring the stub-argv pattern above.
+// nothing when omitted), and never spawns the removed flags (`--language`,
+// `--module`, `--exclude-path`, positional blacklist) — the scan CLI is
+// flagless. Mirrors the stub-argv pattern above.
 test.skipIf(!enabled)(
   "e2e: apg_scan passes dialect to the spawned scan as --std only when set",
   async () => {
@@ -1410,15 +1412,25 @@ test.skipIf(!enabled)(
       expect(added).toHaveLength(1)
       const tool = added[0]
 
+      // The removed inputs are passed here ON PURPOSE: the reduced schema must
+      // ignore them, so the spawned argv carries only --std and never
+      // --language/--module/--exclude-path or a positional blacklist.
       expect(
         await tool.execute!(
-          { project: "suite-scan", language: "cobol", dialect: "cobol2002" },
+          {
+            project: "suite-scan",
+            dialect: "cobol2002",
+            language: "cobol",
+            modules: "src",
+            excludePath: "vendor/**",
+            blacklist: "pkg.Old",
+          },
           v2Context(repo),
         ),
       ).toEqual({
         content: "Scan completed successfully.",
       })
-      expect(argv()).toEqual(["scan", worktree, "--language", "cobol", "--std", "cobol2002"])
+      expect(argv()).toEqual(["scan", worktree, "--std", "cobol2002"])
 
       expect(await tool.execute!({ project: "suite-scan" }, v2Context(repo))).toEqual({
         content: "Scan completed successfully.",

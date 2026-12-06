@@ -2,34 +2,9 @@
   "layer": "requirements",
   "type": "user",
   "name": "scan-operator",
-  "body": "A person or agent who runs apg scan over a repository and may restrict it to one module subtree, reading the resulting program graph.",
+  "body": "A person or agent who runs apg scan over a repository and reads the resulting program graph, including the warning about each file outside every explicit claim.",
   "properties": {},
   "out": [
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.freshness-honours-the-requested-module-selection",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.module-flag-documented-surface",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.module-flag-invalid-selection-fails-loudly",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.module-flag-resolves-against-the-scan-root",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.module-flag-restricts-the-scan-subtree",
-      "properties": {}
-    },
     {
       "kind": "requires",
       "target": "requirements.requirement.config-ignore-pattern-syntax",
@@ -72,12 +47,57 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.config-ignore-composes-with-narrower-exclusions",
+      "target": "requirements.requirement.config-ignore-key-is-additive",
       "properties": {}
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.config-ignore-key-is-additive",
+      "target": "requirements.requirement.scan-runs-every-installed-frontend",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scanner-self-walks-the-base-tree",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.wildcard-only-files-stay-graphed",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.frontend-exposes-declared-globs",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-cli-offers-no-runtime-source-filter",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.leftover-warning-marks-wildcard-only-files",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.claim-precedence-orders-glob-owners",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-config-scope-is-ignore-only",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.ignore-is-the-only-configurable-scan-exclusion",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.base-set-is-the-walk-minus-the-ignore-list",
       "properties": {}
     }
   ],

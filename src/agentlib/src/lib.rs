@@ -9,9 +9,8 @@
 //! out and needs nothing on `PATH` at scan time.
 //!
 //! Usage: `agentfrontend <dir> [--id-prefix <p>] [--exclude-path <glob>]...
-//! [--module <dir>]... [exclude...]`.
+//! [exclude...]`.
 
-use std::collections::HashSet;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -44,16 +43,10 @@ pub fn write_rec<W: Write>(w: &mut W, rec: &Rec) -> io::Result<()> {
 
 /// The agent frontend's claim scope: from the checkout's repo-relative file
 /// listing (each file's line count supplied by the stream writer's walk), the
-/// definition files directly in `.opencode/agents/` that lie at or under one of
-/// the `--module` subtree roots alone — never a path outside it. `root` is the
-/// scan root the repo-relative paths resolve against, and an empty `modules` is
-/// no selection. Yields `(repo-relative path, extension-stripped stem,
-/// start_line, end_line)` per definition, sorted by path.
-pub fn collect_definitions(
-    root: &Path,
-    modules: &[PathBuf],
-    files: &[(String, u32)],
-) -> Vec<(String, String, u32, u32)> {
+/// definition files directly in `.opencode/agents/` alone — never a path outside
+/// it and never a nested child. Yields `(repo-relative path, extension-stripped
+/// stem, start_line, end_line)` per definition, sorted by path.
+pub fn collect_definitions(files: &[(String, u32)]) -> Vec<(String, String, u32, u32)> {
     const DIR: &str = ".opencode/agents/";
     let mut defs: Vec<(String, String, u32, u32)> = files
         .iter()
@@ -62,13 +55,6 @@ pub fn collect_definitions(
             // One normal component: a direct child, never a traversal.
             if name.is_empty() || name.contains('/') || name == "." || name == ".." {
                 return None;
-            }
-            // The selection: at or under one of the resolved subtree roots.
-            if !modules.is_empty() {
-                let absolute = root.join(path);
-                if !modules.iter().any(|m| absolute.starts_with(m)) {
-                    return None;
-                }
             }
             let stem = Path::new(name).file_stem()?.to_string_lossy().into_owned();
             Some((path.clone(), stem, 1, (*lines).max(1)))
@@ -117,30 +103,22 @@ pub fn emit_stream<W: Write>(w: &mut W, defs: &[(String, String, u32, u32)]) -> 
     Ok(())
 }
 
-/// Parsed command line: the project dir, the scan driver's flags, and its
-/// `--targets <file>` hand-off path in `targets_path` (newline-delimited
-/// absolute source paths under the pinned FrontendHandoff contract).
+/// Parsed command line: the project dir, the id prefix and the `--exclude-path`
+/// globs (the ignore list the scan driver forwards as bare trailing arguments).
 pub struct Args {
     pub root: PathBuf,
     pub id_prefix: String,
     pub excludes: Vec<String>,
-    pub targets_path: Option<String>,
-    /// The `--module` subtree selection, each value resolved against `root`
-    /// (an absolute value passes through unchanged); empty means no selection.
-    pub modules: Vec<PathBuf>,
 }
 
 fn usage() -> String {
-    "usage: agentfrontend <dir> [--id-prefix <p>] [--exclude-path <glob>]... [--module <dir>]... [exclude...]"
+    "usage: agentfrontend <dir> [--id-prefix <p>] [--exclude-path <glob>]... [exclude...]"
         .to_string()
 }
 
 /// Parses the frontend command line into `Args`. The scan driver forwards
-/// `--exclude-path` values as bare arguments; the explicit flag form and the
-/// driver's hand-off flags are accepted too. `targets_path` is `None` by
-/// default and carries the driver's `--targets <file>` hand-off path, and each
-/// `--module` value joins the scan root into `modules` (an absolute value
-/// passes through unchanged), while `--cache-dir`/`--cache-key` stay
+/// the ignore list as bare trailing arguments; the explicit `--exclude-path`
+/// form is accepted too, while `--cache-dir`/`--cache-key` stay
 /// accepted-and-ignored.
 ///
 /// ```
@@ -152,9 +130,17 @@ fn usage() -> String {
 /// assert_eq!(args.root, std::path::PathBuf::from("repo"));
 /// assert_eq!(args.id_prefix, "a1");
 /// assert_eq!(args.excludes, vec!["*.md".to_string(), "vendor".to_string()]);
-/// assert_eq!(args.targets_path, None);
 /// ```
 pub fn parse_args(argv: &[String]) -> Result<Args, String> {
+    // `--list-globs`: report the claim scope and exit without scanning. One
+    // stream, non-residual. The consumer applies direct-child semantics to
+    // the trailing component (it excludes `/`), which `*` alone cannot express.
+    if argv.len() == 1 && argv[0] == "--list-globs" {
+        println!(
+            r#"{{"streams":[{{"language":"agent","globs":[".opencode/agents/*"],"residual":false}}]}}"#
+        );
+        std::process::exit(0);
+    }
     let Some(first) = argv.first() else {
         return Err(usage());
     };
@@ -162,8 +148,6 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
         root: PathBuf::from(first),
         id_prefix: "n".to_string(),
         excludes: Vec::new(),
-        targets_path: None,
-        modules: Vec::new(),
     };
     let mut i = 1;
     while i < argv.len() {
@@ -189,31 +173,8 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
                     i += 1;
                 }
             },
-            // The driver's target-list hand-off, kept for the run-time filter.
-            "--targets" => match next {
-                Some(v) => {
-                    args.targets_path = Some(v);
-                    i += 2;
-                }
-                None => i += 1,
-            },
-            // The pinned front-end hand-off: `--module` is the subtree
-            // selection, resolved against the scan root (an absolute value
-            // passes through unchanged). `--cache-dir`/`--cache-key` are
-            // accepted for the hand-off, then ignored: the agent stream has no
-            // native cache.
-            "--module" => match next {
-                Some(v) => {
-                    let value = PathBuf::from(v);
-                    args.modules.push(if value.is_absolute() {
-                        value
-                    } else {
-                        args.root.join(value)
-                    });
-                    i += 2;
-                }
-                None => i += 1,
-            },
+            // `--cache-dir`/`--cache-key` are accepted for the hand-off, then
+            // ignored: the agent stream has no native cache.
             "--cache-dir" | "--cache-key" => match next {
                 Some(_) => i += 2,
                 None => i += 1,
@@ -247,9 +208,8 @@ pub fn main() {
 /// Emits the agent stream: probe the claim path one component at a time
 /// (`.opencode` then `.opencode/agents`) with `symlink_metadata`, declining the
 /// run when a component is absent, a symlink or not a directory; otherwise read
-/// the directory's direct regular children, keep only the `--module` selection,
-/// apply `--exclude-path` globs and the `--targets` list, and emit over a
-/// buffered stdout.
+/// the directory's direct regular children, apply the ignore-list globs, and
+/// emit over a buffered stdout.
 pub fn run(args: Args) -> io::Result<()> {
     let agents_dir = args.root.join(".opencode/agents");
     for dir in [args.root.join(".opencode"), agents_dir.clone()] {
@@ -261,20 +221,7 @@ pub fn run(args: Args) -> io::Result<()> {
         }
     }
 
-    // The pinned `--targets` hand-off: newline-delimited absolute paths. An
-    // absent flag, an unreadable file or an empty list is no filter.
-    let target_set = args.targets_path.as_deref().and_then(|path| {
-        let text = std::fs::read_to_string(path).ok()?;
-        let set: HashSet<PathBuf> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(PathBuf::from)
-            .collect();
-        (!set.is_empty()).then_some(set)
-    });
-
-    // The driver's `--exclude-path` form: a whole-value glob where `*` matches
+    // The ignore list: a whole-value glob where `*` matches
     // any run (including `/`) and `?` a single character.
     let excluded = |identity: &str| -> bool {
         args.excludes.iter().any(|pat| {
@@ -326,11 +273,6 @@ pub fn run(args: Args) -> io::Result<()> {
             continue;
         }
         let abs = args.root.join(&identity);
-        if let Some(set) = &target_set {
-            if !set.contains(&abs) {
-                continue;
-            }
-        }
         let Ok(bytes) = std::fs::read(&abs) else {
             continue;
         };
@@ -343,20 +285,7 @@ pub fn run(args: Args) -> io::Result<()> {
         files.push((identity, lines));
     }
 
-    // The `--module` selection resolved once for the claim comparison: the
-    // canonical form where the filesystem can resolve it (so `..`-bearing and
-    // symlinked paths select the same subtree), else a lexical absolute path.
-    // The walk above keeps `args.root` verbatim, so `--targets` matching and
-    // the symlink probes are unchanged.
-    let absolute = |p: &Path| -> PathBuf {
-        std::fs::canonicalize(p)
-            .or_else(|_| std::path::absolute(p))
-            .unwrap_or_else(|_| p.to_path_buf())
-    };
-    let selection_root = absolute(&args.root);
-    let modules: Vec<PathBuf> = args.modules.iter().map(|m| absolute(m)).collect();
-
-    let defs = collect_definitions(&selection_root, &modules, &files);
+    let defs = collect_definitions(&files);
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
     emit_stream(&mut writer, &defs)?;

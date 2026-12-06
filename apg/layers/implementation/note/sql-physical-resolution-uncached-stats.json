@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "sql-physical-resolution-uncached-stats",
-  "body": "`SchemaEmitter.Physical` stats every path component of every target with no cache, so a long `--targets` list performs one component walk per target per scan. Upgrade when per-scan target-list sizes make those stats measurable.",
+  "body": "`SchemaEmitter.Physical` stats every path component of every target with no cache, so a long self-walked file set performs one component walk per target per scan. Upgrade when per-scan self-walked file-set sizes make those stats measurable.",
   "properties": {},
   "out": [
     {

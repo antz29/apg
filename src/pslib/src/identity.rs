@@ -1,7 +1,7 @@
 //! Whole-tree naming and FQN disambiguation: every record's emitted name and
-//! parent key, computed over the whole claimed tree before any `--targets`
-//! filtering. Keys are psfrontend's unrooted identities (the ingestor renders
-//! `ps.` + key).
+//! parent key, computed over the whole claimed tree the frontend self-walks,
+//! before any record is emitted. Keys are psfrontend's unrooted identities (the
+//! ingestor renders `ps.` + key).
 
 use std::collections::{BTreeSet, HashMap};
 

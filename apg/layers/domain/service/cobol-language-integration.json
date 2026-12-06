@@ -22,11 +22,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.cobol-scan-language-flag",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.cobol-scan-flags",
       "properties": {}
     },

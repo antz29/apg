@@ -12,8 +12,8 @@ use super::prepare::State;
 /// manifest, the scan record, each file's fact unit, and the portable indexes.
 ///
 /// `targets_rel` is the FINAL re-emission target set (checkout-relative)
-/// — the SAME set that drove the frontend `--targets` hand-off and the DB
-/// splice, threaded through and never re-derived. On the incremental path
+/// — the SAME set that drove the DB splice, threaded through and never
+/// re-derived. On the incremental path
 /// (non-empty) only the re-emitted/target files' units are (re)written; on a
 /// full scan (empty) every located file's unit is written so the shared store
 /// stays complete and reusable. A target the assembled graph does not carry is

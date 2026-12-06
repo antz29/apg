@@ -10,7 +10,9 @@
 //!
 //! The gate **blocks — it never warns**. `apg init` is the upgrade act: it
 //! re-runs idempotently, writes the current version into `apg/config.json`
-//! (the user's code_type rules untouched), and scaffolds the layout. Patch
+//! (only the binary-managed `version` field is written; the `cache`/`ignore`
+//! sections are preserved; code-type classification is built-in-only), and
+//! scaffolds the layout. Patch
 //! versions never matter: `0.10.3` and `0.10.99` layouts are both fine for a
 //! `0.10.4` binary. Full upgrade instructions ship as a suite doc
 //! (`~/.config/opencode/lib/apg-upgrade.md`, installed by `apg init`); the block
@@ -110,11 +112,11 @@ pub fn block_message(
     let doc = format!(" See the upgrade guide at {UPGRADE_DOC}.");
     match block {
         VersionBlock::Unversioned => format!(
-            "refused: {} declares no layout version — its binary-managed `version` field is missing (a pre-versioning layout, or one never created by `apg init`), and apg {binary_version} does not touch unversioned layouts. Fix: run `apg init` (writes the version; your code_type rules are untouched), then {retry}.{doc}",
+            "refused: {} declares no layout version — its binary-managed `version` field is missing (a pre-versioning layout, or one never created by `apg init`), and apg {binary_version} does not touch unversioned layouts. Fix: run `apg init` (writes the version; your `cache`/`ignore` config is preserved), then {retry}.{doc}",
             path.display()
         ),
         VersionBlock::Malformed { raw } => format!(
-            "refused: {} declares layout version `{raw}`, which is not a valid version — apg {binary_version} cannot tell which layout format it is. Fix: run `apg init` (rewrites the binary-managed `version` field; your code_type rules are untouched), then {retry}.{doc}",
+            "refused: {} declares layout version `{raw}`, which is not a valid version — apg {binary_version} cannot tell which layout format it is. Fix: run `apg init` (rewrites the binary-managed `version` field; your `cache`/`ignore` config is preserved), then {retry}.{doc}",
             path.display()
         ),
         VersionBlock::Mismatch {
@@ -131,7 +133,7 @@ pub fn block_message(
                 )
             } else {
                 format!(
-                    "refused: {} declares layout version {layout_version}, but this apg is {binary_version} — the layout's major.minor ({layout_major}.{layout_minor}) does not match the binary's ({bin_major}.{bin_minor}); the layout predates this apg line. Fix: upgrade the layout by re-running `apg init` (idempotent: writes the current version; your code_type rules are untouched), then {retry}.{doc}",
+                    "refused: {} declares layout version {layout_version}, but this apg is {binary_version} — the layout's major.minor ({layout_major}.{layout_minor}) does not match the binary's ({bin_major}.{bin_minor}); the layout predates this apg line. Fix: upgrade the layout by re-running `apg init` (idempotent: writes the current version; your `cache`/`ignore` config is preserved), then {retry}.{doc}",
                     path.display()
                 )
             }
@@ -178,8 +180,10 @@ pub fn require_layout_version(apg_root: &Path, retry: &str) -> anyhow::Result<()
 /// Writes the binary-managed `version` field of `apg/config.json` — the
 /// layout's versioning act (`apg init` runs this on every init). The field
 /// is set to `version` and the file rewritten, preserving every other field
-/// (the user's code_type rules) untouched; a field that already equals
-/// `version` leaves the file alone (idempotent — init re-runs are no-ops).
+/// (the config's `cache`/`ignore` sections) untouched — code-type
+/// classification is built-in-only, so there are no code_type rules to
+/// carry; a field that already equals `version` leaves the file alone
+/// (idempotent — init re-runs are no-ops).
 /// The file must exist and be a JSON object (init creates it first).
 /// Returns whether the file was written.
 pub fn ensure_config_version(apg_root: &Path, version: &str) -> anyhow::Result<bool> {

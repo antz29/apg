@@ -1,7 +1,7 @@
-//! Scanner frontend discovery, selection, target-set hand-off, and spawning.
+//! Scanner frontend discovery, command lines, and spawning.
 //!
-//! A cohesive single-responsibility module: detection, the command lines, the
-//! spawn argv, and the emitted graph.
+//! A cohesive single-responsibility module: the command lines, the spawn argv,
+//! and the emitted graph.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -97,10 +97,11 @@ pub fn available_languages() -> Vec<String> {
             langs.push("java".into());
         }
         if dir.join("tsfrontend").is_dir() {
-            // One unified JS/TS frontend artifact, two language ids: a JS-only
-            // repo auto-detects and scans without a separate JS frontend install.
+            // One unified JS/TS frontend artifact, one scan id (`ts`): it claims
+            // `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs`, so a JS-only repo scans
+            // under `ts` with no separate JS frontend install and no second
+            // `js` stream to double-root declarations.
             langs.push("ts".into());
-            langs.push("js".into());
         }
         if dir.join("agentfrontend").exists() {
             // The agent-definition frontend claims the hidden `.opencode/agents/`
@@ -222,267 +223,165 @@ pub fn frontend_cmd(language: &str) -> Option<String> {
         "agent" => option_env!("APG_FRONTEND_AGENT"),
         _ => None,
     };
-    baked.map(|s| s.to_string())
-}
-
-/// The default detector skip set: directory names the language walk never
-/// descends into, on top of the walker's unconditional hidden dot-name rule.
-/// Preserves the detector's long-standing behaviour (`target` +
-/// `node_modules`).
-const DEFAULT_DETECTOR_SKIP: &[&str] = &["target", "node_modules"];
-
-/// The markdown detector's skip set — `domain.entity.scan-exclusion`'s
-/// `target`/`vendor`/`node_modules`/`.worktrees`. `.worktrees` is already
-/// covered by the walker's hidden dot-name rule; it is listed for fidelity
-/// with the spec set. Markdown under an excluded tree must not trigger md
-/// detection.
-const MD_DETECTOR_SKIP: &[&str] = &["target", "vendor", "node_modules", ".worktrees"];
-
-/// The Python detector's skip set — `domain.constraint.python-exclusions`'
-/// non-hidden entries plus the default `target`/`node_modules`. Neither
-/// `__pycache__`, `venv`, `site-packages` nor `*.egg-info` is dot-prefixed, so
-/// the walker's hidden-name rule does not cover them and they MUST be listed;
-/// the constraint's hidden entries (`.venv`, `.tox`, `.git`, `.hg`,
-/// `.mypy_cache`, `.pytest_cache`, `.ruff_cache`, `.eggs`) are already skipped
-/// by that rule and are deliberately not listed. `*.egg-info` is a glob the
-/// walker matches against the directory name (literals match exactly).
-const PY_DETECTOR_SKIP: &[&str] = &[
-    "target",
-    "node_modules",
-    "__pycache__",
-    "venv",
-    "site-packages",
-    "*.egg-info",
-];
-
-/// True when file name `name` ends with one of `exts` (each a dotted suffix —
-/// a single extension like `.tf` or a compound one like `.tf.json`, so plain
-/// `ends_with` covers both). `case_insensitive` compares the suffix ASCII
-/// case-insensitively; otherwise it must match exact-case.
-/// Only the C#, COBOL, SQL, PowerShell, Terraform and Bicep candidates pass
-/// `case_insensitive = true` (SQL: `.sql` in any letter case, like
-/// sqlfrontend's own discovery and `language_of`; PowerShell:
-/// `.ps1`/`.psm1`/`.psd1` in any letter case; Terraform: its simple and
-/// compound suffixes in any letter case; Bicep: `.bicep`/`.bicepparam` in any
-/// letter case); every other language matches exact-case.
-fn ext_matches(name: &str, exts: &[&str], case_insensitive: bool) -> bool {
-    exts.iter().any(|ext| {
-        name.len() >= ext.len()
-            && name.get(name.len() - ext.len()..).is_some_and(|suffix| {
-                if case_insensitive {
-                    suffix.eq_ignore_ascii_case(ext)
-                } else {
-                    suffix == *ext
-                }
-            })
+    baked.map(|s| match language {
+        // The baked ts/js artifact is a non-executable `.mjs` script; the
+        // runtime arm above yields `node <path>`, so the baked arm does too.
+        "ts" | "js" => format!("node {s}"),
+        _ => s.to_string(),
     })
 }
 
-/// True when `dir` holds, within `depth` directory levels, a file whose name
-/// ends with one of `exts` (each a dotted suffix — `.tf` or a compound
-/// `.tf.json`), compared with `ext_matches`' `case_insensitive` rule. The file's
-/// whole name is passed, so a dot-named file (`.terraform.lock.hcl`) is tested
-/// like any other.
-///
-/// `skip_set` names directories never descended into. Each entry is matched
-/// against a directory's file name: a literal entry (`target`, `vendor`, …)
-/// matches that exact name, and an entry containing glob metacharacters
-/// (`*.egg-info`) is matched as a glob against the name. The walker's
-/// unconditional hidden dot-name rule (`name.starts_with('.')`) applies to
-/// directories only — a dot-named directory (`.terraform`, `.git`, …) is never
-/// entered at any depth, while a dot-named file is still tested — and it stays
-/// in force in addition to the set, so callers pass only the non-hidden
-/// exclusions they need. The exclusion set — not `depth` — is the safety
-/// bound: an excluded dependency/generated tree is never entered.
-///
-/// SQL: a tree is detected by a `.sql` file in any letter case under the
-/// default skip set (`target`, `node_modules`), with the hidden-directory rule
-/// still in force. Detection is a presence test only: the files sqlfrontend
-/// reads and emits are exactly the tracked `.sql`/`.sqlproj` paths of its
-/// `--targets` list (`sql_stream_targets`), so a gitignored `.sql` under `bin/`
-/// or `obj/` is never graphed.
-pub fn has_extension(
-    dir: &std::path::Path,
-    exts: &[&str],
-    depth: u32,
-    skip_set: &[&str],
-    case_insensitive: bool,
-) -> bool {
-    if depth == 0 {
-        return false;
-    }
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return false,
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if p.is_dir() {
-            // Never descend into a dot-named directory (`.terraform`, `.git`, …)
-            // at any depth; a dot-named file is still tested below.
-            if name.starts_with('.') {
-                continue;
-            }
-            if skip_set.iter().any(|s| classify::matches_glob(s, name)) {
-                continue;
-            }
-            if has_extension(&p, exts, depth - 1, skip_set, case_insensitive) {
-                return true;
-            }
-        } else if ext_matches(name, exts, case_insensitive) {
-            return true;
-        }
-    }
-    false
+/// One claim stream a frontend declares through `--list-globs`: its scan
+/// language id, whether it is the structural residual `*` stream, and its
+/// simple lower-case globs over the repo-relative path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredStream {
+    /// The stream's scan language id (a code language, `agent`, or a structural
+    /// format id such as `md`/`misc`).
+    pub language: String,
+    /// True only for the structural residual `misc` stream (`globs: ["*"]`).
+    pub residual: bool,
+    /// The declared globs, in the frontend's declared order.
+    pub globs: Vec<String>,
 }
 
-/// Detects every language present under `dir` (in canonical order), restricted
-/// to installed frontends. A multi-language repo returns several entries; a
-/// scan then runs each frontend and merges their graphs.
-pub fn auto_detect_languages(dir: &std::path::Path, available: &[String]) -> Vec<String> {
-    // C++ is derived from the root crate's single source of truth
-    // (`incremental::CPP_EXTENSIONS`, dotless) so detection cannot drift from
-    // `language_of`'s classification or the frontend's `is_cpp_ext`.
-    let cpp_dotted: Vec<String> = incremental::CPP_EXTENSIONS
-        .iter()
-        .map(|e| format!(".{e}"))
-        .collect();
-    let cpp_exts: Vec<&str> = cpp_dotted.iter().map(String::as_str).collect();
-    // (language, accepted extensions, walk depth, skip set, case-insensitive).
-    // Every candidate shares the ONE generalised `has_extension` walker; each
-    // names only the non-hidden directories it must not descend into
-    // (`skip_set`), and the depth bound is explicit per candidate rather than a
-    // shared magic literal. Matching is exact-case except C#, COBOL, SQL,
-    // PowerShell, Terraform and Bicep.
-    let candidates = vec![
-        (
-            "java",
-            &[".java"] as &[&str],
-            5,
-            DEFAULT_DETECTOR_SKIP,
-            false,
-        ),
-        ("go", &[".go"], 5, DEFAULT_DETECTOR_SKIP, false),
-        ("cpp", cpp_exts.as_slice(), 5, DEFAULT_DETECTOR_SKIP, false),
-        ("rust", &[".rs"], 5, DEFAULT_DETECTOR_SKIP, false),
-        (
-            "ts",
-            &[".ts", ".tsx", ".mts", ".cts"],
-            5,
-            DEFAULT_DETECTOR_SKIP,
-            false,
-        ),
-        (
-            "js",
-            &[".js", ".jsx", ".mjs", ".cjs"],
-            5,
-            DEFAULT_DETECTOR_SKIP,
-            false,
-        ),
-        // C# matches in any letter case, like the `csharpfrontend`'s
-        // `SourceDiscovery.DiscoverFiles` and `language_of`.
-        (
-            "csharp",
-            &[".cs", ".csx", ".cshtml", ".razor"],
-            5,
-            DEFAULT_DETECTOR_SKIP,
-            true,
-        ),
-        // Markdown's skip set is `domain.entity.scan-exclusion`: a
-        // markdown-only file under `vendor/` (or another excluded tree) must
-        // not trigger md detection.
-        ("md", &[".md", ".markdown"], 5, MD_DETECTOR_SKIP, false),
-        // Python's skip set is `domain.constraint.python-exclusions`: a tree
-        // whose only Python lives under a venv / site-packages / `*.egg-info` /
-        // `__pycache__` dir must not trigger py detection. Depth 8 (above the
-        // default 5): Python packages legitimately nest deeper under a `src/`
-        // root, and the exclusion set — not the depth — is the safety bound, so
-        // a deep excluded tree is never entered. `.pyi` is accepted alongside
-        // `.py`; `.pyx` is not a candidate.
-        ("py", &[".py", ".pyi"], 8, PY_DETECTOR_SKIP, false),
-        // COBOL claims `.cob`/`.cbl`/`.cobol` sources and `.cpy` copybooks in
-        // any letter case.
-        (
-            "cobol",
-            &[".cob", ".cbl", ".cobol", ".cpy"],
-            5,
-            DEFAULT_DETECTOR_SKIP,
-            true,
-        ),
-        // SQL claims `.sql` sources in any letter case.
-        ("sql", &[".sql"], 5, DEFAULT_DETECTOR_SKIP, true),
-        // PowerShell claims `.ps1`/`.psm1`/`.psd1` in any letter case.
-        (
-            "ps",
-            &[".ps1", ".psm1", ".psd1"],
-            5,
-            DEFAULT_DETECTOR_SKIP,
-            true,
-        ),
-        // Terraform claims its simple and compound suffixes in any letter case.
-        // The suffix list is exact, so a plain `.hcl` or a non-Terraform
-        // `.json` never matches. `.terraform.lock.hcl` is a dot-named FILE that
-        // the walker tests (dot-named directories are pruned).
-        (
-            "terraform",
-            &[
-                ".tf",
-                ".tfvars",
-                ".tf.json",
-                ".tfvars.json",
-                ".tofu",
-                ".tofu.json",
-                ".tftest.hcl",
-                ".tofutest.hcl",
-                ".terraform.lock.hcl",
-            ],
-            5,
-            DEFAULT_DETECTOR_SKIP,
-            true,
-        ),
-        // Bicep claims `.bicep`/`.bicepparam` in any letter case.
-        (
-            "bicep",
-            &[".bicep", ".bicepparam"],
-            5,
-            DEFAULT_DETECTOR_SKIP,
-            true,
-        ),
-    ];
-    let mut out = Vec::new();
-    for (lang, exts, depth, skip, ci) in &candidates {
-        if available.iter().any(|l| l == lang) && has_extension(dir, exts, *depth, skip, *ci) {
-            out.push(lang.to_string());
+/// The claim a base-set file's highest-precedence matching owner holds: a code
+/// frontend, then the agent frontend, then an explicit structural format, then
+/// the structural residual `*`. The core stays silent for the first three and
+/// warns for the last two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimOwner {
+    /// A non-residual, non-`agent` stream (a code language) claims the path.
+    Code,
+    /// The agent-definition frontend's stream claims the path.
+    Agent,
+    /// An explicit structural format stream (`residual: false`) claims the path.
+    Structural,
+    /// Only the structural residual `*` stream matches.
+    Residual,
+    /// No installed stream's globs match.
+    Unclaimed,
+}
+
+impl ClaimOwner {
+    /// True when the owner claims the path explicitly (a code frontend, the
+    /// agent frontend, or an explicit structural format), so no warning is due;
+    /// false for the wildcard-only and unclaimed leftovers the core warns about.
+    pub fn is_silent(self) -> bool {
+        matches!(
+            self,
+            ClaimOwner::Code | ClaimOwner::Agent | ClaimOwner::Structural
+        )
+    }
+}
+
+/// Enumerate every installed frontend's declared claim by spawning it once with
+/// `--list-globs` and parsing the `{"streams":[...]}` JSON it prints. One
+/// command is spawned per distinct artifact (the structural scanner's eleven
+/// stream ids and the unified ts/js ids share one command), so an installed
+/// frontend and its declaration are enumerated together. A frontend whose
+/// artifact is absent — or whose spawn or JSON parse fails — is skipped, never
+/// failed: the classification is a warning aid, not a scan gate.
+pub fn declared_streams() -> Vec<DeclaredStream> {
+    let mut streams = Vec::new();
+    let mut spawned: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for language in available_languages() {
+        let Some(cmd) = frontend_cmd(&language) else {
+            continue;
+        };
+        if !spawned.insert(cmd.clone()) {
+            continue;
+        }
+        // `frontend_cmd` returns a full command line (e.g. "node <scanner.mjs>"
+        // or the java wrapper); split it into argv exactly as the scan spawns it.
+        let mut parts = cmd.split_whitespace();
+        let Some(program) = parts.next() else {
+            continue;
+        };
+        let Ok(output) = Command::new(program)
+            .args(parts)
+            .arg("--list-globs")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+            continue;
+        };
+        let Some(declared) = json.get("streams").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for stream in declared {
+            let Some(language) = stream.get("language").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let residual = stream
+                .get("residual")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let globs = stream
+                .get("globs")
+                .and_then(|v| v.as_array())
+                .map(|globs| {
+                    globs
+                        .iter()
+                        .filter_map(|glob| glob.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            streams.push(DeclaredStream {
+                language: language.to_string(),
+                residual,
+                globs,
+            });
         }
     }
-    // A repo that also contains incidental JavaScript still scans ONCE: the
-    // unified JS/TS frontend runs under the `ts` id, never js+ts as two
-    // frontends. `has_extension` never descends into `node_modules`, so a
-    // dependency tree's JS can never trigger `js` detection.
-    if out.iter().any(|l| l == "ts") {
-        out.retain(|l| l != "js");
-    }
-    // The bundled structural scanner is NOT extension-detectable: `misc` has no
-    // extension and `md` alone is not the bundle, so whenever its
-    // `structfrontend` is installed the structural stream ids are selected as a
-    // whole, in canonical order, after the code languages. The `md` candidate
-    // above is subsumed by this bundle (dropped here, re-added below).
-    out.retain(|l| !classify::is_structural_language(l));
-    for lang in STRUCTURAL_LANGUAGES {
-        if available.iter().any(|l| l == lang) {
-            out.push(lang.to_string());
+    streams
+}
+
+/// Classify the claim `streams` hold over a repo-relative base-set path at the
+/// code > agent > explicit-structural > residual precedence. Matching is the
+/// core [`classify::matches_glob`] dialect (`*` spans `/`, `?` one char)
+/// applied case-insensitively, because the frontends declare simple lower-case
+/// globs.
+pub fn claim_owner(path: &str, streams: &[DeclaredStream]) -> ClaimOwner {
+    let path = path.to_ascii_lowercase();
+    let (mut code, mut agent, mut structural, mut residual) = (false, false, false, false);
+    for stream in streams {
+        if !stream
+            .globs
+            .iter()
+            .any(|glob| classify::matches_glob(&glob.to_ascii_lowercase(), &path))
+        {
+            continue;
+        }
+        if stream.residual {
+            residual = true;
+        } else if stream.language == "agent" {
+            agent = true;
+        } else if classify::is_structural_language(&stream.language) {
+            structural = true;
+        } else {
+            code = true;
         }
     }
-    // The agent-definition frontend is not extension-detectable either: its
-    // claim is the hidden `.opencode/agents/` directory the detector never
-    // descends into (`has_extension` skips dot-names), so whenever
-    // `agentfrontend` is installed the `agent` id is appended as a whole — like
-    // the structural bundle, never by an extension walk.
-    if available.iter().any(|l| l == "agent") {
-        out.push("agent".to_string());
+    if code {
+        ClaimOwner::Code
+    } else if agent {
+        ClaimOwner::Agent
+    } else if structural {
+        ClaimOwner::Structural
+    } else if residual {
+        ClaimOwner::Residual
+    } else {
+        ClaimOwner::Unclaimed
     }
-    out
 }
 
 /// Short, language-specific opaque-id prefix (`--id-prefix`) so ids stay
@@ -530,86 +429,15 @@ pub fn id_prefix_for(language: &str) -> &'static str {
     }
 }
 
-/// The **target-set handoff protocol** (PINNED INTERFACE), the ONE contract
-/// every language frontend consumes.
-///
-/// CHANNEL: argv flags appended to each language's frontend command at the
-/// spawn site, beside the existing `--module`/`--id-prefix`. `stdin` stays
-/// `Stdio::null` (not the channel) and env vars are not the channel.
-///
-/// * `--targets <file>`: the absolute path to a UTF-8, newline-delimited file
-///   of absolute source-file paths, one per line, no header, blanks ignored. An
-///   absent flag or an empty file means "no emission filter". A language whose
-///   target set is unchanged and empty is skipped entirely.
-///   For `sql` the list is ALWAYS present (full scan and no-store scan alike)
-///   and is the emission universe: an empty list emits no `.sql` file.
-/// * `--cache-dir <abs dir>`: the per-worktree toolchain cache root,
-///   `<checkout>/apg/.trans/cache`. No cache key is passed: each frontend
-///   appends its own language directory under it (`<cache-dir>/<language>/`).
-///
-/// The frontend persists its native incremental artifact under
-/// `<cache-dir>/<language>/`. A language selected by `--module` restricts its
-/// scan at discovery or load to the named directory and its subtree, so only an
-/// unselected whole-tree scan resolves against the full context; `--targets`
-/// filters emission — which files' declarations and file records are emitted —
-/// not loading. The TypeScript arm selects whole npm packages: a `--module`
-/// value at or above a package root selects that package's subtree, while a
-/// value inside a package (e.g. `packages/app/src`) selects nothing.
-#[derive(Debug, Clone, Default)]
-pub struct FrontendHandoff {
-    /// When true, a `--targets <file>` list is written into the scan's temp dir
-    /// and passed. `false` = no emission filter.
-    pub targets_enabled: bool,
-    /// The per-worktree toolchain cache root (`<checkout>/apg/.trans/cache`).
-    pub cache_dir: Option<PathBuf>,
-}
-
-impl FrontendHandoff {
-    /// Writes the per-language target file for `lang` from the absolute target
-    /// paths of that language's emission granularity, returning the path. A
-    /// language with no targets writes an EMPTY file (the frontend treats
-    /// "absent flag or empty file" as no filter; the spawn skip is
-    /// [`should_spawn_language`]'s, not this filter).
-    pub fn write_targets(&self, tmp: &Path, lang: &str, targets: &[String]) -> PathBuf {
-        let path = tmp.join(format!("{lang}.targets"));
-        let mut body = String::new();
-        for t in targets {
-            body.push_str(t);
-            body.push('\n');
-        }
-        std::fs::write(&path, body).expect("write target list");
-        path
-    }
-
-    /// Appends the handoff flags to a frontend `Command` for `lang`.
-    pub fn append(&self, child: &mut Command, tmp: &Path, lang: &str, targets: &[String]) {
-        if passes_targets_flag(lang, self.targets_enabled) {
-            let path = self.write_targets(tmp, lang, targets);
-            child.arg("--targets").arg(path);
-        }
-        if let Some(dir) = &self.cache_dir {
-            child.arg("--cache-dir").arg(dir);
-        }
-    }
-}
-
-/// Whether `lang`'s spawn carries `--targets <file>`: whenever the target filter
-/// is enabled, and always for `sql`, whose list is its emission universe.
-pub fn passes_targets_flag(lang: &str, targets_enabled: bool) -> bool {
-    targets_enabled || lang == "sql"
-}
-
 /// The `incremental::language_of` bucket a **scan language id** belongs to.
 ///
 /// The unified JS/TS frontend runs under TWO scan ids (`ts` and `js`) for ONE
-/// artifact (`frontend_cmd` maps both to the same `tsfrontend`; the detector
-/// returns `js` for a JS-only repo and `ts` for a TS-containing one, never
-/// both), while `incremental::language_of` renders a single `"ts"` token for
-/// every `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs` file. A JS-only repo's `"js"`
-/// id must therefore compare against the `"ts"` bucket to receive its
-/// `.js`-family targets; every other id is its own bucket. `language_of`
-/// itself stays stable — it cannot know which of the two ids the repo is
-/// scanning under.
+/// artifact (`frontend_cmd` maps both to the same `tsfrontend`), while
+/// `incremental::language_of` renders a single `"ts"` token for every
+/// `.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs` file. A JS-only repo's `"js"` id
+/// must therefore compare against the `"ts"` bucket; every other id is its own
+/// bucket. `language_of` itself stays stable — it cannot know which of the two
+/// ids the repo is scanning under.
 pub fn language_bucket(scan_language: &str) -> &str {
     match scan_language {
         "js" => "ts",
@@ -617,41 +445,48 @@ pub fn language_bucket(scan_language: &str) -> &str {
     }
 }
 
-/// The absolute target paths belonging to `language`'s emission granularity,
-/// from the checkout-relative target set.
-pub fn targets_for_language(
-    targets_rel: &std::collections::BTreeSet<String>,
-    scan_root: &Path,
-    language: &str,
-) -> Vec<String> {
-    let bucket = language_bucket(language);
-    // For sql this list drives only the spawn verdict (sqlfrontend's --targets
-    // is the whole tracked sql set); a .sqlproj stays xml in language_of.
-    let is_sqlproj = |rel: &str| {
-        Path::new(rel)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("sqlproj"))
-    };
-    let mut out: Vec<String> = targets_rel
-        .iter()
-        .filter(|rel| {
-            incremental::language_of(rel) == bucket || (bucket == "sql" && is_sqlproj(rel))
-        })
-        .map(|rel| scan_root.join(rel).to_string_lossy().into_owned())
-        .collect();
-    out.sort();
-    out
+/// The frontend spawn verdict.
+///
+/// Every installed frontend runs over the whole base on every **changed-tree**
+/// scan (a full scan or a partial incremental scan): there is no per-language
+/// target filter, so a language with no changed target still runs and re-emits
+/// its whole stream. The one exception is a **warm-complete** hit — the shared
+/// store already holds a complete recorded scan for exactly this HEAD — which
+/// is a pure reuse, not a scan: zero frontends run and the recorded row is
+/// re-assembled instead.
+pub fn should_spawn_language(warm_complete: bool) -> bool {
+    !warm_complete
+}
+
+/// The **cache hand-off** every language frontend consumes.
+///
+/// * `--cache-dir <abs dir>`: the per-worktree toolchain cache root,
+///   `<checkout>/apg/.trans/cache`. No cache key is passed: each frontend
+///   appends its own language directory under it (`<cache-dir>/<language>/`).
+///
+/// The frontend persists its native incremental artifact under
+/// `<cache-dir>/<language>/`. Every installed frontend runs on every scan, so
+/// this is the one hand-off left after the per-language target-set contract
+/// retired.
+#[derive(Debug, Clone, Default)]
+pub struct FrontendHandoff {
+    /// The per-worktree toolchain cache root (`<checkout>/apg/.trans/cache`).
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl FrontendHandoff {
+    /// Appends the hand-off flags to a frontend `Command`: only `--cache-dir`
+    /// when set.
+    pub fn append(&self, child: &mut Command) {
+        if let Some(dir) = &self.cache_dir {
+            child.arg("--cache-dir").arg(dir);
+        }
+    }
 }
 
 /// The whole-stream sql widening: every tracked path whose `language_of` is
 /// `"sql"` when any changed path's extension is `sql` or `sqlproj` (any letter
 /// case), else empty. Pure — no I/O; relative paths in, relative paths out.
-///
-/// Every sql spawn emits every tracked `.sql` file its `--targets` list names,
-/// so once any `.sql`/`.sqlproj` file is added, modified or removed, every
-/// tracked `.sql` file must be a re-emission target and none may be reused
-/// from the fact store. A removed `.sql` is not tracked, so it is not returned
-/// here; it stays in the caller's changed set so the splice deletes its rows.
 pub fn whole_language_targets<'a>(
     changed_rel: &std::collections::BTreeSet<String>,
     tracked_rel: impl IntoIterator<Item = &'a String>,
@@ -669,93 +504,6 @@ pub fn whole_language_targets<'a>(
         .filter(|rel| incremental::language_of(rel) == "sql")
         .cloned()
         .collect()
-}
-
-/// sqlfrontend's `--targets` universe on every spawn (full, incremental stage 1
-/// and stage 2 alike): sorted absolute paths (the `targets_for_language` form)
-/// of every manifest path whose `language_of` is `"sql"` or whose extension is
-/// `sqlproj` in any letter case. The git-based `Manifest::build` lists only
-/// git-visible paths (tracked, or untracked and not ignored), so a gitignored
-/// file such as `bin/Debug/<Db>.publish.sql` is never in it. Pure — no I/O.
-pub fn sql_stream_targets<'a>(
-    manifest_rel: impl IntoIterator<Item = &'a String>,
-    scan_root: &Path,
-) -> Vec<String> {
-    let mut out: Vec<String> = manifest_rel
-        .into_iter()
-        .filter(|rel| {
-            incremental::language_of(rel) == "sql"
-                || Path::new(rel.as_str())
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("sqlproj"))
-        })
-        .map(|rel| scan_root.join(rel).to_string_lossy().into_owned())
-        .collect();
-    out.sort();
-    out
-}
-
-/// The per-language frontend spawn verdict.
-///
-/// On the incremental path (`full_scan == false`):
-///
-/// * a language with a **non-empty** target set spawns — it has changed files
-///   to re-emit;
-/// * a language with an **empty** target set is skipped **entirely** — not
-///   merely emission-filtered (where an empty target set still spawns) — and
-///   its per-file facts arrive through the cached-fact reuse path (`reuse_plan`
-///   below carries every file outside the target set).
-///
-/// The skip applies only to the **PARTIAL** case: the scan as a
-/// whole has a non-empty target set and *this* language is one of the unchanged
-/// ones. When the whole target set is empty, every frontend runs
-/// **UNFILTERED** — an empty/absent `--targets` list means "no filter"
-/// (`incremental.rs` "an EMPTY target set emits every fact (no filter), so the
-/// full spool is already the universe and reuse stays available"). That is not
-/// merely an optimisation: the frontends emit their **global module
-/// scaffolding** (e.g. Go's `Module` records and the `Module -> Module` package
-/// hierarchy, `golib/main.go:256-268`) *outside* the per-file emission filter,
-/// because those records carry no location and so are not part of any per-file
-/// fact unit. The cached-fact reuse path can only rebuild modules it can see as
-/// a File's parent, so skipping when nothing changed would drop, say, Go's
-/// `scratch/a` package module and make the incremental graph differ from a full
-/// scan (the cross-worktree reuse acceptance). The whole-tree FRESH fast-path
-/// is the separate, earlier path for "the entire tree is
-/// unchanged".
-///
-/// **Warm-cache completeness.** When the shared store holds a
-/// COMPLETE recorded scan for exactly this HEAD (`warm_complete`), every
-/// language — including its global module scaffolding — is
-/// reconstructible from the store, so NO language spawns on the empty-target
-/// case the paragraph above reserves for the unfiltered path. The flag is
-/// derived from the same recorded manifest + store completeness that drives the
-/// warm-cache assembly (`cmd_scan`), never re-derived here.
-///
-/// On a whole-tree full scan (`full_scan == true`) every detected/requested
-/// language must still spawn; the skip applies only to the incremental partition
-/// of work.
-///
-/// This is the **single source of truth** for the per-language verdict: it is
-/// derived from the very target set that drives the DB splice
-/// (`PipelineInput { targets_rel, .. }`), never from a fresh
-/// `auto_detect_languages` walk, so a language skipped here is exactly a
-/// language the splicer treats as unchanged and the two can never disagree.
-pub fn should_spawn_language(
-    full_scan: bool,
-    targets_empty: bool,
-    any_targets: bool,
-    warm_complete: bool,
-) -> bool {
-    if full_scan {
-        return true;
-    }
-    if warm_complete {
-        // The recorded-HEAD scan is complete in the shared store: assemble from
-        // its rebased facts (per-file units + replayed scaffolding) with zero
-        // frontends, even though the delta target set is empty.
-        return false;
-    }
-    !any_targets || !targets_empty
 }
 
 /// The scan-time tools a selected language's frontend requires on `PATH` when
@@ -791,52 +539,6 @@ pub fn scan_time_tools(language: &str) -> &'static [&'static str] {
         "bicep" => &[],
         _ => &[],
     }
-}
-
-/// Whether `language`'s frontend applies `--module` as a subtree restriction.
-///
-/// Every frontend apg ships honours the flag — the code frontends (`go`,
-/// `java`, `cpp`, `rust`, `ts`/`js`, `csharp`, `py`, `cobol`, `sql`, `ps`,
-/// `terraform`, `bicep`), the
-/// agent-definition frontend, and the bundled structural scanner's every stream
-/// id (`md`, `sh`, `yaml`, `json`, `toml`, `xml`, `dockerfile`, `makefile`,
-/// `ini`, `sln`, `misc`) — and each restricts its scan to the named directory
-/// and its subtree. A language id the driver does not ship is refused: no
-/// frontend of its own can make the selection honest, so the scan fails loudly
-/// rather than spawning a frontend that would accept and ignore the flag, or
-/// fail on its own and leave a partial graph. The driver's set is static, so
-/// the predicate is pure — no I/O, no process spawn.
-pub fn honours_module_flag(language: &str) -> bool {
-    matches!(
-        language,
-        "go" | "java"
-            | "cpp"
-            | "rust"
-            | "ts"
-            | "js"
-            | "csharp"
-            | "py"
-            | "cobol"
-            | "sql"
-            | "ps"
-            | "terraform"
-            | "bicep"
-            | "agent"
-    ) || classify::is_structural_language(language)
-}
-
-/// The named, actionable error for a selected frontend that cannot honour
-/// `--module`: the language and every requested value, so the operator can
-/// correct the selection instead of receiving a partial graph. A pure
-/// builder — no I/O, no panic.
-pub fn module_flag_error(language: &str, module_dirs: &[String]) -> String {
-    let requested: Vec<String> = module_dirs.iter().map(|m| format!("`{m}`")).collect();
-    format!(
-        "the `{language}` frontend cannot honour `--module`: requested --module {} \
-         — remove `--module` or select a language whose frontend restricts its scan \
-         to the named subtree",
-        requested.join(", ")
-    )
 }
 
 /// The named, actionable error for a scan-time tool the selected language's
@@ -880,35 +582,28 @@ pub fn scan_time_preflight(language: &str) -> anyhow::Result<()> {
 /// and stderr to a log spool. Returns `Ok(Some(spool))` on success and
 /// `Ok(None)` when the frontend process itself failed (reported + skipped,
 /// never fatal). An `Err` is reserved for a pre-spawn failure — a missing
-/// scan-time tool or a requested `--module` selection the language's frontend
-/// cannot honour — which fails the whole scan with a named, actionable error
+/// scan-time tool — which fails the whole scan with a named, actionable error
 /// rather than silently skipping the language and writing an empty graph.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_frontend(
     lang: &str,
     project_dir: &Path,
-    module_dirs: &[String],
-    path_excludes: &[String],
     ignore_paths: &[String],
     no_build_scripts: bool,
     multi: bool,
     handoff: &FrontendHandoff,
     tmp: &Path,
-    targets: &[String],
     phase: u32,
     log: &mut Log,
 ) -> anyhow::Result<Option<PathBuf>> {
     spawn_frontend_args(
         lang,
         project_dir,
-        module_dirs,
-        path_excludes,
         ignore_paths,
         no_build_scripts,
         multi,
         handoff,
         tmp,
-        targets,
         phase,
         &[],
         log,
@@ -919,26 +614,18 @@ pub fn spawn_frontend(
 /// fragment from `cobol::...`), appended only when `lang` is `cobol`.
 ///
 /// `ignore_paths` are the concrete repo-relative paths the config `ignore`
-/// matcher expanded; each is appended to the same trailing exclude tail as the
-/// user `path_excludes` (every frontend parses bare trailing excludes), so an
-/// ignored file or directory is never emitted by its stream.
-///
-/// A requested `--module` selection the language's frontend cannot honour
-/// fails here — before the argv is built and before any spawn — with the
-/// language and every requested value named ([`module_flag_error`]), so the
-/// scan never leaves a partial graph behind.
+/// matcher expanded; each is appended to the trailing exclude tail (every
+/// frontend parses bare trailing excludes), so an ignored file or directory is
+/// never emitted by its stream.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_frontend_args(
     lang: &str,
     project_dir: &Path,
-    module_dirs: &[String],
-    path_excludes: &[String],
     ignore_paths: &[String],
     no_build_scripts: bool,
     multi: bool,
     handoff: &FrontendHandoff,
     tmp: &Path,
-    targets: &[String],
     phase: u32,
     cobol_args: &[String],
     log: &mut Log,
@@ -951,16 +638,6 @@ pub fn spawn_frontend_args(
     // (`cpp`, `csharp`, `py`, `agent`, `sql`, `ps`) and every structural stream id of the
     // bundled scanner (`md`, `sh`, …) probe nothing and are unaffected.
     scan_time_preflight(lang)?;
-    // `--module` honour check (SPEC:
-    // `requirements.requirement.module-flag-invalid-selection-fails-loudly`): a
-    // requested module selection on a frontend that cannot apply it fails the
-    // whole scan here, before the argv is built and before any spawn, naming
-    // the language and every requested value — never spawning a frontend that
-    // would accept and ignore the flag, fail on its own, or leave a partial
-    // graph behind.
-    if !module_dirs.is_empty() && !honours_module_flag(lang) {
-        anyhow::bail!("{}", module_flag_error(lang, module_dirs));
-    }
     let cmd = frontend_cmd(lang)
         .ok_or_else(|| anyhow::anyhow!("frontend for language '{lang}' is not installed"))?;
     let spool = tmp.join(format!("{lang}.p{phase}.jsonl"));
@@ -973,9 +650,6 @@ pub fn spawn_frontend_args(
     let prog = parts.next().expect("empty frontend command");
     let mut child = Command::new(prog);
     child.args(parts).arg(project_dir.display().to_string());
-    for m in module_dirs {
-        child.arg("--module").arg(m);
-    }
     if lang == "rust" && no_build_scripts {
         child.arg("--no-build-scripts");
     }
@@ -994,20 +668,9 @@ pub fn spawn_frontend_args(
     if classify::is_structural_language(lang) {
         child.arg("--stream").arg(lang);
     }
-    // The target-set hand-off plus the pinned cache hand-off on the full-scan
-    // path: append whenever ANY part of the hand-off is present. `--targets` is
-    // still emitted only when `targets_enabled`, while `--cache-dir` is
-    // appended whenever set — so a full scan (`targets_enabled == false`)
-    // passes the cache dir and NO `--targets`, and the incremental argv is
-    // unchanged in flags AND order. With no hand-off at all (no cache dir /
-    // `NotAGitRepo`) nothing is appended — except for `sql`, whose `--targets`
-    // list is always present (even empty, even with no cache dir) as its
-    // emission universe: an empty list emits no `.sql` file.
-    if passes_targets_flag(lang, handoff.targets_enabled) || handoff.cache_dir.is_some() {
-        handoff.append(&mut child, tmp, lang, targets);
-    }
+    // The cache-dir hand-off: appended whenever set (never a target list).
+    handoff.append(&mut child);
     child
-        .args(path_excludes)
         .args(ignore_paths)
         .stdin(Stdio::null())
         .stdout(Stdio::from(spool_file.try_clone().unwrap()))
@@ -1032,21 +695,6 @@ pub fn spawn_frontend_args(
     }
     log.ln(&format!("[scan] {lang} frontend exited"));
     Ok(Some(spool))
-}
-
-/// Parses the `--targets <file>` list: newline-delimited absolute paths, one
-/// per line, blanks ignored. The frontend consumes the file directly (the
-/// contract is the file format); this helper exists so the integration test can
-/// assert the exact format.
-pub fn read_targets_file(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 pub mod staging;

@@ -65,10 +65,13 @@ fn home(repo: &Repo) -> String {
     h
 }
 
-/// Runs the candidate `apg scan . --language csharp <args>` in `repo` with
+/// Runs the candidate flagless whole-base `apg scan . <args>` in `repo` with
 /// HOME, NUGET_PACKAGES, APG_CSHARP_DOTNET_ROOT and APG_CSHARP_REFASM_ROOT on
 /// empty scratch dirs (outside the repo), asserting exit 0 and no csharp
-/// frontend failure. Returns the scan log (stderr).
+/// frontend failure. The CLI takes no language selector: every installed
+/// frontend runs over the whole base, so the C# nodes appear because the
+/// csharp frontend claims the `.cs`/`.cshtml`/`.razor` sources. Returns the
+/// scan log (stderr).
 fn scan_csharp(repo: &Repo, tag: &str, args: &[&str]) -> String {
     let iso = scratch(&format!("{tag}-iso"));
     let dir = |n: &str| {
@@ -76,7 +79,7 @@ fn scan_csharp(repo: &Repo, tag: &str, args: &[&str]) -> String {
         std::fs::create_dir_all(&d).expect("create isolation dir");
         d.to_str().expect("utf-8 path").to_string()
     };
-    let mut full = vec!["scan", ".", "--language", "csharp"];
+    let mut full = vec!["scan", "."];
     full.extend_from_slice(args);
     let out = ApgCommand::new(&full)
         .cwd(&repo.root)

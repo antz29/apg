@@ -1,10 +1,8 @@
 //! The claim taxonomy, source walk and scope filtering.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::config::{glob_match, StructuralScope};
-use crate::paths::{absolutize, repo_relative_identity};
+use crate::paths::repo_relative_identity;
 
 /// Directories never descended into: the git store, cargo/build output, the
 /// package manager's tree, the project-worktree store (a nested checkout of the
@@ -91,28 +89,6 @@ const TERRAFORM_SUFFIXES: &[&str] = &[
     ".terraform.lock.hcl",
 ];
 
-/// Reads the pinned `--targets` list: absolute source paths, one per line,
-/// blanks ignored. `None` — an absent flag, an unreadable file or an empty list
-/// — means NO emission filter (the byte-identical full scan).
-pub(crate) fn read_target_set(path: Option<&str>) -> Option<HashSet<PathBuf>> {
-    let path = path?;
-    let Ok(text) = std::fs::read_to_string(path) else {
-        eprintln!("warning: could not read targets {path}; scanning unfiltered");
-        return None;
-    };
-    let set: HashSet<PathBuf> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| absolutize(Path::new(l)))
-        .collect();
-    if set.is_empty() {
-        None
-    } else {
-        Some(set)
-    }
-}
-
 /// The COMPLETE extension/filename → stream-id taxonomy. `None` when a code
 /// frontend claims the file (its extension is in [`CODE_EXTENSIONS`]); `Some`
 /// with the residual `misc` id otherwise, so every unclaimed file is claimed by
@@ -193,23 +169,11 @@ pub(crate) fn under_excluded_tree(path: &Path, root: &Path) -> bool {
     })
 }
 
-/// The claim/scope boundary: pruned trees, the repo-relative
-/// `.opencode/agents/` tree (each agent definition is the `agent` frontend's
-/// sole claim), `--module` restriction, `--exclude-path` substrings, and the
-/// `apg/config.json` structural scope include/exclude globs (matched against
-/// the repo-relative identity).
-pub(crate) fn in_scope(
-    path: &Path,
-    root: &Path,
-    base: &Path,
-    module_dirs: &[PathBuf],
-    excludes: &[String],
-    scope: &StructuralScope,
-) -> bool {
+/// The claim boundary: pruned trees, the repo-relative `.opencode/agents/`
+/// tree (each agent definition is the `agent` frontend's sole claim) and
+/// `--exclude-path` substrings.
+pub(crate) fn in_scope(path: &Path, root: &Path, base: &Path, excludes: &[String]) -> bool {
     if under_excluded_tree(path, root) {
-        return false;
-    }
-    if !module_dirs.is_empty() && !module_dirs.iter().any(|m| path.starts_with(m)) {
         return false;
     }
     let s = path.to_string_lossy();
@@ -219,22 +183,13 @@ pub(crate) fn in_scope(
     let rel = repo_relative_identity(base, path);
     // Agent definitions belong to the `agent` frontend alone; every other
     // `.opencode` file stays claimed here.
-    if rel.starts_with(".opencode/agents/") {
-        return false;
-    }
-    if !scope.include.is_empty() && !scope.include.iter().any(|g| glob_match(g, &rel)) {
-        return false;
-    }
-    if scope.exclude.iter().any(|g| glob_match(g, &rel)) {
-        return false;
-    }
-    true
+    !rel.starts_with(".opencode/agents/")
 }
 
 /// Every claimed file at or below `dir`, paired with its stream id (the
 /// full-scan discovery walk). Code-frontend extensions and the pruned directory
-/// trees are skipped here; `--module`/`--exclude-path`/config scope are applied
-/// by the caller so the walk stays the pure taxonomy. `root` is the scan root:
+/// trees are skipped here; `--exclude-path` is applied by the caller so the
+/// walk stays the pure taxonomy. `root` is the scan root:
 /// it distinguishes the top-level `apg/` layout (pruned) from a nested `apg/`.
 pub(crate) fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, &'static str)>) {
     let Ok(entries) = std::fs::read_dir(dir) else {

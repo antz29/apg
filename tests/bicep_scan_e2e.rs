@@ -14,7 +14,7 @@ use common::{ApgCommand, Repo, wt_commit};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-/// The language id every Bicep scan drives (`--language bicep`).
+/// The language id the whole-base scan roots Bicep under.
 const LANG: &str = "bicep";
 
 /// The layout config the fixture commits: the test/generated/external globs
@@ -468,7 +468,7 @@ fn file_edges(dir: &Path) -> Vec<(String, String, String)> {
 /// (`../` normalised against `params/`), the `extends` of `params/base.bicepparam`
 /// (`./` normalised against `params/`; `using none` draws none), and the ARM
 /// `.json` module target — its File comes from the always-on structural json
-/// stream, so it is present whatever `--language` selects.
+/// stream, so it is present in the whole-base scan.
 fn expected_file_edges() -> Vec<(String, String, String)> {
     let e =
         |s: &str, f: &str, k: &str| (s.to_string(), f.to_string(), format!(r#"{{"kind":"{k}"}}"#));
@@ -596,7 +596,7 @@ fn bicep_graph(dir: &Path) -> Vec<String> {
 }
 
 /// The full-vs-incremental parity fixture: a scratch repo with `apg init .`
-/// committed, a full main `apg scan . --language bicep`, and project `demo`
+/// committed, a full main `apg scan .`, and project `demo`
 /// started; every later scan runs in the `demo` worktree.
 struct Parity {
     repo: Repo,
@@ -630,7 +630,7 @@ impl Parity {
         let p = Parity { repo, home, wt };
         p.apg(&p.repo.root, &["init", "."]);
         p.repo.commit_all("apg init");
-        p.apg(&p.repo.root, &["scan", ".", "--language", LANG]);
+        p.apg(&p.repo.root, &["scan", "."]);
         p.apg(&p.repo.root, &["project", "start", "demo"]);
         p
     }
@@ -664,11 +664,11 @@ impl Parity {
         }
         let rels: Vec<&str> = files.iter().map(|(r, _)| *r).collect();
         wt_commit(&self.wt, &rels, "parity edit");
-        let log = self.apg(&self.wt, &["scan", ".", "--language", LANG]);
+        let log = self.apg(&self.wt, &["scan", "."]);
         assert!(spliced(&log), "incremental scan must splice: {log}");
         let incremental = bicep_graph(&self.wt);
         precondition(&before, &incremental);
-        let log = self.apg(&self.wt, &["scan", ".", "--language", LANG, "--force"]);
+        let log = self.apg(&self.wt, &["scan", ".", "--force"]);
         assert!(!spliced(&log), "--force must full-rebuild: {log}");
         assert_eq!(
             incremental,
@@ -686,7 +686,7 @@ fn has(graph: &[String], prefix: &str) -> bool {
 mod e2e {
     use super::*;
 
-    /// `--language bicep` selects the frontend, every Bicep file is a module
+    /// The whole-base scan runs the bicep frontend, every Bicep file is a module
     /// named by its repo-relative path (contained by the `bicep` Language),
     /// the expected Structs and Functions exist at their files, the import,
     /// param, resource, module and output references draw their uses edges,
@@ -696,7 +696,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn language_flag_selects_bicep_and_renders_the_fixture_graph() {
         let repo = bicep_repo("bicep-lang", &bicep_fixture());
-        let (out, log) = scan(&repo, &["--language", LANG]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         assert!(
             languages(&log).contains(&LANG.to_string()),
@@ -818,7 +818,7 @@ mod e2e {
         }
     }
 
-    /// Auto-detection (no `--language`) selects bicep, every Bicep file is
+    /// The whole-base scan claims bicep, every Bicep file is
     /// claimed by the bicep stream alone (one `bicep.` module, never misc or
     /// md), and README.md stays in md.
     #[test]
@@ -858,7 +858,7 @@ mod e2e {
         );
     }
 
-    /// `--language bicep,md` merges two streams into one database: both
+    /// A whole-base scan merges every stream into one database: both
     /// `Language` roots exist and the bicep Module and its Struct are intact
     /// (no id collision drops either stream).
     #[test]
@@ -874,7 +874,7 @@ mod e2e {
                 ("README.md", "# scratch\n"),
             ],
         );
-        let (out, log) = scan(&repo, &["--language", "bicep,md"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         let langs = languages(&log);
         assert!(
@@ -916,7 +916,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn syntax_error_file_keeps_its_file_and_the_scan_continues() {
         let repo = bicep_repo("bicep-broken", &bicep_fixture());
-        let (out, log) = scan(&repo, &["--language", LANG]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         let files = pairs(
             &repo.root,
@@ -1031,7 +1031,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn conformance_declarations_and_context_values_render() {
         let repo = bicep_repo("bicep-conformance", &bicep_fixture());
-        let (out, log) = scan(&repo, &["--language", LANG]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         let root = &repo.root;
 
@@ -1116,7 +1116,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn registry_and_missing_local_module_paths_classify_external_and_unknown() {
         let repo = bicep_repo("bicep-registry", &bicep_fixture());
-        let (out, log) = scan(&repo, &["--language", LANG]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
 
         let edges = pairs(
@@ -1165,7 +1165,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn using_none_draws_no_file_edge_while_extends_draws_its_own() {
         let repo = bicep_repo("bicep-using-none", &bicep_fixture());
-        let (out, log) = scan(&repo, &["--language", LANG]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         let edges = file_edges(&repo.root);
         assert!(
@@ -1190,7 +1190,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg/bicepfrontend, db.lbug); run via cargo test-e2e"]
     fn duplicate_declaration_keeps_the_first_and_reports_a_diagnostic() {
         let repo = bicep_repo("bicep-duplicate", &bicep_fixture());
-        let (out, log) = scan(&repo, &["--language", LANG]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
 
         let kept = pairs(

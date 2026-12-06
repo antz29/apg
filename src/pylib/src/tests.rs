@@ -1,11 +1,8 @@
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::environment::{ProjectKind, classify_project_markers};
 use crate::exclusions::is_excluded_dir_name;
-use crate::identity::{
-    canonical_function_fqn, canonical_struct_fqn, dotted_identity, identities_from_targets,
-};
+use crate::identity::{canonical_function_fqn, canonical_struct_fqn, dotted_identity};
 use crate::unresolved::{PathOrigin, classify_unresolved};
 
 mod unit {
@@ -180,24 +177,5 @@ mod unit {
             "a singleton keeps the bare parent.name"
         );
         assert_eq!(canonical_struct_fqn("pkg.mod", "Foo"), "pkg.mod.Foo");
-    }
-
-    #[test]
-    fn target_paths_map_to_module_identities() {
-        let targets = vec![
-            PathBuf::from("/proj/pkg/__init__.py"),
-            PathBuf::from("/proj/pkg/mod.py"),
-        ];
-        let identities = identities_from_targets(&targets, |p| {
-            if p.ends_with("__init__.py") {
-                "pkg".to_string()
-            } else {
-                "pkg.mod".to_string()
-            }
-        });
-        let expected: HashSet<String> = ["pkg".to_string(), "pkg.mod".to_string()]
-            .into_iter()
-            .collect();
-        assert_eq!(identities, expected);
     }
 }

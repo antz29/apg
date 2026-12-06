@@ -4,7 +4,7 @@
 //! exact over the origin file's text, so a declaration in a copybook indexes the copybook.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -1107,95 +1107,6 @@ impl Emitter {
         &self.recs
     }
 
-    /// Keeps only the facts of the `targets` files (File records and the Struct/Function
-    /// records located in them). A Module stays when a kept File sits in it; a `contains`
-    /// edge stays when both ends do; a control-transfer or data `uses` edge stays when both
-    /// ends do, and an unresolved-use edge when its source does; an `unresolved` target when a
-    /// kept `unresolved_call` or `unresolved_use` names it. A control-transfer or data `uses`
-    /// edge whose source stays but whose target declaration is dropped keeps its endpoint as
-    /// that declaration's unrooted FQN (`parent.name`, the module identity verbatim).
-    pub fn retain_targets(&mut self, targets: &HashSet<String>) {
-        // Read before the first pass drops the non-target declarations.
-        let fqns: BTreeMap<String, String> = self
-            .recs
-            .iter()
-            .filter_map(|r| match r {
-                Rec::Struct {
-                    id, parent, name, ..
-                }
-                | Rec::Function {
-                    id, parent, name, ..
-                } => {
-                    let fqn = if parent.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{parent}.{name}")
-                    };
-                    Some((id.clone(), fqn))
-                }
-                _ => None,
-            })
-            .collect();
-        self.recs.retain(|r| match r {
-            Rec::File { path, .. } | Rec::Struct { path, .. } | Rec::Function { path, .. } => {
-                targets.contains(path)
-            }
-            Rec::Module { .. }
-            | Rec::Contains { .. }
-            | Rec::Calls { .. }
-            | Rec::Uses { .. }
-            | Rec::UnresolvedCall { .. }
-            | Rec::UnresolvedUse { .. }
-            | Rec::Unresolved { .. } => true,
-        });
-        let ids: BTreeSet<String> = self
-            .recs
-            .iter()
-            .filter_map(|r| match r {
-                Rec::Struct { id, .. } | Rec::Function { id, .. } => Some(id.clone()),
-                _ => None,
-            })
-            .collect();
-        let parents: BTreeSet<String> = self
-            .recs
-            .iter()
-            .filter_map(|r| match r {
-                Rec::File { parent, .. } => Some(parent.clone()),
-                _ => None,
-            })
-            .collect();
-        for r in &mut self.recs {
-            if let Rec::Calls { from, to, .. } | Rec::Uses { from, to, .. } = r {
-                if ids.contains(from.as_str()) && !ids.contains(to.as_str()) {
-                    if let Some(fqn) = fqns.get(to.as_str()) {
-                        *to = fqn.clone();
-                    }
-                }
-            }
-        }
-        self.recs.retain(|r| match r {
-            Rec::Module { fqn } => parents.contains(fqn),
-            Rec::Contains { from, to } => ids.contains(from) && ids.contains(to),
-            Rec::Calls { from, .. } | Rec::Uses { from, .. } => ids.contains(from),
-            Rec::UnresolvedCall { from, .. } | Rec::UnresolvedUse { from, .. } => {
-                ids.contains(from)
-            }
-            _ => true,
-        });
-        let named: BTreeSet<String> = self
-            .recs
-            .iter()
-            .filter_map(|r| match r {
-                Rec::UnresolvedCall { to, .. } | Rec::UnresolvedUse { to, .. } => Some(to.clone()),
-                _ => None,
-            })
-            .collect();
-        self.recs.retain(|r| match r {
-            Rec::Unresolved { fqn, .. } => named.contains(fqn),
-            _ => true,
-        });
-    }
-
     /// Writes every record as one JSON line.
     pub fn write_jsonl<W: Write>(&self, w: &mut W) -> io::Result<()> {
         for rec in &self.recs {
@@ -1206,17 +1117,15 @@ impl Emitter {
     }
 }
 
-const USAGE: &str = "usage: cobolfrontend <dir> [--module <dir>]... [--id-prefix <p>] \
-     [--targets <file>] [--cache-dir <dir>] [--cache-key <key>] [-std=<dialect>] \
+const USAGE: &str = "usage: cobolfrontend <dir> [--id-prefix <p>] \
+     [--cache-dir <dir>] [--cache-key <key>] [-std=<dialect>] \
      [--copy-path <dir>]... [exclude...]";
 
 /// The parsed command line (see [`run`]).
 #[derive(Debug)]
 pub(crate) struct Args {
     pub(crate) root: String,
-    pub(crate) modules: Vec<String>,
     pub(crate) id_prefix: String,
-    pub(crate) targets: Option<String>,
     pub(crate) dialect: Dialect,
     pub(crate) copy_paths: Vec<String>,
     pub(crate) excludes: Vec<String>,
@@ -1225,14 +1134,19 @@ pub(crate) struct Args {
 /// Parses the argv after the program name. A value flag left without its value, and any
 /// unknown argument, is an exclude glob (as the structural frontend treats them).
 pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
+    if argv.len() == 1 && argv[0] == "--list-globs" {
+        println!(
+            "{}",
+            r#"{"streams":[{"language":"cobol","globs":["*.cob","*.cbl","*.cobol","*.cpy"],"residual":false}]}"#
+        );
+        std::process::exit(0);
+    }
     let Some((root, rest)) = argv.split_first() else {
         return Err(USAGE.to_string());
     };
     let mut args = Args {
         root: root.clone(),
-        modules: Vec::new(),
         id_prefix: "n".to_string(),
-        targets: None,
         dialect: Dialect::DEFAULT,
         copy_paths: Vec::new(),
         excludes: Vec::new(),
@@ -1250,9 +1164,7 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
         };
         i += 1;
         match arg {
-            "--module" => args.modules.push(value),
             "--id-prefix" => args.id_prefix = value,
-            "--targets" => args.targets = Some(value),
             "--copy-path" => args.copy_paths.push(value),
             // Accepted for the pinned hand-off, then ignored (no native cache).
             _ => {}
@@ -1265,7 +1177,7 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
 fn value_flag(arg: &str) -> bool {
     matches!(
         arg,
-        "--module" | "--id-prefix" | "--targets" | "--copy-path" | "--cache-dir" | "--cache-key"
+        "--id-prefix" | "--copy-path" | "--cache-dir" | "--cache-key"
     )
 }
 
@@ -1597,36 +1509,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The `--targets` list: absolute paths, one per line, blanks ignored. An absent, unreadable
-/// or empty list is no filter (the full scan).
-fn read_targets(path: Option<&str>) -> Option<HashSet<String>> {
-    let path = path?;
-    let Ok(text) = std::fs::read_to_string(path) else {
-        eprintln!("warning: could not read targets {path}; scanning unfiltered");
-        return None;
-    };
-    let set: HashSet<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| absolutize(Path::new(l)).to_string_lossy().into_owned())
-        .collect();
-    (!set.is_empty()).then_some(set)
-}
-
 /// Runs the COBOL frontend over `argv` (the process arguments after the program name): walks
-/// the tree under the positional directory, parses every claimed file (the whole tree is
+/// the whole tree under the positional directory, parses every claimed file (the whole tree is
 /// resolved so cross-file references hold), writes each file's diagnostics to stderr, then
-/// writes the facts to stdout, filtered to the `--targets` files when given.
+/// writes the facts to stdout.
 pub fn run(argv: &[String]) -> Result<(), String> {
     let args = parse_args(argv)?;
     let root = absolutize(Path::new(&args.root));
-    let module_dirs: Vec<PathBuf> = args
-        .modules
-        .iter()
-        .map(|m| absolutize(&root.join(m)))
-        .collect();
-    let targets = read_targets(args.targets.as_deref());
     let search = Search {
         scan_root: root.clone(),
         copy_paths: args
@@ -1640,8 +1529,7 @@ pub fn run(argv: &[String]) -> Result<(), String> {
     walk(&root, &root, &mut files);
     files.retain(|p| {
         let s = p.to_string_lossy();
-        (module_dirs.is_empty() || module_dirs.iter().any(|m| p.starts_with(m)))
-            && !args.excludes.iter().any(|x| s.contains(x.as_str()))
+        !args.excludes.iter().any(|x| s.contains(x.as_str()))
     });
     files.sort();
 
@@ -1669,9 +1557,6 @@ pub fn run(argv: &[String]) -> Result<(), String> {
         write_diagnostic(&mut err, &diag).map_err(|e| e.to_string())?;
     }
     writeln!(err, "{}", emitter.error_summary()).map_err(|e| e.to_string())?;
-    if let Some(set) = &targets {
-        emitter.retain_targets(set);
-    }
     let mut out = BufWriter::new(io::stdout().lock());
     emitter.write_jsonl(&mut out).map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())

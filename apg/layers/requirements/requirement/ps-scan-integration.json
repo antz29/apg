@@ -9,11 +9,6 @@
   "out": [
     {
       "kind": "contains",
-      "target": "requirements.requirement.ps-auto-detection",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "requirements.requirement.ps-build-deps",
       "properties": {}
     },
@@ -50,11 +45,6 @@
     {
       "kind": "contains",
       "target": "requirements.requirement.ps-packaging",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "requirements.requirement.ps-scan-language-flag",
       "properties": {}
     },
     {

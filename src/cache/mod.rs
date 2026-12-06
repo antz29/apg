@@ -52,10 +52,10 @@
 //! version/format/config identity that invalidates the whole cache on drift:
 //! the explicit fact-store format version ([`FACTS_FORMAT_VERSION`]), scanner
 //! JSONL schema/format, ingestor projection rules, the
-//! scan config (languages, excludes, modules), and the classification config
-//! (`apg/config.json`'s `default` / `types` / `structural` — the ingestor folds
-//! it into each record's `code_type`, so a config change must force a full
-//! load).
+//! scan config (languages, excludes, modules), and the classification identity
+//! — code_type is built-in-only, so the digest folds the built-in rules and
+//! `apg/config.json`'s `ignore` list; a change to either must force a full
+//! load.
 
 // The implementation is split across cohesive submodules — the body codec
 // ([`body`]), the manifest and global cache key ([`manifest`]), the per-file

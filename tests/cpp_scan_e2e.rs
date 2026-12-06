@@ -41,11 +41,13 @@ fn cpp_repo(tag: &str, files: &[(&str, &str)]) -> Repo {
     repo
 }
 
-/// Runs the candidate `apg scan . --language cpp <args>` in `repo`, asserting
-/// exit 0 and that the cpp frontend did not fail. Returns the scan log.
+/// Runs the candidate `apg scan . <args>` over the whole base in `repo` —
+/// every installed frontend runs, so the C++ nodes appear without a language
+/// selector — asserting exit 0 and that the cpp frontend did not fail. Returns
+/// the scan log.
 fn scan_cpp(repo: &Repo, args: &[&str]) -> String {
     let _ = cpp_frontend_bin();
-    let mut full = vec!["scan", ".", "--language", "cpp"];
+    let mut full = vec!["scan", "."];
     full.extend_from_slice(args);
     let out = ApgCommand::new(&full).cwd(&repo.root).output();
     let log = String::from_utf8_lossy(&out.stderr).to_string();

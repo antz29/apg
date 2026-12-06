@@ -16,7 +16,7 @@ mod unit {
                 12,
             ),
         ];
-        let defs = collect_definitions(std::path::Path::new(""), &[], &files);
+        let defs = collect_definitions(&files);
         assert_eq!(
             defs,
             vec![
@@ -43,18 +43,14 @@ mod unit {
     }
 
     #[test]
-    fn parse_args_captures_targets_and_excludes() {
+    fn parse_args_captures_excludes_and_ignores_cache_flags() {
         let argv: Vec<String> = [
             "repo",
-            "--targets",
-            "/tmp/a.targets",
             "--exclude-path",
             "*.draft",
             "vendor",
             "--id-prefix",
             "a1",
-            "--module",
-            "demo",
             "--cache-dir",
             "/tmp/cache",
             "--cache-key",
@@ -65,19 +61,11 @@ mod unit {
         .collect();
         let args = parse_args(&argv).unwrap();
         assert_eq!(args.root, std::path::PathBuf::from("repo"));
-        assert_eq!(args.targets_path, Some("/tmp/a.targets".to_string()));
         assert_eq!(
             args.excludes,
             vec!["*.draft".to_string(), "vendor".to_string()]
         );
         assert_eq!(args.id_prefix, "a1");
-
-        // An absent `--targets` leaves the hand-off path unset.
-        let argv: Vec<String> = ["repo", "--exclude-path", "*.draft"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        assert_eq!(parse_args(&argv).unwrap().targets_path, None);
     }
 }
 
@@ -103,7 +91,7 @@ mod int {
         ];
 
         // The walk alone claims only the directory's direct children.
-        let defs = collect_definitions(std::path::Path::new(""), &[], &files);
+        let defs = collect_definitions(&files);
         assert_eq!(
             defs.iter()
                 .map(|(path, stem, _, _)| (path.as_str(), stem.as_str()))

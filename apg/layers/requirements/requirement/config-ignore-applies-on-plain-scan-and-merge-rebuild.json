@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "config-ignore-applies-on-plain-scan-and-merge-rebuild",
-  "body": "The committed `ignore` list applies to a plain `apg scan` and to the main rebuild after `apg project merge`, each honoring the same patterns as the other.",
+  "body": "The committed `ignore` list defines the scan's base-set exclusion on a plain `apg scan` and on the main rebuild after `apg project merge`, each honoring the same patterns as the other.",
   "properties": {
     "feature": "config-ignore"
   },

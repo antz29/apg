@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "feedback-follows-its-target",
-  "body": "A feedback item dies with the target it reviews, deleted by the operation that removes the target and by the whole-tree scan that records the target's source as gone.",
+  "body": "A feedback item dies with the target it reviews, deleted by the operation that removes the target and by the scan that records the target's source as gone.",
   "properties": {
     "feature": "review-integrity"
   },
@@ -20,11 +20,6 @@
     {
       "kind": "contains",
       "target": "requirements.requirement.scan-prunes-only-a-departed-target",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "requirements.requirement.restricted-scan-keeps-every-item",
       "properties": {}
     },
     {
