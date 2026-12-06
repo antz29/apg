@@ -1,0 +1,46 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "backlog-tooling",
+  "body": "The capability that reads and edits the queue through the CLI verbs, the main-root suite tools, and the lint checks.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-cli-exposes-the-queue-verbs",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-suite-tools-resolve-the-main-root",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-lint-reports-queue-inconsistencies",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-cli",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-suite-tools",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-lint",
+      "properties": {}
+    }
+  ]
+}

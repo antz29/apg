@@ -20,6 +20,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::backlog::BacklogItem;
 use crate::layers::{
     LAYERS_DIR, NodeFile, node_file_path, parse_fqn, validate_edges, validate_node, write_node,
 };
@@ -148,6 +149,125 @@ fn parse_stage(
     Ok(Some(node))
 }
 
+/// One unmerged `apg/backlog/**` item file with each of its three git stages
+/// parsed through the backlog item parser. A stage is `None` for an add/add
+/// conflict, where git has no merge base.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnmergedBacklogFile {
+    /// The repo-relative path git reports the conflict at
+    /// (`apg/backlog/<id>.md`).
+    pub path: String,
+    /// The merge-base stage (`:1:`), absent for an add/add conflict.
+    pub base: Option<BacklogItem>,
+    /// The current branch's stage (`:2:`).
+    pub ours: Option<BacklogItem>,
+    /// The merged branch's stage (`:3:`).
+    pub theirs: Option<BacklogItem>,
+}
+
+impl UnmergedBacklogFile {
+    /// The human-readable block for this conflict: the path, then one line per
+    /// stage, keyed on the fixed `base`/`ours`/`theirs` labels.
+    pub fn render(&self) -> String {
+        let mut out = format!("{}\n", self.path);
+        for (label, side) in [
+            ("base", &self.base),
+            ("ours", &self.ours),
+            ("theirs", &self.theirs),
+        ] {
+            match side {
+                None => out.push_str(&format!("  {label}: (absent)\n")),
+                Some(item) => {
+                    let mut extras = String::new();
+                    if let Some(bucket) = item.bucket {
+                        extras.push_str(&format!("; bucket {}", bucket.as_str()));
+                    }
+                    if let Some(reason) = item.reason {
+                        extras.push_str(&format!("; reason {}", reason.as_str()));
+                    }
+                    if let Some(project) = &item.project {
+                        extras.push_str(&format!("; project {project}"));
+                    }
+                    out.push_str(&format!(
+                        "  {label}: state {}; rank {}{}; body {:?}\n",
+                        item.state.as_str(),
+                        item.rank,
+                        extras,
+                        item.body,
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Collect every unmerged `apg/backlog/**` item file in the repository
+/// enclosing `dir`, sorted by path. A directory outside any git repository (or
+/// a bare repo with no index) yields an empty report. These are report-only:
+/// the graph-read guard [`refuse_if_unmerged`] refuses on unmerged
+/// `apg/layers/**` node files alone, so a backlog-only conflict never blocks a
+/// read.
+pub fn unmerged_backlog_files(dir: &Path) -> anyhow::Result<Vec<UnmergedBacklogFile>> {
+    let Ok(repo) = crate::git::discover_repo(dir) else {
+        return Ok(Vec::new());
+    };
+    let index = repo.index().map_err(|e| {
+        anyhow::anyhow!(
+            "reading the git index of the repository enclosing {}: {e}",
+            dir.display()
+        )
+    })?;
+    if !index.has_conflicts() {
+        return Ok(Vec::new());
+    }
+
+    let prefix = format!("{}/backlog/", specs::LAYOUT);
+    let mut out = Vec::new();
+    for conflict in index.conflicts()? {
+        let conflict = conflict?;
+        let path = conflict
+            .ancestor
+            .as_ref()
+            .or(conflict.our.as_ref())
+            .or(conflict.their.as_ref())
+            .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
+            .unwrap_or_default();
+        if !path.starts_with(&prefix) {
+            continue;
+        }
+        out.push(UnmergedBacklogFile {
+            path: path.clone(),
+            base: parse_backlog_stage(&repo, &conflict.ancestor, &path, "base")?,
+            ours: parse_backlog_stage(&repo, &conflict.our, &path, "ours")?,
+            theirs: parse_backlog_stage(&repo, &conflict.their, &path, "theirs")?,
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// Parse one conflict stage's blob as a backlog item. `None` means git holds no
+/// such stage (an add/add conflict's missing base).
+fn parse_backlog_stage(
+    repo: &git2::Repository,
+    entry: &Option<git2::IndexEntry>,
+    path: &str,
+    label: &str,
+) -> anyhow::Result<Option<BacklogItem>> {
+    let Some(entry) = entry else {
+        return Ok(None);
+    };
+    let blob = repo
+        .find_blob(entry.id)
+        .map_err(|e| anyhow::anyhow!("{path}: reading the {label} backlog-item blob: {e}"))?;
+    let text = std::str::from_utf8(blob.content())
+        .map_err(|e| anyhow::anyhow!("{path}: the {label} backlog item is not UTF-8: {e}"))?;
+    let item = BacklogItem::parse(Path::new(path), text)
+        .map_err(|e| anyhow::anyhow!("{path}: parsing the {label} backlog item: {e}"))?;
+    Ok(Some(item))
+}
+
 /// Refuse a graph read while the repository enclosing `dir` has unmerged
 /// `apg/layers/**` node files. The error carries the same base/ours/theirs
 /// report [`unmerged_layer_files`] collects (rendered by
@@ -165,23 +285,35 @@ pub fn refuse_if_unmerged(dir: &Path) -> anyhow::Result<()> {
     )
 }
 
-/// `apg spec conflicts` — print the unmerged durable node-file report. An
-/// unmerged tree is a successful report, so this exits non-zero only on a real
-/// read error; a clean tree prints a one-line all-clear.
+/// `apg spec conflicts` — print the unmerged durable node-file and backlog
+/// item-file report. An unmerged tree is a successful report, so this exits
+/// non-zero only on a real read error; a clean tree prints a one-line all-clear.
 pub fn cmd_conflicts() -> anyhow::Result<()> {
     let cwd = std::env::current_dir()
         .map_err(|e| anyhow::anyhow!("resolving the working directory: {e}"))?;
-    let conflicts = unmerged_layer_files(&cwd)?;
-    if conflicts.is_empty() {
-        println!("spec conflicts: no unmerged durable node files");
+    let layer_conflicts = unmerged_layer_files(&cwd)?;
+    let backlog_conflicts = unmerged_backlog_files(&cwd)?;
+    if layer_conflicts.is_empty() && backlog_conflicts.is_empty() {
+        println!("spec conflicts: no unmerged durable node files or backlog items");
         return Ok(());
     }
-    println!(
-        "spec conflicts: {} unmerged durable node file(s):",
-        conflicts.len()
-    );
-    for conflict in &conflicts {
-        print!("{}", conflict.render());
+    if !layer_conflicts.is_empty() {
+        println!(
+            "spec conflicts: {} unmerged durable node file(s):",
+            layer_conflicts.len()
+        );
+        for conflict in &layer_conflicts {
+            print!("{}", conflict.render());
+        }
+    }
+    if !backlog_conflicts.is_empty() {
+        println!(
+            "spec conflicts: {} unmerged backlog item file(s):",
+            backlog_conflicts.len()
+        );
+        for conflict in &backlog_conflicts {
+            print!("{}", conflict.render());
+        }
     }
     Ok(())
 }

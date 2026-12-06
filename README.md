@@ -430,6 +430,7 @@ session claims it with `apg project claim <name>` (the `apg_project` tool's
 | `apg_node` / `apg_edge` | durable spec mutations — node files under `apg/layers/`, paired edges (each write takes the blocking worktree lock inside its own invocation; no started session) |
 | `apg_plan` / `apg_plan_*` | plan phases/tasks/planned nodes, verify gate |
 | `apg_review` / `apg_review_*` | coordinator-mediated writer↔reviewer feedback cycle (transient mirrors) |
+| `apg_backlog` / `apg_backlog_*` | backlog queue — read the board/list and add/move/update/rm/promote items on the **main checkout's** `apg/backlog/` store (the required `project` resolves to its worktree, then the main checkout root) |
 | `apg_rm` | path-scoped remove — resolves each path against the required registered project's worktree and self-enforces the acting agent's granted globs + the project/worktree boundary |
 | `apg_mv` | path-scoped move/rename — source and destination each resolved against the required registered project's worktree and scope-checked (agent globs + worktree boundary; both ends) |
 | `apg_cp` | path-scoped copy — source and destination each resolved against the required registered project's worktree and scope-checked (agent globs + worktree boundary; both ends) |
@@ -738,11 +739,76 @@ operation edge.
   branch and worktree stay so re-running `apg project merge <name>` retries with
   no manual main scan. Push/tag remain human-approved acts.
 
+## Backlog queue
+
+A single queue of work items lives on the **main checkout** at `apg/backlog/` —
+one `apg/backlog/<id>.md` file per item (the file name is the id). Every item
+holds exactly one of five states, ordered from coldest to terminal — `later`,
+`next`, `now`, `doing`, `done` — plus one integer **rank**; a lower rank is the
+earlier position within its state. `move` slots an item between its destination
+bucket's neighbours with a sparse rank (`--before`/`--after`), rewriting only
+that item's file and never renumbering the rest (an exhausted integer gap is the
+one case that needs a bucket renumber).
+
+The queue is **local** by default: `apg/backlog/` is gitignored and the items
+are branch-local files. A repo opts into **durable** mode with the committed
+`apg/config.json` flag:
+
+```json
+{ "durable": true }
+```
+
+Durable item files are tracked; `apg init` and `apg project start`'s self-heal
+keep the flag, the `.gitignore` entry and the tracked set matched to the mode.
+In both modes `apg/backlog/**` is in the scan `ignore` list, so item markdown is
+never graphed. The `apg backlog` verbs rewrite the item file and re-derive the
+disposable `apg/.trans/backlog.db` index; in durable mode they leave the commit
+to you (the project-lifecycle helpers below commit their own item change).
+
+`apg backlog <sub> …` — run from the main checkout:
+
+- `add <id> --body <text> [--state <s>] [--rank <n>] [--project <p>]` — create
+  one item (state defaults to `later`; appended past the bucket's last rank when
+  `--rank` is omitted; a repeated id is refused).
+- `move <id> <state> [--before <id>] [--after <id>]` — re-bucket and position one
+  item; with neither neighbour it is appended past the bucket's end.
+- `rm <id>` — delete one item and drop its index row.
+- `update <id> [--body <text>] [--state <s>] [--rank <n>] [--project <p>|none]` —
+  edit an item in place (`--project none` clears the project link).
+- `list` — one tab-separated row per item in queue order; `board` — the five
+  buckets, each in queue order.
+- `promote <id>` — advance one state (`later` → `next` → `now` → `doing` →
+  `done`; an item already `done` stays `done`).
+- `complete <id> [--dropped]` — land the item in `done`; `--dropped` records
+  `reason: dropped`, while a bare completion records no reason.
+- `sync` — bring the derived index in line with the item files (rebuilding only
+  when stale or damaged); `rebuild` — force a full re-derivation.
+- `lint` — report the queue's inconsistencies as errors: a duplicate rank within
+  a state, a `doing` item without a live project, a `done` item without a
+  recorded reason.
+
+The suite mirrors the queue with `apg_backlog` (`view: "board"` or `"list"`),
+`apg_backlog_add`, `apg_backlog_move`, `apg_backlog_update`, `apg_backlog_rm`
+and `apg_backlog_promote`. Each tool takes a required `project`, resolves it to
+that project's worktree and derives the main checkout root — the queue is only
+ever read and written there, never in a project worktree.
+
+The project lifecycle ties into the queue. `apg project start <name> --claim
+<item-id>` claims one item into `doing` — recording its prior state as the
+release bucket — in one local commit, so the new branch is cut from the commit
+that carries the claim (a local-mode item is gitignored and written with no
+commit). `apg project delete <name>` releases the linked item back to that
+bucket and clears the link. `apg project merge <name>` lands the linked item
+`done` with `reason: merged`, inside the one squashed merge commit (in local
+mode it writes the completed item to the main working tree after the merge
+succeeds).
+
 ## Configuration
 
-`apg/config.json` (or a legacy `apg.json` at the project root) carries only the
-scan `ignore` list (below) and the `cache` section (described under *Cache
-materialisation at project start*). There is no `default`/`types`/`structural`
+`apg/config.json` (or a legacy `apg.json` at the project root) carries the scan
+`ignore` list (below), the `cache` section (described under *Cache
+materialisation at project start*), and the backlog `durable` flag (see
+[Backlog queue](#backlog-queue)). There is no `default`/`types`/`structural`
 key — code-type classification is **built-in-only**: every file is classified by
 the built-in per-language rules (test/generated/external; for Rust, `test` =
 `*_test.rs` or a `test`/`tests` path segment, `generated` = `gen`/`generated`

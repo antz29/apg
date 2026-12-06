@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-mode-key-is-additive",
+  "body": "The durable-mode key is additive to `apg/config.json`, so existing config keys and existing scan behaviour are undisturbed.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-durability",
+      "properties": {}
+    }
+  ]
+}

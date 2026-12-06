@@ -43,6 +43,24 @@ fn db_scan_row(apg: &Path) -> (String, String, String, String) {
     )
 }
 
+/// A fixture repo in durable backlog mode: the committed `apg/config.json`
+/// carries `durable: true` and the scan-exclusion `apg/backlog/**` ignore, and
+/// `apg/backlog/` is not gitignored — so item files written under it are
+/// tracked exactly as durable mode keeps them.
+fn durable_backlog_repo(tag: &str) -> Repo {
+    let repo = Repo::new(tag);
+    repo.write(
+        "apg/config.json",
+        &format!(
+            "{{\n  \"default\": \"src\",\n  \"types\": [],\n  \"version\": \"{}\",\n  \
+             \"durable\": true,\n  \"ignore\": [\"apg/backlog/**\"]\n}}\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    repo.commit_all("durable backlog config");
+    repo
+}
+
 /// e2e tier -- real I/O: every test here creates scratch git repos/DBs
 /// under the temp dir, writes files, runs git2/libgit2 operations or spawns
 /// the `apg` binary. Each is `#[ignore]`d, so a plain `cargo test` never
@@ -76,21 +94,34 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// A non-backlog commit changes the tracked content identity, so the DB is
+    /// stale — the backlog filter must not mask ordinary divergence. Under
+    /// content identity a message-only commit (same tree) is fresh; this
+    /// fixture commits a real byte change.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/process); run via cargo test-e2e"]
-    fn differing_sha_is_stale() {
+    fn non_backlog_commit_reads_stale() {
         let repo = fixture_repo("sha");
         let sha0 = repo.head_sha();
         let apg = repo.apg_root();
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha0), true, "2026-09-07T00:00:00Z");
+        assert!(is_fresh(&apg));
+        repo.write("src/second.txt", "second\n");
         let sha1 = repo.commit_all("second");
         assert_ne!(sha0, sha1);
-        assert!(is_stale(&apg), "a new commit must make the DB stale");
+        assert!(
+            is_stale(&apg),
+            "a non-backlog commit must make the DB stale"
+        );
         let msg = refusal_message(&apg).unwrap();
         assert!(
             msg.contains(&format!("recorded {sha0}@true, current {sha1}@true")),
             "refusal message: {msg}"
+        );
+        assert!(
+            msg.contains("differing: content key"),
+            "the changed tracked content is the differing input: {msg}"
         );
         assert!(msg.contains("run `apg scan` before mutating"), "{msg}");
         assert!(staleness_line(&apg, &git_state(&apg)).contains("→ STALE"));
@@ -423,6 +454,120 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// A durable-mode commit that touches only `apg/backlog/**` is outside the
+    /// scan freshness key: the tracked content identity excludes the backlog, so
+    /// the graph stays fresh even though HEAD moved.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
+    fn backlog_only_commit_leaves_the_graph_fresh() {
+        let repo = durable_backlog_repo("backlog-commit-fresh");
+        repo.write("apg/backlog/item-1.md", "# item one\n");
+        repo.commit_all("seed backlog item");
+        let sha0 = repo.head_sha();
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha0), true, "2026-09-07T00:00:00Z");
+        assert!(is_fresh(&apg));
+
+        // A commit that touches only the tracked backlog item(s).
+        repo.write("apg/backlog/item-1.md", "# item one\n\nedited body\n");
+        repo.write("apg/backlog/item-2.md", "# item two\n");
+        let sha1 = repo.commit_all("backlog-only commit");
+        assert_ne!(sha0, sha1, "the backlog-only commit moved HEAD");
+        assert!(
+            repo.is_clean(),
+            "the backlog-only commit leaves a clean tree"
+        );
+        assert!(
+            is_fresh(&apg),
+            "a backlog-only commit must leave the graph fresh"
+        );
+        assert!(!is_stale(&apg));
+        let line = staleness_line(&apg, &git_state(&apg));
+        assert!(line.contains("→ FRESH"), "printed line: {line}");
+        assert!(
+            !line.contains("differing:"),
+            "a backlog-only commit names no differing input: {line}"
+        );
+        testutil::remove(&repo);
+    }
+
+    /// A durable-mode working-tree edit confined to a tracked `apg/backlog/**`
+    /// item is filtered out of the working-tree status fold, so the graph stays
+    /// fresh though the raw checkout is dirty — while a non-backlog working-tree
+    /// change in the same tree still reads stale (the filter is narrow).
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
+    fn backlog_only_working_tree_change_leaves_the_graph_fresh() {
+        let repo = durable_backlog_repo("backlog-edit-fresh");
+        repo.write("apg/backlog/item-1.md", "# item one\n");
+        let sha = repo.commit_all("seed backlog item");
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        assert!(is_fresh(&apg));
+
+        // Working-tree-only edit of the tracked item: the raw checkout is
+        // dirty, but the graph-relevant content is unchanged.
+        repo.write("apg/backlog/item-1.md", "# item one\n\nedited body\n");
+        assert!(!git_state(&apg).clean, "the raw checkout is dirty");
+        assert!(
+            is_fresh(&apg),
+            "a backlog-only working-tree edit must leave the graph fresh"
+        );
+        assert!(!is_stale(&apg));
+
+        // A non-backlog working-tree change in the same tree still stales.
+        repo.write("src/feature.txt", "fn feature() {}\n");
+        assert!(
+            is_stale(&apg),
+            "a non-backlog working-tree change must still read stale"
+        );
+        assert!(
+            refusal_message(&apg)
+                .unwrap()
+                .contains("differing: content key"),
+            "the non-backlog change is the differing input"
+        );
+        testutil::remove(&repo);
+    }
+
+    /// `project_start_at` seeds main's scan without a rescan when the only
+    /// change since the scan is a backlog-only commit: the freshness gate is
+    /// blind to it, so start copies main's DB into the branch instead of
+    /// refusing for a stale graph.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git/worktree); run via cargo test-e2e"]
+    fn project_start_needs_no_rescan_after_a_backlog_only_commit() {
+        let repo = durable_backlog_repo("start-backlog-fresh");
+        repo.write("apg/backlog/item-1.md", "# item one\n");
+        repo.commit_all("seed backlog item");
+        let sha0 = repo.head_sha();
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha0), true, "2026-09-07T00:00:00Z");
+        assert!(is_fresh(&apg));
+
+        // A backlog-only commit since the last scan. The main checkout stays
+        // clean, so start's dirty-check passes; only freshness could refuse.
+        repo.write("apg/backlog/item-1.md", "# item one\n\nedited body\n");
+        repo.commit_all("backlog-only commit");
+        assert!(repo.is_clean());
+        assert!(is_fresh(&apg));
+
+        // start seeds main's scan into the branch — no frontend rescan.
+        let wt = apg::project_cmd::project_start_at(&apg, "demo").unwrap();
+        assert!(wt.is_dir(), "project start created the worktree");
+        assert!(
+            wt.join(specs::LAYOUT)
+                .join(specs::TRANS)
+                .join("db.lbug")
+                .exists(),
+            "the branch DB was seeded from main's scan"
+        );
+        testutil::remove(&repo);
+    }
+
     /// `is_fresh_with_state` consumes the caller's captured `GitState`: on the
     /// same state it agrees with `is_fresh` in both directions (fresh, a
     /// byte-identical touch, a one-byte edit), and a state captured before the
@@ -523,10 +668,11 @@ mod e2e {
     /// The pending-state (dirty row, pending-removal ledger) and table-shape
     /// arms each start from an otherwise-fresh DB and flip exactly one input,
     /// so each reads fresh if its production check is removed. A final arm
-    /// flips TWO inputs at once (recorded sha AND recorded cleanliness) on an
-    /// otherwise-fresh fixture and pins that `freshness_differences` collects
-    /// both in its single result and `staleness_line` names both — pinning
-    /// collect-all on the scan-preamble path.
+    /// flips TWO inputs at once (a foreign content key AND a pending-removal
+    /// identity) on an otherwise-fresh fixture and pins that
+    /// `freshness_differences` collects both in its single result and
+    /// `staleness_line` names both — pinning collect-all on the scan-preamble
+    /// path.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/process); run via cargo test-e2e"]
     fn staleness_line_agrees_with_is_fresh() {
@@ -653,19 +799,23 @@ mod e2e {
         testutil::remove(&repo);
 
         // DUAL FLIP on an otherwise-fresh fixture: the recorded scan differs in
-        // TWO inputs at once — a different recorded sha AND a recorded-dirty
-        // tree whose actual tree is clean (the content key still matches, taken
-        // from the current checkout). `freshness_differences` must collect BOTH
-        // in its single result (never short-circuiting one away), and
-        // `staleness_line` must print both.
+        // TWO inputs at once — a foreign content key AND a pending-removal
+        // ledger entry (the recorded raw sha/clean are display-only and never a
+        // verdict input). `freshness_differences` must collect BOTH in its
+        // single result (never short-circuiting one away), and `staleness_line`
+        // must print both.
         let repo = fixture_repo("fresh-dual-flip");
         let sha = repo.head_sha();
         let apg = repo.apg_root();
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(is_fresh(&apg), "the dual-flip fixture starts fresh");
-        let other_sha = format!("{sha}0");
-        testutil::write_scan_meta(&apg, Some(&other_sha), false, "2026-09-07T00:00:00Z");
+        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
+        db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
+            .unwrap();
+        db.record_pending_removal("requirements.requirement.refund")
+            .unwrap();
+        drop(db);
         let state = git_state(&apg);
         let differing = match freshness_differences(&apg, &state) {
             FreshnessSnapshot::Stale { differing, .. } => differing,
@@ -685,12 +835,12 @@ mod e2e {
         );
         assert_eq!(
             differing,
-            vec!["sha", "cleanliness"],
+            vec!["pending state", "content key"],
             "collect-all must report BOTH differing inputs in its single result"
         );
         let line = staleness_line(&apg, &state);
         assert!(
-            line.contains("differing: sha, cleanliness"),
+            line.contains("differing: pending state, content key"),
             "printed line: {line}"
         );
         assert_eq!(is_fresh(&apg), line.contains("→ FRESH"));
@@ -704,8 +854,11 @@ mod e2e {
     /// single refusal message names both. The two inputs that instead make
     /// `refusal_message` return `None` (no `db.lbug` at all, and no git HEAD
     /// sha) stay covered by `no_db_is_never_stale` and
-    /// `non_git_repo_is_never_stale`. The retired daemon's socket input has no
-    /// per-invocation counterpart, so its arm asserts the replacement
+    /// `non_git_repo_is_never_stale`. The recorded raw sha and cleanliness are
+    /// display-only under content identity: a foreign recorded sha, or a
+    /// recorded-dirty tree whose content key still matches, is FRESH (asserted
+    /// below) rather than a differing input. The retired daemon's socket input
+    /// has no per-invocation counterpart, so its arm asserts the replacement
     /// guarantee instead: a stray socket artifact is not a freshness input, and
     /// the read-only session's committed database facts decide the verdict.
     #[cfg(unix)]
@@ -841,7 +994,10 @@ mod e2e {
         assert_names(&apg, "content key");
         testutil::remove(&repo);
 
-        // `sha`: the recorded HEAD sha is foreign; key and cleanliness agree.
+        // `sha`: a foreign recorded HEAD sha is display-only under content
+        // identity — with the current tree's content key beside it the graph
+        // still reads FRESH. A commit that moves only the sha, not the
+        // non-backlog content, is not a divergence.
         let repo = fixture_repo("refuse-sha");
         let sha = repo.head_sha();
         let apg = repo.apg_root();
@@ -856,10 +1012,15 @@ mod e2e {
         )
         .unwrap();
         drop(db);
-        assert_names(&apg, "sha");
+        assert!(
+            is_fresh(&apg),
+            "a foreign sha with a matching content key is content-identical → fresh"
+        );
+        assert!(refusal_message(&apg).is_none());
         testutil::remove(&repo);
 
-        // `cleanliness`: a clean tree recorded as dirty; sha and key agree.
+        // `cleanliness`: a clean tree recorded as dirty is likewise
+        // display-only; the content key still matches, so the graph reads FRESH.
         let repo = fixture_repo("refuse-clean");
         let sha = repo.head_sha();
         let apg = repo.apg_root();
@@ -867,12 +1028,17 @@ mod e2e {
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(refusal_message(&apg).is_none(), "the baseline is fresh");
         testutil::write_scan_meta(&apg, Some(&sha), false, "2026-09-07T00:00:00Z");
-        assert_names(&apg, "cleanliness");
+        assert!(
+            is_fresh(&apg),
+            "a recorded-dirty tree whose content key matches is content-identical → fresh"
+        );
+        assert!(refusal_message(&apg).is_none());
         testutil::remove(&repo);
 
         // DUAL FLIP on an otherwise-fresh fixture: the recorded scan differs in
-        // TWO inputs at once — a foreign content key AND a foreign sha — and the
-        // one refusal message names both in the same `differing:` list.
+        // TWO inputs at once — a foreign content key AND a pending-removal
+        // ledger entry — and the one refusal message names both in the same
+        // `differing:` list.
         let repo = fixture_repo("refuse-dual");
         let sha = repo.head_sha();
         let apg = repo.apg_root();
@@ -880,12 +1046,10 @@ mod e2e {
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(refusal_message(&apg).is_none(), "the baseline is fresh");
         let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.refresh_scan_row(
-            Some("0000000000000000000000000000000000000000"),
-            Some(true),
-            Some("diverged-content-key"),
-        )
-        .unwrap();
+        db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
+            .unwrap();
+        db.record_pending_removal("requirements.requirement.refund")
+            .unwrap();
         drop(db);
         let state = git_state(&apg);
         let differing = match freshness_differences(&apg, &state) {
@@ -906,14 +1070,14 @@ mod e2e {
         );
         assert_eq!(
             differing,
-            vec!["content key", "sha"],
+            vec!["pending state", "content key"],
             "collect-all must report BOTH differing inputs in its single result"
         );
         assert_eq!(
             refusal_message(&apg).unwrap(),
             format!(
-                "graph is stale (recorded 0000000000000000000000000000000000000000@true, \
-                 current {sha}@true; differing: content key, sha) — run `apg scan` before mutating"
+                "graph is stale (recorded {sha}@true, current {sha}@true; \
+                 differing: pending state, content key) — run `apg scan` before mutating"
             )
         );
         testutil::remove(&repo);
@@ -967,21 +1131,23 @@ mod e2e {
         assert!(refusal_message(&apg).is_none());
         assert_agrees(&apg, false);
 
-        // STALE: a new commit flips the recorded HEAD sha. The stale verdict
-        // must name at least the `sha` input, and the refusal renders exactly
-        // that same list — the verdict and the reasons are one evaluation's.
+        // STALE: a non-backlog commit changes the tracked content identity. The
+        // stale verdict must name the `content key` input, and the refusal
+        // renders exactly that same list — the verdict and the reasons are one
+        // evaluation's.
+        repo.write("src/second.txt", "second\n");
         let sha1 = repo.commit_all("second");
         assert_ne!(sha, sha1);
         let FreshnessSnapshot::Stale { differing, .. } = freshness_snapshot(&apg) else {
-            panic!("a new commit must make the snapshot stale");
+            panic!("a non-backlog commit must make the snapshot stale");
         };
         assert!(
             !differing.is_empty(),
             "a stale verdict always names at least one differing input"
         );
         assert!(
-            differing.contains(&"sha"),
-            "the new commit must be named as a differing `sha`: {differing:?}"
+            differing.contains(&"content key"),
+            "the non-backlog commit must be named as a differing `content key`: {differing:?}"
         );
         assert_agrees(&apg, true);
         let msg = refusal_message(&apg).expect("a stale verdict must refuse");
@@ -1026,8 +1192,11 @@ mod e2e {
     /// inputs are named together. The `database` and `git sha` inputs never reach
     /// the STALE arm (`staleness_line` prints `no scan yet` / `N/A` instead) and
     /// stay covered by `no_db_is_never_stale` and `non_git_repo_is_never_stale`.
-    /// The retired daemon's socket input has no per-invocation counterpart, so
-    /// its arm pins the replacement guarantee: a stray socket artifact adds no
+    /// The recorded raw sha and cleanliness are display-only under content
+    /// identity: a foreign recorded sha, or a recorded-dirty tree whose content
+    /// key still matches, prints the bare FRESH line (asserted below). The
+    /// retired daemon's socket input has no per-invocation counterpart, so its
+    /// arm pins the replacement guarantee: a stray socket artifact adds no
     /// differing label, because the committed database facts decide.
     #[cfg(unix)]
     #[test]
@@ -1174,7 +1343,9 @@ mod e2e {
         assert_line_names(&apg, &["content key"]);
         testutil::remove(&repo);
 
-        // `sha`: the recorded HEAD sha is foreign; key and cleanliness agree.
+        // `sha`: a foreign recorded HEAD sha is display-only under content
+        // identity — with the current tree's content key beside it the line
+        // stays the bare FRESH line.
         let repo = fixture_repo("stale-line-sha");
         let sha = repo.head_sha();
         let apg = repo.apg_root();
@@ -1189,35 +1360,46 @@ mod e2e {
         )
         .unwrap();
         drop(db);
-        assert_line_names(&apg, &["sha"]);
+        assert!(is_fresh(&apg), "a foreign sha with a matching key is fresh");
+        assert!(
+            staleness_line(&apg, &git_state(&apg)).ends_with("→ FRESH"),
+            "a foreign sha with a matching key prints FRESH"
+        );
         testutil::remove(&repo);
 
-        // `cleanliness`: a clean tree recorded as dirty; sha and key agree.
+        // `cleanliness`: a clean tree recorded as dirty is likewise
+        // display-only; the content key matches, so the line stays FRESH.
         let repo = fixture_repo("stale-line-clean");
         let sha = repo.head_sha();
         let apg = repo.apg_root();
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         testutil::write_scan_meta(&apg, Some(&sha), false, "2026-09-07T00:00:00Z");
-        assert_line_names(&apg, &["cleanliness"]);
+        assert!(
+            is_fresh(&apg),
+            "a recorded-dirty tree with a matching key is fresh"
+        );
+        assert!(
+            staleness_line(&apg, &git_state(&apg)).ends_with("→ FRESH"),
+            "a recorded-dirty tree with a matching key prints FRESH"
+        );
         testutil::remove(&repo);
 
-        // DUAL FLIP: a foreign content key AND a foreign sha differ at once, so
-        // the printed line names both in the predicate's order.
+        // DUAL FLIP: a foreign content key AND a pending-removal ledger entry
+        // differ at once, so the printed line names both in the predicate's
+        // order.
         let repo = fixture_repo("stale-line-dual");
         let sha = repo.head_sha();
         let apg = repo.apg_root();
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.refresh_scan_row(
-            Some("0000000000000000000000000000000000000000"),
-            Some(true),
-            Some("diverged-content-key"),
-        )
-        .unwrap();
+        db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
+            .unwrap();
+        db.record_pending_removal("requirements.requirement.refund")
+            .unwrap();
         drop(db);
-        assert_line_names(&apg, &["content key", "sha"]);
+        assert_line_names(&apg, &["pending state", "content key"]);
         testutil::remove(&repo);
     }
 
@@ -2227,10 +2409,11 @@ mod e2e {
     }
 
     /// The recorded-row divergence arm is fail-closed: a DB whose own `Scan`
-    /// row disagrees with the worktree's current git state makes `is_fresh`
-    /// false and `is_stale` true — for a divergent content key AND a divergent
-    /// sha — and re-anchoring the row to the tree restores freshness. No
-    /// authored rows are involved, so the authored-digest arm stays with
+    /// row carries a content key the worktree does not have makes `is_fresh`
+    /// false and `is_stale` true, and re-anchoring the row to the tree restores
+    /// freshness. The recorded raw sha is display-only under content identity: a
+    /// foreign sha with the worktree's matching key stays fresh. No authored
+    /// rows are involved, so the authored-digest arm stays with
     /// `diverged_authored_rows_are_not_fast_pathed`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/db.lbug); run via cargo test-e2e"]
@@ -2253,7 +2436,9 @@ mod e2e {
         );
         assert!(is_stale(&apg));
 
-        // Re-anchor the row again: the worktree's key, a foreign sha.
+        // Re-anchor the row again: the worktree's key with a foreign sha. The
+        // raw sha is not a verdict input, so the content-identical tree stays
+        // fresh.
         let key = git_state(&apg).content_key;
         let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
         db.refresh_scan_row(
@@ -2264,10 +2449,10 @@ mod e2e {
         .unwrap();
         drop(db);
         assert!(
-            !is_fresh(&apg),
-            "a DB sha that disagrees with the worktree git state must not be fresh"
+            is_fresh(&apg),
+            "a DB sha that disagrees but a content key that agrees is content-identical → fresh"
         );
-        assert!(is_stale(&apg));
+        assert!(!is_stale(&apg));
 
         // Re-anchoring the row to the worktree's state restores freshness.
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
@@ -2394,12 +2579,13 @@ mod e2e {
         );
         testutil::remove(&repo);
 
-        // ---- Genuine-difference arm: a new commit after the scan row -------
+        // ---- Genuine-difference arm: a non-backlog commit after the scan row -
         let repo = fixture_repo("freshness-contended-diff");
         let sha = repo.head_sha();
         let apg = repo.apg_root();
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        repo.write("src/second.txt", "second\n");
         repo.commit_all("second");
 
         let differing = match freshness_snapshot(&apg) {

@@ -16,9 +16,11 @@ pub struct GitState {
     /// True when `git status --porcelain` is empty. Meaningful only when
     /// `sha` is `Some`.
     pub clean: bool,
-    /// The content-identity key of the tree: a digest over the HEAD
-    /// sha plus the working-tree + index + untracked file **content**, never
-    /// mtime. `None` when there is no sha (not a git repo / unborn HEAD).
+    /// The content-identity key of the tree: a digest over the non-backlog HEAD
+    /// tree plus the non-backlog working-tree + index + untracked file
+    /// **content**, never mtime. `apg/backlog/**` is excluded from both folds,
+    /// so a backlog-only commit or edit never enters the key. `None` when there
+    /// is no sha (not a git repo / unborn HEAD) or the identity cannot be read.
     pub content_key: Option<String>,
 }
 
@@ -158,6 +160,12 @@ pub fn path_is_ignored(main_root: &Path, path: &Path) -> bool {
 /// tree cleanliness. The repo is resolved by walking up, so passing a
 /// subdirectory (a scanned module dir, or the `apg/` layout root) observes the
 /// whole repo's state.
+///
+/// The content-identity key is [`filtered_tree_identity`]: the backlog
+/// (`apg/backlog/**`) is excluded from both the tracked HEAD-tree fold and the
+/// working-tree status-entry fold, so a backlog-only commit or edit never moves
+/// the key. `clean` stays the raw status emptiness (display only); the key is
+/// the verdict input.
 pub fn git_state(dir: &Path) -> GitState {
     let Ok(repo) = git2::Repository::discover(dir) else {
         return GitState {
@@ -178,7 +186,7 @@ pub fn git_state(dir: &Path) -> GitState {
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
         .include_ignored(false);
-    let (clean, key) = match repo.statuses(Some(&mut opts)) {
+    let (clean, content_key) = match repo.statuses(Some(&mut opts)) {
         Ok(statuses) => {
             let workdir = repo.workdir().map(Path::to_path_buf);
             let index = repo.index().ok();
@@ -203,16 +211,17 @@ pub fn git_state(dir: &Path) -> GitState {
                     }
                 })
                 .collect();
-            fold_status_entries(&sha, &entries)
+            let clean = entries.is_empty();
+            (clean, filtered_tree_identity(&repo, &entries))
         }
-        // A failed walk fails closed: not clean, and the HEAD-only digest — an
-        // empty collection cannot express the error.
-        Err(_) => (false, fold_status_entries(&sha, &[]).1),
+        // A failed walk fails closed: not clean, and no verifiable identity (a
+        // missing content key reads stale).
+        Err(_) => (false, None),
     };
     GitState {
         sha: Some(sha),
         clean,
-        content_key: Some(key),
+        content_key,
     }
 }
 
@@ -261,8 +270,95 @@ pub fn fold_status_entries(head: &str, entries: &[StatusEntry]) -> (bool, String
     (entries.is_empty(), format!("{h:016x}"))
 }
 
+/// The `/`-separated repo-relative prefix of the backlog item store. It is
+/// unmodelled content (`apg/config.json` ignores it for the scan), so the
+/// freshness content identity excludes every path under it — in both the
+/// tracked HEAD-tree fold and the working-tree status fold. Only this prefix is
+/// excluded; every other path keeps moving the key.
+const BACKLOG_PREFIX: &str = "apg/backlog";
+
+/// True when `path` (a `/`-separated repo-relative path) is the backlog store
+/// root or lies under it.
+fn is_backlog_path(path: &str) -> bool {
+    path == BACKLOG_PREFIX
+        || path
+            .strip_prefix(BACKLOG_PREFIX)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Folds the non-backlog HEAD tree into `h`: every entry's path, file mode and
+/// object id, skipping the backlog subtree wholesale. A subtree the walk is not
+/// descended into is folded by its object id alone (the id already captures its
+/// whole content), so only the directory chain leading to `apg/backlog` is
+/// opened. Entries are sorted by name so the digest is order-independent.
+fn fold_tree(h: &mut u64, repo: &git2::Repository, tree: &git2::Tree<'_>, prefix: &str) {
+    let mut entries: Vec<git2::TreeEntry<'_>> = tree.iter().collect();
+    entries.sort_by(|a, b| a.name().cmp(&b.name()));
+    for entry in entries {
+        let name = entry.name().unwrap_or_default();
+        let path = if prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if is_backlog_path(&path) {
+            continue;
+        }
+        // Only the backlog's ancestor chain is descended: a non-ancestor
+        // subtree's oid captures its whole content, so it is folded whole.
+        let is_backlog_ancestor = BACKLOG_PREFIX
+            .strip_prefix(path.as_str())
+            .is_some_and(|rest| rest.starts_with('/'));
+        if entry.kind() == Some(git2::ObjectType::Tree) && is_backlog_ancestor {
+            if let Ok(subtree) = entry.to_object(repo).and_then(|o| o.peel_to_tree()) {
+                fold_tree(h, repo, &subtree, &path);
+            }
+            continue;
+        }
+        fnv1a(h, path.as_bytes());
+        fnv1a(h, &entry.filemode().to_le_bytes());
+        fnv1a(h, entry.id().as_bytes());
+    }
+}
+
+/// The digest of the non-backlog HEAD tree ([`fold_tree`]), or `None` when the
+/// HEAD commit/tree cannot be read (fail closed).
+fn tree_identity(repo: &git2::Repository) -> Option<String> {
+    let commit = repo.head().ok()?.peel_to_commit().ok()?;
+    let tree = commit.tree().ok()?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325; // FNV offset basis
+    fold_tree(&mut h, repo, &tree, "");
+    Some(format!("{h:016x}"))
+}
+
+/// The tree/content-identity key with every `apg/backlog/**` path excluded from
+/// **both** folds: the tracked HEAD tree ([`tree_identity`], backlog subtree
+/// skipped) and the working-tree status collection ([`fold_status_entries`]
+/// over the backlog-filtered entries). A backlog-only commit leaves the HEAD
+/// tree fold unchanged and a backlog-only working-tree edit is dropped before
+/// the status fold, so neither moves the key; every non-backlog path still
+/// folds, so any other commit or edit moves it.
+///
+/// `None` when the HEAD tree cannot be read — fail closed, because an
+/// unverifiable identity never matches a recorded key.
+pub fn filtered_tree_identity(repo: &git2::Repository, entries: &[StatusEntry]) -> Option<String> {
+    let tree_key = tree_identity(repo)?;
+    let filtered: Vec<StatusEntry> = entries
+        .iter()
+        .filter(|entry| !is_backlog_path(&entry.path))
+        .cloned()
+        .collect();
+    Some(fold_status_entries(&tree_key, &filtered).1)
+}
+
 /// The recorded state of the scan that built the live DB (its own `Scan` row,
 /// [`db_recorded_scan`]).
+///
+/// The freshness verdict compares only `content_key` (the backlog-blind tree
+/// identity). `sha` and `clean` are recorded for the staleness renders and the
+/// `recorded scan` precondition; they are no longer verdict inputs, so a
+/// backlog-only commit (which moves `sha`) or edit (which moves `clean`) never
+/// stales the graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedScan {
     pub sha: String,
@@ -670,6 +766,11 @@ pub fn seed_freshness_inputs(
 /// `Err` — named contention, never a differing-input label. An
 /// `IncompatibleSchema` probe opened the database, so it stays the `"schema"`
 /// verdict.
+///
+/// The recorded-vs-current tree comparison is the backlog-blind content key
+/// ([`filtered_tree_identity`]) only; the recorded raw HEAD sha and cleanliness
+/// are **not** verdict inputs, so a commit or working-tree change confined to
+/// `apg/backlog/**` stays fresh. Any non-backlog divergence moves the key.
 fn freshness_facts(
     apg_root: &Path,
     state: &GitState,
@@ -677,7 +778,7 @@ fn freshness_facts(
     if !db_presence(apg_root)? {
         return Ok((false, None, vec!["database"]));
     }
-    let Some(cur_sha) = state.sha.as_deref() else {
+    if state.sha.is_none() {
         return Ok((true, None, vec!["git sha"]));
     };
     let database = db_path(apg_root);
@@ -732,20 +833,21 @@ fn freshness_facts(
         crate::splice::seed::tree_authored_identity(apg_root).is_ok_and(|tree| tree == db)
     });
     differing.extend(seed_freshness_inputs(&database, schema, authored)?);
+    // The verdict's tree comparison is the content-identity key alone: it folds
+    // the backlog-blind HEAD tree and working-tree status, so a backlog-only
+    // commit or edit never differs while every non-backlog commit/edit does. The
+    // recorded raw HEAD sha and cleanliness are NOT compared — a backlog-only
+    // commit moves the sha and a backlog-only edit moves the cleanliness, but
+    // neither moves content, so comparing them would stale a backlog-blind key.
     match rec.content_key.as_deref() {
-        // Pre-hardening: freshness cannot be verified.
+        // Pre-hardening (or an unreadable current identity): freshness cannot
+        // be verified.
         None => differing.push("content key"),
         Some(rec_key) => {
             if state.content_key.as_deref() != Some(rec_key) {
                 differing.push("content key");
             }
         }
-    }
-    if rec.sha != cur_sha {
-        differing.push("sha");
-    }
-    if rec.clean != state.clean {
-        differing.push("cleanliness");
     }
     Ok((true, Some(rec), differing))
 }
@@ -903,9 +1005,10 @@ pub fn is_fresh_with_state(apg_root: &Path, state: &GitState) -> bool {
 ///   not be read on a schema-broken-but-openable database (an unreadable DB
 ///   digest on a schema-`Ok` database is named contention, not this label);
 /// - `"content key"` — the recorded content-identity key is absent
-///   (pre-hardening) or differs from the current tree's;
-/// - `"sha"` — the recorded HEAD sha differs from the current one;
-/// - `"cleanliness"` — the recorded cleanliness differs from the current one.
+///   (pre-hardening), the current identity cannot be read, or the key differs
+///   from the current tree's. The key folds only non-backlog content, so this
+///   names every real commit/working-tree divergence and never a backlog-only
+///   one.
 ///
 /// The `NotApplicable` preconditions are `"database"` and `"git sha"` only:
 /// without them the remaining inputs cannot be evaluated, so each is reported
@@ -1019,8 +1122,10 @@ fn state_str(sha: Option<&str>, clean: bool) -> String {
 /// `<rec>`/`<cur>` are [`state_str`] (`<sha>@<clean>`, or `-@-` when there is
 /// no sha to display) and `<labels>` is the snapshot's differing labels joined
 /// by `, `: `database`, `git sha`, `recorded scan`, `pending state`,
-/// `schema`, `authored digest`, `content key`, `sha`, `cleanliness`. A snapshot
-/// with no recorded row (the `recorded scan` stale) records `-@-`.
+/// `schema`, `authored digest`, `content key`. The record/current sha and clean
+/// are display only; the content key (backlog-blind tree identity) is the tree
+/// verdict input, so a backlog-only divergence is never named. A snapshot with
+/// no recorded row (the `recorded scan` stale) records `-@-`.
 ///
 /// A [`Contended`](FreshnessSnapshot::Contended) verdict renders the read
 /// failure instead, retry-conditionally. When the read retried a transient

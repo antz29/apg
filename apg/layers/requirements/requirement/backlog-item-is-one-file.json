@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-item-is-one-file",
+  "body": "Each backlog item is one markdown file at `apg/backlog/<id>.md` named by its id, carrying its state, rank and body, so editing an item touches only that item's file.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-queue",
+      "properties": {}
+    }
+  ]
+}

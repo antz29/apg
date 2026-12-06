@@ -1,5 +1,6 @@
 pub mod gitignore;
 
+use anyhow::Result;
 use std::path::Path;
 
 /// The `apg/config.json` **cache** section: the project-start cache-copy
@@ -28,6 +29,12 @@ pub struct ApgConfig {
     /// so a config without it excludes nothing and scans unchanged.
     #[serde(default)]
     pub ignore: Vec<String>,
+    /// The committed backlog-mode flag: `true` = durable (backlog items are
+    /// tracked in the committed `apg/backlog/**`), absent/`false` = local.
+    /// Additive — an absent key leaves the rest of the config and the scan
+    /// behaviour unchanged.
+    #[serde(default)]
+    pub durable: bool,
 }
 
 impl ApgConfig {
@@ -48,6 +55,15 @@ impl ApgConfig {
         }
         None
     }
+}
+
+/// The committed `durable` backlog-mode flag from a config document's JSON
+/// text — pure, with no filesystem access. An absent key is `false` (local
+/// mode), a non-boolean `durable` value or malformed JSON is an error, and it
+/// agrees with [`ApgConfig::durable`] because it parses the same struct.
+pub fn parse_durable(text: &str) -> Result<bool> {
+    let cfg: ApgConfig = serde_json::from_str(text)?;
+    Ok(cfg.durable)
 }
 
 /// The bundled structural scanner's stream ids (`structfrontend`'s injected

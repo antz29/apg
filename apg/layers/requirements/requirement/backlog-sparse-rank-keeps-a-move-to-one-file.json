@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-sparse-rank-keeps-a-move-to-one-file",
+  "body": "An item's rank is a number spaced within its bucket, so a move assigns a rank between its neighbours and rewrites only the moved item's file.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-queue",
+      "properties": {}
+    }
+  ]
+}

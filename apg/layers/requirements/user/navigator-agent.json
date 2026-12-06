@@ -539,6 +539,26 @@
       "kind": "requires",
       "target": "requirements.requirement.context-budget-watchdog-band-reset",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-doing-is-project-occupancy",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-claim-commits-the-item",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-claim-commit-is-local",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-commit-is-outside-the-freshness-key",
+      "properties": {}
     }
   ],
   "in": []

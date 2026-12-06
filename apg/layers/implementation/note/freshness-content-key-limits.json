@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "freshness-content-key-limits",
+  "body": "Scan freshness is the filtered content key: the non-`apg/backlog` HEAD tree folded with the non-backlog working-tree status entries, compared instead of the raw HEAD SHA or cleanliness. Limits: a same-tree commit (message-only amend/rebase) reads fresh; `fold_tree` opens only the `apg` ancestor chain and folds other subtree oids without descending (upgrade to a full recursive walk before excluding a second subtree); the excluded prefix is the literal `apg/backlog`; and a stale-but-zero-target incremental scan is unreachable because any change that moves the key also appears in the git delta. Upgrade the key derivation if commit-message identity or zero-target incremental coverage must invalidate the graph.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.git.state.filtered_tree_identity",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

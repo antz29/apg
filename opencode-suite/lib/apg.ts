@@ -191,6 +191,36 @@ export async function mainCheckoutRoot(
 }
 
 /**
+ * The MAIN checkout root that owns a registered project's backlog queue.
+ *
+ * The backlog queue is a single MAIN-checkout store at `<main>/apg/backlog/` —
+ * every `apg_backlog*` tool reads and mutates THAT queue, never a copy in the
+ * project worktree. So the helper first resolves the registered project to its
+ * worktree with `resolveProjectWorktree` (an unregistered name is refused
+ * verbatim, naming the registry and the registered projects), then derives the
+ * worktree's MAIN checkout root with `mainCheckoutRoot`, whose sole frame start
+ * is that resolved worktree (the checkout it shares its `.git` with).
+ *
+ * Throws a named error when the main root cannot be resolved (the worktree is
+ * outside the documented `<main>/apg/.worktrees/<project>` layout and outside
+ * git): the queue lives only on the main checkout, so there is no
+ * project-worktree fallback.
+ *
+ * Real I/O (the `apg project resolve` subprocess plus fs/git), so it is covered
+ * by the opt-in suite e2e, never the side-effect-free unit tier.
+ */
+export async function resolveBacklogRoot(context: ToolContext, projectName: string): Promise<string> {
+  const worktree = await resolveProjectWorktree(context, projectName)
+  const main = await mainCheckoutRoot({ ...context, worktree })
+  if (!main) {
+    throw new Error(
+      `resolveBacklogRoot: no main checkout root resolved from the worktree ${worktree} for project ${projectName}`,
+    )
+  }
+  return main.root
+}
+
+/**
  * Canonicalises a filesystem path into the SAME symlink-resolved frame
  * `mainCheckoutRoot` resolves its root in: the absolute path with every symlink
  * on its EXISTING prefix followed to its real target. A path that does not

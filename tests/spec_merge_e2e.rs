@@ -1,6 +1,6 @@
 //! Relocated e2e tests for the `spec_merge` module: git's custom merge driver
-//! `apg spec merge-driver %O %A %B` for the durable `apg/layers/**` node files
-//! (SPEC §4.1).
+//! `apg spec merge-driver %O %A %B %P` for the durable `apg/layers/**` node
+//! files (SPEC §4.1).
 //!
 //! Real I/O only — every scenario builds a scratch `/tmp` git repository,
 //! writes the three node-file inputs git would hand the driver, and runs the
@@ -21,10 +21,12 @@ mod common;
 use std::path::Path;
 use std::process::Output;
 
+use apg::backlog::{BacklogItem, BacklogState};
 use apg::layers::{LAYERS_DIR, NodeFile, write_node};
 use apg::specs;
 use apg::testutil::{
-    ApgCommand, Repo, git2_repo, in_edge, node, out_edge, remove, scan_checkout, valid_model,
+    ApgCommand, Repo, apg_bin, git2_repo, in_edge, node, out_edge, remove, scan_checkout,
+    valid_model,
 };
 
 /// Writes `node` as JSON to `path`. The driver parses all three inputs; only
@@ -42,6 +44,32 @@ fn run_driver(repo: &Repo, base: &Path, ours: &Path, theirs: &Path) -> Output {
     ApgCommand::new(&argv).cwd(&repo.root).output()
 }
 
+/// Runs the real `git` CLI in `repo` (the merge driver binds through git's
+/// config, which libgit2 does not execute).
+fn run_git(repo: &Repo, args: &[&str]) -> Output {
+    std::process::Command::new("git")
+        .current_dir(&repo.root)
+        .args(args)
+        .output()
+        .expect("spawn git")
+}
+
+/// Configures the repo-local `apg-durable-node` merge driver to run the built
+/// candidate binary the way `apg init` registers it, with git's `%P` — the real
+/// working-tree path a real merge alone provides.
+fn configure_merge_driver(repo: &Repo) {
+    let mut config = git2_repo(repo).config().unwrap();
+    config
+        .set_str("merge.apg-durable-node.name", "apg node file merge")
+        .unwrap();
+    config
+        .set_str(
+            "merge.apg-durable-node.driver",
+            &format!("{} spec merge-driver %O %A %B %P", apg_bin().display()),
+        )
+        .unwrap();
+}
+
 /// The child's stderr as a string, for message assertions.
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
@@ -50,6 +78,27 @@ fn stderr(out: &Output) -> String {
 /// The child's stdout as a string, for report assertions.
 fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A backlog item with the fixed fixture id `demo`, no bucket/reason/project.
+fn backlog_item(state: BacklogState, rank: i64, body: &str) -> BacklogItem {
+    BacklogItem {
+        id: "demo".to_string(),
+        state,
+        rank,
+        body: body.to_string(),
+        bucket: None,
+        reason: None,
+        project: None,
+    }
+}
+
+/// Writes a backlog item's canonical markdown to `path` (creating its dir).
+fn write_item(path: &Path, item: &BacklogItem) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, item.render()).unwrap();
 }
 
 /// A scratch repo left in a genuine unmerged state over one `apg/layers/**`
@@ -409,6 +458,396 @@ mod e2e {
         let written: NodeFile = serde_json::from_str(&text).unwrap();
         assert_eq!(written, expected);
         assert_eq!(text, serde_json::to_string_pretty(&expected).unwrap());
+    }
+
+    /// A real `git merge` hands the driver temporary `%O`/`%A`/`%B` files and
+    /// the real working-tree path only as `%P`; routing on the temp `%A` left
+    /// `.merge_file_*` nameless. A disjoint two-sided node edit must resolve
+    /// structurally and land on the working-tree path git reads back.
+    #[test]
+    #[ignore = "e2e tier: real git merge + spawned merge driver; run via cargo test-e2e"]
+    fn a_real_layers_merge_resolves_through_the_shipped_driver() {
+        let repo = Repo::new("layers-real-merge");
+        repo.write(".gitattributes", "apg/layers/** merge=apg-durable-node\n");
+        let apg_root = repo.apg_root();
+
+        let mut base = node("domain", "service", "order-handler");
+        base.body = "base prose".to_string();
+        let mut ours = base.clone();
+        ours.body = "ours prose".to_string();
+        let mut theirs = base.clone();
+        theirs
+            .properties
+            .insert("theirs".to_string(), "2".to_string());
+        theirs
+            .out
+            .push(out_edge("driven-by", "requirements.requirement.theirs"));
+
+        write_node(&apg_root, &base).unwrap();
+        repo.commit_all("base");
+
+        let git = git2_repo(&repo);
+        let base_commit = git.head().unwrap().peel_to_commit().unwrap();
+        git.branch("theirs", &base_commit, false).unwrap();
+
+        write_node(&apg_root, &ours).unwrap();
+        repo.commit_all("ours");
+
+        git.set_head("refs/heads/theirs").unwrap();
+        git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+        write_node(&apg_root, &theirs).unwrap();
+        repo.commit_all("theirs");
+
+        git.set_head("refs/heads/main").unwrap();
+        git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+        configure_merge_driver(&repo);
+
+        let out = run_git(&repo, &["merge", "--no-edit", "theirs"]);
+        assert!(
+            out.status.success(),
+            "a disjoint layers merge must resolve through the driver: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+
+        // The merged node landed on the real working-tree path (not a temp
+        // file), in canonical form: ours' body plus theirs' property and edge.
+        let path = repo
+            .root
+            .join("apg/layers/domain/service/order-handler.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let written: NodeFile = serde_json::from_str(&text).unwrap();
+        let mut expected = ours.clone();
+        expected
+            .properties
+            .insert("theirs".to_string(), "2".to_string());
+        expected
+            .out
+            .push(out_edge("driven-by", "requirements.requirement.theirs"));
+        assert_eq!(written, expected);
+        assert_eq!(
+            text,
+            serde_json::to_string_pretty(&expected).unwrap(),
+            "the driver must land the canonical node file"
+        );
+        assert!(
+            !text.contains("<<<<<<<"),
+            "the structural merge leaves no conflict markers: {text}"
+        );
+
+        remove(&repo);
+    }
+
+    /// Two sides of a conflicted `apg/backlog/<id>.md` that change **disjoint**
+    /// metadata fields and **disjoint** body regions merge structurally into one
+    /// canonical item: the metadata merges per field and the body per line, not
+    /// as a text union.
+    #[test]
+    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn backlog_disjoint_fields_and_body_regions_merge_structurally() {
+        let repo = Repo::new("backlog-merge-union");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+
+        let base = backlog_item(BacklogState::Next, 10, "alpha\nbravo\ncharlie\ndelta\necho");
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        ours.body = "alpha\nBRAVO\ncharlie\ndelta\necho".to_string();
+        let mut theirs = base.clone();
+        theirs.rank = 20;
+        theirs.body = "alpha\nbravo\ncharlie\ndelta\nECHO".to_string();
+
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            out.status.success(),
+            "disjoint metadata fields and body regions must merge: {}",
+            stderr(&out)
+        );
+
+        let mut expected = ours.clone();
+        expected.rank = 20;
+        expected.body = "alpha\nBRAVO\ncharlie\ndelta\nECHO".to_string();
+        let text = std::fs::read_to_string(&ours_path).unwrap();
+        let written = BacklogItem::parse(&ours_path, &text).unwrap();
+        assert_eq!(written, expected);
+        assert_eq!(
+            text,
+            expected.render(),
+            "the driver must write the canonical rendered item"
+        );
+    }
+
+    /// A metadata field both sides changed to different values is refused with a
+    /// non-zero exit and leaves `%A` byte-identical — no side is silently chosen.
+    #[test]
+    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn backlog_same_metadata_field_conflict_leaves_the_path_untouched() {
+        let repo = Repo::new("backlog-merge-field-conflict");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+
+        let base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        let mut theirs = base.clone();
+        theirs.state = BacklogState::Done;
+
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+        let before = std::fs::read(&ours_path).unwrap();
+
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            !out.status.success(),
+            "a same-field metadata conflict must exit non-zero"
+        );
+        let err = stderr(&out);
+        assert!(
+            err.contains("state") && err.contains("conflict"),
+            "the refusal must name the conflicting field and the conflict: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&ours_path).unwrap(),
+            before,
+            "a refused merge must not land a chosen side into %A"
+        );
+    }
+
+    /// The two sides changing the same body line is an overlapping region, not a
+    /// disjoint one: the merge exits non-zero and `%A` stays byte-identical.
+    #[test]
+    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn backlog_overlapping_body_region_conflicts_and_leaves_the_path_untouched() {
+        let repo = Repo::new("backlog-merge-body-conflict");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+
+        let base = backlog_item(BacklogState::Next, 10, "alpha\nbravo\ncharlie\ndelta");
+        let mut ours = base.clone();
+        ours.body = "alpha\nBRAVO\ncharlie\ndelta".to_string();
+        let mut theirs = base.clone();
+        theirs.body = "alpha\nCHANGED\ncharlie\ndelta".to_string();
+
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+        let before = std::fs::read(&ours_path).unwrap();
+
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            !out.status.success(),
+            "an overlapping body region must exit non-zero"
+        );
+        let err = stderr(&out);
+        assert!(
+            err.contains("body") && err.contains("conflict"),
+            "the refusal must name the conflicting body field: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&ours_path).unwrap(),
+            before,
+            "a refused merge must not land a chosen side into %A"
+        );
+    }
+
+    /// `apg init` and `apg project start` bind `apg/backlog/**` to the same
+    /// durable merge driver, additively and idempotently beside the existing
+    /// `apg/layers/**` line and unrelated `.gitattributes` lines.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
+    fn backlog_merge_driver_binding_is_additive_and_idempotent() {
+        const LAYERS_BINDING: &str = "apg/layers/** merge=apg-durable-node";
+        const BACKLOG_BINDING: &str = "apg/backlog/** merge=apg-durable-node";
+        const ATTRIBUTE_A: &str = "*.md text eol=lf";
+        const ATTRIBUTE_B: &str = "*.png binary";
+
+        let attrs =
+            |repo: &Repo| std::fs::read_to_string(repo.root.join(".gitattributes")).unwrap();
+
+        let repo = Repo::new("backlog-merge-driver-attrs");
+        std::fs::write(
+            repo.root.join(".gitattributes"),
+            format!("{ATTRIBUTE_A}\n{ATTRIBUTE_B}\n"),
+        )
+        .unwrap();
+        repo.commit_all("pre-existing .gitattributes");
+
+        let home =
+            std::env::temp_dir().join(format!("apg-backlog-attrs-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let init = || {
+            ApgCommand::new(&["init", "."])
+                .cwd(&repo.root)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+
+        let out = init();
+        assert!(
+            out.status.success(),
+            "apg init failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let first = attrs(&repo);
+        for binding in [LAYERS_BINDING, BACKLOG_BINDING] {
+            assert_eq!(
+                first.lines().filter(|l| l.trim() == binding).count(),
+                1,
+                "apg init must append exactly one `{binding}` line: {first}"
+            );
+        }
+        for line in [ATTRIBUTE_A, ATTRIBUTE_B] {
+            assert!(
+                first.lines().any(|l| l.trim() == line),
+                "the unrelated line `{line}` must survive: {first}"
+            );
+        }
+
+        let out = init();
+        assert!(
+            out.status.success(),
+            "second apg init failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert_eq!(
+            attrs(&repo),
+            first,
+            "a second apg init must not duplicate a binding or touch another line"
+        );
+
+        repo.commit_all("register the merge drivers");
+        scan_checkout(&repo.root).unwrap();
+        let out = ApgCommand::new(&["project", "start", "demo"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "apg project start failed: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert_eq!(
+            attrs(&repo),
+            first,
+            "apg project start must not duplicate either binding"
+        );
+
+        remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// `apg spec conflicts` lists an unmerged `apg/backlog/<id>.md` with its
+    /// three stages, while `apg query` still serves the graph: a backlog-only
+    /// conflict never trips the durable-node read guard.
+    #[test]
+    #[ignore = "e2e tier: real I/O (git merge in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn spec_conflicts_lists_an_unmerged_backlog_item_and_query_still_serves() {
+        let repo = Repo::new("backlog-conflict-report");
+        let rel = "apg/backlog/demo.md";
+
+        let base = backlog_item(BacklogState::Next, 10, "alpha\nbravo\ncharlie");
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        let mut theirs = base.clone();
+        theirs.rank = 20;
+
+        repo.write(rel, &base.render());
+        repo.commit_all("base");
+        // A current scan on the base commit, so the graph is servable while the
+        // tree is later left unmerged (hermetic in-process — no frontend spawns).
+        scan_checkout(&repo.root).unwrap();
+
+        let git = git2_repo(&repo);
+        let base_commit = git.head().unwrap().peel_to_commit().unwrap();
+        git.branch("theirs", &base_commit, false).unwrap();
+
+        repo.write(rel, &ours.render());
+        repo.commit_all("ours");
+
+        git.set_head("refs/heads/theirs").unwrap();
+        git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+        repo.write(rel, &theirs.render());
+        repo.commit_all("theirs");
+
+        git.set_head("refs/heads/main").unwrap();
+        git.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+            .unwrap();
+        let theirs_ref = git.find_reference("refs/heads/theirs").unwrap();
+        let theirs_ac = git.reference_to_annotated_commit(&theirs_ref).unwrap();
+        git.merge(&[&theirs_ac], None, None).unwrap();
+        assert!(
+            git.index().unwrap().has_conflicts(),
+            "the fixture must leave the backlog item unmerged"
+        );
+
+        let out = ApgCommand::new(&["spec", "conflicts"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "an unmerged tree is a successful report: {}",
+            stderr(&out)
+        );
+        let report = stdout(&out);
+        assert!(
+            report.contains("1 unmerged backlog item file(s)"),
+            "the report must count the backlog item: {report}"
+        );
+        assert!(
+            !report.contains("unmerged durable node file(s)"),
+            "a backlog-only conflict must not be reported as a node-file conflict: {report}"
+        );
+        assert!(
+            report.contains("apg/backlog/demo.md"),
+            "the report must name the unmerged path: {report}"
+        );
+        for stage in [
+            "base: state next; rank 10",
+            "ours: state now; rank 10",
+            "theirs: state next; rank 20",
+        ] {
+            assert!(
+                report.contains(stage),
+                "the report must carry the `{stage}` stage: {report}"
+            );
+        }
+
+        // A backlog-only conflict does not refuse a graph read: the fixture's
+        // scanned (empty) database is served.
+        let out = ApgCommand::new(&["query", "MATCH (n:File) RETURN n.fqn LIMIT 1"])
+            .env("APG_PROJECT", "")
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            out.status.success(),
+            "a backlog-only conflict must not refuse a graph read: {}",
+            stderr(&out)
+        );
+        assert!(
+            !stderr(&out).contains("unmerged"),
+            "the read must not report the unmerged tree: {}",
+            stderr(&out)
+        );
+        assert!(
+            stdout(&out).contains("n.fqn"),
+            "the graph read must serve the fixture database: {}",
+            stdout(&out)
+        );
     }
 
     /// `apg spec conflicts` exits 0 on an unmerged tree and reports each
@@ -1137,7 +1576,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
     fn merge_driver_registration_writes_both_git_pieces() {
         const BINDING: &str = "apg/layers/** merge=apg-durable-node";
-        const COMMAND: &str = "apg spec merge-driver %O %A %B";
+        const COMMAND: &str = "apg spec merge-driver %O %A %B %P";
         const UNRELATED_ATTRIBUTE: &str = "*.md text eol=lf";
 
         let attrs =
@@ -1367,7 +1806,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
     fn project_start_commits_merge_driver_gitattributes_self_heal() {
         const BINDING: &str = "apg/layers/** merge=apg-durable-node";
-        const COMMAND: &str = "apg spec merge-driver %O %A %B";
+        const COMMAND: &str = "apg spec merge-driver %O %A %B %P";
         const UNRELATED_ATTRIBUTE: &str = "*.md text eol=lf";
 
         // A main checkout whose committed `.gitattributes` lacks the binding.

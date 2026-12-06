@@ -1,0 +1,25 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "backlog-suite-tools",
+  "body": "The `apg_backlog` suite tools resolving the main checkout root: board and list reads plus add, move, update, rm and promote.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.backlog-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.backlog-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/tools/apg_backlog.ts",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

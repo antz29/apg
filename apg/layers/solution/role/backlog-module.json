@@ -1,0 +1,57 @@
+{
+  "layer": "solution",
+  "type": "role",
+  "name": "backlog-module",
+  "body": "A module of the backlog board implementation, holding one part of the queue, durability, project-integration or tooling capability.",
+  "properties": {
+    "applies-to": "component"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-item-store",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-index",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-ordering",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-mode",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-merge-driver",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-project-link",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-cli",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-suite-tools",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-lint",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,470 @@
+//! `apg backlog` — the main-checkout backlog queue CLI.
+//!
+//! A thin front-end over the store/ordering/index/mode/lint public API in
+//! [`crate::backlog`]. Every mutation rewrites only the affected
+//! `apg/backlog/<id>.md` item file (the source of truth) and re-derives the
+//! disposable `apg/.trans/backlog.db` index; `list`/`board` serve through
+//! [`crate::backlog::open_fresh`], so a pulled or hand-edited item appears
+//! without a manual rebuild.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::artifacts::parse_args;
+use crate::backlog::{
+    BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, complete, index_path,
+    lint_from_disk, load_dir, move_item, open_fresh, ordered, promote, sparse_rank_between,
+};
+
+/// The five queue states in board order: the local decoding set for the wire
+/// words [`BacklogState::as_str`] renders.
+const STATES: [BacklogState; 5] = [
+    BacklogState::Later,
+    BacklogState::Next,
+    BacklogState::Now,
+    BacklogState::Doing,
+    BacklogState::Done,
+];
+
+/// `apg backlog <sub> …` — the queue CLI dispatch.
+pub fn cmd_backlog(args: &[String]) -> Result<()> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        bail!(
+            "usage: apg backlog <add|move|rm|update|list|board|promote|complete|sync|rebuild|lint> …"
+        );
+    };
+    let rest = &args[1..];
+    match sub {
+        "add" => backlog_add(rest),
+        "move" => backlog_move(rest),
+        "rm" => backlog_rm(rest),
+        "update" => backlog_update(rest),
+        "list" => backlog_list(rest),
+        "board" => backlog_board(rest),
+        "promote" => backlog_promote(rest),
+        "complete" => backlog_complete(rest),
+        "sync" => backlog_sync(rest),
+        "rebuild" => backlog_rebuild(rest),
+        "lint" => backlog_lint(rest),
+        other => bail!("unknown apg backlog subcommand: {other}"),
+    }
+}
+
+/// The resolved queue locations: the layout root, its `apg/backlog/` item
+/// directory, and the derived `apg/.trans/backlog.db` index path.
+struct Queue {
+    apg_root: PathBuf,
+    dir: PathBuf,
+    index: PathBuf,
+}
+
+impl Queue {
+    /// Resolves the queue from the checkout the process runs in (walk-up
+    /// layout discovery), the same root the other `apg` verbs use.
+    fn resolve() -> Result<Queue> {
+        let apg_root = crate::plan_cmd::require_apg_root()?;
+        let dir = apg_root.join("backlog");
+        let index = index_path(apg_root.parent().unwrap_or(apg_root.as_path()));
+        Ok(Queue {
+            apg_root,
+            dir,
+            index,
+        })
+    }
+
+    /// The main checkout root (the `apg/` layout's parent), the root the lint's
+    /// live-project registry and the derived index both live under.
+    fn checkout_root(&self) -> &Path {
+        self.apg_root.parent().unwrap_or(self.apg_root.as_path())
+    }
+}
+
+/// Decodes a queue-state wire word through the public [`BacklogState::as_str`]
+/// rendering, refusing an unknown one.
+fn parse_state(word: &str) -> Result<BacklogState> {
+    STATES
+        .into_iter()
+        .find(|state| state.as_str() == word)
+        .with_context(|| {
+            format!("unknown backlog state `{word}` (expected later|next|now|doing|done)")
+        })
+}
+
+/// Refuses an id that is not a single, traversal-free file stem: the id is the
+/// item file name, so it must stay inside `apg/backlog/`.
+fn validate_id(id: &str) -> Result<()> {
+    if id.is_empty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') {
+        bail!("invalid backlog item id `{id}`");
+    }
+    Ok(())
+}
+
+/// The item file path for `id` under the backlog directory `dir`.
+fn item_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.md"))
+}
+
+/// Reads and parses exactly the `apg/backlog/<id>.md` item file, refusing an
+/// absent id.
+fn load_item(dir: &Path, id: &str) -> Result<BacklogItem> {
+    validate_id(id)?;
+    let path = item_path(dir, id);
+    if !path.is_file() {
+        bail!("backlog item `{id}` not found at {}", path.display());
+    }
+    let content = std::fs::read_to_string(&path)
+        .with_context(|| format!("reading the backlog item `{}`", path.display()))?;
+    BacklogItem::parse(&path, &content)
+        .with_context(|| format!("parsing the backlog item `{}`", path.display()))
+}
+
+/// Writes the canonical markdown of `item` to its own `apg/backlog/<id>.md`.
+fn write_item(dir: &Path, item: &BacklogItem) -> Result<()> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating the backlog directory `{}`", dir.display()))?;
+    let path = item_path(dir, &item.id);
+    std::fs::write(&path, item.render())
+        .with_context(|| format!("writing the backlog item `{}`", path.display()))
+}
+
+/// Re-derives the disposable index from the item files after a mutation: open
+/// fresh (discarding a damaged store) and rebuild every row. A rebuild — not
+/// only the stale check — is what drops the row of a deleted item, since a
+/// deletion does not advance the newest item modification time.
+fn refresh_index(queue: &Queue) -> Result<()> {
+    let index = open_fresh(&queue.index, &queue.dir)?;
+    index.rebuild(&queue.dir)
+}
+
+/// `apg backlog add <id> --body <text> [--state <s>] [--rank <n>] [--project <p>]`
+/// — write one new item file; a repeated id refuses (there is no implicit
+/// upsert). Without `--rank`, the item is appended past the destination
+/// bucket's last rank.
+fn backlog_add(args: &[String]) -> Result<()> {
+    let p = parse_args(args);
+    let Some(id) = p.positional.first() else {
+        bail!(
+            "usage: apg backlog add <id> --body <text> [--state later|next|now|doing|done] [--rank <n>] [--project <p>]"
+        );
+    };
+    validate_id(id)?;
+    let queue = Queue::resolve()?;
+    if item_path(&queue.dir, id).exists() {
+        bail!("backlog item `{id}` already exists");
+    }
+    let state = match p.get("state") {
+        Some(word) => parse_state(&word)?,
+        None => BacklogState::Later,
+    };
+    let body = p
+        .get("body")
+        .with_context(|| "backlog add requires --body")?;
+    let rank = match p.get("rank") {
+        Some(raw) => raw
+            .parse::<i64>()
+            .with_context(|| format!("invalid --rank `{raw}`"))?,
+        None => {
+            let items = load_dir(&queue.dir)?;
+            let last = items
+                .iter()
+                .filter(|item| item.state == state)
+                .map(|item| item.rank)
+                .max();
+            sparse_rank_between(last, None)
+        }
+    };
+    let item = BacklogItem {
+        id: id.clone(),
+        state,
+        rank,
+        body,
+        bucket: None,
+        reason: None,
+        project: p.get("project"),
+    };
+    write_item(&queue.dir, &item)?;
+    refresh_index(&queue)?;
+    println!("Added backlog item `{id}` ({} rank {rank})", state.as_str());
+    Ok(())
+}
+
+/// `apg backlog move <id> <state> [--before <id>] [--after <id>]` — move an item
+/// to a state and position. The sparse rank slots it between the destination
+/// bucket's neighbours without renumbering them; without a position it is
+/// appended past the bucket's last item.
+fn backlog_move(args: &[String]) -> Result<()> {
+    let p = parse_args(args);
+    let usage = || "usage: apg backlog move <id> <state> [--before <id>] [--after <id>]";
+    let Some(id) = p.positional.first() else {
+        bail!("{}", usage());
+    };
+    let Some(state_word) = p.positional.get(1) else {
+        bail!("{}", usage());
+    };
+    validate_id(id)?;
+    let state = parse_state(state_word)?;
+    let queue = Queue::resolve()?;
+    let items = load_dir(&queue.dir)?;
+    let item = items
+        .iter()
+        .find(|item| item.id.as_str() == id.as_str())
+        .cloned()
+        .ok_or_else(|| anyhow!("backlog item `{id}` not found"))?;
+    // The destination bucket in queue order, excluding the item being moved.
+    let dest: Vec<&BacklogItem> = ordered(&items)
+        .into_iter()
+        .filter(|item| item.state == state && item.id.as_str() != id.as_str())
+        .collect();
+    let (prev, next) = if let Some(before) = p.get("before") {
+        let pos = dest
+            .iter()
+            .position(|item| item.id == before)
+            .ok_or_else(|| {
+                anyhow!(
+                    "no `{}` item `{before}` to place the move before",
+                    state.as_str()
+                )
+            })?;
+        (
+            pos.checked_sub(1).map(|i| dest[i].rank),
+            Some(dest[pos].rank),
+        )
+    } else if let Some(after) = p.get("after") {
+        let pos = dest
+            .iter()
+            .position(|item| item.id == after)
+            .ok_or_else(|| {
+                anyhow!(
+                    "no `{}` item `{after}` to place the move after",
+                    state.as_str()
+                )
+            })?;
+        (
+            Some(dest[pos].rank),
+            dest.get(pos + 1).map(|item| item.rank),
+        )
+    } else {
+        (dest.last().map(|item| item.rank), None)
+    };
+    let moved = move_item(&item, state, prev, next);
+    write_item(&queue.dir, &moved)?;
+    refresh_index(&queue)?;
+    println!(
+        "Moved backlog item `{id}` to {} (rank {})",
+        state.as_str(),
+        moved.rank
+    );
+    Ok(())
+}
+
+/// `apg backlog rm <id>` — delete the item file and drop its index row.
+fn backlog_rm(args: &[String]) -> Result<()> {
+    let p = parse_args(args);
+    let Some(id) = p.positional.first() else {
+        bail!("usage: apg backlog rm <id>");
+    };
+    validate_id(id)?;
+    let queue = Queue::resolve()?;
+    let path = item_path(&queue.dir, id);
+    if !path.is_file() {
+        bail!("backlog item `{id}` not found at {}", path.display());
+    }
+    std::fs::remove_file(&path)
+        .with_context(|| format!("removing the backlog item `{}`", path.display()))?;
+    refresh_index(&queue)?;
+    println!("Removed backlog item `{id}`");
+    Ok(())
+}
+
+/// `apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>]
+/// [--project <p>|none]` — edit an existing item's body and metadata in place.
+/// `--project none` clears the project link.
+fn backlog_update(args: &[String]) -> Result<()> {
+    let p = parse_args(args);
+    let Some(id) = p.positional.first() else {
+        bail!(
+            "usage: apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>] [--project <p>|none]"
+        );
+    };
+    validate_id(id)?;
+    let queue = Queue::resolve()?;
+    let mut item = load_item(&queue.dir, id)?;
+    if let Some(body) = p.get("body") {
+        item.body = body;
+    }
+    if let Some(word) = p.get("state") {
+        item.state = parse_state(&word)?;
+    }
+    if let Some(raw) = p.get("rank") {
+        item.rank = raw
+            .parse::<i64>()
+            .with_context(|| format!("invalid --rank `{raw}`"))?;
+    }
+    if let Some(project) = p.get("project") {
+        item.project = if project.is_empty() || project.eq_ignore_ascii_case("none") {
+            None
+        } else {
+            Some(project)
+        };
+    }
+    write_item(&queue.dir, &item)?;
+    refresh_index(&queue)?;
+    println!("Updated backlog item `{id}`");
+    Ok(())
+}
+
+/// `apg backlog list` — serve the queue through the derived index (rebuilding
+/// it first when the item files moved on). One tab-separated row per item, in
+/// queue order, with the body's newlines escaped.
+fn backlog_list(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        bail!("apg backlog list takes no arguments");
+    }
+    let queue = Queue::resolve()?;
+    let index = open_fresh(&queue.index, &queue.dir)?;
+    println!("id\tstate\trank\tproject\treason\tbody");
+    for item in index.list()? {
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            item.id,
+            item.state.as_str(),
+            item.rank,
+            item.project.as_deref().unwrap_or("-"),
+            item.reason.map(|reason| reason.as_str()).unwrap_or("-"),
+            escape(&item.body)
+        );
+    }
+    Ok(())
+}
+
+/// `apg backlog board` — the five-bucket board view, every state present, each
+/// bucket in queue order.
+fn backlog_board(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        bail!("apg backlog board takes no arguments");
+    }
+    let queue = Queue::resolve()?;
+    let index = open_fresh(&queue.index, &queue.dir)?;
+    for (state, items) in index.board()? {
+        println!("{}", state.as_str());
+        for item in items {
+            println!("  {}\t{}\t{}", item.id, item.rank, escape(&item.body));
+        }
+    }
+    Ok(())
+}
+
+/// `apg backlog promote <id>` — advance the item one state along the queue.
+fn backlog_promote(args: &[String]) -> Result<()> {
+    let p = parse_args(args);
+    let Some(id) = p.positional.first() else {
+        bail!("usage: apg backlog promote <id>");
+    };
+    validate_id(id)?;
+    let queue = Queue::resolve()?;
+    let item = load_item(&queue.dir, id)?;
+    let promoted = promote(&item);
+    write_item(&queue.dir, &promoted)?;
+    refresh_index(&queue)?;
+    println!(
+        "Promoted backlog item `{id}` to {}",
+        promoted.state.as_str()
+    );
+    Ok(())
+}
+
+/// `apg backlog complete <id> [--dropped]` — land the item in `done`. A bare
+/// completion records no reason (the lint's unrecorded-completion check then
+/// flags it); `--dropped` records `reason: dropped`, so an explicit abandonment
+/// stays distinguishable from an unrecorded one.
+fn backlog_complete(args: &[String]) -> Result<()> {
+    let p = parse_args(args);
+    let Some(id) = p.positional.first() else {
+        bail!("usage: apg backlog complete <id> [--dropped]");
+    };
+    validate_id(id)?;
+    let queue = Queue::resolve()?;
+    let item = load_item(&queue.dir, id)?;
+    let reason = p.has("dropped").then_some(BacklogReason::Dropped);
+    let done = complete(&item, reason);
+    write_item(&queue.dir, &done)?;
+    refresh_index(&queue)?;
+    println!("Completed backlog item `{id}`");
+    Ok(())
+}
+
+/// `apg backlog sync` — bring the derived index in line with the item files,
+/// rebuilding only when it is stale or damaged.
+fn backlog_sync(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        bail!("apg backlog sync takes no arguments");
+    }
+    let queue = Queue::resolve()?;
+    let index = open_fresh(&queue.index, &queue.dir)?;
+    println!("Synced backlog index ({} item(s))", index.list()?.len());
+    Ok(())
+}
+
+/// `apg backlog rebuild` — force a full re-derivation of the derived index from
+/// the item files.
+fn backlog_rebuild(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        bail!("apg backlog rebuild takes no arguments");
+    }
+    let queue = Queue::resolve()?;
+    let index = BacklogIndex::open(&queue.index)?;
+    index.rebuild(&queue.dir)?;
+    println!("Rebuilt backlog index ({} item(s))", index.list()?.len());
+    Ok(())
+}
+
+/// `apg backlog lint` — report the queue's inconsistencies (duplicate rank
+/// within a state, `doing` without a live project, `done` without a recorded
+/// reason). Findings are errors: they are printed to stderr and the command
+/// exits non-zero; a consistent queue prints a one-line summary.
+fn backlog_lint(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        bail!("apg backlog lint takes no arguments");
+    }
+    let queue = Queue::resolve()?;
+    let findings = lint_from_disk(&queue.dir, queue.checkout_root())?;
+    if findings.is_empty() {
+        println!("backlog lint: no inconsistencies");
+        return Ok(());
+    }
+    for finding in &findings {
+        eprintln!("apg: backlog lint: {}", describe(finding));
+    }
+    bail!("backlog lint found {} inconsistency(ies)", findings.len())
+}
+
+/// One human-readable line for a [`LintFinding`].
+fn describe(finding: &LintFinding) -> String {
+    match finding {
+        LintFinding::DuplicateRank {
+            item_id,
+            state,
+            rank,
+        } => format!(
+            "duplicate rank {rank} in `{}` (item `{item_id}`)",
+            state.as_str()
+        ),
+        LintFinding::DoingWithoutLiveProject { item_id, project } => match project {
+            Some(project) => {
+                format!("`{item_id}` is doing without a live project (named `{project}`)")
+            }
+            None => format!("`{item_id}` is doing without a live project (none named)"),
+        },
+        LintFinding::DoneWithoutReason { item_id } => {
+            format!("`{item_id}` is done without a recorded completion reason")
+        }
+    }
+}
+
+/// Escapes a body for one-line row rendering: backslashes, newlines and tabs.
+fn escape(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+}

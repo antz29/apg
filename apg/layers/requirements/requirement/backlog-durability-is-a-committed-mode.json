@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-durability-is-a-committed-mode",
+  "body": "The committed `apg/config.json` carries a `durable` flag: durable mode commits `apg/backlog/**` while local mode gitignores it, and `apg/.trans/**` is gitignored in both modes.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-durability",
+      "properties": {}
+    }
+  ]
+}

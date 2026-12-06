@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-doing-is-project-occupancy",
+  "body": "An item is `doing` exactly while its registered project is live: `apg project start` enters it, `apg project delete` returns it to its stored bucket, `apg project merge` completes it, and durable mode stores `doing` on the item.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-project-integration",
+      "properties": {}
+    }
+  ]
+}

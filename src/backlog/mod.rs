@@ -1,0 +1,881 @@
+//! The backlog item store: one `apg/backlog/<id>.md` file per queue item.
+//!
+//! The file name is the item identity — [`BacklogItem::parse`] derives `id`
+//! from the last path segment and never reads it from the body. An item file is
+//! a small fenced block of metadata followed by the body prose:
+//!
+//! ```text
+//! ---
+//! state: next
+//! rank: 10
+//! bucket: now         (only when set — the release bucket while claimed)
+//! reason: merged      (only when set)
+//! project: my-project (only when set)
+//! ---
+//! body prose verbatim
+//! ```
+//!
+//! [`BacklogItem::render`] is the inverse writer, and [`load_dir`] reads a whole
+//! `apg/backlog/` directory into items.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use anyhow::{Context, Result, bail};
+use redb::{
+    Database, DatabaseError, ReadOnlyDatabase, ReadableDatabase, ReadableTable, TableDefinition,
+    TableError,
+};
+
+use crate::registry;
+
+/// The five queue states, in board order from coldest to terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BacklogState {
+    /// Parked, not yet scheduled.
+    Later,
+    /// Scheduled next.
+    Next,
+    /// Being worked next.
+    Now,
+    /// Claimed by a project.
+    Doing,
+    /// Finished.
+    Done,
+}
+
+impl BacklogState {
+    /// The stable wire word written to and read from the item markdown.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BacklogState::Later => "later",
+            BacklogState::Next => "next",
+            BacklogState::Now => "now",
+            BacklogState::Doing => "doing",
+            BacklogState::Done => "done",
+        }
+    }
+
+    /// Parses a wire word back into a state, refusing an unknown one.
+    fn parse(word: &str) -> Result<BacklogState> {
+        Ok(match word {
+            "later" => BacklogState::Later,
+            "next" => BacklogState::Next,
+            "now" => BacklogState::Now,
+            "doing" => BacklogState::Doing,
+            "done" => BacklogState::Done,
+            other => bail!("unknown backlog state `{other}`"),
+        })
+    }
+
+    /// The stable ordinal position in board order: `later` 0, `next` 1,
+    /// `now` 2, `doing` 3, `done` 4. A lower ordinal is the earlier state, so
+    /// ordering by it walks the queue from coldest to terminal.
+    pub fn ordinal(self) -> u8 {
+        match self {
+            BacklogState::Later => 0,
+            BacklogState::Next => 1,
+            BacklogState::Now => 2,
+            BacklogState::Doing => 3,
+            BacklogState::Done => 4,
+        }
+    }
+}
+
+/// Why a item left the queue for `done`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BacklogReason {
+    /// Landed by a project merge.
+    Merged,
+    /// Abandoned.
+    Dropped,
+}
+
+impl BacklogReason {
+    /// The stable wire word written to and read from the item markdown.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BacklogReason::Merged => "merged",
+            BacklogReason::Dropped => "dropped",
+        }
+    }
+
+    /// Parses a wire word back into a reason, refusing an unknown one.
+    fn parse(word: &str) -> Result<BacklogReason> {
+        Ok(match word {
+            "merged" => BacklogReason::Merged,
+            "dropped" => BacklogReason::Dropped,
+            other => bail!("unknown backlog reason `{other}`"),
+        })
+    }
+}
+
+/// One queue item, read from or written to `apg/backlog/<id>.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BacklogItem {
+    /// The item identity: the file stem of the item file.
+    pub id: String,
+    /// The queue state.
+    pub state: BacklogState,
+    /// The rank within its state; position is priority.
+    pub rank: i64,
+    /// The body prose, verbatim.
+    pub body: String,
+    /// The state the item held when a project claimed it — the release
+    /// bucket restored when the project is deleted. `None` when not claimed.
+    pub bucket: Option<BacklogState>,
+    /// Why the item is `done`, when recorded.
+    pub reason: Option<BacklogReason>,
+    /// The project that has claimed the item, when linked.
+    pub project: Option<String>,
+}
+
+impl BacklogItem {
+    /// Parses one item file at `path` from its `content`, deriving the id from
+    /// the file name. Refuses a missing or unknown `state`, a missing or
+    /// non-numeric `rank`, or a missing body fence — never panicking.
+    pub fn parse(path: &Path, content: &str) -> Result<BacklogItem> {
+        let id = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .with_context(|| {
+                format!(
+                    "the backlog item path `{}` has no file name to use as its id",
+                    path.display()
+                )
+            })?
+            .to_string();
+
+        let mut lines = content.split('\n');
+        if lines.next() != Some("---") {
+            bail!(
+                "the backlog item `{}` does not start with a `---` fence",
+                path.display()
+            );
+        }
+
+        let mut state = None;
+        let mut rank = None;
+        let mut bucket = None;
+        let mut reason = None;
+        let mut project = None;
+        let mut body_started = false;
+        let mut body_lines = Vec::new();
+
+        for line in lines {
+            if body_started {
+                body_lines.push(line);
+                continue;
+            }
+            if line == "---" {
+                body_started = true;
+                continue;
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (key, value) = line.split_once(':').with_context(|| {
+                format!(
+                    "the backlog item `{}` has a malformed metadata line `{line}`",
+                    path.display()
+                )
+            })?;
+            let value = value.trim();
+            match key.trim() {
+                "state" => state = Some(BacklogState::parse(value)?),
+                "rank" => {
+                    rank = Some(value.parse::<i64>().with_context(|| {
+                        format!(
+                            "the backlog item `{}` has a non-numeric rank `{value}`",
+                            path.display()
+                        )
+                    })?)
+                }
+                "reason" => reason = Some(BacklogReason::parse(value)?),
+                "bucket" => bucket = Some(BacklogState::parse(value)?),
+                "project" => project = Some(value.to_string()),
+                _ => {}
+            }
+        }
+
+        if !body_started {
+            bail!(
+                "the backlog item `{}` is missing its closing `---` body fence",
+                path.display()
+            );
+        }
+        let state = state
+            .with_context(|| format!("the backlog item `{}` has no `state`", path.display()))?;
+        let rank =
+            rank.with_context(|| format!("the backlog item `{}` has no `rank`", path.display()))?;
+
+        // The renderer appends exactly one `\n` after the body; strip it so the
+        // body round-trips without a phantom blank line.
+        let mut body = body_lines.join("\n");
+        if body.ends_with('\n') {
+            body.pop();
+        }
+
+        Ok(BacklogItem {
+            id,
+            state,
+            rank,
+            body,
+            bucket,
+            reason,
+            project,
+        })
+    }
+
+    /// Renders the item to its canonical markdown: the metadata block (state,
+    /// rank, then reason and project only when set) fenced by two `---` lines,
+    /// the body verbatim, and one trailing newline.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        out.push_str("---\n");
+        out.push_str("state: ");
+        out.push_str(self.state.as_str());
+        out.push('\n');
+        out.push_str(&format!("rank: {}\n", self.rank));
+        if let Some(bucket) = self.bucket {
+            out.push_str("bucket: ");
+            out.push_str(bucket.as_str());
+            out.push('\n');
+        }
+        if let Some(reason) = self.reason {
+            out.push_str("reason: ");
+            out.push_str(reason.as_str());
+            out.push('\n');
+        }
+        if let Some(project) = &self.project {
+            out.push_str("project: ");
+            out.push_str(project);
+            out.push('\n');
+        }
+        out.push_str("---\n");
+        out.push_str(&self.body);
+        out.push('\n');
+        out
+    }
+}
+
+/// The regular `*.md` files directly inside the backlog directory `dir`. A
+/// missing directory is an empty set.
+fn item_files(dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("reading the backlog directory `{}`", dir.display()));
+        }
+    };
+
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry =
+            entry.with_context(|| format!("walking the backlog directory `{}`", dir.display()))?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("reading the backlog entry `{}`", path.display()))?;
+        if !file_type.is_file() {
+            continue;
+        }
+        files.push(entry);
+    }
+    Ok(files)
+}
+
+/// Loads every `*.md` item file directly inside the backlog directory `root`,
+/// sorted by id. A missing directory is an empty queue; an unreadable file or a
+/// malformed item is refused, never silently dropped.
+pub fn load_dir(root: &Path) -> Result<Vec<BacklogItem>> {
+    let mut items = Vec::new();
+    for entry in item_files(root)? {
+        let path = entry.path();
+        let content = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading the backlog item `{}`", path.display()))?;
+        let item = BacklogItem::parse(&path, &content)
+            .with_context(|| format!("parsing the backlog item `{}`", path.display()))?;
+        items.push(item);
+    }
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(items)
+}
+
+/// Orders `items` by queue position: state ordinal first (`later` < `next` <
+/// `now` < `doing` < `done`), then rank ascending within the state, then the
+/// id as a deterministic tiebreak when two ranks are equal.
+///
+/// Position is priority: an item's `rank` within its state is its priority —
+/// there is no separate priority field. The `now` bucket holds any number of
+/// items; it is a queue state, not a single focus slot.
+pub fn ordered(items: &[BacklogItem]) -> Vec<&BacklogItem> {
+    let mut ordered: Vec<&BacklogItem> = items.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.state
+            .ordinal()
+            .cmp(&b.state.ordinal())
+            .then_with(|| a.rank.cmp(&b.rank))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    ordered
+}
+
+/// The spacing between neighbouring ranks when an item is appended past a
+/// bucket end, and the seed rank of an empty bucket. Wide spacing leaves room
+/// to insert between neighbours without renumbering them.
+const RANK_STEP: i64 = 1024;
+
+/// Returns a sparse rank strictly between the neighbouring ranks `prev` and
+/// `next`, so a moved item slots in between them without renumbering any other
+/// item.
+///
+/// - both neighbours: the integer midpoint between them;
+/// - only `prev` (a bucket's top): `prev` + [`RANK_STEP`];
+/// - only `next` (a bucket's bottom): `next` - [`RANK_STEP`];
+/// - neither (an empty bucket): [`RANK_STEP`].
+///
+/// When the neighbours leave no integer gap (they are equal or adjacent), no
+/// rank lies strictly between them and this returns `prev` unchanged — the
+/// documented exhaustion limit: exact placement then needs a renumber of the
+/// bucket, the one case where moving one item rewrites more than its own file.
+pub fn sparse_rank_between(prev: Option<i64>, next: Option<i64>) -> i64 {
+    match (prev, next) {
+        (Some(prev), Some(next)) => {
+            // i128 keeps both the gap and the midpoint overflow-free at the
+            // i64 ends; the average of two i64 values always fits back in i64.
+            let gap = next as i128 - prev as i128;
+            if gap > 1 {
+                ((prev as i128 + next as i128) / 2) as i64
+            } else {
+                prev
+            }
+        }
+        (Some(prev), None) => prev.saturating_add(RANK_STEP),
+        (None, Some(next)) => next.saturating_sub(RANK_STEP),
+        (None, None) => RANK_STEP,
+    }
+}
+
+/// Moves `item` to `state` at the position between the destination bucket's
+/// neighbouring ranks `prev` and `next`, returning the updated item.
+///
+/// Any state moves to any other state — the `now` bucket included; `now` is a
+/// queue state, not a single focus slot, and is not special-cased. Only the
+/// returned item changes: its state becomes `state` and its rank is the sparse
+/// rank from [`sparse_rank_between`]; the body, reason and project link carry
+/// over unchanged, and every other item keeps its rank (so a move rewrites only
+/// the moved item's file).
+pub fn move_item(
+    item: &BacklogItem,
+    state: BacklogState,
+    prev: Option<i64>,
+    next: Option<i64>,
+) -> BacklogItem {
+    BacklogItem {
+        state,
+        rank: sparse_rank_between(prev, next),
+        ..item.clone()
+    }
+}
+
+/// Advances `item` one state along the queue (`later` → `next` → `now` →
+/// `doing` → `done`), returning the updated item. An item already `done`
+/// stays `done` (idempotent).
+///
+/// The item keeps its rank, so it holds its numeric position within the
+/// destination bucket and only its state changes. When an exact destination
+/// position matters, the caller re-places the promoted item with
+/// [`move_item`] and [`sparse_rank_between`] against the destination bucket's
+/// neighbouring ranks, just as for any other move.
+pub fn promote(item: &BacklogItem) -> BacklogItem {
+    let state = match item.state {
+        BacklogState::Later => BacklogState::Next,
+        BacklogState::Next => BacklogState::Now,
+        BacklogState::Now => BacklogState::Doing,
+        BacklogState::Doing | BacklogState::Done => BacklogState::Done,
+    };
+    BacklogItem {
+        state,
+        ..item.clone()
+    }
+}
+
+/// Lands `item` in `done` from any state, recording `reason` as why it left
+/// the queue. Passing `None` records no reason — the completion stays
+/// unrecorded, which is exactly what the lint's unrecorded-completion check
+/// flags — so a bare completion stays distinguishable from a `merged` or
+/// `dropped` one. Any previously recorded reason is replaced by `reason`.
+///
+/// The item keeps its rank, so it holds its numeric position within the
+/// `done` bucket and only its state and reason change. As with [`promote`],
+/// the caller can re-place it with [`move_item`] and [`sparse_rank_between`]
+/// when an exact destination position matters.
+pub fn complete(item: &BacklogItem, reason: Option<BacklogReason>) -> BacklogItem {
+    BacklogItem {
+        state: BacklogState::Done,
+        reason,
+        ..item.clone()
+    }
+}
+
+/// One inconsistency found in a backlog item set by [`lint`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LintFinding {
+    /// An item shares its rank with at least one other item in the same state.
+    DuplicateRank {
+        /// The offending item.
+        item_id: String,
+        /// The state whose bucket holds the rank collision.
+        state: BacklogState,
+        /// The rank shared within that state.
+        rank: i64,
+    },
+    /// A `doing` item names no live registered project.
+    DoingWithoutLiveProject {
+        /// The offending item.
+        item_id: String,
+        /// The named project absent from the live set, or `None` when the item
+        /// names no project at all.
+        project: Option<String>,
+    },
+    /// A `done` item records no completion reason.
+    DoneWithoutReason {
+        /// The offending item.
+        item_id: String,
+    },
+}
+
+impl LintFinding {
+    /// The finding kind ordinal: findings sort by this, then by item id, so the
+    /// report is stable whatever the input order.
+    fn kind_rank(&self) -> u8 {
+        match self {
+            LintFinding::DuplicateRank { .. } => 0,
+            LintFinding::DoingWithoutLiveProject { .. } => 1,
+            LintFinding::DoneWithoutReason { .. } => 2,
+        }
+    }
+
+    /// The offending item id.
+    fn item_id(&self) -> &str {
+        match self {
+            LintFinding::DuplicateRank { item_id, .. }
+            | LintFinding::DoingWithoutLiveProject { item_id, .. }
+            | LintFinding::DoneWithoutReason { item_id } => item_id,
+        }
+    }
+}
+
+/// Scans `items` against the live registered project names `live_projects` and
+/// returns every inconsistency, ordered by finding kind then item id.
+///
+/// The three checks are:
+///
+/// - **duplicate rank** — two or more items in the *same* state share a `rank`
+///   (equal ranks in different states are normal and never a finding); each
+///   item in the collision is reported;
+/// - **`doing` without a live registered project** — a `doing` item whose
+///   `project` is `None` or names a project absent from `live_projects`;
+/// - **`done` without a recorded completion reason** — a `done` item whose
+///   `reason` is `None`.
+///
+/// Purely in-memory: the caller supplies the item set and the live project
+/// names, and nothing here reads a file, registry or database.
+pub fn lint(items: &[BacklogItem], live_projects: &HashSet<String>) -> Vec<LintFinding> {
+    let mut findings = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        // A rank collision only counts within one state; the same rank in two
+        // different buckets is normal.
+        let shared = items
+            .iter()
+            .enumerate()
+            .any(|(j, other)| j != i && other.state == item.state && other.rank == item.rank);
+        if shared {
+            findings.push(LintFinding::DuplicateRank {
+                item_id: item.id.clone(),
+                state: item.state,
+                rank: item.rank,
+            });
+        }
+        if item.state == BacklogState::Doing {
+            let live = item
+                .project
+                .as_deref()
+                .is_some_and(|project| live_projects.contains(project));
+            if !live {
+                findings.push(LintFinding::DoingWithoutLiveProject {
+                    item_id: item.id.clone(),
+                    project: item.project.clone(),
+                });
+            }
+        }
+        if item.state == BacklogState::Done && item.reason.is_none() {
+            findings.push(LintFinding::DoneWithoutReason {
+                item_id: item.id.clone(),
+            });
+        }
+    }
+    findings.sort_by(|a, b| {
+        a.kind_rank()
+            .cmp(&b.kind_rank())
+            .then_with(|| a.item_id().cmp(b.item_id()))
+    });
+    findings
+}
+
+/// Gathers the backlog lint's inputs and runs the pure [`lint`] analysis.
+///
+/// Loads every item from the backlog directory `backlog_dir` via [`load_dir`],
+/// reads the live project names from the main checkout's read-only project
+/// registry (`<main_root>/apg/.trans/projects.db`), and returns [`lint`]'s
+/// findings in their stable order.
+///
+/// A missing registry file means a repository with no live projects — the live
+/// set is empty rather than an error, so a `doing` item is reported against no
+/// live project. Any other registry read failure is surfaced.
+pub fn lint_from_disk(backlog_dir: &Path, main_root: &Path) -> Result<Vec<LintFinding>> {
+    let items = load_dir(backlog_dir)?;
+    let live_projects = live_project_names(main_root)?;
+    Ok(lint(&items, &live_projects))
+}
+
+/// The live project names in the main checkout's registry at `main_root`, or an
+/// empty set when the registry file is absent (a repository that never
+/// registered a project).
+fn live_project_names(main_root: &Path) -> Result<HashSet<String>> {
+    let path = registry::registry_path(main_root);
+    let exists = path
+        .try_exists()
+        .with_context(|| format!("reading the project registry `{}`", path.display()))?;
+    if !exists {
+        return Ok(HashSet::new());
+    }
+    let registry = registry::Registry::open_read_only(&path)?;
+    Ok(registry
+        .entries()?
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect())
+}
+
+/// The backlog index file name inside a checkout's `apg/.trans/`.
+pub const BACKLOG_INDEX_FILE: &str = "backlog.db";
+
+/// How many times a read open is attempted before a transient failure is
+/// surfaced.
+const READ_OPEN_ATTEMPTS: u32 = 5;
+
+/// The pause between read-open attempts.
+const READ_OPEN_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+/// The one table: item id -> the item's rendered markdown bytes.
+///
+/// The value is `item.render()`: [`BacklogItem::render`] is [`BacklogItem::parse`]'s
+/// exact inverse, so a later read reconstructs the item with
+/// [`BacklogItem::parse`] against a synthetic `<id>.md` path (the id is the
+/// file stem). One encoding serves every read and write of the index.
+const ITEMS: TableDefinition<&str, &[u8]> = TableDefinition::new("items");
+
+/// The backlog index path under a repository root:
+/// `<root>/apg/.trans/backlog.db`.
+pub fn index_path(root: &Path) -> PathBuf {
+    root.join("apg").join(".trans").join(BACKLOG_INDEX_FILE)
+}
+
+/// Whether a failed read open may clear on a short retry: another invocation
+/// holds the store's write lock, is repairing it, or the open hit a transient
+/// filesystem condition.
+fn open_is_transient(err: &DatabaseError) -> bool {
+    match err {
+        DatabaseError::DatabaseAlreadyOpen | DatabaseError::RepairAborted => true,
+        DatabaseError::Storage(redb::StorageError::Io(io)) => matches!(
+            io.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        ),
+        _ => false,
+    }
+}
+
+/// Whether an index last written at `index_mtime` predates the newest item
+/// file (`newest_item_mtime`), so serving it would show stale content.
+///
+/// Pure: it compares two timestamps and does no I/O. A missing index while item
+/// files exist is stale; no item files means there is nothing newer to follow,
+/// so it is not stale.
+fn index_is_stale(index_mtime: Option<SystemTime>, newest_item_mtime: Option<SystemTime>) -> bool {
+    match newest_item_mtime {
+        None => false,
+        Some(newest) => match index_mtime {
+            None => true,
+            Some(index) => newest > index,
+        },
+    }
+}
+
+/// The newest modification time among the `*.md` item files directly inside
+/// `dir`, or `None` when there are none (or the directory is missing).
+fn newest_item_mtime(dir: &Path) -> Result<Option<SystemTime>> {
+    let mut newest: Option<SystemTime> = None;
+    for entry in item_files(dir)? {
+        let path = entry.path();
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .with_context(|| format!("reading the backlog item `{}`", path.display()))?;
+        newest = Some(match newest {
+            Some(current) if current >= modified => current,
+            _ => modified,
+        });
+    }
+    Ok(newest)
+}
+
+/// Removes a damaged derived index so it can be recreated. A missing file is
+/// already discarded.
+fn discard_index(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => {
+            Err(err).with_context(|| format!("discarding the backlog index `{}`", path.display()))
+        }
+    }
+}
+
+/// The backlog index's open store: a read-write [`Database`], or a
+/// [`ReadOnlyDatabase`] that takes no exclusive write class.
+enum BacklogDb {
+    ReadWrite(Database),
+    ReadOnly(ReadOnlyDatabase),
+}
+
+impl BacklogDb {
+    fn begin_read(&self) -> Result<redb::ReadTransaction, redb::TransactionError> {
+        match self {
+            BacklogDb::ReadWrite(db) => db.begin_read(),
+            BacklogDb::ReadOnly(db) => db.begin_read(),
+        }
+    }
+
+    fn begin_write(&self) -> Result<redb::WriteTransaction> {
+        match self {
+            BacklogDb::ReadWrite(db) => Ok(db.begin_write()?),
+            BacklogDb::ReadOnly(_) => bail!("the backlog index was opened for reading"),
+        }
+    }
+}
+
+/// The opened backlog index: the derived, disposable store at
+/// `apg/.trans/backlog.db`, keyed by item id. The `apg/backlog/<id>.md` item
+/// files stay the source of truth; the index is rebuilt from them.
+pub struct BacklogIndex {
+    db: BacklogDb,
+    path: PathBuf,
+}
+
+impl BacklogIndex {
+    /// An index record around an already-open store at `path`.
+    fn at(db: BacklogDb, path: &Path) -> BacklogIndex {
+        BacklogIndex {
+            db,
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// Opens (or creates) the backlog index at `path`, creating its parent
+    /// directory. An existing store is opened in place; a missing one is
+    /// created empty.
+    pub fn open(path: &Path) -> Result<BacklogIndex> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "creating the backlog index directory `{}`",
+                    parent.display()
+                )
+            })?;
+        }
+        let db = if path.exists() {
+            Database::open(path)
+        } else {
+            Database::create(path)
+        }
+        .with_context(|| format!("opening the backlog index `{}`", path.display()))?;
+        Ok(BacklogIndex::at(BacklogDb::ReadWrite(db), path))
+    }
+
+    /// Opens the backlog index at `path` for reading alone, never creating the
+    /// store or its parent directory. A read open takes no exclusive write
+    /// class, so concurrent reads share the store; a transient open failure is
+    /// retried a bounded number of times before it is surfaced.
+    pub fn open_read_only(path: &Path) -> Result<BacklogIndex> {
+        let mut attempt = 1;
+        let db = loop {
+            match ReadOnlyDatabase::open(path) {
+                Ok(db) => break db,
+                Err(err) if attempt < READ_OPEN_ATTEMPTS && open_is_transient(&err) => {
+                    attempt += 1;
+                    std::thread::sleep(READ_OPEN_RETRY_DELAY);
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!("opening the backlog index `{}`", path.display())
+                    });
+                }
+            }
+        };
+        Ok(BacklogIndex::at(BacklogDb::ReadOnly(db), path))
+    }
+
+    /// The backlog index database path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether the index predates the newest item file in `dir`, so serving it
+    /// would show stale content. The item files stay the source of truth; a
+    /// stale index is rebuilt with [`rebuild`](Self::rebuild) rather than
+    /// served.
+    pub fn is_stale(&self, dir: &Path) -> Result<bool> {
+        let index_mtime = std::fs::metadata(&self.path)
+            .ok()
+            .and_then(|meta| meta.modified().ok());
+        Ok(index_is_stale(index_mtime, newest_item_mtime(dir)?))
+    }
+
+    /// Every indexed item, ordered by the queue position [`ordered`] defines:
+    /// state ordinal first, then rank within the state, then the id. The read
+    /// is one read transaction over the derived index and never touches the
+    /// `apg/backlog/<id>.md` item files.
+    pub fn list(&self) -> Result<Vec<BacklogItem>> {
+        let txn = self
+            .db
+            .begin_read()
+            .with_context(|| format!("reading the backlog index `{}`", self.path.display()))?;
+        let table = match txn.open_table(ITEMS) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+            Err(err) => {
+                return Err(anyhow::Error::from(err)).with_context(|| {
+                    format!("opening the backlog index `{}`", self.path.display())
+                });
+            }
+        };
+        let mut items = Vec::new();
+        for row in table.iter()? {
+            let (key, value) = row?;
+            let id = key.value();
+            let content = std::str::from_utf8(value.value()).with_context(|| {
+                format!(
+                    "decoding the backlog index row `{id}` in `{}`",
+                    self.path.display()
+                )
+            })?;
+            // The row stores `item.render()` and the key is the id, so parsing
+            // against a synthetic `<id>.md` path reconstructs the item exactly.
+            let path = PathBuf::from(format!("{id}.md"));
+            let item = BacklogItem::parse(&path, content)
+                .with_context(|| format!("reading the backlog index row `{id}`"))?;
+            items.push(item);
+        }
+        Ok(ordered(&items).into_iter().cloned().collect())
+    }
+
+    /// The board view: every queue state in board order (`later`, `next`,
+    /// `now`, `doing`, `done`), each carrying its items in the same ordered
+    /// position as [`list`]. Every state is present — an empty one carries an
+    /// empty bucket — so a caller always renders the full board.
+    pub fn board(&self) -> Result<Vec<(BacklogState, Vec<BacklogItem>)>> {
+        let mut buckets: [Vec<BacklogItem>; 5] = Default::default();
+        for item in self.list()? {
+            buckets[item.state.ordinal() as usize].push(item);
+        }
+        let states = [
+            BacklogState::Later,
+            BacklogState::Next,
+            BacklogState::Now,
+            BacklogState::Doing,
+            BacklogState::Done,
+        ];
+        Ok(states.into_iter().zip(buckets).collect())
+    }
+
+    /// Replaces every index row from the `*.md` item files in the backlog
+    /// directory `dir`, in one write transaction. The item files are the
+    /// source of truth: each row is rebuilt from its file's [`BacklogItem`],
+    /// and every row whose key is no longer present (an item deleted since the
+    /// last rebuild) is removed, so the index mirrors the files exactly. A
+    /// read-only open refuses the write.
+    pub fn rebuild(&self, dir: &Path) -> Result<()> {
+        let items = load_dir(dir)?;
+        let txn = self
+            .db
+            .begin_write()
+            .with_context(|| format!("writing the backlog index `{}`", self.path.display()))?;
+        {
+            let mut table = txn.open_table(ITEMS)?;
+            let mut keys = Vec::new();
+            for row in table.iter()? {
+                let (key, _) = row?;
+                keys.push(key.value().to_string());
+            }
+            for key in keys {
+                table.remove(key.as_str())?;
+            }
+            for item in &items {
+                table.insert(item.id.as_str(), item.render().as_bytes())?;
+            }
+        }
+        txn.commit().context("committing the backlog index")?;
+        Ok(())
+    }
+}
+
+/// Opens the backlog index at `path` fresh for serving: create it if missing,
+/// rebuild it from the item files in `dir` when it predates them, and never
+/// serve a stale or empty index for a non-empty backlog.
+///
+/// The index is derived and disposable. A damaged or unopenable store is
+/// discarded and rebuilt from the item files rather than refusing, so a corrupt
+/// `apg/.trans/backlog.db` never blocks a read.
+pub fn open_fresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
+    match open_and_refresh(path, dir) {
+        Ok(index) => Ok(index),
+        // A transient store conflict (locked or under repair) is not damage:
+        // surface it rather than deleting a file another opener is using.
+        Err(err)
+            if err
+                .downcast_ref::<DatabaseError>()
+                .is_some_and(open_is_transient) =>
+        {
+            Err(err)
+        }
+        Err(_) => {
+            discard_index(path)?;
+            open_and_refresh(path, dir)
+        }
+    }
+}
+
+/// Opens (or creates) the index and refreshes it from the item files: rebuild
+/// when it is stale, and when it disagrees with the backlog about emptiness (a
+/// freshly created index over a non-empty backlog, or rows left behind by
+/// deleted files).
+fn open_and_refresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
+    let index = BacklogIndex::open(path)?;
+    let stale = index.is_stale(dir)?;
+    if stale || index.list()?.is_empty() != load_dir(dir)?.is_empty() {
+        index.rebuild(dir)?;
+    }
+    Ok(index)
+}
+
+#[cfg(test)]
+mod tests;

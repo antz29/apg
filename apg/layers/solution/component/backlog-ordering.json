@@ -1,0 +1,25 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "backlog-ordering",
+  "body": "The queue ordering: the five-state ordinal, the sparse-rank assignment between an item's neighbours, and the move, promote and complete transitions.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.backlog-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.backlog-queue",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog.move_item",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -213,6 +213,84 @@ root or lies inside the outer profile dir.
 This is a dev/test arrangement only — the release install path and the
 packaging formulae are unchanged.
 
+## The backlog queue (durable vs local)
+
+The backlog is the main checkout's prioritisation queue. Each item is one
+`apg/backlog/<id>.md` file (the file name is the identity), ordered by a per-state
+`rank` in five states — `later`, `next`, `now`, `doing`, `done` — and served
+through the disposable `apg/.trans/backlog.db` index, which is re-derived from the
+item files on every read (`apg backlog list`/`board` open it fresh, so a pulled or
+hand-edited item appears without a manual rebuild). The item files are the source
+of truth; the index is derived and disposable. The queue is authored through
+`apg backlog add|move|rm|update|promote|complete` (beside `sync`/`rebuild`/`lint`).
+
+**Durable vs local mode.** A committed `apg/config.json` `durable` flag selects
+where the queue lives (absent = local):
+
+- **durable** (`durable: true`) — `apg/backlog/**` is **tracked**, not
+  gitignored; the queue travels with the repository.
+- **local** (absent or `false`) — `apg/backlog/` is **gitignored**; the queue is
+  a checkout-local scratch list.
+
+`apg/.trans/**` (the derived `backlog.db` and every other transient artifact) is
+gitignored in **both** modes.
+
+**Scan exclusion (both modes).** `apg init` ensures the committed
+`apg/config.json` `ignore` list carries `apg/backlog/**`, so backlog item markdown
+is never a scan input — a durable-mode tracked item produces no `File`/symbol
+nodes. The entry is additive: every other config field and user `ignore` rule is
+preserved.
+
+**Freshness key (backlog-blind).** The scan freshness content key
+(`filtered_tree_identity` in `src/git/state.rs`) excludes every `apg/backlog/**`
+path from **both** folds — the tracked HEAD-tree digest and the working-tree
+status digest — and `freshness_facts` compares only that content key, never the
+raw HEAD sha or cleanliness. So a durable-mode commit that changes **only**
+backlog items leaves the graph fresh (and a backlog-only working-tree edit does
+not stale it): `apg project start` seeds the branch from main's current scan with
+no rescan. **Any** non-backlog commit or edit — untracked non-backlog files
+included — still moves the key and reads stale. Only the `apg/backlog/**` prefix
+is excluded.
+
+**Which writes commit.** The plain `apg backlog add|move|rm|update|promote|complete`
+verbs write the item file and re-derive the index but **never auto-commit** — in
+durable mode the queue is tracked, but committing queue edits is the user's act.
+The project lifecycle commits in durable mode:
+
+- **claim** — `apg project start <name> --claim <item-id>` moves the item to
+  `doing`, records its pre-claim bucket and the project name, and makes exactly
+  one local commit of the item file on the default branch (never pushed) before
+  the worktree is cut, so the new branch inherits it; local mode writes the
+  gitignored item with no commit.
+- **release** — `apg project delete <name>` returns the linked item to its stored
+  pre-claim bucket with the link cleared (one local commit when tracked, a
+  gitignored write otherwise) before removing the worktree/branch, so a deleted
+  project leaves no item in `doing`; a release failure refuses the delete rather
+  than orphaning the item.
+- **merge completion** — `apg project merge <name>` lands the linked item as
+  `done` with `reason: merged`: durable mode stages it into the **single squashed
+  merge commit** (never a second commit); local mode writes the completed item to
+  the main working tree after the post-rebuild guard passes, with no extra
+  commit. An unlanded merge leaves the item `doing`, and a project with no linked
+  item merges unchanged.
+
+**Scaffold / merge-driver.** `apg init` and `apg project start`'s self-heal both
+call `scaffold_backlog_layout`, healing the layout to the committed mode — the
+additive `durable` flag and `apg/backlog/**` `ignore` glob, the `apg/backlog/`
+`.gitignore` entry kept (local) or removed (durable), and the whole `apg/backlog/`
+tracked set switched in one step (durable stages every item; local drops every
+tracked item from the index, files left on disk) so no item is ever half-tracked.
+`apg init` leaves the change staged for the user's own commit; `apg project start`
+commits the healed layout itself. Both also write the `.gitattributes` binding
+`apg/backlog/** merge=apg-durable-node` additively and idempotently beside the
+`apg/layers/**` binding, registered to the same `apg spec merge-driver` command;
+the driver structurally merges a conflicted item (metadata fields per field, body
+line by line — never a text union) and exits non-zero leaving the path conflicted
+on a same-field clash. `apg spec conflicts` reports unmerged `apg/backlog/**`
+item files with their base/ours/theirs stages, while `refuse_if_unmerged` still
+refuses graph reads on unmerged `apg/layers/**` node files alone — a backlog-only
+conflict never blocks a read.
+
 ## The installed binary is the contract — never self-host a change-set
 
 `apg plan verify` and `apg project merge` are executed by the **installed** `apg`

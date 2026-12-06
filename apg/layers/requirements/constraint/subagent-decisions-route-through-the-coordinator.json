@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "subagent-decisions-route-through-the-coordinator",
+  "body": "A subagent that meets a decision beyond its authority returns it to the coordinator rather than reaching the human directly, so the human gate is entered only through the coordinator.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

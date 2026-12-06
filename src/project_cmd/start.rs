@@ -16,14 +16,18 @@ use super::{require_apg_root, validate_project_name, worktree_hosting};
 pub(crate) fn project_start(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(name) = p.positional.first() else {
-        anyhow::bail!("usage: apg project start <name>");
+        anyhow::bail!("usage: apg project start <name> [--claim <item-id>]");
     };
     let cache_copy = p.get("cache-copy");
     if cache_copy.is_none() && p.has("cache-copy") {
         anyhow::bail!("usage: `--cache-copy` needs a value (auto, clone, copy or skip)");
     }
+    let claim = p.get("claim");
+    if claim.is_none() && p.has("claim") {
+        anyhow::bail!("usage: `--claim` needs a value (a backlog item id)");
+    }
     let apg_root = require_apg_root()?;
-    let path = project_start_at_with(&apg_root, name, cache_copy.as_deref())?;
+    let path = project_start_at_with(&apg_root, name, cache_copy.as_deref(), claim.as_deref())?;
     println!("Project `{name}` started at {}", path.display());
     Ok(())
 }
@@ -45,7 +49,7 @@ pub(crate) type ScanFn = dyn Fn(&Path) -> anyhow::Result<()>;
 /// toolchain cache is materialised separately, by [`project_start_at_with`]
 /// under its resolved policy.
 pub fn project_start_at(apg_root: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    project_start_at_with(apg_root, name, None)
+    project_start_at_with(apg_root, name, None, None)
 }
 
 /// [`project_start_at`] with the `--cache-copy` CLI value (the highest-priority
@@ -68,6 +72,7 @@ pub fn project_start_at_with(
     apg_root: &Path,
     name: &str,
     cache_copy: Option<&str>,
+    claim: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     // Identity first: non-git dirs refuse here (R2: suggest apg init).
     let identity = git::repo_identity(apg_root)?;
@@ -242,6 +247,38 @@ pub fn project_start_at_with(
             &identity.main_root.join(".gitattributes"),
             "apg: scaffold .gitattributes merge-driver binding for the durable spec",
         )?;
+    }
+
+    // Backlog-layout self-heal (R9 sibling of the two above): heal the backlog
+    // queue to the repository's committed durability mode (`apg/config.json`'s
+    // `durable` flag) — config, `.gitignore`, and the whole `apg/backlog/`
+    // tracked set — then commit the result so a dropped or stale layout never
+    // leaves the main checkout dirty. The scaffold stages/untracks the items in
+    // the on-disk index and makes no commit itself, so `commit_files` (which
+    // reads that index and commits the whole tree) captures the item tracking
+    // change in this one commit alongside the config/gitignore writes.
+    // Idempotent — returns false when the layout already matches the mode.
+    if crate::install::scaffold_backlog_layout(&identity.main_root)? {
+        git::commit_files(
+            &identity.main_root,
+            &[
+                &identity.main_root.join(".gitignore"),
+                &identity.main_root.join("apg/config.json"),
+            ],
+            &[],
+            "apg: scaffold the backlog layout for the committed durability mode",
+        )?;
+    }
+
+    // Claim the backlog item the project was started for (the `--claim`
+    // selector): after the freshness gate and the layout self-heals, and before
+    // the worktree is created, so the new branch is cut from the commit that
+    // carries the claim. In durable mode the claim makes exactly one local
+    // commit on the default branch (never pushed); in local mode the item is
+    // gitignored and is written with no commit. Start without `--claim` is
+    // unchanged.
+    if let Some(id) = claim {
+        super::backlog::claim(&identity.main_root.join(specs::LAYOUT), name, id)?;
     }
 
     // Create branch + worktree (git2 only; the worktree's own HEAD is set to

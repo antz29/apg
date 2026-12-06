@@ -267,6 +267,7 @@ mod unit {
         let with_ignore = |ignore: Vec<String>| ApgConfig {
             cache: None,
             ignore,
+            durable: false,
         };
 
         // (a) Equal inputs → the same key; an absent config folds the same

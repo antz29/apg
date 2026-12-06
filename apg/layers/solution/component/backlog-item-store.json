@@ -1,0 +1,25 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "backlog-item-store",
+  "body": "The backlog item store: the `apg/backlog/<id>.md` files, each item's state, rank and body, and the walk that loads every item.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.backlog-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.backlog-queue",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog.BacklogItem",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

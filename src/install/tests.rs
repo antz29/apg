@@ -224,9 +224,9 @@ Patch only.
             ("migration-agent.md", 95),
             ("spec-review.md", 86),
             ("researcher.md", 56),
-            ("conflict-resolver.md", 80),
+            ("conflict-resolver.md", 90),
         ];
-        const CORPUS_CAP: usize = 2_060;
+        const CORPUS_CAP: usize = 2_070;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -437,7 +437,12 @@ Patch only.
                     granted("edit", "*", "deny"),
                     "{name}: edit opens with a deny-all `*` rule"
                 );
-                for resource in ["apg/layers/**", "apg/.worktrees/*/apg/layers/**"] {
+                for resource in [
+                    "apg/layers/**",
+                    "apg/.worktrees/*/apg/layers/**",
+                    "apg/backlog/**",
+                    "apg/.worktrees/*/apg/backlog/**",
+                ] {
                     assert!(
                         granted("read", resource, "allow"),
                         "{name}: an explicit read allow on {resource}"

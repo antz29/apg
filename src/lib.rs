@@ -8,6 +8,8 @@
 //! compiles unconditionally as a public module.
 
 pub mod artifacts;
+pub mod backlog;
+pub mod backlog_cmd;
 pub mod bicep;
 pub mod cache;
 pub mod classify;
@@ -140,6 +142,14 @@ USAGE:
                               conflict) without committing; the
                               conflict-scoped carve-out that works on the
                               default branch where apg node/edge refuse
+  apg backlog <sub> …         Main-checkout backlog queue (item files in
+                               apg/backlog/<id>.md; derived index in
+                               apg/.trans/backlog.db):
+                               add/move/rm/update/list/board/promote/complete/
+                               sync/rebuild/lint — a mutation rewrites only its
+                               item file and re-derives the index; list/board
+                               rebuild a stale index before serving; lint
+                               reports queue inconsistencies as errors
   apg node <sub> …            Durable node-file model mutations:
                               add/update/rm (type-as-argument, writes apg/layers;
                               the name is identity and is never updatable)
@@ -198,6 +208,7 @@ pub fn main() {
         "init" => cmd_init(&raw[2..]),
         "query" => cmd_query(&raw[2..]),
         "scan" => cmd_scan(&raw[2..]),
+        "backlog" => backlog_cmd::cmd_backlog(&raw[2..]),
         "plan" => plan_cmd::cmd_plan(&raw[2..]),
         "review" => review_cmd::cmd_review(&raw[2..]),
         "spec" => spec_lint::cmd_spec(&raw[2..]),

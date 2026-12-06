@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "one-file-per-identity",
+  "body": "Each separately-editable identity is one file, a durable spec node under `apg/layers/` and a backlog item under `apg/backlog/` alike, so editing one identity rewrites exactly one file and the file name is the identity.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

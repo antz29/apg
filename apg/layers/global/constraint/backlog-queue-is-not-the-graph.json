@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "backlog-queue-is-not-the-graph",
+  "body": "The backlog work queue is a separate store beside the graph, so its item files and derived index are never spec nodes, graph representations, or scan inputs, and the graph keeps its two representations.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

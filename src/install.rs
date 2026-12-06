@@ -166,6 +166,31 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
         "apg_context.ts",
         include_str!("../opencode-suite/tools/apg_context.ts"),
     ),
+    // Backlog queue (the main checkout's apg/backlog store, `apg backlog …`).
+    (
+        "apg_backlog.ts",
+        include_str!("../opencode-suite/tools/apg_backlog.ts"),
+    ),
+    (
+        "apg_backlog_add.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_add.ts"),
+    ),
+    (
+        "apg_backlog_move.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_move.ts"),
+    ),
+    (
+        "apg_backlog_update.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_update.ts"),
+    ),
+    (
+        "apg_backlog_rm.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_rm.ts"),
+    ),
+    (
+        "apg_backlog_promote.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_promote.ts"),
+    ),
     // Filesystem scope tools.
     (
         "apg_rm.ts",
@@ -988,6 +1013,11 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
 
     scaffold_gitignore(&dir)?;
     scaffold_merge_driver(&dir)?;
+    // Match the committed backlog mode: the local `apg/backlog/` gitignore
+    // entry, the additive `durable` + `apg/backlog/**` ignore config, and the
+    // whole-directory tracking switch (staged, not committed — the user commits
+    // after init).
+    scaffold_backlog_layout(&dir)?;
 
     let project_opencode = dir.join(".opencode");
     let dupes = duplicate_install_files(&project_opencode, &opencode_dir);
@@ -1065,39 +1095,209 @@ pub fn scaffold_gitignore(dir: &Path) -> anyhow::Result<bool> {
 const MERGE_DRIVER_NAME: &str = "apg-durable-node";
 
 /// The command the repo-local `merge.<driver>.driver` config runs for a
-/// conflicted `apg/layers/**` file (git passes the base/ours/theirs paths).
-const MERGE_DRIVER_COMMAND: &str = "apg spec merge-driver %O %A %B";
+/// conflicted `apg/layers/**` node file or `apg/backlog/**` item file (git
+/// passes the base/ours/theirs paths plus `%P`, the real working-tree path).
+const MERGE_DRIVER_COMMAND: &str = "apg spec merge-driver %O %A %B %P";
 
-/// Ensures the repo `.gitattributes` binds `apg/layers/**` to the durable-spec
-/// merge driver and the repository's own config carries its command. Additive
-/// and idempotent: a missing binding line is appended (every other line left
-/// untouched) and `merge.<driver>.driver` is set only when absent (via
+/// Ensures the repo `.gitattributes` binds both `apg/layers/**` node files and
+/// `apg/backlog/**` item files to the durable-spec merge driver and the
+/// repository's own config carries its command. Additive and idempotent: a
+/// missing binding line is appended (every other line left untouched) and
+/// `merge.<driver>.driver` is set only when absent (via
 /// [`git::config::ensure_repo_config_value`] — a user-changed command is never
 /// overwritten). No git CLI is shelled out to. The config half is skipped when
 /// `dir` is outside any git repository (the pre-git bootstrap `apg init`
 /// serves); the `.gitattributes` half is still written. Returns whether
 /// `.gitattributes` was modified.
 pub fn scaffold_merge_driver(dir: &Path) -> anyhow::Result<bool> {
-    let binding = format!("apg/layers/** merge={MERGE_DRIVER_NAME}");
+    let bindings = [
+        format!("apg/layers/** merge={MERGE_DRIVER_NAME}"),
+        format!("apg/backlog/** merge={MERGE_DRIVER_NAME}"),
+    ];
     let p = dir.join(".gitattributes");
-    let content = std::fs::read_to_string(&p).unwrap_or_default();
-    let present = content.lines().any(|l| l.trim() == binding);
+    let mut out = std::fs::read_to_string(&p).unwrap_or_default();
     let mut changed = false;
-    if !present {
-        let mut out = content;
+    for binding in &bindings {
+        if out.lines().any(|l| l.trim() == binding.as_str()) {
+            continue;
+        }
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        out.push_str(&binding);
+        out.push_str(binding);
         out.push('\n');
-        std::fs::write(&p, out)?;
         changed = true;
+    }
+    if changed {
+        std::fs::write(&p, out)?;
     }
     if let Ok(repo) = git2::Repository::discover(dir) {
         let key = format!("merge.{MERGE_DRIVER_NAME}.driver");
         git::config::ensure_repo_config_value(&repo, &key, MERGE_DRIVER_COMMAND)?;
     }
     Ok(changed)
+}
+
+/// The whole-directory `.gitignore` entry for the backlog queue in **local**
+/// mode (items are gitignored); durable mode removes it so items are tracked.
+const BACKLOG_GITIGNORE_ENTRY: &str = "apg/backlog/";
+
+/// The committed `apg/config.json` `ignore` glob that keeps the backlog item
+/// markdown out of the scan in **both** modes (durable included, where the
+/// items are tracked).
+const BACKLOG_IGNORE_GLOB: &str = "apg/backlog/**";
+
+/// Heals the backlog queue layout to the repository's committed mode
+/// (`apg/config.json`'s `durable` flag; absent = local). It is the backlog
+/// sibling of [`scaffold_gitignore`]/[`scaffold_merge_driver`], called by
+/// `apg init` (and `apg project start`'s self-heal, which commits the result):
+///
+/// - **config**: makes the additive `durable` flag explicit (writing `false`
+///   when absent) and ensures the `ignore` list carries `apg/backlog/**`,
+///   preserving every other field/user rule — so the scan produces no File
+///   nodes for item markdown in either mode.
+/// - **gitignore**: local mode keeps the whole-directory `apg/backlog/` entry
+///   (added if missing); durable mode removes it (only our line, other lines
+///   untouched; idempotent both ways).
+/// - **tracking**: inside a git repository it switches **every** item in one
+///   step — durable stages the whole `apg/backlog/` directory, local drops
+///   every tracked `apg/backlog/` path from the index (files left on disk) —
+///   so no item is left half-tracked. Outside a repository (the pre-git init
+///   bootstrap) the config/gitignore halves still apply and this is skipped.
+///
+/// It never commits: `apg init` leaves the staged change for the user's own
+/// commit, and `apg project start` commits the healed layout itself. Returns
+/// whether anything (config, `.gitignore`, or the tracked set) changed.
+pub fn scaffold_backlog_layout(dir: &Path) -> anyhow::Result<bool> {
+    let apg_dir = dir.join(specs::LAYOUT);
+
+    // Config: read the committed mode first (absent = local), then make the
+    // mode explicit and ensure the scan-exclusion glob — additive, every other
+    // field preserved. Mirrors `version_gate::ensure_config_version`'s
+    // read-modify-write.
+    let cfg_path = apg_dir.join("config.json");
+    let text =
+        std::fs::read_to_string(&cfg_path).unwrap_or_else(|_| DEFAULT_CONFIG_JSON.to_string());
+    let durable = crate::classify::parse_durable(&text)?;
+    let mut value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| anyhow::anyhow!("{} is not valid JSON: {e}", cfg_path.display()))?;
+    let obj = value.as_object_mut().ok_or_else(|| {
+        anyhow::anyhow!(
+            "{} must be a JSON object to carry the backlog mode",
+            cfg_path.display()
+        )
+    })?;
+    let mut config_changed = false;
+    if !obj.contains_key("durable") {
+        obj.insert("durable".to_string(), serde_json::Value::Bool(durable));
+        config_changed = true;
+    }
+    let ignore = obj
+        .entry("ignore".to_string())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let arr = ignore.as_array_mut().ok_or_else(|| {
+        anyhow::anyhow!(
+            "{}: `ignore` must be a JSON array of glob strings",
+            cfg_path.display()
+        )
+    })?;
+    if !arr.iter().any(|v| v.as_str() == Some(BACKLOG_IGNORE_GLOB)) {
+        arr.push(serde_json::Value::String(BACKLOG_IGNORE_GLOB.to_string()));
+        config_changed = true;
+    }
+    if config_changed {
+        let mut out = serde_json::to_string_pretty(&value)?;
+        out.push('\n');
+        std::fs::write(&cfg_path, out)?;
+    }
+
+    // Gitignore: match the mode, whole-directory. Local keeps `apg/backlog/`
+    // present; durable removes only our line (idempotent both ways).
+    let gi_path = dir.join(".gitignore");
+    let content = std::fs::read_to_string(&gi_path).unwrap_or_default();
+    let is_backlog_line = |line: &str| {
+        line.trim().trim_end_matches('/') == BACKLOG_GITIGNORE_ENTRY.trim_end_matches('/')
+    };
+    let has_entry = content.lines().any(is_backlog_line);
+    let mut ignore_changed = false;
+    if durable {
+        if has_entry {
+            let kept: Vec<&str> = content
+                .lines()
+                .filter(|line| !is_backlog_line(line))
+                .collect();
+            let mut out = kept.join("\n");
+            if content.ends_with('\n') && !out.is_empty() {
+                out.push('\n');
+            }
+            std::fs::write(&gi_path, out)?;
+            ignore_changed = true;
+        }
+    } else if !has_entry {
+        let mut out = content;
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(BACKLOG_GITIGNORE_ENTRY);
+        out.push('\n');
+        std::fs::write(&gi_path, out)?;
+        ignore_changed = true;
+    }
+
+    // Tracking: switch the whole directory in one step so no item is left
+    // half-tracked. Durable stages every path under `apg/backlog/`; local drops
+    // every tracked path under it from the index (the files stay on disk).
+    // Skipped outside a git repository, so the pre-git init bootstrap still
+    // succeeds; the index write is idempotent.
+    let mut tracked_changed = false;
+    if let Ok(repo) = git2::Repository::discover(dir)
+        && let Some(workdir) = repo.workdir()
+    {
+        let base = workdir
+            .canonicalize()
+            .unwrap_or_else(|_| workdir.to_path_buf());
+        let backlog_abs = dir
+            .canonicalize()
+            .unwrap_or_else(|_| dir.to_path_buf())
+            .join(specs::LAYOUT)
+            .join("backlog");
+        let rel = backlog_abs
+            .strip_prefix(&base)
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|_| PathBuf::from(specs::LAYOUT).join("backlog"))
+            .to_string_lossy()
+            .replace('\\', "/");
+        let prefix = format!("{rel}/");
+        let in_backlog = |path: &[u8]| {
+            let path = String::from_utf8_lossy(path);
+            path.as_ref() == rel.as_str() || path.starts_with(prefix.as_str())
+        };
+        if let Ok(mut index) = repo.index() {
+            let before: Vec<Vec<u8>> = index
+                .iter()
+                .filter(|e| in_backlog(&e.path))
+                .map(|e| e.path.clone())
+                .collect();
+            if durable {
+                if backlog_abs.is_dir() {
+                    index.add_all([rel.as_str()], git2::IndexAddOption::FORCE, None)?;
+                }
+            } else {
+                index.remove_all([rel.as_str()], None)?;
+            }
+            let after: Vec<Vec<u8>> = index
+                .iter()
+                .filter(|e| in_backlog(&e.path))
+                .map(|e| e.path.clone())
+                .collect();
+            tracked_changed = before != after;
+            if tracked_changed {
+                index.write()?;
+            }
+        }
+    }
+
+    Ok(config_changed || ignore_changed || tracked_changed)
 }
 
 #[cfg(test)]

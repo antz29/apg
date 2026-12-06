@@ -1,0 +1,25 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "backlog-mode",
+  "body": "The backlog durability mode: the `durable` key in the committed `apg/config.json`, the mode-aware gitignore scaffolding in init and project start, and the whole-item mode switch.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.backlog-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.backlog-durability",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.classify.parse_durable",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

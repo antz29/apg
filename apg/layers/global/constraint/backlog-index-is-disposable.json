@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "backlog-index-is-disposable",
+  "body": "The backlog index is a disposable derived cache, and a damaged or stale index resolves by rebuilding from the item files rather than refusing a queue edit.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

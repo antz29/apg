@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-commit-is-outside-the-freshness-key",
+  "body": "In durable mode a commit that changes only `apg/backlog/**` is outside the scan freshness key, so it leaves the graph fresh and `apg project start` seeds main's scan without a rescan.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.splice-eligibility",
+      "properties": {}
+    }
+  ]
+}

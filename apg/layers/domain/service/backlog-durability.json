@@ -1,0 +1,51 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "backlog-durability",
+  "body": "The capability that commits or gitignores the queue by the repository's mode, scaffolds the matching ignore entries, keeps every item whole across a mode switch, and merges concurrent durable edits.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-durability-is-a-committed-mode",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-mode-switch-keeps-every-item",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-durable-conflicts-merge-structurally",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-mode-key-is-additive",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-scaffold-matches-the-mode",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-mode",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-merge-driver",
+      "properties": {}
+    }
+  ]
+}

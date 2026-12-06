@@ -67,6 +67,12 @@ import apgSpecLint from "../tools/apg_spec_lint.ts"
 import apgRm from "../tools/apg_rm.ts"
 import apgMv from "../tools/apg_mv.ts"
 import apgCp from "../tools/apg_cp.ts"
+import apgBacklog from "../tools/apg_backlog.ts"
+import apgBacklogAdd from "../tools/apg_backlog_add.ts"
+import apgBacklogMove from "../tools/apg_backlog_move.ts"
+import apgBacklogUpdate from "../tools/apg_backlog_update.ts"
+import apgBacklogRm from "../tools/apg_backlog_rm.ts"
+import apgBacklogPromote from "../tools/apg_backlog_promote.ts"
 
 test("lit single-quotes and escapes \\ ' \" and newlines", () => {
   expect(lit("plain")).toBe("'plain'")
@@ -969,6 +975,12 @@ const SUITE_TOOLS: Record<string, RegisteredPlugin> = {
   apg_rm: apgRm,
   apg_mv: apgMv,
   apg_cp: apgCp,
+  apg_backlog: apgBacklog,
+  apg_backlog_add: apgBacklogAdd,
+  apg_backlog_move: apgBacklogMove,
+  apg_backlog_update: apgBacklogUpdate,
+  apg_backlog_rm: apgBacklogRm,
+  apg_backlog_promote: apgBacklogPromote,
 }
 
 // The whole registered roster — the code-graph reads, the durable mutations,
@@ -976,7 +988,7 @@ const SUITE_TOOLS: Record<string, RegisteredPlugin> = {
 // REQUIRED registered `project` name, resolves it to that project's worktree,
 // and exposes no `directory` input at all.
 test("every registered suite tool declares a required project and no directory selector", async () => {
-  expect(Object.keys(SUITE_TOOLS)).toHaveLength(37)
+  expect(Object.keys(SUITE_TOOLS)).toHaveLength(43)
   for (const [name, plugin] of Object.entries(SUITE_TOOLS)) {
     const tool = await registeredTool(plugin)
     expect(tool.name).toBe(name)

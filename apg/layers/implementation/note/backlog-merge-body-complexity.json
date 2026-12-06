@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-merge-body-complexity",
+  "body": "The backlog item body merge is a line-level three-way (diff3) using an O(n·m) LCS over the two sides; backlog bodies are small today. Metadata fields merge per-field (state, rank, reason, project, bucket); disjoint body regions compose and overlapping regions conflict. Upgrade to a linear-space diff or a crate-backed merge if item prose grows large.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.spec_merge.merge_backlog_item",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

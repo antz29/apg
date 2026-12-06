@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-load-dir-limits",
+  "body": "`load_dir` carries two known limits. First, a missing backlog directory yields an empty queue rather than an error, so a caller cannot distinguish an absent or mistyped `apg/backlog` from a legitimately empty queue; upgrade to a typed error if a caller must surface a missing directory. Second, `load_dir` orders items by id for deterministic output only, not by queue rank; rank-within-state ordering belongs to the board and index, and `load_dir` gains rank ordering only if a caller comes to expect a queue-ordered result.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.load_dir",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

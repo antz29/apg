@@ -1,0 +1,2245 @@
+mod common;
+
+use apg::artifacts;
+use apg::backlog::{
+    BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, index_path,
+    lint_from_disk, load_dir, move_item, open_fresh, ordered,
+};
+use apg::layers::{self, InEdge, NodeFile, OutEdge};
+use apg::project_cmd::project_start_at;
+use apg::registry;
+use apg::schema::Record;
+use apg::specs;
+use apg::testutil::{self, ApgCommand, Repo};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::Duration;
+
+// ---------------------------------------------------------------------------
+// Shared e2e helpers (file scope, outside the tier, as the layout requires):
+// each does real filesystem I/O, so only the `e2e` tier calls it.
+// ---------------------------------------------------------------------------
+
+/// A scratch fixture repo whose `apg/backlog/` directory exists and is empty.
+fn scratch_backlog(tag: &str) -> (Repo, PathBuf) {
+    let repo = Repo::new(tag);
+    let dir = repo.apg_root().join("backlog");
+    std::fs::create_dir_all(&dir).unwrap();
+    (repo, dir)
+}
+
+/// Writes one `apg/backlog/<id>.md` item file.
+fn write_item(dir: &Path, id: &str, content: &str) {
+    std::fs::write(dir.join(format!("{id}.md")), content).unwrap();
+}
+
+/// A minimal backlog item for the ordering fixtures; `write_backlog_item`
+/// renders it to its canonical file.
+fn fixture_item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
+    BacklogItem {
+        id: id.to_string(),
+        state,
+        rank,
+        body: format!("{id} body"),
+        bucket: None,
+        reason: None,
+        project: None,
+    }
+}
+
+/// Renders `item` and writes exactly its own `apg/backlog/<id>.md` file.
+fn write_backlog_item(dir: &Path, item: &BacklogItem) {
+    write_item(dir, &item.id, &item.render());
+}
+
+/// Every `*.md` file directly in `dir`, keyed by file name, for byte-identical
+/// before/after comparison.
+fn snapshot(dir: &Path) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("md") {
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            files.insert(name, std::fs::read_to_string(&path).unwrap());
+        }
+    }
+    files
+}
+
+/// The board the `*.md` item files define, in queue position: exactly what a
+/// fresh index must serve. The files stay the source of truth.
+fn item_file_board(dir: &Path) -> Vec<BacklogItem> {
+    ordered(&load_dir(dir).unwrap())
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// Writes a small six-item board spanning all five queue states with distinct
+/// ranks, returning the item-file board it defines.
+fn seed_board(dir: &Path) -> Vec<BacklogItem> {
+    for item in [
+        fixture_item("later-a", BacklogState::Later, 10),
+        fixture_item("later-b", BacklogState::Later, 20),
+        fixture_item("next-a", BacklogState::Next, 10),
+        fixture_item("now-a", BacklogState::Now, 10),
+        fixture_item("doing-a", BacklogState::Doing, 10),
+        fixture_item("done-a", BacklogState::Done, 10),
+    ] {
+        write_backlog_item(dir, &item);
+    }
+    item_file_board(dir)
+}
+
+/// Writes `ids` as real backlog item files under `dir`, all in `next`.
+fn write_items(dir: &Path, ids: &[&str]) {
+    for (i, id) in ids.iter().enumerate() {
+        write_backlog_item(
+            dir,
+            &fixture_item(id, BacklogState::Next, ((i + 1) as i64) * 10),
+        );
+    }
+}
+
+/// A backlog item carrying an optional completion reason and claimed project,
+/// for the lint fixtures. `write_backlog_item` renders it to its real file.
+fn lint_item(
+    id: &str,
+    state: BacklogState,
+    rank: i64,
+    reason: Option<BacklogReason>,
+    project: Option<&str>,
+) -> BacklogItem {
+    BacklogItem {
+        id: id.to_string(),
+        state,
+        rank,
+        body: format!("{id} body"),
+        bucket: None,
+        reason,
+        project: project.map(str::to_string),
+    }
+}
+
+/// Seeds the main checkout's live project registry with `names`, each at its
+/// own distinct worktree path so every row is accepted — the real redb store
+/// `lint_from_disk` reads.
+fn seed_live_projects(repo: &Repo, names: &[&str]) {
+    let registry = registry::Registry::open(&registry::registry_path(&repo.root)).unwrap();
+    for name in names {
+        registry
+            .put(&registry::RegistryEntry::new(
+                *name,
+                repo.root.join(format!(".worktrees/{name}")),
+            ))
+            .unwrap();
+    }
+}
+
+/// An isolated `$HOME` for a spawned `apg init`, pre-seeded with a plugin stub
+/// so the suite install never shells out to `bun install`. Removed by the
+/// caller.
+fn init_home(tag: &str) -> PathBuf {
+    let home = std::env::temp_dir().join(format!("apg-init-home-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin")).unwrap();
+    home
+}
+
+/// Runs `apg init .` in the fixture's main checkout with the isolated `$HOME`,
+/// failing loudly on a non-zero exit.
+fn run_init(repo: &Repo, home: &Path) {
+    let out = ApgCommand::new(&["init", "."])
+        .cwd(&repo.root)
+        .env("HOME", home.to_str().unwrap())
+        .output();
+    assert!(
+        out.status.success(),
+        "apg init: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The committed `apg/config.json` as JSON.
+fn config_json(repo: &Repo) -> serde_json::Value {
+    let text = std::fs::read_to_string(repo.root.join("apg/config.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Rewrites `apg/config.json`'s `durable` flag in place, preserving every other
+/// field. `apg init` applies the mode; this only stages the user's committed
+/// choice (no commit — `apg init` never commits the layout).
+fn set_durable(repo: &Repo, durable: bool) {
+    let path = repo.root.join("apg/config.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value["durable"] = serde_json::Value::Bool(durable);
+    let mut out = serde_json::to_string_pretty(&value).unwrap();
+    out.push('\n');
+    std::fs::write(&path, out).unwrap();
+}
+
+/// Whether `.gitignore` carries the whole-directory `apg/backlog/` entry.
+fn gitignore_ignores_backlog(repo: &Repo) -> bool {
+    let text = std::fs::read_to_string(repo.root.join(".gitignore")).unwrap_or_default();
+    text.lines()
+        .any(|line| line.trim().trim_end_matches('/') == "apg/backlog")
+}
+
+/// Every `apg/backlog/` path recorded in the git index — the `git ls-files`
+/// view: staged or committed, exactly the whole-directory tracking the scaffold
+/// switches in one step. Sorted so a whole-set comparison is stable.
+fn tracked_backlog(repo: &Repo) -> Vec<String> {
+    let git = testutil::git2_repo(repo);
+    let index = git.index().unwrap();
+    let mut tracked: Vec<String> = index
+        .iter()
+        .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
+        .filter(|path| path == "apg/backlog" || path.starts_with("apg/backlog/"))
+        .collect();
+    tracked.sort();
+    tracked
+}
+
+/// The index paths the item `ids` render to, sorted.
+fn expected_backlog_paths(ids: &[&str]) -> Vec<String> {
+    let mut paths: Vec<String> = ids
+        .iter()
+        .map(|id| format!("apg/backlog/{id}.md"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Runs a read-only Cypher through the candidate `apg query --json` in `repo`
+/// and returns the sorted `f.fqn` column — the graph a real `apg scan` built.
+fn query_file_fqns(repo: &Repo, cypher: &str) -> Vec<String> {
+    let out = ApgCommand::new(&["query", "--json", cypher])
+        .cwd(&repo.root)
+        .output();
+    assert!(
+        out.status.success(),
+        "query `{cypher}`: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).expect("json rows");
+    let mut fqns: Vec<String> = rows
+        .iter()
+        .map(|r| r["f.fqn"].as_str().unwrap_or_default().to_string())
+        .collect();
+    fqns.sort();
+    fqns
+}
+
+/// Runs `apg backlog <args>` in `repo`'s main checkout and returns the captured
+/// output — the real candidate binary, so the CLI dispatch and index derivation
+/// are exercised end to end.
+fn run_backlog(repo: &Repo, args: &[&str]) -> std::process::Output {
+    let mut full: Vec<&str> = vec!["backlog"];
+    full.extend_from_slice(args);
+    ApgCommand::new(&full).cwd(&repo.root).output()
+}
+
+/// Runs `apg backlog <args>` and asserts a zero exit, naming the captured
+/// streams on failure; returns stdout.
+fn backlog_ok(repo: &Repo, args: &[&str]) -> String {
+    let out = run_backlog(repo, args);
+    assert!(
+        out.status.success(),
+        "apg backlog {args:?} failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The on-disk `apg/backlog/<id>.md` path.
+fn backlog_item_path(repo: &Repo, id: &str) -> PathBuf {
+    repo.apg_root().join("backlog").join(format!("{id}.md"))
+}
+
+/// Reads and parses the on-disk item file for `id` — the source of truth the
+/// CLI rewrites.
+fn reread_item(repo: &Repo, id: &str) -> BacklogItem {
+    let path = backlog_item_path(repo, id);
+    let content = std::fs::read_to_string(&path).unwrap();
+    BacklogItem::parse(&path, &content).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// phase-11 acceptance helpers: the candidate-binary lifecycle fixtures, the
+// real-git merge fixture, and the minimal whole-model spec/plan a durable
+// `apg project merge` accepts. File scope, outside the tier.
+// ---------------------------------------------------------------------------
+
+/// Runs the candidate binary in `repo`'s main checkout and returns its output.
+fn run_apg(repo: &Repo, args: &[&str]) -> Output {
+    ApgCommand::new(args).cwd(&repo.root).output()
+}
+
+/// Runs `apg <args>` and asserts a zero exit, naming both streams on failure.
+fn apg_ok(repo: &Repo, args: &[&str]) -> Output {
+    let out = run_apg(repo, args);
+    assert!(
+        out.status.success(),
+        "apg {args:?}: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+/// A durable-mode scratch repo with a real Go source tree (so a real `apg scan`
+/// and the merge rebuild both materialise the `go` language root), one tracked
+/// `apg/backlog/<item>.md` in `state`, and both merge-driver bindings already
+/// committed — so `apg project start`'s layout self-heal adds no extra commit.
+fn durable_scanned_repo(tag: &str, item: &str, state: &str) -> Repo {
+    let repo = Repo::new(tag);
+    repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+    repo.write(
+        "a/a.go",
+        "package a\n\ntype A struct {\n\tX int\n}\n\nfunc Leaf() int { return 1 }\n",
+    );
+    repo.write(
+        "apg/config.json",
+        &format!(
+            "{{\n  \"default\": \"src\",\n  \"types\": [],\n  \"version\": \"{}\",\n  \"durable\": true,\n  \"ignore\": [\"apg/backlog/**\"]\n}}\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
+    repo.write(
+        ".gitattributes",
+        "apg/layers/** merge=apg-durable-node\napg/backlog/** merge=apg-durable-node\n",
+    );
+    let dir = repo.apg_root().join("backlog");
+    std::fs::create_dir_all(&dir).unwrap();
+    write_item(
+        &dir,
+        item,
+        &format!("---\nstate: {state}\nrank: 10\n---\n{item} body\n"),
+    );
+    repo.commit_all("durable backlog fixture");
+    // A real scan: the claim commit is backlog-only (phase 8 excludes it from
+    // the freshness key), so start seeds from this fresh main graph.
+    apg_ok(&repo, &["scan", "."]);
+    repo
+}
+
+/// The backlog item `id` as committed at `commit` — read from the commit's
+/// tree, never the working tree.
+fn item_at(git: &git2::Repository, commit: &git2::Commit<'_>, id: &str) -> BacklogItem {
+    let path = format!("apg/backlog/{id}.md");
+    let entry = commit
+        .tree()
+        .unwrap()
+        .get_path(Path::new(&path))
+        .unwrap_or_else(|e| panic!("{path} absent from commit {}: {e}", commit.id()));
+    let blob = git.find_blob(entry.id()).unwrap();
+    BacklogItem::parse(
+        Path::new(&path),
+        std::str::from_utf8(blob.content()).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Every commit reachable from `tip` but not from `base` — the delta one
+/// operation added to the default branch.
+fn commits_between(git: &git2::Repository, tip: git2::Oid, base: git2::Oid) -> Vec<git2::Oid> {
+    let mut walk = git.revwalk().unwrap();
+    walk.push(tip).unwrap();
+    walk.hide(base).unwrap();
+    walk.map(|id| id.unwrap()).collect()
+}
+
+/// A bare node file for the merge fixture (identity + prose + metadata).
+fn node_file(
+    layer: &str,
+    node_type: &str,
+    name: &str,
+    body: &str,
+    props: &[(&str, &str)],
+) -> NodeFile {
+    NodeFile {
+        layer: layer.to_string(),
+        node_type: node_type.to_string(),
+        name: name.to_string(),
+        body: body.to_string(),
+        properties: props
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        out: Vec::new(),
+        in_edges: Vec::new(),
+    }
+}
+
+fn edge_out(kind: &str, target: &str) -> OutEdge {
+    OutEdge {
+        kind: kind.to_string(),
+        target: target.to_string(),
+        properties: BTreeMap::new(),
+    }
+}
+
+fn edge_in(kind: &str, source: &str) -> InEdge {
+    InEdge {
+        kind: kind.to_string(),
+        source: source.to_string(),
+        properties: BTreeMap::new(),
+    }
+}
+
+/// The minimum whole-model spec `apg project merge`'s verify/merge-strength
+/// gate accepts, with the one Component claiming the scanned `implemented_by`
+/// code FQN. Written through the durable node-file funnel (one branch commit).
+fn write_merge_spec(apg_root: &Path, implemented_by: &str) {
+    let mut requirement = node_file(
+        "requirements",
+        "requirement",
+        "timer",
+        "A workitem can be started",
+        &[("id", "R1")],
+    );
+    requirement
+        .in_edges
+        .push(edge_in("requires", "requirements.user.agent"));
+    requirement
+        .in_edges
+        .push(edge_in("driven-by", "domain.service.tick-svc"));
+    let mut user = node_file(
+        "requirements",
+        "user",
+        "agent",
+        "The codebase agent that starts workitems.",
+        &[],
+    );
+    user.out
+        .push(edge_out("requires", "requirements.requirement.timer"));
+    let mut svc = node_file("domain", "service", "tick-svc", "One tick", &[]);
+    svc.out
+        .push(edge_out("driven-by", "requirements.requirement.timer"));
+    svc.in_edges
+        .push(edge_in("contains", "domain.group.billing"));
+    svc.in_edges
+        .push(edge_in("realises", "solution.component.tick-cmp"));
+    let mut grp = node_file("domain", "group", "billing", "the billing group", &[]);
+    grp.out
+        .push(edge_out("contains", "domain.service.tick-svc"));
+    let mut cmp = node_file("solution", "component", "tick-cmp", "tick component", &[]);
+    cmp.out
+        .push(edge_out("realises", "domain.service.tick-svc"));
+    cmp.out.push(edge_out("is-role", "solution.role.tick-role"));
+    cmp.out.push(edge_out("implemented-by", implemented_by));
+    let mut role = node_file(
+        "solution",
+        "role",
+        "tick-role",
+        "the tick role",
+        &[("applies-to", "component")],
+    );
+    role.in_edges
+        .push(edge_in("is-role", "solution.component.tick-cmp"));
+    layers::write_project(apg_root, &[requirement, user, svc, grp, cmp, role], &[]).unwrap();
+}
+
+/// A one-phase, one-task plan touching the live `go.scratch/a.A` code node and
+/// satisfying the fixture requirement — the transient plan `apg project merge`
+/// verifies and lands. `.trans` never commits, so the branch carries only the
+/// spec commit.
+fn merge_plan(project: &str) -> Vec<Record> {
+    let plan = format!("{project}/plan");
+    let phase = format!("{project}/plan.phase-01");
+    let task = format!("{project}/plan.phase-01.task-1");
+    vec![
+        Record::Plan {
+            fqn: plan.clone(),
+            title: "Life plan".into(),
+            strategy: String::new(),
+        },
+        Record::PlanPhase {
+            fqn: phase.clone(),
+            number: 1,
+            title: "P1".into(),
+            deliverable: "the landed spec".into(),
+            status: "pending".into(),
+        },
+        Record::Contains {
+            from: plan,
+            to: phase.clone(),
+            properties: layers::NodeProperties::default(),
+        },
+        Record::Satisfies {
+            from: phase.clone(),
+            to: "requirements.requirement.timer".into(),
+        },
+        Record::Task {
+            fqn: task.clone(),
+            title: "touch go.scratch/a.A".into(),
+            status: "pending".into(),
+        },
+        Record::StructModify {
+            from: task.clone(),
+            to: "go.scratch/a.A".into(),
+        },
+        Record::Contains {
+            from: phase,
+            to: task,
+            properties: layers::NodeProperties::default(),
+        },
+    ]
+}
+
+/// Configures the repo-local `apg-durable-node` merge driver to run the built
+/// candidate binary — git's real three-way merge then invokes the shipped
+/// `apg spec merge-driver` for a conflicted item file.
+fn configure_backlog_merge_driver(repo: &Repo) {
+    let git = testutil::git2_repo(repo);
+    let mut config = git.config().unwrap();
+    config
+        .set_str("merge.apg-durable-node.name", "apg backlog item merge")
+        .unwrap();
+    config
+        .set_str(
+            "merge.apg-durable-node.driver",
+            &format!(
+                "{} spec merge-driver %O %A %B %P",
+                testutil::apg_bin().display()
+            ),
+        )
+        .unwrap();
+}
+
+/// Runs the real `git` CLI in `repo` (the merge driver binds through git's
+/// config, which libgit2 does not execute).
+fn run_git(repo: &Repo, args: &[&str]) -> Output {
+    std::process::Command::new("git")
+        .current_dir(&repo.root)
+        .args(args)
+        .output()
+        .expect("spawn git")
+}
+
+/// A repo whose `main` and `theirs` branches each change
+/// `apg/backlog/demo.md` from `base` (to `ours`/`theirs` respectively), left on
+/// `main` ready for a real `git merge theirs` through the shipped driver.
+fn two_sided_item_repo(
+    tag: &str,
+    base: &BacklogItem,
+    ours: &BacklogItem,
+    theirs: &BacklogItem,
+) -> Repo {
+    let repo = Repo::new(tag);
+    repo.write(".gitattributes", "apg/backlog/** merge=apg-durable-node\n");
+    let dir = repo.apg_root().join("backlog");
+    std::fs::create_dir_all(&dir).unwrap();
+    write_backlog_item(&dir, base);
+    repo.commit_all("base");
+
+    let git = testutil::git2_repo(&repo);
+    let base_commit = git.head().unwrap().peel_to_commit().unwrap();
+    git.branch("theirs", &base_commit, false).unwrap();
+
+    write_backlog_item(&dir, ours);
+    repo.commit_all("ours");
+
+    git.set_head("refs/heads/theirs").unwrap();
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout.force();
+    git.checkout_head(Some(&mut checkout)).unwrap();
+    write_backlog_item(&dir, theirs);
+    repo.commit_all("theirs");
+
+    git.set_head("refs/heads/main").unwrap();
+    let mut checkout = git2::build::CheckoutBuilder::new();
+    checkout.force();
+    git.checkout_head(Some(&mut checkout)).unwrap();
+    configure_backlog_merge_driver(&repo);
+    repo
+}
+
+/// A multi-line fixture item with the default metadata (`next`, rank 10).
+fn merge_item(body: &str) -> BacklogItem {
+    BacklogItem {
+        id: "demo".to_string(),
+        state: BacklogState::Next,
+        rank: 10,
+        body: body.to_string(),
+        bucket: None,
+        reason: None,
+        project: None,
+    }
+}
+
+/// e2e tier -- real I/O: every test here builds a scratch `apg/backlog/` tree
+/// under the temp dir and walks it with `apg::backlog::load_dir`. Each is
+/// `#[ignore]`d, so a plain `cargo test` never runs one; the only entry point
+/// is `cargo test-e2e` (= `cargo test e2e:: -- --ignored`).
+mod e2e {
+    use super::*;
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn every_item_in_the_directory_loads() {
+        let (repo, dir) = scratch_backlog("load");
+        write_item(
+            &dir,
+            "a-later",
+            "---\nstate: later\nrank: 30\n---\nfirst body\n",
+        );
+        write_item(
+            &dir,
+            "b-now",
+            "---\nstate: now\nrank: 20\n---\nsecond body\n",
+        );
+        write_item(
+            &dir,
+            "c-done",
+            "---\nstate: done\nrank: 10\nreason: merged\nproject: demo\n---\nthird body\n",
+        );
+
+        let items = load_dir(&dir).unwrap();
+        assert_eq!(items.len(), 3, "every item file loads");
+
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["a-later", "b-now", "c-done"], "items sort by id");
+
+        assert_eq!(items[0].state, BacklogState::Later);
+        assert_eq!(items[0].rank, 30);
+        assert_eq!(items[0].body, "first body");
+        assert_eq!(items[0].reason, None);
+        assert_eq!(items[0].project, None);
+
+        assert_eq!(items[1].state, BacklogState::Now);
+        assert_eq!(items[1].rank, 20);
+        assert_eq!(items[1].body, "second body");
+
+        // reason and project load when present.
+        assert_eq!(items[2].state, BacklogState::Done);
+        assert_eq!(items[2].rank, 10);
+        assert_eq!(items[2].body, "third body");
+        assert_eq!(items[2].reason, Some(BacklogReason::Merged));
+        assert_eq!(items[2].project.as_deref(), Some("demo"));
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn id_is_the_file_name_not_the_body() {
+        let (repo, dir) = scratch_backlog("id");
+        // The body carries an id-looking token; identity still comes from the name.
+        write_item(
+            &dir,
+            "real-id",
+            "---\nstate: next\nrank: 1\n---\nid: not-the-file-name\n",
+        );
+
+        let items = load_dir(&dir).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "real-id", "id is the file stem");
+        assert_eq!(items[0].body, "id: not-the-file-name");
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch tree); run via cargo test-e2e"]
+    fn missing_directory_is_an_empty_queue() {
+        let repo = Repo::new("missing");
+        // `Repo::new` never creates `apg/backlog`; the directory is absent.
+        let dir = repo.apg_root().join("backlog");
+        assert!(!dir.exists());
+
+        let items = load_dir(&dir).unwrap();
+        assert!(
+            items.is_empty(),
+            "a missing backlog directory is an empty queue"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn malformed_item_is_refused_not_dropped() {
+        let (repo, dir) = scratch_backlog("bad");
+        write_item(&dir, "good", "---\nstate: next\nrank: 1\n---\nbody\n");
+        // No opening `---` fence: `BacklogItem::parse` refuses it.
+        write_item(&dir, "broken", "state: next\nrank: 1\nno fence here\n");
+
+        let err = load_dir(&dir).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("broken"),
+            "the error names the malformed item: {msg}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn move_rewrites_only_the_moved_items_file() {
+        let (repo, dir) = scratch_backlog("move");
+        for item in [
+            fixture_item("a-later", BacklogState::Later, 10),
+            fixture_item("b-now", BacklogState::Now, 100),
+            fixture_item("c-now", BacklogState::Now, 200),
+            fixture_item("d-later", BacklogState::Later, 20),
+        ] {
+            write_backlog_item(&dir, &item);
+        }
+
+        let before = snapshot(&dir);
+        let items = load_dir(&dir).unwrap();
+
+        // The destination bucket's neighbours: slot `a-later` between the two
+        // existing `now` items, whose ranks bound the sparse rank.
+        let now_ranks: Vec<i64> = ordered(&items)
+            .iter()
+            .filter(|item| item.state == BacklogState::Now)
+            .map(|item| item.rank)
+            .collect();
+        assert_eq!(now_ranks.len(), 2);
+        let source = items.iter().find(|item| item.id == "a-later").unwrap();
+        let moved = move_item(
+            source,
+            BacklogState::Now,
+            Some(now_ranks[0]),
+            Some(now_ranks[1]),
+        );
+        assert_eq!(
+            moved.rank, 150,
+            "the sparse rank slots between the neighbours"
+        );
+
+        // Write exactly the moved item's file -- nothing else.
+        write_backlog_item(&dir, &moved);
+
+        let after = snapshot(&dir);
+        assert_eq!(
+            before.keys().collect::<Vec<_>>(),
+            after.keys().collect::<Vec<_>>(),
+            "the move creates and removes no item file"
+        );
+        let changed: Vec<&str> = after
+            .iter()
+            .filter(|(name, content)| before.get(*name) != Some(*content))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            changed,
+            ["a-later.md"],
+            "only the moved item's file changed"
+        );
+        for (name, content) in &before {
+            if name != "a-later.md" {
+                assert_eq!(after.get(name), Some(content), "{name} is byte-identical");
+            }
+        }
+
+        // Re-loading sees the item in its new bucket at the expected position.
+        let items = load_dir(&dir).unwrap();
+        let reloaded = items.iter().find(|item| item.id == "a-later").unwrap();
+        assert_eq!(reloaded.state, BacklogState::Now);
+        assert_eq!(reloaded.rank, moved.rank);
+        assert_eq!(reloaded.body, moved.body, "the body carries over");
+        let now_ids: Vec<&str> = ordered(&items)
+            .iter()
+            .filter(|item| item.state == BacklogState::Now)
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(now_ids, ["b-now", "a-later", "c-now"]);
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn now_bucket_holds_multiple_items_in_order() {
+        let (repo, dir) = scratch_backlog("now");
+        for item in [
+            fixture_item("a-later", BacklogState::Later, 10),
+            fixture_item("b-now", BacklogState::Now, 300),
+            fixture_item("c-now", BacklogState::Now, 100),
+            fixture_item("d-now", BacklogState::Now, 200),
+        ] {
+            write_backlog_item(&dir, &item);
+        }
+
+        let items = load_dir(&dir).unwrap();
+        assert_eq!(items.len(), 4, "every item file loads");
+
+        let now_ids: Vec<&str> = ordered(&items)
+            .iter()
+            .filter(|item| item.state == BacklogState::Now)
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(
+            now_ids,
+            ["c-now", "d-now", "b-now"],
+            "several items coexist in `now`, ordered by rank -- not one slot"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn rebuild_serves_the_item_file_board() {
+        let (repo, dir) = scratch_backlog("index-rebuild");
+        let expected = seed_board(&dir);
+
+        let path = index_path(&repo.root);
+        let index = BacklogIndex::open(&path).unwrap();
+        index.rebuild(&dir).unwrap();
+
+        assert_eq!(
+            index.list().unwrap(),
+            expected,
+            "the rebuilt index lists exactly the item-file board in queue order"
+        );
+
+        let board = index.board().unwrap();
+        let states: Vec<BacklogState> = board.iter().map(|(state, _)| *state).collect();
+        assert_eq!(
+            states,
+            [
+                BacklogState::Later,
+                BacklogState::Next,
+                BacklogState::Now,
+                BacklogState::Doing,
+                BacklogState::Done,
+            ],
+            "every queue state is present on the board"
+        );
+        let flattened: Vec<BacklogItem> = board.into_iter().flat_map(|(_, items)| items).collect();
+        assert_eq!(
+            flattened, expected,
+            "the board buckets flatten to the same ordered item list"
+        );
+
+        drop(index);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn a_direct_item_edit_is_served_by_the_next_read() {
+        let (repo, dir) = scratch_backlog("index-stale");
+        seed_board(&dir);
+        let path = index_path(&repo.root);
+
+        // Materialise a current index, then drop it so its file lock is released.
+        let index_mtime = {
+            let index = open_fresh(&path, &dir).unwrap();
+            assert_eq!(index.list().unwrap().len(), 6, "all six items are indexed");
+            std::fs::metadata(&path).unwrap().modified().unwrap()
+        };
+
+        // Edit one item's file directly: different state and body, with a
+        // modification time strictly newer than the index so it is
+        // unambiguously stale. `set_modified` pins the order independent of the
+        // filesystem's timestamp resolution.
+        let edited = BacklogItem {
+            id: "now-a".into(),
+            state: BacklogState::Doing,
+            rank: 5,
+            body: "edited on disk".into(),
+            bucket: None,
+            reason: None,
+            project: None,
+        };
+        write_backlog_item(&dir, &edited);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("now-a.md"))
+            .unwrap();
+        file.set_modified(index_mtime + Duration::from_secs(1))
+            .unwrap();
+        drop(file);
+
+        // No manual rebuild: `open_fresh` notices the stale index and rebuilds.
+        let index = open_fresh(&path, &dir).unwrap();
+        let listed = index.list().unwrap();
+        assert_eq!(
+            listed,
+            item_file_board(&dir),
+            "the stale index was rebuilt from the item files, not served"
+        );
+        let reloaded = listed.iter().find(|item| item.id == "now-a").unwrap();
+        assert_eq!(reloaded.state, BacklogState::Doing);
+        assert_eq!(reloaded.body, "edited on disk");
+
+        drop(index);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn deleting_and_rebuilding_reproduces_the_board() {
+        let (repo, dir) = scratch_backlog("index-delete");
+        let expected = seed_board(&dir);
+        let path = index_path(&repo.root);
+
+        let before = {
+            let index = open_fresh(&path, &dir).unwrap();
+            index.list().unwrap()
+        };
+        assert_eq!(before, expected);
+
+        assert!(path.exists(), "the derived index was created");
+        std::fs::remove_file(&path).unwrap();
+        assert!(!path.exists(), "the derived index is disposable");
+
+        let index = open_fresh(&path, &dir).unwrap();
+        assert_eq!(
+            index.list().unwrap(),
+            before,
+            "rebuilding from the item files reproduces the same board"
+        );
+
+        drop(index);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn a_corrupted_index_is_discarded_and_rebuilt_from_the_files() {
+        let (repo, dir) = scratch_backlog("index-corrupt");
+        let expected = seed_board(&dir);
+        let path = index_path(&repo.root);
+
+        let before = {
+            let index = open_fresh(&path, &dir).unwrap();
+            index.list().unwrap()
+        };
+        assert_eq!(before, expected);
+        assert!(path.exists());
+
+        // Damage the derived index: it is not a redb database at all.
+        std::fs::write(&path, b"this is not a backlog index").unwrap();
+
+        // The next read discards the damaged store and rebuilds it from the item
+        // files rather than refusing, so the correct board is served.
+        let index = open_fresh(&path, &dir).unwrap();
+        assert_eq!(
+            index.list().unwrap(),
+            before,
+            "a damaged index is discarded and rebuilt; the files remain the authority"
+        );
+        assert_eq!(
+            index.list().unwrap(),
+            expected,
+            "the served board is the item-file board, never the corrupt index"
+        );
+
+        drop(index);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg init; run via cargo test-e2e"]
+    fn init_scaffolds_the_committed_backlog_config_idempotently() {
+        let repo = Repo::new("init-backlog");
+        let home = init_home("init-backlog");
+        run_init(&repo, &home);
+
+        // The committed config carries the additive `durable: false` (local)
+        // beside the scan-exclusion `ignore` glob, and the local mode
+        // gitignores the whole backlog directory.
+        let cfg = config_json(&repo);
+        assert_eq!(
+            cfg["durable"].as_bool(),
+            Some(false),
+            "init writes durable: false (local mode)"
+        );
+        let ignore = cfg["ignore"]
+            .as_array()
+            .expect("the config carries an `ignore` array");
+        assert!(
+            ignore.iter().any(|v| v.as_str() == Some("apg/backlog/**")),
+            "init ensures the apg/backlog/** scan-exclusion glob: {ignore:?}"
+        );
+        assert!(
+            gitignore_ignores_backlog(&repo),
+            "local mode keeps the apg/backlog/ .gitignore entry"
+        );
+
+        // A second init is a byte-identical no-op.
+        let cfg_bytes = std::fs::read(repo.root.join("apg/config.json")).unwrap();
+        let gi_bytes = std::fs::read(repo.root.join(".gitignore")).unwrap();
+        run_init(&repo, &home);
+        assert_eq!(
+            std::fs::read(repo.root.join("apg/config.json")).unwrap(),
+            cfg_bytes,
+            "a re-init leaves apg/config.json byte-identical"
+        );
+        assert_eq!(
+            std::fs::read(repo.root.join(".gitignore")).unwrap(),
+            gi_bytes,
+            "a re-init leaves .gitignore byte-identical"
+        );
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg init; run via cargo test-e2e"]
+    fn local_and_durable_switches_keep_every_item_wholly_tracked() {
+        let (repo, dir) = scratch_backlog("backlog-switch");
+        let home = init_home("backlog-switch");
+        run_init(&repo, &home); // the local-mode scaffold
+
+        let ids = ["first", "second", "third"];
+        write_items(&dir, &ids);
+        // Local mode: the whole directory is gitignored, so no item is tracked.
+        assert!(gitignore_ignores_backlog(&repo));
+        assert_eq!(
+            tracked_backlog(&repo),
+            Vec::<String>::new(),
+            "local mode tracks no backlog item"
+        );
+
+        // local -> durable: flip the committed flag, then let init apply it.
+        set_durable(&repo, true);
+        run_init(&repo, &home);
+        assert_eq!(config_json(&repo)["durable"].as_bool(), Some(true));
+        assert!(
+            !gitignore_ignores_backlog(&repo),
+            "durable mode drops the apg/backlog/ .gitignore entry"
+        );
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected_backlog_paths(&ids),
+            "durable mode tracks every item, none half-tracked"
+        );
+        for id in ids {
+            assert!(
+                dir.join(format!("{id}.md")).is_file(),
+                "{id} stays on disk in durable mode"
+            );
+        }
+
+        // durable -> local: flip back, the whole directory drops out together.
+        set_durable(&repo, false);
+        run_init(&repo, &home);
+        assert_eq!(config_json(&repo)["durable"].as_bool(), Some(false));
+        assert!(
+            gitignore_ignores_backlog(&repo),
+            "local mode re-adds the apg/backlog/ .gitignore entry"
+        );
+        assert_eq!(
+            tracked_backlog(&repo),
+            Vec::<String>::new(),
+            "local mode drops every item, none half-tracked"
+        );
+        for id in ids {
+            assert!(
+                dir.join(format!("{id}.md")).is_file(),
+                "{id} stays on disk in local mode (untracking never deletes)"
+            );
+        }
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git worktree + in-process scan; run via cargo test-e2e"]
+    fn project_start_heals_and_commits_the_backlog_layout() {
+        let repo = Repo::new("start-backlog-heal");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload("fixture.mod", "/abs/store.go", &["Store"]),
+        );
+        repo.commit_all("seed code");
+
+        // `apg init` in local mode: the committed config says durable: false and
+        // `.gitignore` ignores `apg/backlog/`; the item files are untracked.
+        let home = init_home("start-backlog-heal");
+        run_init(&repo, &home);
+        repo.commit_all("apg init");
+        let dir = repo.apg_root().join("backlog");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ids = ["alpha", "beta"];
+        write_items(&dir, &ids);
+        assert_eq!(
+            tracked_backlog(&repo),
+            Vec::<String>::new(),
+            "local mode leaves the items untracked"
+        );
+
+        // The user switches to durable: edit the config and commit it so the
+        // main checkout is clean (start branches off a clean default). The
+        // `.gitignore` entry and the tracking lag until start heals them.
+        set_durable(&repo, true);
+        repo.commit_all("switch to durable backlog mode");
+        assert!(
+            gitignore_ignores_backlog(&repo),
+            "the switch is not applied until start heals the layout"
+        );
+        assert_eq!(tracked_backlog(&repo), Vec::<String>::new());
+
+        // start seeds from main's scan, so main needs a fresh scan.
+        testutil::scan_checkout(&repo.root).unwrap();
+        let before = testutil::commit_count(&repo.root);
+        let wt = project_start_at(&repo.apg_root(), "demo").unwrap();
+        assert!(wt.is_dir(), "project start created the worktree");
+
+        // It healed AND committed the layout: exactly one new commit carries
+        // the gitignore + whole-directory tracking change.
+        assert_eq!(
+            testutil::commit_count(&repo.root),
+            before + 1,
+            "project start commits the backlog layout heal once"
+        );
+        assert!(
+            !gitignore_ignores_backlog(&repo),
+            "durable mode dropped the apg/backlog/ entry"
+        );
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected_backlog_paths(&ids),
+            "every item is tracked after the heal, none half-tracked"
+        );
+
+        // The heal is committed, not merely staged: the items are in HEAD.
+        let git = testutil::git2_repo(&repo);
+        let head_tree = git.head().unwrap().peel_to_tree().unwrap();
+        for id in ids {
+            let path = format!("apg/backlog/{id}.md");
+            assert!(
+                head_tree.get_path(Path::new(&path)).is_ok(),
+                "the heal commit carries {path}"
+            );
+        }
+        assert!(
+            repo.is_clean(),
+            "the heal leaves the main checkout clean (config, .gitignore and tracking committed)"
+        );
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg init/scan/query; run via cargo test-e2e"]
+    fn durable_mode_committed_ignore_keeps_backlog_markdown_out_of_the_scan() {
+        let (repo, dir) = scratch_backlog("durable-ignore-scan");
+        let home = init_home("durable-ignore-scan");
+        run_init(&repo, &home); // the local-mode scaffold
+
+        // Durable mode: the scaffold writes the additive `durable: true` plus
+        // the committed `apg/backlog/**` scan-exclusion and tracks the items.
+        let ids = ["first", "second", "third"];
+        write_items(&dir, &ids);
+        // A control markdown file the scan DOES claim (outside the ignored
+        // tree): its presence proves the scan ran, so the backlog absence is
+        // the ignore entry, not a no-op scan.
+        repo.write("docs/control.md", "# control\n");
+        set_durable(&repo, true);
+        run_init(&repo, &home);
+        repo.commit_all("durable backlog fixture");
+
+        // Durable mode: every item is tracked (its absence cannot be the
+        // gitignore) and the whole-directory gitignore line is gone.
+        assert_eq!(
+            config_json(&repo)["durable"].as_bool(),
+            Some(true),
+            "the committed config is durable"
+        );
+        assert!(
+            !gitignore_ignores_backlog(&repo),
+            "durable mode drops the apg/backlog/ gitignore entry"
+        );
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected_backlog_paths(&ids),
+            "durable mode tracks every item markdown file"
+        );
+
+        // A real scan of the bundled structural (md) stream — no per-language
+        // frontend needed.
+        let scan = ApgCommand::new(&["scan", ".", "--language", "md"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            scan.status.success(),
+            "apg scan: {}{}",
+            String::from_utf8_lossy(&scan.stdout),
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        // No File node for any apg/backlog/** path: the committed config
+        // ignore entry excluded the tracked item markdown from the scan.
+        assert_eq!(
+            query_file_fqns(
+                &repo,
+                "MATCH (f:File) WHERE f.fqn STARTS WITH 'apg/backlog' RETURN f.fqn",
+            ),
+            Vec::<String>::new(),
+            "apg/backlog/** is excluded from the graph by the committed ignore entry"
+        );
+        // The control markdown IS a File node: the scan ran and graphed its
+        // files.
+        assert_eq!(
+            query_file_fqns(
+                &repo,
+                "MATCH (f:File) WHERE f.fqn = 'docs/control.md' RETURN f.fqn",
+            ),
+            vec!["docs/control.md".to_string()],
+            "the scan graphs the control markdown outside apg/backlog/"
+        );
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb registry (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn lint_reports_a_duplicate_rank_within_one_state() {
+        let (repo, dir) = scratch_backlog("lint-duplicate-rank");
+        // Two `next` items share rank 10; the `now` item shares that rank in a
+        // different state, which is normal and never a finding.
+        write_backlog_item(
+            &dir,
+            &lint_item("dup-a", BacklogState::Next, 10, None, None),
+        );
+        write_backlog_item(
+            &dir,
+            &lint_item("dup-b", BacklogState::Next, 10, None, None),
+        );
+        write_backlog_item(&dir, &lint_item("other", BacklogState::Now, 10, None, None));
+
+        let findings = lint_from_disk(&dir, &repo.root).unwrap();
+        assert_eq!(
+            findings,
+            vec![
+                LintFinding::DuplicateRank {
+                    item_id: "dup-a".into(),
+                    state: BacklogState::Next,
+                    rank: 10,
+                },
+                LintFinding::DuplicateRank {
+                    item_id: "dup-b".into(),
+                    state: BacklogState::Next,
+                    rank: 10,
+                },
+            ],
+            "each item in the same-state rank collision is reported, and the equal rank in another state is not"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb registry (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn lint_reports_doing_without_a_live_project() {
+        let (repo, dir) = scratch_backlog("lint-doing-project");
+        seed_live_projects(&repo, &["alpha"]);
+
+        // A `doing` item naming the live project is consistent; one naming an
+        // unregistered project and one naming none are both findings.
+        write_backlog_item(
+            &dir,
+            &lint_item("doing-live", BacklogState::Doing, 10, None, Some("alpha")),
+        );
+        write_backlog_item(
+            &dir,
+            &lint_item("doing-absent", BacklogState::Doing, 20, None, Some("ghost")),
+        );
+        write_backlog_item(
+            &dir,
+            &lint_item("doing-none", BacklogState::Doing, 30, None, None),
+        );
+
+        let findings = lint_from_disk(&dir, &repo.root).unwrap();
+        assert_eq!(
+            findings,
+            vec![
+                LintFinding::DoingWithoutLiveProject {
+                    item_id: "doing-absent".into(),
+                    project: Some("ghost".into()),
+                },
+                LintFinding::DoingWithoutLiveProject {
+                    item_id: "doing-none".into(),
+                    project: None,
+                },
+            ],
+            "a doing item must name the live project; absent and none are both reported"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb registry (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn lint_reports_done_without_a_reason() {
+        let (repo, dir) = scratch_backlog("lint-done-reason");
+        write_backlog_item(
+            &dir,
+            &lint_item(
+                "done-merged",
+                BacklogState::Done,
+                10,
+                Some(BacklogReason::Merged),
+                None,
+            ),
+        );
+        write_backlog_item(
+            &dir,
+            &lint_item("done-bare", BacklogState::Done, 20, None, None),
+        );
+
+        let findings = lint_from_disk(&dir, &repo.root).unwrap();
+        assert_eq!(
+            findings,
+            vec![LintFinding::DoneWithoutReason {
+                item_id: "done-bare".into(),
+            }],
+            "a done item records its completion reason or is reported"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb registry (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn lint_reports_nothing_for_a_consistent_queue() {
+        let (repo, dir) = scratch_backlog("lint-consistent");
+        seed_live_projects(&repo, &["alpha"]);
+
+        // Equal ranks live in different states; the doing item names the live
+        // project; the done item records its reason — every check passes.
+        write_backlog_item(
+            &dir,
+            &lint_item("later-a", BacklogState::Later, 10, None, None),
+        );
+        write_backlog_item(
+            &dir,
+            &lint_item("next-a", BacklogState::Next, 10, None, None),
+        );
+        write_backlog_item(&dir, &lint_item("now-a", BacklogState::Now, 10, None, None));
+        write_backlog_item(
+            &dir,
+            &lint_item("doing-a", BacklogState::Doing, 10, None, Some("alpha")),
+        );
+        write_backlog_item(
+            &dir,
+            &lint_item(
+                "done-a",
+                BacklogState::Done,
+                10,
+                Some(BacklogReason::Dropped),
+                None,
+            ),
+        );
+
+        let findings = lint_from_disk(&dir, &repo.root).unwrap();
+        assert!(
+            findings.is_empty(),
+            "a consistent queue yields no findings: {findings:?}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    // ---- `apg backlog` CLI verbs -------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn add_writes_the_item_file_and_list_board_serve_it() {
+        let repo = Repo::new("cli-add");
+        backlog_ok(
+            &repo,
+            &["add", "first", "--body", "First item", "--state", "next"],
+        );
+
+        let item = reread_item(&repo, "first");
+        assert_eq!(item.state, BacklogState::Next);
+        assert_eq!(item.body, "First item");
+        assert_eq!(item.rank, 1024, "an empty bucket seeds the sparse rank");
+
+        // The canonical metadata fence is on disk, keyed by the file name.
+        let raw = std::fs::read_to_string(backlog_item_path(&repo, "first")).unwrap();
+        assert!(
+            raw.starts_with("---\nstate: next\nrank: 1024\n---\n"),
+            "{raw}"
+        );
+
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(
+            list.contains("first\tnext\t1024"),
+            "list shows the item: {list}"
+        );
+        assert!(list.contains("First item"), "list shows the body: {list}");
+
+        let board = backlog_ok(&repo, &["board"]);
+        for state in ["later", "next", "now", "doing", "done"] {
+            assert!(
+                board.lines().any(|line| line == state),
+                "board shows every state, missing {state}: {board}"
+            );
+        }
+        assert!(board.contains("first"), "board shows the item: {board}");
+
+        // The derived index was materialised beside the item files.
+        assert!(index_path(&repo.root).exists());
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn move_rebuckets_and_rewrites_only_the_moved_file() {
+        let (repo, dir) = scratch_backlog("cli-move");
+        write_backlog_item(&dir, &fixture_item("a", BacklogState::Later, 10));
+        write_backlog_item(&dir, &fixture_item("b", BacklogState::Now, 100));
+        write_backlog_item(&dir, &fixture_item("c", BacklogState::Now, 300));
+        // Materialise a current index before the move.
+        let _ = backlog_ok(&repo, &["list"]);
+
+        let before = snapshot(&dir);
+        backlog_ok(&repo, &["move", "a", "now", "--before", "c"]);
+
+        let moved = reread_item(&repo, "a");
+        assert_eq!(moved.state, BacklogState::Now);
+        assert_eq!(moved.rank, 200, "the sparse rank slots between b and c");
+
+        // Only a.md changed; every other item file is byte-identical.
+        let after = snapshot(&dir);
+        assert_ne!(after.get("a.md"), before.get("a.md"));
+        for (name, content) in &before {
+            if name != "a.md" {
+                assert_eq!(after.get(name), Some(content), "{name} is byte-identical");
+            }
+        }
+
+        let list = backlog_ok(&repo, &["list"]);
+        let b = list.find("b\tnow").expect("b in now");
+        let a = list.find("a\tnow").expect("a moved to now");
+        let c = list.find("c\tnow").expect("c in now");
+        assert!(b < a && a < c, "a slotted between b and c: {list}");
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn rm_deletes_the_file_and_drops_the_row() {
+        let repo = Repo::new("cli-rm");
+        backlog_ok(&repo, &["add", "keep", "--body", "keep me"]);
+        backlog_ok(&repo, &["add", "gone", "--body", "remove me"]);
+        assert!(backlog_item_path(&repo, "gone").is_file());
+        assert!(backlog_ok(&repo, &["list"]).contains("gone"));
+
+        backlog_ok(&repo, &["rm", "gone"]);
+        assert!(
+            !backlog_item_path(&repo, "gone").exists(),
+            "the item file is deleted"
+        );
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(
+            !list.contains("gone"),
+            "the deleted item's index row is dropped: {list}"
+        );
+        assert!(list.contains("keep"));
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn update_edits_body_and_metadata() {
+        let repo = Repo::new("cli-update");
+        backlog_ok(
+            &repo,
+            &["add", "task", "--body", "original", "--state", "later"],
+        );
+        backlog_ok(
+            &repo,
+            &[
+                "update",
+                "task",
+                "--body",
+                "revised body",
+                "--state",
+                "now",
+                "--rank",
+                "7",
+                "--project",
+                "demo",
+            ],
+        );
+        let item = reread_item(&repo, "task");
+        assert_eq!(item.body, "revised body");
+        assert_eq!(item.state, BacklogState::Now);
+        assert_eq!(item.rank, 7);
+        assert_eq!(item.project.as_deref(), Some("demo"));
+
+        // `--project none` clears the project link.
+        backlog_ok(&repo, &["update", "task", "--project", "none"]);
+        assert_eq!(reread_item(&repo, "task").project, None);
+
+        assert!(backlog_ok(&repo, &["list"]).contains("revised body"));
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn promote_advances_one_state() {
+        let repo = Repo::new("cli-promote");
+        backlog_ok(
+            &repo,
+            &["add", "p", "--body", "promote me", "--state", "later"],
+        );
+        backlog_ok(&repo, &["promote", "p"]);
+        assert_eq!(reread_item(&repo, "p").state, BacklogState::Next);
+        backlog_ok(&repo, &["promote", "p"]);
+        assert_eq!(reread_item(&repo, "p").state, BacklogState::Now);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn complete_lands_done_without_a_reason() {
+        let repo = Repo::new("cli-complete");
+        backlog_ok(
+            &repo,
+            &["add", "done-me", "--body", "finish", "--state", "doing"],
+        );
+        backlog_ok(&repo, &["complete", "done-me"]);
+        let item = reread_item(&repo, "done-me");
+        assert_eq!(item.state, BacklogState::Done);
+        assert_eq!(item.reason, None, "a bare completion records no reason");
+
+        // The unrecorded completion is exactly what the lint flags.
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(
+            !out.status.success(),
+            "an unrecorded done item is a lint finding"
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("done-me"));
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem/CLI; run via cargo test-e2e"]
+    fn complete_dropped_records_the_reason_and_keeps_the_item_on_the_board() {
+        let repo = Repo::new("cli-complete-dropped");
+        backlog_ok(
+            &repo,
+            &[
+                "add", "dropped", "--body", "abandon", "--state", "next", "--rank", "10",
+            ],
+        );
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "bare",
+                "--body",
+                "unrecorded",
+                "--state",
+                "doing",
+                "--rank",
+                "20",
+            ],
+        );
+
+        // `--dropped` records the abandonment reason and leaves the item in
+        // `done` on the board (the file stays; the board includes `done`).
+        backlog_ok(&repo, &["complete", "dropped", "--dropped"]);
+        let item = reread_item(&repo, "dropped");
+        assert_eq!(item.state, BacklogState::Done);
+        assert_eq!(
+            item.reason,
+            Some(BacklogReason::Dropped),
+            "--dropped records `reason: dropped`"
+        );
+        assert!(
+            backlog_item_path(&repo, "dropped").is_file(),
+            "a dropped item stays on the board"
+        );
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(list.contains("dropped\tdone"), "{list}");
+        assert!(
+            list.contains("\tdropped\t"),
+            "list serves the recorded reason: {list}"
+        );
+        let board = backlog_ok(&repo, &["board"]);
+        assert!(
+            board.lines().any(|line| line == "done") && board.contains("dropped"),
+            "the dropped item sits in the done bucket: {board}"
+        );
+
+        // A bare `complete` records no reason: the lint's unrecorded-completion
+        // check still flags it, while the explicitly dropped item is clean.
+        backlog_ok(&repo, &["complete", "bare"]);
+        assert_eq!(
+            reread_item(&repo, "bare").reason,
+            None,
+            "a bare completion records no reason"
+        );
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(
+            !out.status.success(),
+            "the bare completion is still an unrecorded-completion finding"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("bare") && err.contains("done without a recorded completion reason"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("dropped"),
+            "the explicit drop is not a finding: {err}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + real redb + spawned apg; run via cargo test-e2e"]
+    fn sync_and_rebuild_rederive_the_index() {
+        let (repo, dir) = scratch_backlog("cli-sync-rebuild");
+        // Write the item files directly: no index exists yet.
+        write_backlog_item(&dir, &fixture_item("a", BacklogState::Next, 10));
+        write_backlog_item(&dir, &fixture_item("b", BacklogState::Later, 10));
+
+        // `sync` derives the index from the files.
+        let out = backlog_ok(&repo, &["sync"]);
+        assert!(out.contains("2 item(s)"), "sync reports the count: {out}");
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(list.contains("a\tnext"));
+        assert!(list.contains("b\tlater"));
+
+        // A direct deletion plus `rebuild` drops the row: a deletion does not
+        // advance the newest item mtime, so the forced rebuild is the path.
+        std::fs::remove_file(dir.join("b.md")).unwrap();
+        let out = backlog_ok(&repo, &["rebuild"]);
+        assert!(
+            out.contains("1 item(s)"),
+            "rebuild reports the count: {out}"
+        );
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(list.contains("a\tnext"));
+        assert!(
+            !list.contains("b\tlater"),
+            "rebuild drops the deleted row: {list}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + real redb registry + spawned apg; run via cargo test-e2e"]
+    fn lint_reports_each_inconsistency_then_a_clean_queue() {
+        let (repo, dir) = scratch_backlog("cli-lint");
+        // Duplicate rank within `next`: both items are findings.
+        write_backlog_item(
+            &dir,
+            &lint_item("dup-a", BacklogState::Next, 10, None, None),
+        );
+        write_backlog_item(
+            &dir,
+            &lint_item("dup-b", BacklogState::Next, 10, None, None),
+        );
+        // A doing item naming no live project.
+        write_backlog_item(
+            &dir,
+            &lint_item("doing-x", BacklogState::Doing, 20, None, Some("ghost")),
+        );
+        // A done item with no recorded completion reason.
+        write_backlog_item(
+            &dir,
+            &lint_item("done-x", BacklogState::Done, 30, None, None),
+        );
+
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(!out.status.success(), "inconsistencies exit non-zero");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("duplicate rank"), "duplicate rank: {err}");
+        assert!(err.contains("dup-a") && err.contains("dup-b"), "{err}");
+        assert!(
+            err.contains("doing without a live project") && err.contains("doing-x"),
+            "{err}"
+        );
+        assert!(
+            err.contains("done without a recorded completion reason") && err.contains("done-x"),
+            "{err}"
+        );
+
+        // A consistent queue reports none.
+        let clean = Repo::new("cli-lint-clean");
+        let clean_dir = clean.apg_root().join("backlog");
+        std::fs::create_dir_all(&clean_dir).unwrap();
+        write_backlog_item(
+            &clean_dir,
+            &lint_item(
+                "done-ok",
+                BacklogState::Done,
+                10,
+                Some(BacklogReason::Merged),
+                None,
+            ),
+        );
+        let out = run_backlog(&clean, &["lint"]);
+        assert!(
+            out.status.success(),
+            "a consistent queue lints clean: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("no inconsistencies"));
+
+        testutil::remove(&repo);
+        testutil::remove(&clean);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + real redb + spawned apg; run via cargo test-e2e"]
+    fn edited_item_file_appears_on_the_next_list() {
+        let repo = Repo::new("cli-pull");
+        backlog_ok(
+            &repo,
+            &["add", "pulled", "--body", "before", "--state", "later"],
+        );
+        // Materialise a current index.
+        let _ = backlog_ok(&repo, &["list"]);
+
+        // Edit the item file directly (a `git pull` or hand edit), with an mtime
+        // strictly newer than the index so it is unambiguously stale.
+        let dir = repo.apg_root().join("backlog");
+        let edited = BacklogItem {
+            id: "pulled".into(),
+            state: BacklogState::Now,
+            rank: 5,
+            body: "after a pull".into(),
+            bucket: None,
+            reason: None,
+            project: None,
+        };
+        write_backlog_item(&dir, &edited);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("pulled.md"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(1))
+            .unwrap();
+        drop(file);
+
+        // No rebuild verb: `list` rebuilds the stale index itself.
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(
+            list.contains("pulled\tnow\t5"),
+            "the pulled edit is served: {list}"
+        );
+        assert!(list.contains("after a pull"), "{list}");
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn durable_mode_keeps_the_same_cli_behaviour() {
+        let repo = Repo::new("cli-durable");
+        // The committed mode controls gitignore/tracking, not the item
+        // operations; the CLI verbs behave identically in durable mode.
+        set_durable(&repo, true);
+        assert_eq!(config_json(&repo)["durable"].as_bool(), Some(true));
+
+        backlog_ok(
+            &repo,
+            &["add", "d", "--body", "durable item", "--state", "next"],
+        );
+        assert!(backlog_item_path(&repo, "d").is_file());
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(list.contains("d\tnext") && list.contains("durable item"));
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn unknown_id_and_duplicate_are_refused_verbatim() {
+        let repo = Repo::new("cli-refusal");
+        backlog_ok(&repo, &["add", "dup", "--body", "one"]);
+
+        let out = run_backlog(&repo, &["add", "dup", "--body", "two"]);
+        assert!(!out.status.success(), "a duplicate add is refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("backlog item `dup` already exists"), "{err}");
+
+        for verb in ["rm", "promote", "complete"] {
+            let out = run_backlog(&repo, &[verb, "missing"]);
+            assert!(
+                !out.status.success(),
+                "`{verb}` on an unknown id is refused"
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("backlog item `missing` not found"),
+                "`{verb}` names the unknown id: {err}"
+            );
+        }
+
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // phase-11 acceptance: the durable backlog integration seen from the
+    // candidate binary against scratch /tmp repos — the project lifecycle in
+    // commit trees, the mode switch, index freshness, a real git merge, the
+    // three lint findings, and the scan exclusion. Everything is asserted from
+    // the real files, the real redb stores and the real git commits.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan/merge; run via cargo test-e2e"]
+    fn project_lifecycle_claims_then_merges_the_item_in_committed_trees() {
+        let repo = durable_scanned_repo("phase11-life-merge", "life-item", "next");
+        let git = testutil::git2_repo(&repo);
+        let pre = git.head().unwrap().peel_to_commit().unwrap();
+
+        apg_ok(&repo, &["project", "start", "life", "--claim", "life-item"]);
+
+        // Exactly one local commit on the default branch: the claim, parented
+        // on the pre-claim tip.
+        let claim = git.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            commits_between(&git, claim.id(), pre.id()),
+            vec![claim.id()],
+            "start --claim adds exactly one commit to the default branch"
+        );
+        assert_eq!(claim.parent_count(), 1);
+        assert_eq!(claim.parent(0).unwrap().id(), pre.id());
+
+        // The claim commit's TREE carries the item in `doing`, linked and with
+        // the pre-claim bucket recorded; the pre-claim tree still has it `next`.
+        let claimed = item_at(&git, &claim, "life-item");
+        assert_eq!(claimed.state, BacklogState::Doing);
+        assert_eq!(claimed.project.as_deref(), Some("life"));
+        assert_eq!(
+            claimed.bucket,
+            Some(BacklogState::Next),
+            "the pre-claim bucket is recorded for release"
+        );
+        assert_eq!(item_at(&git, &pre, "life-item").state, BacklogState::Next);
+
+        // The new project branch is cut from the commit that carries the claim,
+        // and nothing was pushed (the scratch repo has no remote).
+        let branch_tip = git
+            .find_branch("life", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap();
+        assert_eq!(branch_tip.id(), claim.id());
+        assert_eq!(
+            item_at(&git, &branch_tip, "life-item").state,
+            BacklogState::Doing
+        );
+        assert_eq!(
+            git.remotes().unwrap().len(),
+            0,
+            "the claim is local-only: nothing was pushed"
+        );
+
+        // Author the durable spec and the transient plan on the project branch
+        // (one spec commit; `.trans` never commits), then merge from main.
+        let wt_apg = repo.project_worktree_dir("life").join(specs::LAYOUT);
+        write_merge_spec(&wt_apg, "go.scratch/a.A");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("life.jsonl");
+        artifacts::write_jsonl_and_reingest(&wt_apg, &plan_path, "life", &merge_plan("life"))
+            .unwrap();
+        assert_eq!(
+            item_at(&git, &branch_tip, "life-item").state,
+            BacklogState::Doing,
+            "the branch still carries the item `doing`; completion is the merge's act"
+        );
+
+        let pre_merge = git.head().unwrap().peel_to_commit().unwrap();
+        apg_ok(&repo, &["project", "merge", "life"]);
+
+        // One squashed landing commit: single parent = the pre-merge tip, so
+        // the completion sits inside it — never a second commit.
+        let landed = git.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            commits_between(&git, landed.id(), pre_merge.id()),
+            vec![landed.id()],
+            "the merge is exactly one commit beyond the pre-merge tip"
+        );
+        assert_eq!(landed.parent_count(), 1);
+        assert_eq!(landed.parent(0).unwrap().id(), pre_merge.id());
+
+        // The merge commit's TREE carries the item done with `reason: merged`
+        // and no project link or release bucket.
+        let completed = item_at(&git, &landed, "life-item");
+        assert_eq!(completed.state, BacklogState::Done);
+        assert_eq!(
+            completed.reason,
+            Some(BacklogReason::Merged),
+            "the merge records `reason: merged` inside the landing commit"
+        );
+        assert_eq!(completed.project, None);
+        assert_eq!(completed.bucket, None);
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
+    fn project_delete_releases_the_claimed_item_in_one_committed_tree() {
+        let repo = durable_scanned_repo("phase11-life-delete", "del-item", "now");
+        apg_ok(
+            &repo,
+            &["project", "start", "abandon", "--claim", "del-item"],
+        );
+
+        let git = testutil::git2_repo(&repo);
+        let claimed = git.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            item_at(&git, &claimed, "del-item").state,
+            BacklogState::Doing
+        );
+
+        apg_ok(&repo, &["project", "delete", "abandon"]);
+
+        // The release is one local commit whose tree restores the item to its
+        // stored bucket with the link clear.
+        let released = git.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            commits_between(&git, released.id(), claimed.id()),
+            vec![released.id()],
+            "delete release adds exactly one commit to the default branch"
+        );
+        let restored = item_at(&git, &released, "del-item");
+        assert_eq!(restored.state, BacklogState::Now);
+        assert_eq!(restored.project, None, "the project link is cleared");
+        assert_eq!(
+            restored.bucket, None,
+            "the release bucket is consumed, not carried"
+        );
+        assert!(
+            !repo.project_worktree_dir("abandon").exists(),
+            "the deleted project's worktree is removed"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg init/project start; run via cargo test-e2e"]
+    fn mode_switch_via_init_and_start_keeps_every_item_wholly_tracked() {
+        let repo = Repo::new("phase11-mode-switch");
+        repo.write("docs/a.md", "# a\n");
+        repo.commit_all("docs");
+        let home = init_home("phase11-mode-switch");
+        run_init(&repo, &home); // the local-mode scaffold
+
+        let dir = repo.apg_root().join("backlog");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ids = ["alpha", "beta", "gamma"];
+        write_items(&dir, &ids);
+        repo.commit_all("local-mode items on disk");
+
+        // Local mode: the whole directory is gitignored, so no item is tracked.
+        assert!(gitignore_ignores_backlog(&repo));
+        assert_eq!(
+            tracked_backlog(&repo),
+            Vec::<String>::new(),
+            "local mode tracks no backlog item"
+        );
+
+        // local -> durable through `apg init`'s self-heal.
+        set_durable(&repo, true);
+        run_init(&repo, &home);
+        assert_eq!(config_json(&repo)["durable"].as_bool(), Some(true));
+        assert!(
+            !gitignore_ignores_backlog(&repo),
+            "durable mode drops the apg/backlog/ .gitignore entry"
+        );
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected_backlog_paths(&ids),
+            "durable mode tracks every item, none half-tracked"
+        );
+        repo.commit_all("durable backlog mode");
+
+        // durable -> local through `apg project start`'s self-heal. The mode
+        // choice is committed first so the main checkout is clean for start.
+        set_durable(&repo, false);
+        repo.commit_all("request local backlog mode");
+        assert!(
+            !gitignore_ignores_backlog(&repo),
+            "the switch is not applied until start heals the layout"
+        );
+        apg_ok(&repo, &["scan", "."]);
+        apg_ok(&repo, &["project", "start", "switch"]);
+
+        assert_eq!(config_json(&repo)["durable"].as_bool(), Some(false));
+        assert!(
+            gitignore_ignores_backlog(&repo),
+            "local mode re-adds the apg/backlog/ .gitignore entry"
+        );
+        assert_eq!(
+            tracked_backlog(&repo),
+            Vec::<String>::new(),
+            "local mode drops every item, none half-tracked"
+        );
+        for id in ids {
+            assert!(
+                dir.join(format!("{id}.md")).is_file(),
+                "{id} stays on disk in local mode (untracking never deletes)"
+            );
+        }
+        assert!(
+            repo.is_clean(),
+            "start commits the healed local layout, leaving the main checkout clean"
+        );
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + spawned apg backlog list/board; run via cargo test-e2e"]
+    fn a_pulled_item_is_served_by_list_and_board_without_a_rebuild() {
+        let repo = Repo::new("phase11-pull");
+        backlog_ok(
+            &repo,
+            &["add", "seeded", "--body", "seeded body", "--state", "later"],
+        );
+        // Materialise a current index first.
+        let _ = backlog_ok(&repo, &["list"]);
+
+        // A `git pull` drops a brand-new item file into the main checkout's
+        // apg/backlog/, after the index was built.
+        let dir = repo.apg_root().join("backlog");
+        let pulled = BacklogItem {
+            id: "pulled".into(),
+            state: BacklogState::Now,
+            rank: 5,
+            body: "pulled body".into(),
+            bucket: None,
+            reason: None,
+            project: None,
+        };
+        write_backlog_item(&dir, &pulled);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("pulled.md"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(1))
+            .unwrap();
+        drop(file);
+
+        // No `rebuild`/`sync` verb: the next read re-derives the stale index.
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(
+            list.contains("pulled\tnow\t5"),
+            "the pulled item is served by list: {list}"
+        );
+        assert!(list.contains("pulled body"), "{list}");
+        assert!(
+            list.contains("seeded\tlater"),
+            "the prior item stays: {list}"
+        );
+
+        let board = backlog_ok(&repo, &["board"]);
+        assert!(
+            board
+                .lines()
+                .any(|line| line.trim_start().starts_with("pulled\t")),
+            "the pulled item is served by board: {board}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git merge + spawned merge driver; run via cargo test-e2e"]
+    fn a_real_backlog_merge_conflict_resolves_through_the_shipped_driver() {
+        let base = merge_item("alpha\nbravo\ncharlie\ndelta\necho");
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        ours.body = "alpha\nBRAVO\ncharlie\ndelta\necho".into();
+        let mut theirs = base.clone();
+        theirs.rank = 20;
+        theirs.body = "alpha\nbravo\ncharlie\ndelta\nECHO".into();
+        let repo = two_sided_item_repo("phase11-merge-union", &base, &ours, &theirs);
+
+        let merge = run_git(&repo, &["merge", "--no-edit", "theirs"]);
+        assert!(
+            merge.status.success(),
+            "a disjoint metadata/body conflict must merge structurally: {}{}",
+            String::from_utf8_lossy(&merge.stdout),
+            String::from_utf8_lossy(&merge.stderr)
+        );
+
+        // The working file is one canonical item: metadata merged per field,
+        // body per line — not a text union with conflict markers.
+        let path = backlog_item_path(&repo, "demo");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("<<<<<<<") && !text.contains(">>>>>>>"),
+            "the structural merge leaves no conflict markers: {text}"
+        );
+        let merged = BacklogItem::parse(&path, &text).unwrap();
+        assert_eq!(merged.state, BacklogState::Now, "ours' state survives");
+        assert_eq!(merged.rank, 20, "theirs' rank survives");
+        assert_eq!(
+            merged.body, "alpha\nBRAVO\ncharlie\ndelta\nECHO",
+            "both disjoint body lines survive"
+        );
+        assert_eq!(
+            text,
+            merged.render(),
+            "the driver writes the canonical item"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git merge + spawned merge driver; run via cargo test-e2e"]
+    fn a_same_field_backlog_merge_conflict_exits_non_zero_and_stays_conflicted() {
+        let base = merge_item("alpha\nbravo");
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        let mut theirs = base.clone();
+        theirs.state = BacklogState::Done;
+        let repo = two_sided_item_repo("phase11-merge-field", &base, &ours, &theirs);
+
+        let merge = run_git(&repo, &["merge", "--no-edit", "theirs"]);
+        assert!(
+            !merge.status.success(),
+            "a same-field metadata conflict must exit non-zero"
+        );
+
+        // The path stays conflicted: git recorded the three stages and left
+        // the driver's `%A` (ours) byte-identical in the working file.
+        let git = testutil::git2_repo(&repo);
+        assert!(
+            git.index().unwrap().has_conflicts(),
+            "the path stays unmerged in the index"
+        );
+        let text = std::fs::read_to_string(backlog_item_path(&repo, "demo")).unwrap();
+        assert_eq!(
+            text,
+            ours.render(),
+            "a refused merge leaves the driver's %A untouched"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + real redb registry + spawned apg; run via cargo test-e2e"]
+    fn lint_reports_the_three_inconsistencies_of_a_durable_queue() {
+        let repo = Repo::new("phase11-lint");
+        // Two `next` items share a sparse rank (a hand-edited collision).
+        backlog_ok(
+            &repo,
+            &[
+                "add", "dup-a", "--body", "a", "--state", "next", "--rank", "10",
+            ],
+        );
+        backlog_ok(
+            &repo,
+            &[
+                "add", "dup-b", "--body", "b", "--state", "next", "--rank", "10",
+            ],
+        );
+        // `doing` with no live registered project.
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "doing-x",
+                "--body",
+                "c",
+                "--state",
+                "doing",
+                "--rank",
+                "20",
+                "--project",
+                "ghost",
+            ],
+        );
+        // `done` with no recorded completion reason.
+        backlog_ok(
+            &repo,
+            &[
+                "add", "done-x", "--body", "d", "--state", "done", "--rank", "30",
+            ],
+        );
+
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(!out.status.success(), "inconsistencies exit non-zero");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("duplicate rank"), "duplicate rank: {err}");
+        assert!(err.contains("dup-a") && err.contains("dup-b"), "{err}");
+        assert!(
+            err.contains("doing without a live project") && err.contains("doing-x"),
+            "{err}"
+        );
+        assert!(
+            err.contains("done without a recorded completion reason") && err.contains("done-x"),
+            "{err}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg init/scan/query; run via cargo test-e2e"]
+    fn durable_scan_is_unaffected_and_emits_no_backlog_file_nodes() {
+        let (repo, dir) = scratch_backlog("phase11-scan");
+        let home = init_home("phase11-scan");
+        run_init(&repo, &home); // the local-mode scaffold
+
+        // Durable mode tracks the items; a control markdown outside
+        // apg/backlog/ proves the scan ran.
+        let ids = ["first", "second"];
+        write_items(&dir, &ids);
+        repo.write("docs/control.md", "# control\n");
+        set_durable(&repo, true);
+        run_init(&repo, &home);
+        repo.commit_all("durable backlog fixture");
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected_backlog_paths(&ids),
+            "durable mode tracks every item"
+        );
+
+        // A real whole-base scan (every installed frontend runs, claiming what
+        // it can) still succeeds; the backlog scaffolding does not disturb it.
+        apg_ok(&repo, &["scan", "."]);
+
+        assert_eq!(
+            query_file_fqns(
+                &repo,
+                "MATCH (f:File) WHERE f.fqn STARTS WITH 'apg/backlog' RETURN f.fqn",
+            ),
+            Vec::<String>::new(),
+            "the committed apg/backlog/** ignore entry keeps item markdown out of the graph"
+        );
+        assert_eq!(
+            query_file_fqns(
+                &repo,
+                "MATCH (f:File) WHERE f.fqn = 'docs/control.md' RETURN f.fqn",
+            ),
+            vec!["docs/control.md".to_string()],
+            "the scan still graphs the control markdown outside apg/backlog/"
+        );
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

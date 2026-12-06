@@ -1,0 +1,25 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "backlog-index",
+  "body": "The derived redb backlog index at `apg/.trans/backlog.db`: the rebuild from the item files, the board and list queries, and the rebuild-on-stale read.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.backlog-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.backlog-queue",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog.BacklogIndex",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

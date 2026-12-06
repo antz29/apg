@@ -130,6 +130,13 @@ pub fn project_delete_at(main_apg_root: &Path, name: &str) -> anyhow::Result<()>
 
     // The branch may be unmerged — delete is the explicit abandon path and
     // discarding the branch's commits is its purpose (delete-subcommand AC-c).
+    // Release the item linked to the project first: it returns to its stored
+    // pre-claim bucket with the project link cleared, so a deleted project
+    // leaves no item `doing`. Durable mode commits the item on the default
+    // branch; local mode writes the gitignored item with no commit. No linked
+    // item is a no-op, and a release failure refuses the delete rather than
+    // orphaning the item.
+    super::backlog::release(main_apg_root, name)?;
     // Worktree first, then the branch: libgit2 refuses to delete a branch
     // that is still a linked worktree's HEAD. delete_branch hard-refuses the
     // default branch again (the safety law's last line of defense).

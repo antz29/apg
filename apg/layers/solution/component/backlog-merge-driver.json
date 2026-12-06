@@ -1,0 +1,25 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "backlog-merge-driver",
+  "body": "The backlog arm of the node-file merge driver: the `.gitattributes` binding for `apg/backlog/**` and the item-markdown three-way merge that leaves a same-field conflict to the conflict-resolver.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.backlog-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.backlog-durability",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.spec_merge.merge_backlog_item",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

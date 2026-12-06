@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-sparse-rank-exhaustion",
+  "body": "`sparse_rank_between` has no integer rank strictly between equal or adjacent neighbours (`next - prev <= 1`), so it returns `prev` unchanged; exact placement then requires renumbering the destination bucket — the one case where a move rewrites more than the moved item's file. Ranks are seeded 1024 apart and midpoints reused, so exhaustion only arises after many insertions between the same pair; upgrade to a rebalance or renumber fallback when inserting between adjacent ranks must preserve exact position.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.sparse_rank_between",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

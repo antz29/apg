@@ -1,0 +1,25 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "backlog-cli",
+  "body": "The `apg backlog` subcommands over the item store, the ordering and the index.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.backlog-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.backlog-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog_cmd.cmd_backlog",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

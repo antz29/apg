@@ -477,4 +477,32 @@ mod unit {
         assert!(!matcher.is_ignored("keep.tmp"));
         assert!(!matcher.is_ignored("src/main.rs"));
     }
+
+    /// `parse_durable` reads the committed backlog-mode flag: an absent key is
+    /// `false` (local mode), an explicit boolean is that value, and a
+    /// non-boolean or malformed document is an error. Pure, no filesystem.
+    #[test]
+    fn parse_durable_absent_true_false_and_errors() {
+        assert!(!parse_durable("{}").expect("absent `durable` parses"));
+        assert!(!parse_durable(r#"{"default":"src"}"#).expect("absent `durable` parses"));
+        assert!(parse_durable(r#"{"durable": true}"#).expect("boolean true parses"));
+        assert!(!parse_durable(r#"{"durable": false}"#).expect("boolean false parses"));
+        assert!(parse_durable(r#"{"durable": "yes"}"#).is_err());
+        assert!(parse_durable(r#"{"durable": 1}"#).is_err());
+        assert!(parse_durable("{ not json").is_err());
+    }
+
+    /// The additive `durable` key: a config carrying it alongside the existing
+    /// `cache` and `ignore` fields parses into `ApgConfig` with `durable == true`
+    /// and every other field preserved — the new key disturbs nothing.
+    #[test]
+    fn config_durable_key_is_additive_and_preserves_other_fields() {
+        let json = r#"{"cache":{"project-start":"copy"},"durable":true,"ignore":["x/**"]}"#;
+        let cfg: ApgConfig =
+            serde_json::from_str(json).expect("a config carrying `durable` deserializes");
+        assert!(cfg.durable);
+        assert_eq!(cfg.ignore, ["x/**"]);
+        let cache = cfg.cache.expect("the cache section is preserved");
+        assert_eq!(cache.project_start.as_deref(), Some("copy"));
+    }
 }

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-index-staleness-limits",
+  "body": "`index_is_stale` compares the index's modification time against the newest item file's, so it catches additions and edits but not an out-of-band deletion of a non-newest item (its row lingers until the next rebuild; deleting the last item is caught by open_fresh's emptiness check), and its strict `>` can miss an edit landing in the same coarse (one-second) timestamp tick as the last rebuild. Upgrade — fold the backlog directory's modification time or an item count into the staleness check, and use `>=` — if pulled partial deletions or coarse-timestamp filesystems must be served fresh.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.index_is_stale",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

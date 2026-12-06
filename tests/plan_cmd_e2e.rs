@@ -5012,14 +5012,17 @@ mod e2e {
         let path = write_plan(&apg_root);
         let before = std::fs::read(&path).unwrap();
 
-        // Force the single write-through to fail: record a scan_meta that does
-        // not match the live git state, so the stale gate refuses the re-ingest
-        // after the whole cascade has been computed in memory.
-        testutil::write_scan_meta(
+        // Force the single write-through to fail: record a scan_meta whose
+        // content-identity key does not match the live tree, so the stale gate
+        // refuses the re-ingest after the whole cascade has been computed in
+        // memory. The verdict input is the content key, not the raw HEAD sha, so
+        // a forged sha alone would leave the scan FRESH.
+        testutil::write_scan_meta_keyed(
             &apg_root,
-            Some("0000000000000000000000000000000000000000"),
+            Some(&repo.head_sha()),
             true,
             "2026-09-07T00:00:00Z",
+            Some("0000000000000000"),
         );
 
         let err = plan_rm_at(&apg_root, "foo", true).unwrap_err();
@@ -5672,14 +5675,17 @@ mod e2e {
         let plan_path = write_plan(&apg_root);
         let before = std::fs::read(&plan_path).unwrap();
 
-        // Force the single write-through to fail: record a scan_meta that does
-        // not match the live git state, so the stale gate refuses the re-ingest
-        // after the whole cascade has been computed in memory.
-        testutil::write_scan_meta(
+        // Force the single write-through to fail: record a scan_meta whose
+        // content-identity key does not match the live tree, so the stale gate
+        // refuses the re-ingest after the whole cascade has been computed in
+        // memory. The verdict input is the content key, not the raw HEAD sha, so
+        // a forged sha alone would leave the scan FRESH.
+        testutil::write_scan_meta_keyed(
             &apg_root,
-            Some("0000000000000000000000000000000000000000"),
+            Some(&repo.head_sha()),
             true,
             "2026-09-07T00:00:00Z",
+            Some("0000000000000000"),
         );
 
         let err = with_cwd(&wt, || {

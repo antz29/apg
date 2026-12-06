@@ -1,0 +1,61 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "backlog-queue",
+  "body": "The capability that stores and orders the work queue: one item file per entry, one ordinal across five states, a sparse rank within each bucket, and a derived index rebuilt from the files.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-item-is-one-file",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-sparse-rank-keeps-a-move-to-one-file",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-one-ordinal-five-states",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-derived-index-is-never-authority",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-index-follows-the-item-files",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-now-is-unbounded",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-item-store",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-index",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-ordering",
+      "properties": {}
+    }
+  ]
+}

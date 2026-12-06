@@ -1,0 +1,60 @@
+{
+  "layer": "requirements",
+  "type": "stakeholder",
+  "name": "repo-work-queue-owner",
+  "body": "A person or team that owns a repository's work queue and relies on one durable, ordered list of the work not yet done.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-index-follows-the-item-files",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-one-ordinal-five-states",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-derived-index-is-never-authority",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-item-is-one-file",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-sparse-rank-keeps-a-move-to-one-file",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-mode-switch-keeps-every-item",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-durability-is-a-committed-mode",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-mode-key-is-additive",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-scaffold-matches-the-mode",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-now-is-unbounded",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

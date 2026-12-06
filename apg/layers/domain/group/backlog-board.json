@@ -1,0 +1,32 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "backlog-board",
+  "body": "The backlog board aggregate: the per-repo work queue, its durability modes, its project integration, and its command and tooling surface.",
+  "properties": {
+    "attribute": "core"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.service.backlog-queue",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.backlog-durability",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.backlog-project-integration",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

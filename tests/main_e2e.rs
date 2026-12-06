@@ -10456,18 +10456,17 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// A zero-target incremental scan on a scratch /tmp repo (real `apg init` +
-    /// real `apg scan`, CANDIDATE binary only —
-    /// `global.constraint.no-real-project-test`) keeps the Agent roster and the
-    /// Task→Agent `AssignedTo` rows without double-emitting the roster. An
-    /// empty commit moves HEAD with the tree untouched, so the recorded scan is
-    /// an ancestor of HEAD with an empty delta: every frontend runs UNFILTERED
-    /// (an empty target list means "no filter"), and the agent frontend is the
-    /// roster's sole source. Without the `run_pipeline` guard a zero-target delta
-    /// re-emitted the previous roster on top of that unfiltered emission — every
-    /// Agent identity streamed twice, its one-source invariant broken — and
-    /// this pins the single-emitter outcome alongside the plan task's
-    /// `--assigned-to` row.
+    /// An incremental scan on a scratch /tmp repo (real `apg init` + real
+    /// `apg scan`, CANDIDATE binary only — `global.constraint.no-real-project-test`)
+    /// keeps the Agent roster and the Task→Agent `AssignedTo` rows without
+    /// double-emitting the roster. Under the content-key freshness model an
+    /// empty commit no longer stales the graph (its tree is unchanged, so the
+    /// content key matches); staleness is driven here by a real non-source
+    /// content change (an untracked file). The scan takes the incremental path
+    /// with a single target file, the frontends run, and the agent frontend /
+    /// cached-roster re-emit must leave exactly one Agent row: the single-emitter
+    /// invariant the `run_pipeline` guard preserves, pinned here alongside the
+    /// plan task's `--assigned-to` row.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo scanned by the candidate binary); run via cargo test-e2e"]
     fn zero_target_incremental_scan_keeps_the_agent_roster_without_duplicates() {
@@ -10545,9 +10544,12 @@ mod e2e {
             ],
         );
 
-        // Move HEAD without touching the tree: the recorded scan is an ancestor
-        // of HEAD with an empty delta, so the scan is a zero-target incremental
-        // one and every frontend runs unfiltered.
+        // Advance HEAD with an empty commit so the recorded scan (the branch's
+        // seeded main scan) is an ANCESTOR of HEAD — the incremental (not the
+        // recorded-AT-HEAD warm) verdict. The empty commit alone no longer
+        // stales the graph under the content-key model, so a real non-source
+        // content change drives staleness: an untracked file moves the content
+        // key (and the git status delta) without touching any source symbol.
         let repo = git2::Repository::open(&wt).unwrap();
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         let sig = repo.signature().unwrap();
@@ -10560,25 +10562,27 @@ mod e2e {
             &[&head],
         )
         .unwrap();
+        std::fs::write(wt.join("notes.txt"), "scratch note\n").unwrap();
 
         let scan_stderr = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
-            scan_stderr.contains("[scan] incremental: 0 target file(s),"),
-            "the empty commit must drive the zero-target incremental path: {scan_stderr}"
+            scan_stderr.contains("[scan] incremental: 1 target file(s),"),
+            "the non-source content change must drive the single-target incremental path: {scan_stderr}"
         );
         assert!(
             scan_stderr.contains("[scan] running agent frontend"),
-            "the zero-target scan must emit the roster through the agent frontend: {scan_stderr}"
+            "the incremental scan must emit the roster through the agent frontend: {scan_stderr}"
         );
 
         // The roster is emitted exactly once — the agent frontend's own
-        // unfiltered emission, never a second pipeline re-emit.
+        // emission beside the cached-roster re-emit, never both for the same
+        // identity.
         assert_eq!(
             db_query(&wt, "MATCH (a:Agent) RETURN a.fqn"),
             vec![vec!["agent.implementer".to_string()]],
-            "the zero-target scan must keep exactly one Agent row, not double-emit it"
+            "the incremental scan must keep exactly one Agent row, not double-emit it"
         );
-        // The plan task's assignment survives the zero-target incremental scan.
+        // The plan task's assignment survives the incremental scan.
         assert_eq!(
             db_query(
                 &wt,
@@ -10588,7 +10592,7 @@ mod e2e {
                 "demo/plan.phase-01.task-1".to_string(),
                 "agent.implementer".to_string(),
             ]],
-            "the Task→Agent AssignedTo row must survive the zero-target incremental scan"
+            "the Task→Agent AssignedTo row must survive the incremental scan"
         );
 
         let _ = std::fs::remove_dir_all(&base);

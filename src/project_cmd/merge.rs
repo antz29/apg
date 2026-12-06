@@ -17,6 +17,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use anyhow::Context;
+
 use crate::artifacts::{ArtifactDb, parse_args};
 use crate::git;
 use crate::layers::{self, NodeFile};
@@ -184,6 +186,28 @@ pub fn project_merge_at(
     // branch graph.
     merge_strength_check(&wt_apg, name)?;
 
+    // Backlog completion: resolve the `doing` item linked to this project
+    // before landing, so a refusal (an unreadable item, or more than one link)
+    // happens before the default branch is touched. Durable mode stages the
+    // rendered terminal markdown into the squashed merge commit below; local
+    // mode writes it to the main working tree after the post-rebuild guard
+    // succeeds, with no extra commit. A project with no linked item is
+    // unchanged.
+    let linked = super::backlog::find_linked(main_apg_root, name)?;
+    let completion = match &linked {
+        Some(id) => Some((
+            id.clone(),
+            super::backlog::terminal_markdown(main_apg_root, id)?,
+        )),
+        None => None,
+    };
+    let completion_tracked = completion.as_ref().is_some_and(|(id, _)| {
+        !git::path_is_ignored(
+            &identity.main_root,
+            &super::backlog::item_path(main_apg_root, id),
+        )
+    });
+
     // Squash-land the project onto the default branch (git2, from the main
     // checkout): exactly one squashed commit whose single parent is the
     // pre-merge tip and whose tree is the merged tree. Never a fast-forward and
@@ -206,7 +230,24 @@ pub fn project_merge_at(
             wt_dir.display()
         );
     }
-    land_squashed_merge(&repo, &head_commit, &their, name, default, &wt_dir)?;
+    let landed_completion: Option<(std::path::PathBuf, &str)> = if completion_tracked {
+        completion
+            .as_ref()
+            .map(|(id, markdown)| (super::backlog::item_rel(id), markdown.as_str()))
+    } else {
+        None
+    };
+    land_squashed_merge(
+        &repo,
+        &head_commit,
+        &their,
+        name,
+        default,
+        &wt_dir,
+        landed_completion
+            .as_ref()
+            .map(|(path, markdown)| (path.as_path(), *markdown)),
+    )?;
 
     // Main rebuild: a forced, full-load scan on main, and it is unconditional —
     // every change-set (a spec-only one included) takes this same rebuild, with
@@ -271,6 +312,17 @@ pub fn project_merge_at(
             "the post-merge rebuild or its spec validation failed after merging `{name}` — the merge is unlanded: the default branch was reset to the pre-merge commit {pre_merge} and main's derived graph discarded where it no longer matched. Fix: re-run `apg project merge {name}`. Rebuild/validation error: {err}"
         );
     }
+    // Local mode: the completed item is gitignored and never entered the merge
+    // commit, so write it to the main working tree now that the rebuild and its
+    // guard have proved the merge landed — no extra commit. Durable mode already
+    // landed it inside the squashed merge commit above.
+    if let Some((id, markdown)) = &completion
+        && !completion_tracked
+    {
+        let path = super::backlog::item_path(main_apg_root, id);
+        std::fs::write(&path, markdown)
+            .with_context(|| format!("writing the completed backlog item `{}`", path.display()))?;
+    }
     git::remove_worktree(&identity.main_root, name)?;
     git::delete_branch(&identity.main_root, name)?;
     // The project is gone, so its registry row goes too — after the merge and
@@ -294,10 +346,11 @@ pub fn project_merge_at(
 /// commit**: compute the merged tree with [`git2::Repository::merge_commits`]
 /// (a conflict is a hard refusal), refuse when that tree equals the default
 /// branch's tree (the change-set is already landed, so a commit would be an
-/// empty duplicate), then commit the tree with the pre-merge tip
-/// (`head_commit`) as its **single parent** and force the checkout to follow.
-/// Never moves the branch ref as a fast-forward and never creates a two-parent
-/// commit, so every change-set is one commit on the default branch.
+/// empty duplicate), optionally stage the completed backlog item into the same
+/// merged index, then commit the tree with the pre-merge tip (`head_commit`) as
+/// its **single parent** and force the checkout to follow. Never moves the
+/// branch ref as a fast-forward and never creates a two-parent commit, so every
+/// change-set is one commit on the default branch — the completion included.
 fn land_squashed_merge(
     repo: &git2::Repository,
     head_commit: &git2::Commit<'_>,
@@ -305,6 +358,7 @@ fn land_squashed_merge(
     name: &str,
     default: &str,
     wt_dir: &Path,
+    completion: Option<(&Path, &str)>,
 ) -> anyhow::Result<()> {
     let mut index = repo.merge_commits(head_commit, their, None)?;
     if index.has_conflicts() {
@@ -312,13 +366,39 @@ fn land_squashed_merge(
             "refused: merging `{name}` into `{default}` conflicts. Fix: resolve the conflicts manually (`git status` shows them), commit the merge, then re-run `apg project merge {name}` (or rebase `{name}` onto `{default}` first)."
         );
     }
-    let tree_id = index.write_tree_to(repo)?;
-    if tree_id == head_commit.tree_id() {
+    // Tree equality is judged on the pure merged tree, before the completion is
+    // staged, so an already-landed change-set still refuses rather than landing
+    // a commit that only marks the item done.
+    if index.write_tree_to(repo)? == head_commit.tree_id() {
         anyhow::bail!(
             "nothing to merge: project `{name}`'s merged tree equals `{default}`'s tree — the change-set is already landed, so a squashed commit would be an empty duplicate. Fix: commit new changes inside {} (or abandon the project with `apg project delete {name}`), then re-run `apg project merge {name}`.",
             wt_dir.display()
         );
     }
+    // Stage the terminal backlog item into the same merged index before the
+    // tree is written, so the item reaches `done` with `reason: merged` in this
+    // one squashed commit — never a second commit. The blob is written into the
+    // repository and the merged (bare, in-memory) index gains the entry; the
+    // index is not repository-attached, so the blob is written explicitly
+    // rather than through `Index::add_frombuffer`.
+    if let Some((path, markdown)) = completion {
+        let entry = git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            file_size: markdown.len() as u32,
+            id: repo.blob(markdown.as_bytes())?,
+            flags: 0,
+            flags_extended: 0,
+            path: path.to_string_lossy().replace('\\', "/").into_bytes(),
+        };
+        index.add(&entry)?;
+    }
+    let tree_id = index.write_tree_to(repo)?;
     let tree = repo.find_tree(tree_id)?;
     let msg = format!("Squash project {name} (verify gate passed)");
     let sig = repo

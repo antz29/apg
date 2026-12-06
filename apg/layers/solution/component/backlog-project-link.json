@@ -1,0 +1,25 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "backlog-project-link",
+  "body": "The item-to-project link: start, delete and merge claim, release and complete an item, with the claim's write on the default branch and, in durable mode, its single local commit.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.backlog-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.backlog-project-integration",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.project_cmd.backlog.claim",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

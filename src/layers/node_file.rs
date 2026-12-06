@@ -158,6 +158,12 @@ pub fn fqn(layer: Layer, node_type: &str, name: &str) -> String {
 ///
 /// Returns the written file's path. Nothing here treats a `properties` key as
 /// identity — short ids are metadata, stored verbatim.
+/// Serialize one node file to its canonical text form — the pretty JSON
+/// [`write_node`] writes and the `apg spec merge-driver` lands in git's `%A`.
+pub fn render_node(node: &NodeFile) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(node)
+}
+
 pub fn write_node(apg_root: &Path, node: &NodeFile) -> anyhow::Result<PathBuf> {
     let layer = Layer::ALL
         .iter()
@@ -183,7 +189,7 @@ pub fn write_node(apg_root: &Path, node: &NodeFile) -> anyhow::Result<PathBuf> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, serde_json::to_string_pretty(node)?)?;
+    std::fs::write(&path, render_node(node)?)?;
     Ok(path)
 }
 

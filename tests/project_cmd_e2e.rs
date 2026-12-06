@@ -1204,6 +1204,72 @@ fn warm_run(repo_dir: &Path, home: &Path, args: &[&str]) -> std::process::Output
         .output()
 }
 
+/// The complete durable-spec merge-driver `.gitattributes` binding: both the
+/// `apg/layers/**` node files and the `apg/backlog/**` items, exactly what
+/// [`apg::install::scaffold_merge_driver`] writes. A fixture that pre-commits
+/// this makes `project start`'s merge-driver self-heal a no-op (a fixture that
+/// committed only the layers line leaves the backlog binding to be added as an
+/// extra tracked-file commit before the claim).
+const MERGE_DRIVER_ATTRIBUTES: &str =
+    "apg/layers/** merge=apg-durable-node\napg/backlog/** merge=apg-durable-node\n";
+
+/// A durable-mode scratch repo driven by the REAL candidate binary: the
+/// committed `apg/config.json` carries `durable: true` plus the
+/// `apg/backlog/**` scan-exclusion glob, the merge-driver binding is already
+/// committed (so `project start`'s self-heals are no-ops), and one tracked
+/// `apg/backlog/<item>.md` sits in `state`.
+fn durable_scratch(tag: &str, item: &str, state: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let (base, repo_dir, home) = warm_scratch(tag);
+    std::fs::write(repo_dir.join(".gitattributes"), MERGE_DRIVER_ATTRIBUTES).unwrap();
+    std::fs::write(
+        repo_dir.join(specs::LAYOUT).join("config.json"),
+        format!(
+            "{{\n  \"default\": \"src\",\n  \"types\": [],\n  \"version\": \"{}\",\n  \"durable\": true,\n  \"ignore\": [\"apg/backlog/**\"]\n}}\n",
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .unwrap();
+    let backlog = repo_dir.join(specs::LAYOUT).join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{item}.md")),
+        format!("---\nstate: {state}\nrank: 10\n---\n{item} body\n"),
+    )
+    .unwrap();
+    warm_commit_all(&repo_dir, "durable backlog fixture");
+    (base, repo_dir, home)
+}
+
+/// The backlog item `id` as committed at `commit` — read from the commit's
+/// tree, never the working tree.
+fn item_at(
+    repo: &git2::Repository,
+    commit: &git2::Commit<'_>,
+    id: &str,
+) -> apg::backlog::BacklogItem {
+    let path = format!("apg/backlog/{id}.md");
+    let entry = commit
+        .tree()
+        .unwrap()
+        .get_path(Path::new(&path))
+        .unwrap_or_else(|e| panic!("{path} absent from commit {}: {e}", commit.id()));
+    let blob = repo.find_blob(entry.id()).unwrap();
+    apg::backlog::BacklogItem::parse(
+        Path::new(&path),
+        std::str::from_utf8(blob.content()).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Every commit reachable from `tip` but not from `base` — the delta a single
+/// operation added to the default branch.
+fn commits_between(repo: &git2::Repository, tip: git2::Oid, base: git2::Oid) -> Vec<git2::Oid> {
+    let mut walk = repo.revwalk().unwrap();
+    walk.push(tip).unwrap();
+    walk.hide(base).unwrap();
+    walk.map(|id| id.unwrap()).collect()
+}
+
 /// Every node and relationship row of the checkout's `db.lbug`, opened
 /// **read-only**, as canonical `table`-qualified strings — the database-side
 /// record set (code nodes/edges and the authored/transient rows) a full scan,
@@ -1856,8 +1922,8 @@ mod e2e {
         assert!(ignore2.contains("apg/.scratch/"), "{ignore2}");
         assert_eq!(
             testutil::commit_count(&repo2.root),
-            before + 2,
-            "self-heal must commit the .gitignore scaffold and the .gitattributes merge-driver binding"
+            before + 3,
+            "self-heal must commit the .gitignore scaffold, the .gitattributes merge-driver binding, and the backlog layout scaffold"
         );
         assert!(repo2.is_clean(), "self-heal must commit the scaffold");
         assert!(wt2.join(specs::LAYOUT).join(specs::SCRATCH).is_dir());
@@ -1894,8 +1960,8 @@ mod e2e {
         );
         assert_eq!(
             testutil::commit_count(&repo.root),
-            before + 1,
-            "the entry was already committed — start commits only the .gitattributes merge-driver binding"
+            before + 2,
+            "the entry was already committed — start commits the .gitattributes merge-driver binding and the backlog layout scaffold"
         );
         assert!(
             repo.is_clean(),
@@ -1927,8 +1993,8 @@ mod e2e {
         assert!(ignore2.contains("apg/.scratch/"), "{ignore2}");
         assert_eq!(
             testutil::commit_count(&repo2.root),
-            before2 + 2,
-            "the scaffold must commit the .gitignore scaffold and the .gitattributes merge-driver binding"
+            before2 + 3,
+            "the scaffold must commit the .gitignore scaffold, the .gitattributes merge-driver binding, and the backlog layout scaffold"
         );
         assert!(
             repo2.is_clean(),
@@ -3602,10 +3668,12 @@ mod e2e {
             "code/seed.scan.jsonl",
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
-        // The fixture already carries the merge-driver binding, so start's
-        // self-heal commits nothing and the scan stays fresh for main's HEAD —
-        // the pre-merge index this test expects to be KEPT.
-        repo.write(".gitattributes", "apg/layers/** merge=apg-durable-node\n");
+        // The fixture already carries the merge-driver binding and the backlog
+        // layout (mode + scan-exclusion config), so start's self-heal commits
+        // nothing and the scan stays fresh for main's HEAD — the pre-merge
+        // index this test expects to be KEPT.
+        repo.write(".gitattributes", MERGE_DRIVER_ATTRIBUTES);
+        apg::install::scaffold_backlog_layout(&repo.root).unwrap();
         repo.commit_all("seed code");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
@@ -4560,10 +4628,12 @@ mod e2e {
             "code/seed.scan.jsonl",
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
-        // The fixture already carries the merge-driver binding, so start's
-        // self-heal commits nothing and the scan stays fresh for main's HEAD —
-        // the pre-merge index this test expects to be KEPT.
-        repo.write(".gitattributes", "apg/layers/** merge=apg-durable-node\n");
+        // The fixture already carries the merge-driver binding and the backlog
+        // layout (mode + scan-exclusion config), so start's self-heal commits
+        // nothing and the scan stays fresh for main's HEAD — the pre-merge
+        // index this test expects to be KEPT.
+        repo.write(".gitattributes", MERGE_DRIVER_ATTRIBUTES);
+        apg::install::scaffold_backlog_layout(&repo.root).unwrap();
         repo.commit_all("seed code");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
@@ -4651,9 +4721,16 @@ mod e2e {
             err.contains("graph is stale (recorded ") && err.contains("; differing: "),
             "the freshness arm must name the stale graph and its differing inputs: {err}"
         );
+        // The stale-graph line names the recorded and current HEADs, while the
+        // backlog-blind verdict names the content/authorship inputs among the
+        // differing inputs — the raw HEAD sha is never a differing label.
         assert!(
-            err.contains("sha"),
-            "the moved HEAD sha must be named among the differing inputs: {err}"
+            err.contains("recorded ") && err.contains(", current "),
+            "the stale-graph line must name the recorded and current HEADs: {err}"
+        );
+        assert!(
+            err.contains("content key") || err.contains("authored digest"),
+            "the differing inputs must name the non-backlog content change: {err}"
         );
         assert!(
             !err.contains("dropped Language root(s)"),
@@ -7058,7 +7135,7 @@ mod e2e {
             let main_cache = repo.apg_root().join(specs::TRANS).join("cache");
             let main_contents = tree_contents(&main_cache);
 
-            let wt = project_start_at_with(&repo.apg_root(), "demo", Some(policy)).unwrap();
+            let wt = project_start_at_with(&repo.apg_root(), "demo", Some(policy), None).unwrap();
             let wt_cache = wt.join(specs::LAYOUT).join(specs::TRANS).join("cache");
             assert!(
                 wt_cache.is_dir(),
@@ -7100,7 +7177,7 @@ mod e2e {
         let main_cache = repo.apg_root().join(specs::TRANS).join("cache");
         assert!(main_cache.is_dir(), "the fixture must seed main's cache");
 
-        let wt = project_start_at_with(&repo.apg_root(), "demo", Some("skip")).unwrap();
+        let wt = project_start_at_with(&repo.apg_root(), "demo", Some("skip"), None).unwrap();
         let wt_cache = wt.join(specs::LAYOUT).join(specs::TRANS).join("cache");
         assert!(
             !wt_cache.exists(),
@@ -7265,15 +7342,13 @@ mod e2e {
     fn project_start_seeds_fact_rows_so_the_worktree_first_scan_is_incremental() {
         let (base, repo_dir, home) = warm_scratch("seed-rows");
 
-        // A realised `apg init` repo already carries the merge-driver binding.
-        // Commit it before the scan so start's self-heal commits nothing and
-        // the seeded scan record's content key still matches the branch HEAD —
-        // the splice path this test pins.
-        std::fs::write(
-            repo_dir.join(".gitattributes"),
-            "apg/layers/** merge=apg-durable-node\n",
-        )
-        .unwrap();
+        // A realised `apg init` repo already carries the merge-driver binding
+        // and the backlog layout (mode + scan-exclusion config). Commit both
+        // before the scan so start's self-heal commits nothing and the seeded
+        // scan record's content key still matches the branch HEAD — the splice
+        // path this test pins.
+        std::fs::write(repo_dir.join(".gitattributes"), MERGE_DRIVER_ATTRIBUTES).unwrap();
+        apg::install::scaffold_backlog_layout(&repo_dir).unwrap();
         warm_commit_all(&repo_dir, "add merge-driver binding");
 
         // (1) Cold full scan of main: records main's refs/manifest, scan record
@@ -8709,5 +8784,292 @@ mod e2e {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ------------------------------------------------------------------
+    // phase-9 backlog project integration: start --claim / delete release /
+    // merge completion, in durable mode against scratch /tmp repos and
+    // asserted from each commit's tree (never the working tree).
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_start_claim_commits_the_item_to_doing_in_one_local_commit() {
+        let (base, repo_dir, home) = durable_scratch("claim-life", "life-item", "next");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let pre = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            item_at(&repo, &pre, "life-item").state,
+            apg::backlog::BacklogState::Next,
+            "the fixture item starts in `next`"
+        );
+
+        let start = warm_run(
+            &repo_dir,
+            &home,
+            &["project", "start", "life", "--claim", "life-item"],
+        );
+        assert!(
+            start.status.success(),
+            "project start --claim: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        // Exactly one local commit on the default branch: the claim commit,
+        // parented on the pre-claim tip.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let claim = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            commits_between(&repo, claim.id(), pre.id()),
+            vec![claim.id()],
+            "start --claim adds exactly one commit to the default branch"
+        );
+        assert_eq!(claim.parent_count(), 1);
+        assert_eq!(claim.parent(0).unwrap().id(), pre.id());
+
+        // The claim commit's tree carries the item in `doing`, linked and with
+        // its pre-claim bucket recorded.
+        let claimed = item_at(&repo, &claim, "life-item");
+        assert_eq!(claimed.state, apg::backlog::BacklogState::Doing);
+        assert_eq!(claimed.project.as_deref(), Some("life"));
+        assert_eq!(
+            claimed.bucket,
+            Some(apg::backlog::BacklogState::Next),
+            "the pre-claim bucket is recorded for release"
+        );
+        // The pre-claim commit still carries the untouched item.
+        assert_eq!(
+            item_at(&repo, &pre, "life-item").state,
+            apg::backlog::BacklogState::Next
+        );
+
+        // The new project branch inherits the claim commit: its tip IS that
+        // commit, so the branch is cut from the tree that carries the claim.
+        let branch = repo.find_branch("life", git2::BranchType::Local).unwrap();
+        let branch_tip = branch.get().peel_to_commit().unwrap();
+        assert_eq!(
+            branch_tip.id(),
+            claim.id(),
+            "the project branch is cut from the commit that carries the claim"
+        );
+        assert_eq!(
+            item_at(&repo, &branch_tip, "life-item").state,
+            apg::backlog::BacklogState::Doing
+        );
+
+        // Nothing was pushed: the scratch repo has no remote at all.
+        assert_eq!(
+            repo.remotes().unwrap().len(),
+            0,
+            "the claim is local-only: nothing was pushed"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_delete_releases_the_claimed_item_to_its_prior_bucket() {
+        let (base, repo_dir, home) = durable_scratch("delete-life", "del-item", "now");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(
+            &repo_dir,
+            &home,
+            &["project", "start", "abandon", "--claim", "del-item"],
+        );
+        assert!(
+            start.status.success(),
+            "project start --claim: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let claimed = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            item_at(&repo, &claimed, "del-item").state,
+            apg::backlog::BacklogState::Doing
+        );
+
+        let delete = warm_run(&repo_dir, &home, &["project", "delete", "abandon"]);
+        assert!(
+            delete.status.success(),
+            "project delete: {}{}",
+            String::from_utf8_lossy(&delete.stdout),
+            String::from_utf8_lossy(&delete.stderr)
+        );
+
+        // The release is one local commit on the default branch whose tree
+        // restores the item to its stored bucket with the link cleared.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let released_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            commits_between(&repo, released_commit.id(), claimed.id()),
+            vec![released_commit.id()],
+            "delete release adds exactly one commit to the default branch"
+        );
+        let released = item_at(&repo, &released_commit, "del-item");
+        assert_eq!(released.state, apg::backlog::BacklogState::Now);
+        assert_eq!(released.project, None, "the project link is cleared");
+        assert_eq!(
+            released.bucket, None,
+            "the release bucket is consumed, not carried"
+        );
+        assert!(
+            !repo_dir
+                .join(specs::LAYOUT)
+                .join(".worktrees")
+                .join("abandon")
+                .exists(),
+            "the deleted project's worktree is removed"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_merge_lands_the_completed_item_inside_the_single_squash_commit() {
+        let (base, repo_dir, home) = durable_scratch("merge-life", "merge-item", "next");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(
+            &repo_dir,
+            &home,
+            &["project", "start", "blife", "--claim", "merge-item"],
+        );
+        assert!(
+            start.status.success(),
+            "project start --claim: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        let wt_apg = repo_dir
+            .join(specs::LAYOUT)
+            .join(".worktrees")
+            .join("blife")
+            .join(specs::LAYOUT);
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let pre_merge = repo.head().unwrap().peel_to_commit().unwrap();
+
+        // One branch commit: the whole-model-valid spec plus a verify-passing
+        // plan (one Satisfies'd phase, one task over the implemented-by
+        // target) — exactly the merge fixture the CLI round trip uses.
+        write_spec_node(&wt_apg, "go.scratch/a.A");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("blife.jsonl");
+        artifacts::write_jsonl_and_reingest(
+            &wt_apg,
+            &plan_path,
+            "blife",
+            &[
+                Record::Plan {
+                    fqn: "blife/plan".into(),
+                    title: "Blife plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "blife/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the landed spec".into(),
+                    status: "pending".into(),
+                },
+                Record::Contains {
+                    from: "blife/plan".into(),
+                    to: "blife/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "blife/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
+                Record::Task {
+                    fqn: "blife/plan.phase-01.task-1".into(),
+                    title: "touch go.scratch/a.A".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "blife/plan.phase-01.task-1".into(),
+                    to: "go.scratch/a.A".into(),
+                },
+                Record::Contains {
+                    from: "blife/plan.phase-01".into(),
+                    to: "blife/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // The branch still carries the item `doing`; the completion is the
+        // merge's act, not something already on the branch.
+        let branch_tip = repo
+            .find_branch("blife", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap();
+        assert_eq!(
+            item_at(&repo, &branch_tip, "merge-item").state,
+            apg::backlog::BacklogState::Doing
+        );
+        assert_eq!(
+            commits_between(&repo, branch_tip.id(), pre_merge.id()).len(),
+            1,
+            "the branch authors exactly one commit beyond the claim"
+        );
+
+        let merge = warm_run(&repo_dir, &home, &["project", "merge", "blife"]);
+        assert!(
+            merge.status.success(),
+            "project merge: {}{}",
+            String::from_utf8_lossy(&merge.stdout),
+            String::from_utf8_lossy(&merge.stderr)
+        );
+
+        // Exactly one squashed landing commit: single parent = the pre-merge
+        // tip, so the completion is inside it — never a second commit.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let landed = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            commits_between(&repo, landed.id(), pre_merge.id()),
+            vec![landed.id()],
+            "the merge is exactly one commit beyond the pre-merge tip"
+        );
+        assert_eq!(landed.parent_count(), 1);
+        assert_eq!(landed.parent(0).unwrap().id(), pre_merge.id());
+
+        // The merge commit's TREE carries the completed item.
+        let completed = item_at(&repo, &landed, "merge-item");
+        assert_eq!(completed.state, apg::backlog::BacklogState::Done);
+        assert_eq!(
+            completed.reason,
+            Some(apg::backlog::BacklogReason::Merged),
+            "the merge records `reason: merged` inside the landing commit"
+        );
+        assert_eq!(completed.project, None);
+        assert_eq!(completed.bucket, None);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

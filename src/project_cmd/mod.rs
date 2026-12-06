@@ -69,6 +69,7 @@ use std::path::PathBuf;
 use crate::git;
 use crate::specs;
 
+pub mod backlog;
 pub mod cache_copy;
 pub mod delete;
 pub mod merge;
