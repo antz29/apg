@@ -9,6 +9,199 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.36.0
+
+Minor release: **the main-checkout backlog queue** (B1), a **reduced —
+breaking — scan CLI**, **frontend options moved into `apg/config.json`** (D22,
+new [`SCANNER.md`](SCANNER.md)), **generalised distributed agent templates**
+(D21), and a **docs/suite-parity release-readiness** pass. Landed across the
+`backlog-board`, `scan-filter-reduction`, `scan-frontend-options` (D22),
+`d21-template-genericity` (D21) and `release-readiness` change-sets.
+
+**Breaking change — the scan CLI is flagless.** `apg scan` is now
+`apg scan [dir] [--no-progress] [--force]`. The `--language`, `--exclude-path`
+and `--module` flags and the positional blacklist are removed: every installed
+frontend runs over the whole scan root, narrowed only by the built-in prunes
+(`.gitignore`, `.git`, `target`, `node_modules`, `.worktrees`, the top-level
+`apg/` layout) and the committed `apg/config.json` `ignore` list. Any script
+that passed those flags must move its selection into the config `ignore` list
+(or a per-frontend option, below). `--no-progress` and `--force` are unchanged:
+`--force` is still a true rebuild that bypasses both reuse paths without
+touching the fact store or `apg/layers/**`.
+
+**Built-in-only `code_type` classification.** Code-type classification is now
+built-in-only: the config no longer defines `default`/`types`/`structural`, and
+a legacy config that still carries them is accepted but ignored and classified
+by the same built-in rules (`src`, `test`, `generated`, `external`, plus `docs`
+for Markdown/agent files and `config` for the structural streams).
+
+**Frontend options in `apg/config.json` (D22).** The core scan CLI carries no
+frontend-specific flag. Each scanner reads its own `frontends.<id>` object
+through the `APG_CONFIG` environment variable (that object's JSON text, `{}`
+when absent); the core names no frontend property, never re-parses an option,
+and the stale `pylib` `--no-build-scripts` no-op tolerance is gone. The example
+`build-scripts`/`dialect`/`copy-path` options now live there, and the new
+`SCANNER.md` documents the scanner interface — invocation, the `APG_CONFIG`
+channel, the JSONL stream, stderr and exit status — so a frontend can be built
+and hosted independently.
+
+**Backlog queue (B1).** The main checkout gains a prioritisation queue: one
+`apg/backlog/<id>.md` item file per entry (the file name is the identity),
+ordered by a per-state rank across five states (`later`, `next`, `now`, `doing`,
+`done`) and served through the disposable `apg/.trans/backlog.db` index, which
+is re-derived from the item files on every read so a pulled or hand-edited item
+appears without a manual rebuild. The queue is authored through
+`apg backlog add|move|rm|update|promote|complete` beside `sync`/`rebuild`/`lint`,
+and the suite ships `apg_backlog` (board/list) plus `apg_backlog_add`,
+`apg_backlog_move`, `apg_backlog_update`, `apg_backlog_rm` and
+`apg_backlog_promote`, granted to the navigator. A committed `durable` flag
+selects durable (tracked) or local (gitignored) mode; both modes exclude
+`apg/backlog/**` from scanning, and the freshness key is backlog-blind so a
+backlog-only commit leaves the graph fresh. `apg init` (and `apg project start`'s
+self-heal) heals the layout additively — the `durable` flag, the
+`apg/backlog/**` ignore glob, the local `.gitignore` entry, the whole tracked
+set switched in one step, and the `apg/backlog/** merge=apg-durable-node`
+`.gitattributes` binding registered to the same merge driver as `apg/layers/**`.
+The project lifecycle integrates with the queue: `apg project start --claim
+<item-id>` claims an item into `doing` (one local commit in durable mode) before
+the worktree is cut, `apg project delete` releases it to its stored pre-claim
+bucket, and `apg project merge` lands it as `done` with `reason: merged` inside
+the single squashed merge commit. The suite's `apg_project` tool forwards
+`claim` on `start`.
+
+**Template genericity (D21).** The distributed agent templates no longer leak
+this repository's build/gate specifics into every project: the navigator's
+gate/build paragraph and tracked-file inventory, the three writers' shared
+ownership paragraph, and agent-builder's unlabelled example fragments were
+generalised or explicitly framed, while agent-builder's guarded parts, the
+navigator frontmatter/allowlist and the pinned prose were preserved. The
+regression pin
+`install::tests::unit::distributed_agent_templates_carry_no_unframed_repo_specific_marker`
+guards the corpus, and the durable spec gains
+`requirements.requirement.prompt-corpus-repo-generic` /
+`solution.constraint.prompt-corpus-repo-generic`.
+
+**Docs and suite parity (release-readiness).** `AGENTS.md`, `README.md` and the
+navigator template were reconciled with the shipped behaviour: built-in-only
+`code_type`, the complete suite-tool lists, the Rust `tests.rs` test marker, and
+the config `version`/`context` keys. The navigator's six `apg_backlog*` grants
+and their usage line landed, and the D18 pin now also covers them;
+`apg_project start --claim` gained its suite forwarding, description and
+bun/boundary tests.
+
+**Verification.** The release gate `scripts/gate.sh --e2e-full` is run at this
+release HEAD; it exercises the release-version guards that read the version
+surfaces from disk, the complete cargo e2e tier (real-frontend acceptance scans
+included), the suite type check, `bun test`, `node --test`, and the
+opencode-suite boundary e2e. It is also the verification step recorded for D21
+and D22.
+
+**No durable-spec model change — no migration required.** The release adds
+durable-spec *content* but no layer, node type or edge kind. The backlog is a
+file store plus config and tools — not a spec layer — so no `### Migration`
+subsection is emitted and `apg init` re-slices an empty migration range. The
+layout additions (the `durable` flag, the `apg/backlog/**` ignore glob and merge
+binding, and the local `.gitignore` entry) are healed additively by the normal
+post-install `apg init`; a checkout that runs it needs no manual migration.
+
+**Known limitations (accepted).** `apg/.scratch/defects.md` was reviewed before
+this cut: **no `Open` item remains** — D21 (`342dc6bf6`) and D22 (`fd450e84b`)
+are fixed, and this release gate is their verification. The items below are the
+tracker's accepted / out-of-scope entries, carried with their reasons:
+
+- **Rust-frontend macro-argument call extraction** — needs macro expansion in the
+  rust-analyzer-based frontend; belongs to a rust-frontend change-set.
+- **Scan-performance programme** (02 double ingest, 04/09 status walks, 11 Java
+  O(all), 12 whole-DB copy, 13 universe materialisation; 03/05/06/07/08
+  unreverified) — performance, not stability; a measured programme of its own,
+  not a patch release.
+- **B3 git-out-of-shell** — the only Wave-B item still feature/design with no
+  code (move git out of the agent shell grants into binary verbs). U2 context
+  budget shipped in v0.34.0, B2 conflict resolution in v0.35.0, B1 backlog board
+  in this release.
+- **LadybugDB 0.22.3 rel-group mis-bind workaround** — external engine defect;
+  keep the predicate per
+  `implementation.note.seed-authored-digest-labels-pinned-workaround` until a
+  future engine fixes endpoint binding.
+- **Implementation-note limits (stability-adjacent)** — accepted with upgrade
+  conditions recorded: `freshness-five-read-only-opens`,
+  `freshness-facts-reads-extra-handles`,
+  `freshness-read-failure-omits-transient-terminal-kind`,
+  `contention-reachable-only-via-real-unreadable-db`,
+  `merge-rollback-reset-failure-leaves-landed`,
+  `merge-strength-opens-branch-db-under-spec-lock`,
+  `scratch-guard-join-has-no-timeout`, `inverse-hold-flock-inode-identity`,
+  `kill-write-pre-commit-only`, `registry-write-fails-init`,
+  `record-reproduces-language-modules-vacuity-and-misses`,
+  `real-scan-force-is-production-default-only`,
+  `rebuild-frontends-may-not-force-recompile`, plus the carried
+  `seed-reanchor-state-only` / `seed-reanchor-skips-fact-store-record`.
+- **Backlog-subsystem limits (new in v0.36.0)** — accepted with upgrade
+  conditions recorded: `backlog-index-staleness-limits` (an out-of-band
+  deletion of a non-newest item lingers until the next rebuild; a strict `>`
+  can miss an edit in the same one-second tick as the last rebuild),
+  `backlog-load-dir-limits` (a missing `apg/backlog` reads as an empty queue;
+  `load_dir` is id-ordered, not rank-ordered),
+  `backlog-sparse-rank-exhaustion` (an exact-boundary move renumbers the
+  destination bucket), `backlog-promote-to-done-reason` (a bare `doing→done`
+  promotion leaves `reason: None`, which lint flags),
+  `backlog-merge-body-complexity` (O(n·m) LCS over item bodies),
+  `backlog-claim-push-and-fixture-coverage` (the claim's "never push" and the
+  self-heal path are covered by scratch-repo fixtures, not a configured remote).
+- **`registry_merge_removes_the_project_row` has no `implemented-by`
+  claimant** — completeness, not a defect (the model requires uniqueness, not
+  mandatory coverage).
+- **Build budget candidate (3), incremental retention** (`CARGO_INCREMENTAL=0`
+  in the gate / pruning `target/debug/incremental`) — not adopted:
+  `incremental/` lives inside the target root, so `--reclaim` removes it
+  wholesale; disabling incremental would slow every gate run to save a small
+  share of the tree, and choosing "disable" over "prune" without a measurement
+  is an unmeasured policy call. Revisit in a measured build-performance
+  change-set.
+- **Terminal presence-probe failure keeps the `CONTENDED` verdict label**
+  (D3-adjacent asymmetry) — after D3 the snapshot-read arm names a terminal
+  read's cause with no contention label, while `staleness_line`'s `db_presence`
+  `Err` branch still prints `CONTENDED (database … unreadable: cause)`. The probe
+  has no retry machinery, so the label is the verdict category, and
+  `tests/git_e2e.rs` pins that line; revisit only if the two lines must read
+  identically.
+- **`terraformfrontend` accepts and ignores `--cache-dir` / `--cache-key`** — the
+  shared fact store owns caching; the flags are pinned in the frontend hand-off
+  for uniformity and carry no per-frontend state.
+- **The Bicep parser discards the resource-typed param/output type text** — only
+  the literal type string is unmodelled; the type's *reference* is still drawn
+  and pinned e2e.
+- **Decorated declaration spans start at the first decorator (both Terraform and
+  Bicep crates)** — the requirements pin 1-based inclusive lines and raw byte
+  offsets, never the keyword line.
+- **Bare dotfile names (`.tf`, `.tfvars`, `.bicep`, …) are matched by the root
+  detector but declined by the frontends** — `Path::extension()` is `None` for a
+  dotfile, and claiming it would double-claim against the structural `misc`
+  stream; shared with every sibling frontend.
+- **A narrow `--targets` set would mis-retarget a dropped root-module Struct** —
+  unreachable under the whole-stream widening the incremental path uses; revisit
+  only if per-file `--targets` scanning is exposed.
+- **`.json` module targets and `--targets` filtering are e2e-only** —
+  `scan::facts`/`retain` are private and the `.json` module probe is real I/O, so
+  both are covered in the crate and root e2e tiers.
+- **`install_panic_hook` has no direct test** — ten lines of diagnostic glue
+  whose observable contract is pinned end-to-end in both e2e suites.
+- **Rust-frontend edge fidelity in the Terraform/Bicep crates' own sources** —
+  pre-existing rust-frontend resolution quirks with zero requirement impact
+  (missing `Calls` edge and `unknown` unresolved calls); belongs to a
+  rust-frontend change-set.
+- **Host-side `experimental.idle` acceptance has no automated live-host
+  regression** — the idle watchdog's live admission is observed at opencode
+  2.4.3, but the boundary e2e pins plugin/hook registration only; a host that
+  ignores the hook degrades the guard to cooperative. Revisit when the host's
+  hook behaviour can be exercised end to end.
+- **D13 / D15 — falsified dotted-FQN authoring slips** — the ingestor correctly
+  pruned the dangling `creates`/`details` edges; the fix is plan/edge
+  re-authoring at the rendered FQN, not a code change.
+- **D6 item 1** — the shared-store/incremental scenario's hermetic-selection
+  exclusion is correct today (it cold-scans a Go fixture and re-spawns
+  `gofrontend`).
+
 ## v0.35.0
 
 Minor release: **structural conflict resolution for the durable spec** (with the
