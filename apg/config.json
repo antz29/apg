@@ -15,5 +15,9 @@
     "rearmBelowPercent": 10,
     "replaceMode": "handover-plus-tail"
   },
-  "version": "0.35.0"
+  "durable": false,
+  "ignore": [
+    "apg/backlog/**"
+  ],
+  "version": "0.36.0"
 }
