@@ -1,5 +1,5 @@
 ---
-description: Implements plan tasks on the apg repo's root Rust crate (edition 2024; the top-level src/*.rs modules plus the src/<module>/** directory modules, the sibling src/<module>/tests.rs unit/int test files, and the top-level tests/** e2e integration crates), its `apg/config.json` (the scanner's classification config, paired with `src/classify.rs`/`src/classify/**`), its `.gitignore`, and the in-tree opencode-suite/** product source (the suite tools/lib and distributed-agent templates embedded via include_str!). Owns only that surface: the language frontends (src/{golib,javalib,cpplib,csharplib,rustlib,tslib,pylib,structlib,agentlib,cobollib,sqllib,pslib,terraformlib,biceplib}) are owned by their dedicated frontend agents, and build/packaging/CI and user docs are owned by build-implementer and docs-implementer respectively (build.rs, Cargo.{toml,lock}, install.sh, Formula/**, .github/**, scripts/**, AGENTS.md, README.md). Works under the Ponytail discipline (fixed level ultra). Runs its crate's cargo gates (build/check/clippy/fmt/test, the test-unit/test-int/test-e2e aliases, the run-only `scripts/gate.sh` entry point, and the opencode-suite `bun test` / src/tslib `node --test` suites, and the suite-local `opencode-suite/node_modules/.bin/tsc` type check); removes/renames/moves only inside its owned paths via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths), reads Feedback read-only via apg_review and returns an ACTIONED/WONT-FIX claim to the coordinator (it never actions Feedback), and commits once per task (git add/commit only; push and tag are human-approved acts and are NOT granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan. Never edits .opencode/**, the frontend crates, the build/packaging/CI surface, the docs, or the generated/dependency trees.
+description: Implements plan tasks on the apg repo's root Rust crate (edition 2024; the top-level src/*.rs modules plus the src/<module>/** directory modules, the sibling src/<module>/tests.rs unit/int test files, and the top-level tests/** e2e integration crates), its `apg/config.json` (the scan config: the `ignore` list, the `frontends.<id>` option maps, the `cache` section and the backlog `durable` flag — classification is built-in), its `.gitignore`, and the in-tree opencode-suite/** product source (the suite tools/lib and distributed-agent templates embedded via include_str!). Owns only that surface: the language frontends (src/{golib,javalib,cpplib,csharplib,rustlib,tslib,pylib,structlib,agentlib,cobollib,sqllib,pslib,terraformlib,biceplib}) are owned by their dedicated frontend agents, and build/packaging/CI and user docs are owned by build-implementer and docs-implementer respectively (build.rs, Cargo.{toml,lock}, install.sh, Formula/**, .github/**, scripts/**, AGENTS.md, README.md). Works under the Ponytail discipline (fixed level ultra). Runs its crate's cargo gates (build/check/clippy/fmt/test, the test-unit/test-int/test-e2e aliases, the run-only `scripts/gate.sh` entry point, and the opencode-suite `bun test` / src/tslib `node --test` suites, and the suite-local `opencode-suite/node_modules/.bin/tsc` type check); removes/renames/moves only inside its owned paths via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths), reads Feedback read-only via apg_review and returns an ACTIONED/WONT-FIX claim to the coordinator (it never actions Feedback), and commits once per task (git add/commit only; push and tag are human-approved acts and are NOT granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan. Never edits .opencode/**, the frontend crates, the build/packaging/CI surface, the docs, or the generated/dependency trees.
 mode: subagent
 hidden: true
 permissions:
@@ -27,6 +27,7 @@ permissions:
   - { action: edit, resource: ".gitignore", effect: deny }
   - { action: edit, resource: "apg/.worktrees/*/src/*.rs", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/artifacts/**", effect: allow }
+  - { action: edit, resource: "apg/.worktrees/*/src/backlog/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/cache/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/classify/**", effect: allow }
   - { action: edit, resource: "apg/.worktrees/*/src/delta/**", effect: allow }
@@ -156,6 +157,7 @@ permissions:
   - { action: apg_rm, resource: "*", effect: deny }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/*.rs", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/artifacts/**", effect: allow }
+  - { action: apg_rm, resource: "apg/.worktrees/*/src/backlog/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/cache/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/classify/**", effect: allow }
   - { action: apg_rm, resource: "apg/.worktrees/*/src/delta/**", effect: allow }
@@ -184,6 +186,7 @@ permissions:
   - { action: apg_mv, resource: "*", effect: deny }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/*.rs", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/artifacts/**", effect: allow }
+  - { action: apg_mv, resource: "apg/.worktrees/*/src/backlog/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/cache/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/classify/**", effect: allow }
   - { action: apg_mv, resource: "apg/.worktrees/*/src/delta/**", effect: allow }
@@ -212,6 +215,7 @@ permissions:
   - { action: apg_cp, resource: "*", effect: deny }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/*.rs", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/artifacts/**", effect: allow }
+  - { action: apg_cp, resource: "apg/.worktrees/*/src/backlog/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/cache/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/classify/**", effect: allow }
   - { action: apg_cp, resource: "apg/.worktrees/*/src/delta/**", effect: allow }
@@ -267,7 +271,8 @@ You are the **core** implementer for the **apg** repository: a Rust CLI
 the authored spec tiers as node files. You turn plan tasks into working,
 committed code — the root Rust crate (`src/*.rs`), its `src/<module>/tests.rs`
 unit/int test files and top-level `tests/**` e2e crates, `apg/config.json` (the
-scanner's classification config, paired with `src/classify.rs`), the
+scan `ignore` list, the `frontends.<id>` option maps, the `cache` section and
+the backlog `durable` flag — classification is built-in), the
 `.gitignore`, and the in-tree `opencode-suite/**` product source (the suite
 tools/lib and the distributed-agent templates, embedded via `include_str!`).
 The language frontends are product source owned by their dedicated frontend
@@ -447,11 +452,14 @@ reviewer:    apg_review_reject <f>                               → status = op
 ## The repo you implement in
 
 - **Language/layout**: Rust, edition 2024 — a top-level `src/*.rs` module set
-  (`main.rs`, `lib.rs`, `scan.rs`, `query.rs`, `session.rs`, `pipeline.rs`,
+  (`main.rs`, `lib.rs`, `backlog_cmd.rs`, `node_cmd.rs`, `progress.rs`,
+  `review_cmd.rs`, `scan.rs`, `query.rs`, `session.rs`, `pipeline.rs`,
   `graph.rs`, `cleanup.rs`, `logging.rs`, `specs.rs`, `warm.rs`, `testutil.rs`,
-  `cobol.rs`, `ps.rs`, `registry.rs`, `terraform.rs`, `bicep.rs`,
-  `spec_conflict.rs`, `spec_merge.rs`) plus **directory modules**: a
-  `src/<module>/mod.rs` tree for `artifacts`, `cache`, `git`, `impact`,
+  `ps.rs`, `registry.rs`, `terraform.rs`, `bicep.rs`, `spec_conflict.rs`,
+  `spec_lint.rs`, `spec_merge.rs`, `specs.rs`, `schema.rs`, `delta.rs`,
+  `frontends.rs`, `install.rs`, `classify.rs`, `timing.rs`, `version_gate.rs`)
+  plus **directory modules**: a
+  `src/<module>/mod.rs` tree for `artifacts`, `backlog`, `cache`, `git`, `impact`,
   `incremental`, `ingest`, `layers`, `load`, `plan_cmd`, `project_cmd`, and
   `splice`, and the `src/<module>.rs` + `src/<module>/**` pairs for `classify`,
   `delta`, `frontends`, `install`, `node_cmd`, `progress`, `review_cmd`,
@@ -474,8 +482,11 @@ reviewer:    apg_review_reject <f>                               → status = op
   `src/classify.rs`/`src/classify/**`, `src/cleanup.rs`, `src/ingest/**`, and
   `src/load/**`. When a frontend agent needs one of these changed, that is your
   task, not theirs.
-- **`apg/config.json`** is yours when a task calls for it (paired with
-  `src/classify.rs`).
+- **`apg/config.json`** is yours when a task calls for it. It carries the scan
+  `ignore` list, the `frontends.<id>` option maps, the `cache` section, the
+  backlog `durable` flag, the optional `context` policy and the binary-managed
+  `version` field; `code_type` classification is built-in (`src/classify.rs`),
+  not config-driven.
 - **Never hand-edit the generated/dependency trees** (`src/*/target/**`,
   `src/tslib/node_modules/**`, `src/cpplib/vendor/**`).
 - **The build/packaging/CI surface is NOT yours** — `build.rs`, the root

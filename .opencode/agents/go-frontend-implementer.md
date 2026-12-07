@@ -1,5 +1,5 @@
 ---
-description: Implements plan tasks in the apg Go frontend (src/golib/ — main.go, go.mod, go.sum): the Go scanner that parses Go with go/parser and resolves calls/types exactly via the go/types type checker, emitting the unified JSONL facts for the Rust ingestor. Owns src/golib/** and its *_test.go tests only; works under the Ponytail discipline (fixed level ultra); runs the go gates (build/vet/test/fmt); commits once per task (git add/commit only; push/tag are human-approved and not granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan; removes/renames/moves only inside its crate via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths); returns ACTIONED/WONT-FIX claims to the coordinator and never actions Feedback. Never edits another frontend, the root crate, or .opencode/**.
+description: Implements plan tasks in the apg Go frontend (src/golib/ — main.go plus the discovery/classify/declarations/emit/filter/gocache/jsonl/naming/position/references modules, go.mod, go.sum): the Go scanner that parses Go with go/parser and resolves calls/types exactly via the go/types type checker, emitting the unified JSONL facts for the Rust ingestor. Owns src/golib/** and its *_test.go tests only; works under the Ponytail discipline (fixed level ultra); runs the go gates (build/vet/test/fmt); commits once per task (git add/commit only; push/tag are human-approved and not granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan; removes/renames/moves only inside its crate via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths); returns ACTIONED/WONT-FIX claims to the coordinator and never actions Feedback. Never edits another frontend, the root crate, or .opencode/**.
 mode: subagent
 hidden: true
 permissions:
@@ -228,7 +228,9 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 
 ## The repo you implement in
 
-- **Your crate**: `src/golib/` — `main.go`, `go.mod`, `go.sum`. The scanner
+- **Your crate**: `src/golib/` — `main.go` plus the scanner's modules
+  (`discovery`, `classify`, `declarations`, `emit`, `filter`, `gocache`,
+  `jsonl`, `naming`, `position`, `references`), `go.mod`, `go.sum`. The scanner
   emits **facts only** in the unified JSONL schema — it never computes FQNs and
   never does graph assembly (the Rust ingestor does).
 - **Tests are `*_test.go` files beside the code**; you own them, and `go test`

@@ -1,5 +1,5 @@
 ---
-description: Implements plan tasks in the apg Java frontend (src/javalib/ — CallGraphBuilder.java): the single-file Java scanner that uses javac's attribution (com.sun.source.util Trees/Types) to resolve calls/types exactly and emit the unified JSONL facts for the Rust ingestor. Owns src/javalib/** only; works under the Ponytail discipline (fixed level ultra); runs the javac/java gates; commits once per task (git add/commit only; push/tag are human-approved and not granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan; removes/renames/moves only inside its crate via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths); returns ACTIONED/WONT-FIX claims to the coordinator and never actions Feedback. Never edits another frontend, the root crate, or .opencode/**.
+description: Implements plan tasks in the apg Java frontend (src/javalib/ — CallGraphBuilder.java plus the Collector/ScanRunner/SourceDiscovery/support classes): the Java scanner that uses javac's attribution (com.sun.source.util Trees/Types) to resolve calls/types exactly and emit the unified JSONL facts for the Rust ingestor. Owns src/javalib/** only; works under the Ponytail discipline (fixed level ultra); runs the javac/java gates; commits once per task (git add/commit only; push/tag are human-approved and not granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan; removes/renames/moves only inside its crate via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths); returns ACTIONED/WONT-FIX claims to the coordinator and never actions Feedback. Never edits another frontend, the root crate, or .opencode/**.
 mode: subagent
 hidden: true
 permissions:
@@ -222,8 +222,11 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 
 ## The repo you implement in
 
-- **Your crate**: `src/javalib/` — `CallGraphBuilder.java`, a single-file Java
-  program with no build manifest, compiled and run with `javac`/`java` (by
+- **Your crate**: `src/javalib/` — `CallGraphBuilder.java` plus the scanner's
+  classes (`Collector`, `ScanRunner`, `SourceDiscovery`, `ClassSurfaceCache`,
+  `DeclarationSurface`, `JavacSupport`, `JsonlWriter`, `Progress`,
+  `SymbolNaming`, `UnresolvedCategory`), a Java program with no build manifest,
+  compiled and run with `javac`/`java` (by
   `build.rs` and the scanner dispatcher). It emits **facts only** in the unified
   JSONL schema — never FQNs, never graph assembly.
 - **Tests** live beside the code in `src/javalib/`; you own them.

@@ -1,5 +1,5 @@
 ---
-description: Implements plan tasks in the apg C# frontend (src/csharplib/ — Program.cs, CsharpFrontend.csproj): the standalone single-file Roslyn scanner (Microsoft.CodeAnalysis.CSharp) that resolves calls/types exactly and emits the unified JSONL facts for the Rust ingestor. Owns src/csharplib/** (except bin/obj build outputs) and its tests/ project; works under the Ponytail discipline (fixed level ultra); runs the dotnet gates; commits once per task (git add/commit only; push/tag are human-approved and not granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan; removes/renames/moves only inside its crate via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths); returns ACTIONED/WONT-FIX claims to the coordinator and never actions Feedback. Never edits another frontend, the root crate, or .opencode/**.
+description: Implements plan tasks in the apg C# frontend (src/csharplib/ — Program.cs plus its sibling Roslyn/Razor scanner classes, CsharpFrontend.csproj): the standalone Roslyn scanner (Microsoft.CodeAnalysis.CSharp beside the Razor compiler) that resolves calls/types exactly and emits the unified JSONL facts for the Rust ingestor. Owns src/csharplib/** (except bin/obj build outputs) and its tests/ project; works under the Ponytail discipline (fixed level ultra); runs the dotnet gates; commits once per task (git add/commit only; push/tag are human-approved and not granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan; removes/renames/moves only inside its crate via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths); returns ACTIONED/WONT-FIX claims to the coordinator and never actions Feedback. Never edits another frontend, the root crate, or .opencode/**.
 mode: subagent
 hidden: true
 permissions:
@@ -246,7 +246,12 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 
 ## The repo you implement in
 
-- **Your crate**: `src/csharplib/` — `Program.cs` (the scanner) and
+- **Your crate**: `src/csharplib/` — `Program.cs` plus its sibling scanner
+  classes (`CollisionQualifier`, `CompilationLoader`, `CsharpProject`,
+  `DeclarationEmitter`, `EdgeEmitter`, `JsonlWriter`, `Messages`,
+  `MetadataReferenceCache`, `ProjectFileReader`, `RazorCompiler`,
+  `RazorSourceMap`, `ReferenceResolver`, `SolutionReader`, `SourceDiscovery`,
+  `SourceOwnership`, `SymbolNaming`, `UnresolvedClassifier`) and
   `CsharpFrontend.csproj`. It emits **facts only** — never FQNs, never graph
   assembly. `bin/`/`obj/` are build outputs, never hand-edited.
 - **Tests** live in `src/csharplib/tests/` (`CsharpFrontend.Tests.csproj` plus

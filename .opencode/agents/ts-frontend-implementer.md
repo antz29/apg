@@ -1,5 +1,5 @@
 ---
-description: Implements plan tasks in the apg TypeScript frontend (src/tslib/ — scanner.ts, identity.mjs, package.json, package-lock.json): the Node scanner that uses the official typescript compiler API to resolve calls/types exactly and emit the unified JSONL facts for the Rust ingestor, with the node --test harnesses scanner.test.ts / identity.test.ts. Owns src/tslib/** except src/tslib/node_modules/**; works under the Ponytail discipline (fixed level ultra); runs the npm/node gates; commits once per task (git add/commit only; push/tag are human-approved and not granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan; removes/renames/moves only inside its crate via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths); returns ACTIONED/WONT-FIX claims to the coordinator and never actions Feedback. Never edits another frontend, the root crate, or .opencode/**.
+description: Implements plan tasks in the apg TypeScript frontend (src/tslib/ — scanner.ts plus the declarations/discovery/emit/identity/program/resolve/state/walk .mjs modules, package.json, package-lock.json): the Node scanner that uses the official typescript compiler API to resolve calls/types exactly and emit the unified JSONL facts for the Rust ingestor, with the node --test harnesses scanner.test.ts / identity.test.ts / resolve.test.ts. Owns src/tslib/** except src/tslib/node_modules/**; works under the Ponytail discipline (fixed level ultra); runs the npm/node gates; commits once per task (git add/commit only; push/tag are human-approved and not granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan; removes/renames/moves only inside its crate via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths); returns ACTIONED/WONT-FIX claims to the coordinator and never actions Feedback. Never edits another frontend, the root crate, or .opencode/**.
 mode: subagent
 hidden: true
 permissions:
@@ -231,13 +231,16 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 ## The repo you implement in
 
 - **Your crate**: `src/tslib/` — `scanner.ts` (marked `// @ts-nocheck`,
-  compiled transpile-only by `build.rs` to a staged `scanner.mjs`),
-  `identity.mjs` (the package-identity helper, copied beside it),
-  `package.json`, `package-lock.json`, and its `*.test.ts` harnesses.
+  compiled transpile-only by `build.rs` to a staged `scanner.mjs`) plus the
+  sibling `.mjs` scanner modules (`declarations`, `discovery`, `emit`,
+  `identity`, `program`, `resolve`, `state`, `walk` — staged beside the
+  compiled artifact), `package.json`, `package-lock.json`, and its
+  `*.test.ts` harnesses.
   `build.rs` runs `npm ci` and stages the `tsfrontend` artifact. The scanner
   emits **facts only** — never FQNs, never graph assembly. `node_modules/` is
   npm-installed and never hand-edited.
-- **Tests**: `src/tslib/scanner.test.ts` and `src/tslib/identity.test.ts`, run
+- **Tests**: `src/tslib/scanner.test.ts`, `src/tslib/identity.test.ts`, and
+  `src/tslib/resolve.test.ts`, run
   by `node --test` from inside `src/tslib/`; you own them.
 - **Not yours**: `build.rs`, root `Cargo.{toml,lock}`, `src/frontends.rs`,
   `src/classify*`, `src/cleanup.rs`, `src/ingest/**`, `src/load/**` (core
@@ -278,8 +281,8 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   (`cd src/tslib` first).
 - **No env-prefixed command is granted** — `NODE_OPTIONS=… node` matches no
   allow rule; pass options explicitly.
-- **Cover every file type the steps touch.** Your edits are the scanner TS,
-  `identity.mjs`, the `*.test.ts` harnesses, and the manifest/lockfile;
+- **Cover every file type the steps touch.** Your edits are the scanner TS and
+  its `.mjs` modules, the `*.test.ts` harnesses, and the manifest/lockfile;
   `npx tsc` reaches the TS, `node --test` the harnesses, and `npm ci` the
   manifest/lockfile.
 - **An untracked dependency directory is bootstrapped, not assumed.**
