@@ -1,2 +1,5 @@
 apg/layers/** merge=apg-durable-node
 apg/backlog/** merge=apg-durable-node
+src/cobollib/tests/nist/** linguist-vendored linguist-detectable=false
+src/cobollib/tests/exec/** linguist-detectable=false
+src/cobollib/tests/oo/** linguist-detectable=false
