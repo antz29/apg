@@ -516,10 +516,14 @@ abstractions over common lookups — `apg_find_symbol`, `apg_modules`,
 `apg_methods`, `apg_struct`, `apg_callers`, `apg_callees`, `apg_uses`,
 `apg_unresolved`, `apg_hunk` — and the project/spec/plan/review suite:
 `apg_project` (start/verify/sync/merge/claim), `apg_node` / `apg_edge` (durable
-node-file add/update/rm mutations), `apg_plan_add`
+node-file add/update/rm mutations), `apg_spec_lint` (deterministic durable-spec
+lint), `apg_plan_add`
 (the plan add/update/rm
 authoring surface), `apg_plan` (+ phases/tasks/verify/done/undone/note/complete/
-render), `apg_review` (+ add/action/resolve/reject), and the path-scoped
+render), `apg_review` (+ add/action/resolve/reject), the backlog queue's
+`apg_backlog` (board/list) plus `apg_backlog_add` / `apg_backlog_move` /
+`apg_backlog_update` / `apg_backlog_rm` / `apg_backlog_promote`, `apg_context`
+(context-budget status/policy/handover), and the path-scoped
 filesystem tools `apg_rm` / `apg_mv` / `apg_cp` (remove/move/copy that
 self-enforce the acting agent's granted path scope and the project/worktree
 boundary).
@@ -780,12 +784,11 @@ binary against it. No test reads `$HOME`, an external checkout, or any other
 developer-local path, so `cargo test-e2e` needs no `cargo build --release` —
 `cargo build` (debug) is enough.
 
-**Tests are graph-visible.** `apg/config.json` now carries an explicit `test`
-type whose globs (`tests/**`, `**/tests/**`, `**/tests.rs`, `**/*.test.ts`,
-`**/*.test.tsx`, `**/*_test.go`, `**/*Test.java`, `**/*Tests.java`,
-`**/*_test.rs`) classify the relocated tests as `code_type = 'test'`, so tests
-are queryable with `WHERE f.code_type = 'test'` while production modules stay
-`src`.
+**Tests are graph-visible.** Built-in per-language rules classify tests as
+`code_type = 'test'` — Go `*_test.go`; Java `*Test.java`/`*Tests.java`; Rust
+`*_test.rs`/`tests.rs`; TypeScript `*.test.ts`/`*.test.tsx` — plus a
+`test`/`tests` path segment in the code languages, so tests are queryable with
+`WHERE f.code_type = 'test'` while production modules stay `src`.
 
 **Fixture database configuration.** The engine default reserves ~8 TiB of
 virtual address space per `Database`, which a fixture does not need and a test
@@ -1124,7 +1127,7 @@ Edge records:
 - `id` is a scanner-local opaque counter (`n1`, `n2`, …); edges reference
   project nodes by `id`, unresolved targets by `fqn`. The ingestor maps `id`s
   to canonical FQNs. `code_type` is **not** emitted by scanners — the ingestor
-  computes it from `path` + `apg/config.json` (`src/classify.rs`).
+  computes it from `path` and the built-in per-language rules (`src/classify.rs`).
 - `apg scan` injects a control record before each frontend's stream in a
   multi-language scan: `{"type":"lang_switch","language":"go"}`. The ingestor
   uses the current language for `code_type` classification and FQN rendering,
@@ -1458,33 +1461,20 @@ route).
 
 ### `Struct.code_type` / `Function.code_type`
 
-Classifies what kind of code a node lives in: `src` (default), `test`, `generated`, `external`, `lib`, or a user-defined value. All code is included in the graph; this column is how you filter it. Example: `MATCH (n:Function) WHERE n.code_type = 'test' RETURN n.fqn`.
+Classifies what kind of code a node lives in — `src` (default), `test`, `generated`, `external`, plus `docs` for Markdown and agent-definition files and `config` for the non-Markdown structural streams. Classification is **built-in-only**: there is no `lib` type and no user-defined or configured value. All code is included in the graph; this column is how you filter it. Example: `MATCH (n:Function) WHERE n.code_type = 'test' RETURN n.fqn`.
 
-Built-in defaults (per language):
+Built-in rules (per language):
 - **Go**: `test` = `_test.go` or `test`/`tests` path segment; `generated` = `*.pb.go` or `gen`/`generated` segment; `external` = `vendor` segment.
-- **Java**: `test` = `*Test.java`/`*Tests.java` or `test`/`tests` segment; `generated` = `gen`/`generated` segment; `external` = `vendor`/`third_party`.
-- **C++**: `test` = `*_test.cpp`/`test_*.cpp` or `test`/`tests` segment; `generated` = `*.pb.cc`/`*.pb.h` or `gen`/`generated` segment; `external` = `vendor`/`third_party`/`external`.
-- **Rust**: `test` = `*_test.rs` or `test`/`tests` segment; `generated` = `gen`/`generated` segment; `external` = `vendor`; else `src`.
+- **Java**: `test` = `*Test.java`/`*Tests.java` or `test`/`tests` segment; `generated` = `gen`/`generated` segment; `external` = `vendor`/`third_party`/`thirdparty`.
+- **C++**: `test` = `*_test.cpp`/`*_test.cc`/`*_test.c`/`test_*.cpp` or `test`/`tests` segment; `generated` = `*.pb.cc`/`*.pb.h` or `gen`/`generated` segment; `external` = `vendor`/`third_party`/`thirdparty`/`external`.
+- **Rust**: `test` = `*_test.rs`/`tests.rs` or `test`/`tests` segment; `generated` = `gen`/`generated` segment; `external` = `vendor`; else `src`.
 - **COBOL**: `test` = a `test`/`tests` path segment or a `test_*`, `*_test.*` or `*-test.*` filename (case-insensitive); `generated` = `gen`/`generated` segment; `external` = `vendor`/`third_party`/`thirdparty` segment; else `src` — copybooks (`.cpy`) included.
 - **SQL**: `test` = `test`/`tests` segment; `generated` = `gen`/`generated`/`obj` segment; `external` = `vendor`/`third_party`/`thirdparty` segment; else `src`.
 - **PowerShell**: `test` = a `test`/`tests` segment or a Pester `*.Tests.ps1` filename; `generated` = `gen`/`generated` segment; `external` = `vendor`/`third_party`/`thirdparty` segment; else `src` — case-insensitive.
 - **Terraform**: `test` = a `test`/`tests` segment or a `*.tftest.hcl`/`*.tofutest.hcl` filename; `generated` = `gen`/`generated` segment; `external` = `vendor`/`third_party`/`thirdparty` or `.terraform` segment; else `src` — case-insensitive.
 - **Bicep**: `test` = a `test`/`tests` segment; `generated` = `gen`/`generated` segment; `external` = `vendor`/`third_party`/`thirdparty` or `.terraform` segment; else `src` — case-insensitive.
 
-An `apg/config.json` at the project root **replaces** the defaults. Shape:
-
-```json
-{
-  "default": "src",
-  "types": [
-    { "name": "test", "globs": ["**/test/**", "**/*_test.go"], "names": ["Test*"] },
-    { "name": "generated", "globs": ["**/*.pb.go", "**/gen/**"] },
-    { "name": "external", "globs": ["vendor/**"] }
-  ]
-}
-```
-
-`globs` match the full path; `names` match the node simple name or FQN. First matching type (list order) wins, else `default`.
+An `apg/config.json` (or a legacy `apg.json` at the project root) carries the scan `ignore` list, the `frontends.<id>` option maps, the `cache` section and the backlog `durable` flag, beside the binary-managed `version` field and the optional `context` policy section — it does **not** define code-type classification. A legacy config that still carries `default`/`types`/`structural` is accepted but ignored and classified by the same built-in rules.
 - Nodes without locations (Modules, UnresolvedTargets) have no `path`/`start`/`end` (and no `code_type`).
 - `start` and `end` are **0-based byte indices**, not line numbers. Every
   located node also carries `start_line`/`end_line`, **1-based inclusive line

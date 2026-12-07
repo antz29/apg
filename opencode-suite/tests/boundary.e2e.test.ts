@@ -394,6 +394,34 @@ test.skipIf(!enabled || !binary)(
       expect(refused).toContain("registered with no owner")
       expect(refused).toContain("until it is claimed")
       expect(refused).toContain(`Fix: take ownership with \`apg project claim ${project}\``)
+
+      // The same `start` action forwards an optional backlog-item `claim` as
+      // `apg project start <name> --claim <item-id>`. Pre-create the item in the
+      // main checkout's queue (local mode: gitignored, so it never dirties the
+      // tracked tree) and start a SECOND project through the tool with `claim` —
+      // the start above, with no `claim`, already proves that unchanged path
+      // still succeeds. The forwarded `--claim` must move the item to `doing`
+      // and record the project link on the main checkout's `apg/backlog/` file.
+      const claimProject = "suite-claim"
+      const claimItem = "suite-claim-item"
+      const addedItem = run(["backlog", "add", claimItem, "--body", "claim me", "--state", "next"])
+      if (addedItem.exitCode !== 0) {
+        throw new Error(`backlog add failed: ${addedItem.stderr.toString()}`)
+      }
+      const itemPath = path.join(repo, "apg", "backlog", `${claimItem}.md`)
+      expect(fs.readFileSync(itemPath, "utf8")).toContain("state: next")
+
+      const claimed = await added[0].execute!(
+        { project: claimProject, action: "start", claim: claimItem },
+        v2Context(repo),
+      )
+      expect(claimed.content).toContain(`Project \`${claimProject}\` started at`)
+      expect(claimed.content).not.toContain("refused")
+
+      const claimedItem = fs.readFileSync(itemPath, "utf8")
+      expect(claimedItem).toContain("state: doing")
+      expect(claimedItem).toContain(`project: ${claimProject}`)
+      expect(claimedItem).toContain("bucket: next")
     } finally {
       if (previousBinary === undefined) delete process.env.APG_BINARY
       else process.env.APG_BINARY = previousBinary

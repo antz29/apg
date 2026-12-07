@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "constraint",
   "name": "prompt-grants-cover-invoked-suite-tools",
-  "body": "Each distributed agent's frontmatter grants every suite tool its own instructions tell it to call, the navigator's `apg_context` included, while a tool those instructions forbid or delegate to another session stays ungranted.",
+  "body": "Each distributed agent's frontmatter grants every suite tool its own instructions tell it to call, the navigator's `apg_context` and backlog suite tools included, while a tool its instructions forbid or delegate stays ungranted.",
   "properties": {},
   "out": [],
   "in": []

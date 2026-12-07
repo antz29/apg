@@ -430,8 +430,10 @@ session claims it with `apg project claim <name>` (the `apg_project` tool's
 | `apg_scan` | rebuild `apg/.trans/db.lbug` |
 | `apg_project` | project lifecycle — `start` (main → worktree + branch + branch DB), `sync` (rebase a behind branch onto the default, then re-scan + re-verify), `verify`, `merge` (syncs first, then lands one squashed commit), `claim` (take ownership of an ownerless registered project) |
 | `apg_node` / `apg_edge` | durable spec mutations — node files under `apg/layers/`, paired edges (each write takes the blocking worktree lock inside its own invocation; no started session) |
+| `apg_spec_lint` | deterministic, read-only durable-spec lint (`apg spec lint`) — the shared validator set plus R3/R4 and the tier-1-3 body budget as errors, tier-1-3 wording advisories as warnings |
 | `apg_plan` / `apg_plan_*` | plan phases/tasks/planned nodes, verify gate |
 | `apg_review` / `apg_review_*` | coordinator-mediated writer↔reviewer feedback cycle (transient mirrors) |
+| `apg_context` | context-budget guard — `status` measures the caller session's fill, `policy` reports the effective thresholds, `handover` writes and queues the handover markdown |
 | `apg_backlog` / `apg_backlog_*` | backlog queue — read the board/list and add/move/update/rm/promote items on the **main checkout's** `apg/backlog/` store (the required `project` resolves to its worktree, then the main checkout root) |
 | `apg_rm` | path-scoped remove — resolves each path against the required registered project's worktree and self-enforces the acting agent's granted globs + the project/worktree boundary |
 | `apg_mv` | path-scoped move/rename — source and destination each resolved against the required registered project's worktree and scope-checked (agent globs + worktree boundary; both ends) |
@@ -813,9 +815,10 @@ section (described under *Cache materialisation at project start*), and the
 backlog `durable` flag (see [Backlog queue](#backlog-queue)). There is no `default`/`types`/`structural`
 key — code-type classification is **built-in-only**: every file is classified by
 the built-in per-language rules (test/generated/external; for Rust, `test` =
-`*_test.rs` or a `test`/`tests` path segment, `generated` = `gen`/`generated`
-segment, `external` = `vendor`). A legacy config that still carries those keys
-is accepted but ignored, classified by the same built-in rules.
+`*_test.rs`, a `tests.rs` filename, or a `test`/`tests` path segment,
+`generated` = `gen`/`generated` segment, `external` = `vendor`). A legacy config
+that still carries those keys is accepted but ignored, classified by the same
+built-in rules.
 
 ```json
 {

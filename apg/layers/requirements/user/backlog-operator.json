@@ -29,6 +29,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-terminal-item-records-its-reason",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-start-tool-forwards-the-backlog-claim",
+      "properties": {}
     }
   ],
   "in": []

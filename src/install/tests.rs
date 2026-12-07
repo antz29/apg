@@ -209,14 +209,14 @@ Patch only.
             "## Hard limits",
             "## Report",
         ];
-        // Each cap is the template's current body plus a small deliberate
-        // margin, so a growth edit fails the cap and forces a re-pin rather
-        // than silently eating slack. The corpus cap tracks the sum of these
-        // caps plus 20: it flags aggregate re-pinning, while a single
-        // template's growth is caught by its own cap.
+        // Each cap is at or just above the template's current body, so a
+        // growth edit fails the cap and forces a re-pin rather than silently
+        // eating slack. The corpus cap is a fixed ceiling on the ten bodies
+        // together: a single template's growth is caught by its own cap, while
+        // a corpus-wide drift fails this aggregate bound.
         const CAPS: [(&str, usize); 10] = [
             ("agent-builder.md", 473),
-            ("codebase-navigator.md", 476),
+            ("codebase-navigator.md", 478),
             ("implementation-phase-reviewer.md", 272),
             ("spec-writer.md", 167),
             ("plan-writer.md", 193),
@@ -918,8 +918,9 @@ Patch only.
     /// deliberately `ask`, with only a `deny` or an absent rule ungranted). The
     /// forbidden filesystem mutators and the two mark-done assertions the
     /// resumed implementer owns are excluded. The D18 case (`apg_context`,
-    /// named in the body and granted in the frontmatter) is asserted present on
-    /// both sides so the pin cannot pass vacuously.
+    /// named in the body and granted in the frontmatter) and the six
+    /// `apg_backlog*` tools are asserted present on both sides so the pin
+    /// cannot pass vacuously.
     #[test]
     fn navigator_template_grants_every_suite_tool_its_instructions_invoke() {
         const NAME: &str = "codebase-navigator.md";
@@ -1015,6 +1016,26 @@ Patch only.
             granted.contains(&"apg_context"),
             "{NAME}: the body names `apg_context`, but the frontmatter does not grant it"
         );
+
+        // The six backlog tools the navigator's instructions invoke must each
+        // be genuinely exercised on both sides for the same reason.
+        for tool in [
+            "apg_backlog",
+            "apg_backlog_add",
+            "apg_backlog_move",
+            "apg_backlog_update",
+            "apg_backlog_rm",
+            "apg_backlog_promote",
+        ] {
+            assert!(
+                invoked.contains(&tool),
+                "{NAME}: the body no longer names `{tool}`; the pin is vacuous"
+            );
+            assert!(
+                granted.contains(&tool),
+                "{NAME}: the body names `{tool}`, but the frontmatter does not grant it"
+            );
+        }
     }
 
     /// The apg-repository-specific markers the genericity rewrite stripped from

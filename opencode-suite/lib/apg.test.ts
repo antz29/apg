@@ -46,6 +46,7 @@ import apgUses from "../tools/apg_uses.ts"
 import apgUnresolved from "../tools/apg_unresolved.ts"
 import apgHunk from "../tools/apg_hunk.ts"
 import apgProject from "../tools/apg_project.ts"
+import { startArgv } from "../tools/apg_project.ts"
 import apgNode from "../tools/apg_node.ts"
 import apgEdge from "../tools/apg_edge.ts"
 import apgPlanAdd from "../tools/apg_plan_add.ts"
@@ -1016,6 +1017,32 @@ test("apg_project exposes the claim action for an ownerless registered project",
   const action = tool.input?.properties?.action
   expect(action?.type).toBe("string")
   expect(action?.description ?? "").toContain('"claim"')
+})
+
+// `apg project start` forwards an optional backlog-item claim as the trailing
+// `--claim <item-id>` pair; without a claim the argv is the positional name
+// alone. The pure helper is pinned here so no subprocess runs.
+test("startArgv appends the optional --claim <item-id> pair", () => {
+  expect(startArgv("demo")).toEqual(["project", "start", "demo"])
+  expect(startArgv("demo", "item-1")).toEqual(["project", "start", "demo", "--claim", "item-1"])
+})
+
+// The `apg_project` description and schema name the optional `claim` input, the
+// required registered `project` (never a `directory` selector), the start-time
+// `--claim <item-id>`, and the distinct `claim` ownership action.
+test("apg_project declares the optional claim input and the start/claim wording", async () => {
+  const tool = await registeredTool(apgProject)
+  const props = tool.input?.properties ?? {}
+  expect(props.claim?.type).toBe("string")
+  expect(props.claim?.description ?? "").toContain("--claim <item-id>")
+  expect(props.directory).toBeUndefined()
+  expect(tool.input?.required ?? []).not.toContain("claim")
+
+  const description = tool.description ?? ""
+  expect(description).toContain("required registered `project` name")
+  expect(description).toContain("no `directory`")
+  expect(description).toContain("--claim <item-id>")
+  expect(description).toContain("claim <project>")
 })
 
 // The plan-authoring tools speak the task tier's EDGE vocabulary. A task carries

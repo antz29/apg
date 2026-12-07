@@ -169,6 +169,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.init-warns-on-a-missing-imported-lib",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-start-tool-forwards-the-backlog-claim",
+      "properties": {}
     }
   ],
   "in": [

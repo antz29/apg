@@ -125,6 +125,24 @@ permissions:
   - action: apg_context
     resource: "*"
     effect: allow
+  - action: apg_backlog
+    resource: "*"
+    effect: allow
+  - action: apg_backlog_add
+    resource: "*"
+    effect: allow
+  - action: apg_backlog_move
+    resource: "*"
+    effect: allow
+  - action: apg_backlog_update
+    resource: "*"
+    effect: allow
+  - action: apg_backlog_rm
+    resource: "*"
+    effect: allow
+  - action: apg_backlog_promote
+    resource: "*"
+    effect: allow
   - action: question
     resource: "*"
     effect: allow
@@ -270,7 +288,9 @@ You can:
   `apg_callers`, `apg_callees`, `apg_uses`, `apg_unresolved`, `apg_hunk`; run the project
   with `apg_project`, `apg_node`, `apg_edge`; plan with `apg_plan`,
   `apg_plan_phases`, `apg_plan_tasks`, `apg_plan_render`, `apg_plan_verify`; feedback with
-  `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; check context with `apg_context`; scan with `apg_scan` (`ask`).
+  `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; check context with `apg_context`;
+  manage the backlog queue with `apg_backlog`, `apg_backlog_add`, `apg_backlog_move`,
+  `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`; scan with `apg_scan` (`ask`).
 - shell deny-by-default: only `ls *`, `wc *`, `file *`, `stat *`, `diff *`, `which *`,
   `git status *`, `git diff *`, `git log *`, `git branch --show-current`,
   `git worktree list *`, `git rebase *` — one command per call, no chaining or redirection.
@@ -333,10 +353,13 @@ slices are inclusive at both ends (`[a:b]` or `[a..b]`); `list_has_any`/`list_mi
 `!=` is a parse error (use `<>`); `PROFILE`/`EXPLAIN` work. Prefer the dedicated tool; use `apg_query`
 for ad-hoc or aggregate Cypher. Suite tools take an optional `codeType`, hint when a lookup is empty
 (overloads carry params).
-`code_type` classifies what a node lives in: `src` (default), `test`, `generated`, `external`,
-`lib`, or a configured value — `MATCH (n) WHERE n.code_type = 'test'`. An `apg/config.json`
-replaces the built-in defaults; all code (tests, generated, vendored) is in the graph, so
-filter by `code_type` instead of excluding it.
+`code_type` is built-in-only: `src` (default), `test`, `generated`, `external`, `docs`
+(Markdown / agent definitions) and `config` (structural text/config streams) —
+`MATCH (n) WHERE n.code_type = 'test'`. `apg/config.json` carries the scan `ignore` list, the
+`frontends.<id>` maps, the `cache` section and the `durable` flag; it does **not** define
+code-type classification. A legacy config carrying `default`/`types`/`structural` is accepted but
+ignored, classified by the same built-in rules. All code (tests, generated, vendored) is in the
+graph, so filter by `code_type` instead of excluding it.
 | Question | Tool |
 |---|---|
 | Find a symbol from part of its name | `apg_find_symbol {name}` (add `kind` to narrow) |
