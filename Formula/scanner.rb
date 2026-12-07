@@ -17,8 +17,8 @@ class Scanner < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.36.0"
-    rebuild 40
-    sha256 cellar: :any, arm64_sequoia: "be96aa59677dbd346aa044ceb0dc19e02d4ac3d29d9984e4d897a541f210bde3"
+    rebuild 41
+    sha256 cellar: :any, arm64_sequoia: "6126fa1a0afbca92f70be0ef238423445200aaa7d47b485d7490903e69b2f391"
   end
 
   depends_on "rust" => :build
