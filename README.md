@@ -309,14 +309,16 @@ positional blacklist; to exclude paths, list them in `ignore` (see
 ```
 apg scan
 apg scan /path/to/project                 # scan a project other than the cwd
-apg scan --no-build-scripts               # Rust only: skip build scripts + proc-macro server
-apg scan --std ibm --copy-path copybooks --copy-path shared/cpy
-                                          # COBOL: --std <dialect> overrides cobol.dialect in apg/config.json for this run
-                                          # (cobol85 default; cobol2002, cobol2014, ibm; cobol2023 refused);
-                                          # --copy-path <dir> is a repeatable copybook search directory
 apg scan --no-progress                    # silence the live progress stream
 apg scan --force                          # true rebuild: discard db.lbug, bypass the fast path and fact cache, re-run every frontend (sources and apg/layers untouched)
 ```
+
+`apg scan` takes no frontend-specific option flag. A scanner's options are its
+`frontends.<id>` object in `apg/config.json` (see
+[Configuration](#configuration)); the core passes that object's canonical JSON
+text to the child process in the `APG_CONFIG` environment variable (`{}` when
+absent) and names no frontend property itself. The scanner-side contract is
+[SCANNER.md](SCANNER.md).
 
 While it runs, `apg scan` streams live progress on **stderr** (never into
 `apg-frontend.log`): a `Scan running...` start line, one kind symbol per node as
@@ -806,9 +808,9 @@ succeeds).
 ## Configuration
 
 `apg/config.json` (or a legacy `apg.json` at the project root) carries the scan
-`ignore` list (below), the `cache` section (described under *Cache
-materialisation at project start*), and the backlog `durable` flag (see
-[Backlog queue](#backlog-queue)). There is no `default`/`types`/`structural`
+`ignore` list (below), the `frontends` frontend-option maps (below), the `cache`
+section (described under *Cache materialisation at project start*), and the
+backlog `durable` flag (see [Backlog queue](#backlog-queue)). There is no `default`/`types`/`structural`
 key — code-type classification is **built-in-only**: every file is classified by
 the built-in per-language rules (test/generated/external; for Rust, `test` =
 `*_test.rs` or a `test`/`tests` path segment, `generated` = `gen`/`generated`
@@ -834,6 +836,32 @@ included) on a plain `apg scan` and on the main rebuild after `apg project
 merge`. The key is additive: an absent key excludes nothing. It is the only
 repository-configurable scan exclusion — no CLI flag or other config key
 composes with it.
+
+### Frontend options
+
+`apg scan` has no per-frontend flags. A scanner's options live under the
+`frontends` key, keyed by its language id; the core forwards each object's
+canonical JSON text to that frontend's process in the `APG_CONFIG` environment
+variable (`{}` when the key or the id is absent) and interprets none of it.
+
+```json
+{
+  "frontends": {
+    "cobol": { "dialect": "ibm", "copy-path": ["copybooks"] },
+    "rust":  { "build-scripts": false }
+  }
+}
+```
+
+The COBOL frontend reads `dialect` (`cobol85` default; `cobol2002`,
+`cobol2014`, `ibm`; `cobol2023` refused) and `copy-path` (a list of copybook
+search directories, resolved against the scan root when relative). The Rust
+frontend reads `build-scripts` (a boolean; `false` skips cargo build scripts and
+the proc-macro server). A frontend ignores keys it does not know. The whole
+`frontends` map is folded into the scan's reuse identity, so changing any option
+invalidates the cached facts and re-runs every installed frontend. The
+scanner-side contract is
+[SCANNER.md](SCANNER.md).
 
 ### Cache materialisation at project start
 

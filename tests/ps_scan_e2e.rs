@@ -375,6 +375,22 @@ fn only_struct_in(dir: &Path, path: &str) -> String {
     serde_json::from_str(&rows[0]).expect("struct fqn")
 }
 
+/// Writes `dir`'s `apg/config.json` `frontends.cobol.copy-path = ["lib"]`,
+/// preserving every other key (the layout `version` included): the scan
+/// forwards that object to `cobolfrontend` as `APG_CONFIG`, so the copybook
+/// search travels through config rather than a CLI flag. The fixture's
+/// `apg/config.json` is untracked, so the write leaves its git tree clean;
+/// re-serializing the parsed document makes repeated calls byte-identical.
+fn cobol_lib_copy_path(dir: &Path) {
+    let path = dir.join("apg/config.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value["frontends"]["cobol"]["copy-path"] = serde_json::json!(["lib"]);
+    let mut out = serde_json::to_string_pretty(&value).unwrap();
+    out.push('\n');
+    std::fs::write(&path, out).unwrap();
+}
+
 /// [`struct_file_uses`] with each properties cell re-serialized as compact
 /// JSON (a NULL stays `null`, non-JSON text stays raw), so it compares
 /// against `json!` text.
@@ -432,7 +448,8 @@ mod e2e {
         p.repo.commit_all("ignore apg/");
         assert!(p.repo.is_clean(), "the fixture tree must be clean");
         let scan = |extra: &[&str]| {
-            let mut args = vec!["scan", ".", "--copy-path", "lib"];
+            cobol_lib_copy_path(root);
+            let mut args = vec!["scan", "."];
             args.extend_from_slice(extra);
             p.apg(root, &args)
         };

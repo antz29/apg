@@ -355,8 +355,7 @@ The project builds a single `apg` binary (package `apg`):
   them — it never deletes anything. `apg init` is a main-checkout operation: it
   refuses a target inside a linked worktree, naming the main checkout to run it
   from.
-- `apg scan [dir] [--no-build-scripts] [--no-progress] [--force] [--std D]
-  [--copy-path P]*`
+- `apg scan [dir] [--no-progress] [--force]`
   — run the pipeline over the whole scan root; produces `apg/.trans/db.lbug`
   (derived from the durable `apg/layers/**` node files and the scanned code)
   and `apg/.trans/apg-frontend.log`. Every installed frontend runs, and their
@@ -367,16 +366,16 @@ The project builds a single `apg` binary (package `apg`):
   precedes each frontend's stream). A scan excludes only the built-in prunes —
   `.gitignore`, `.git`, `target`, `node_modules`, `.worktrees`, and the
   top-level `apg/` layout — plus the project config's `ignore` list; nothing
-  else is filtered. `--no-build-scripts` is Rust-only
-  (skip cargo build scripts and the proc-macro server); the Rust frontend
+  else is filtered. The Rust frontend
   requires a Cargo manifest (C++ tolerates bare dirs; Rust scans nothing
   without one; TS needs a `package.json`/`.ts`/`.tsx` sources, and `node_modules`
   is always skipped; C# claims `.cs`, `.csx`, `.cshtml` and `.razor` sources;
   COBOL claims `.cob`, `.cbl`, `.cobol` and `.cpy` sources in any case; SQL claims `.sql` sources in any case; PowerShell claims
-  `.ps1`, `.psm1` and `.psd1` sources in any case). `--std <dialect>` is the COBOL dialect: `cobol85` (default),
-  `cobol2002`, `cobol2014` or `ibm` (overrides `cobol.dialect` in
-  `apg/config.json`; `cobol2023` is refused); `--copy-path <dir>` is a COBOL
-  copybook search directory (repeatable). `--force` is a true rebuild: it discards `db.lbug` (with
+  `.ps1`, `.psm1` and `.psd1` sources in any case). A scanner's options are its
+  `frontends.<id>` object in `apg/config.json`, whose canonical JSON text the
+  core passes to that frontend's process in the `APG_CONFIG` environment
+  variable (`{}` when absent); the core names no frontend property (see
+  [`SCANNER.md`](SCANNER.md)). `--force` is a true rebuild: it discards `db.lbug` (with
   its `wal`/`shm` sidecars) before scanning, and bypasses
   the two reuse paths — the unchanged-tree fast path and the shared fact
   store's warm-cache and incremental fact reuse — so every frontend re-runs
@@ -1508,8 +1507,9 @@ An `apg/config.json` at the project root **replaces** the defaults. Shape:
   under each solution module listing it; FQNs are module-prefixed so they stay unique
   across modules.
   The `apg_scan` suite tool scans the project's whole worktree base: its inputs
-  are `project` and `force`, beside the COBOL `dialect` passthrough (passed as
-  `--std`).
+  are `project` and `force`; frontend options live in `apg/config.json`'s
+  `frontends.<id>` maps and are forwarded to each frontend through
+  `APG_CONFIG` (see [`SCANNER.md`](SCANNER.md)).
 - **Multi-language repos** (a Go backend + TS frontend, say): every installed
   frontend runs on every scan over the whole scan root, and their graphs merge
   into one database (a repo with only Go still runs the other installed

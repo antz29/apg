@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cobol-scan-flags",
-  "body": "apg scan accepts --std and a repeatable --copy-path, and the apg_scan suite tool passes its dialect argument through as --std.",
+  "body": "The COBOL frontend reads its `dialect` and `copy-path` options from the `frontends.cobol` map in `apg/config.json`.",
   "properties": {
     "feature": "cobol-frontend"
   },

@@ -3,6 +3,7 @@
 //! A cohesive single-responsibility module: the command lines, the spawn argv,
 //! and the emitted graph.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -589,29 +590,27 @@ pub fn spawn_frontend(
     lang: &str,
     project_dir: &Path,
     ignore_paths: &[String],
-    no_build_scripts: bool,
     multi: bool,
     handoff: &FrontendHandoff,
     tmp: &Path,
     phase: u32,
+    frontends: Option<&BTreeMap<String, serde_json::Value>>,
     log: &mut Log,
 ) -> anyhow::Result<Option<PathBuf>> {
     spawn_frontend_args(
         lang,
         project_dir,
         ignore_paths,
-        no_build_scripts,
         multi,
         handoff,
         tmp,
         phase,
-        &[],
+        frontends,
         log,
     )
 }
 
-/// [`spawn_frontend`] plus `cobol_args` (the `-std=` and `--copy-path` argv
-/// fragment from `cobol::...`), appended only when `lang` is `cobol`.
+/// [`spawn_frontend`] plus the `ignore_paths` exclude tail.
 ///
 /// `ignore_paths` are the concrete repo-relative paths the config `ignore`
 /// matcher expanded; each is appended to the trailing exclude tail (every
@@ -622,12 +621,11 @@ pub fn spawn_frontend_args(
     lang: &str,
     project_dir: &Path,
     ignore_paths: &[String],
-    no_build_scripts: bool,
     multi: bool,
     handoff: &FrontendHandoff,
     tmp: &Path,
     phase: u32,
-    cobol_args: &[String],
+    frontends: Option<&BTreeMap<String, serde_json::Value>>,
     log: &mut Log,
 ) -> anyhow::Result<Option<PathBuf>> {
     // Runtime scan-time toolchain preflight (SPEC:
@@ -650,14 +648,8 @@ pub fn spawn_frontend_args(
     let prog = parts.next().expect("empty frontend command");
     let mut child = Command::new(prog);
     child.args(parts).arg(project_dir.display().to_string());
-    if lang == "rust" && no_build_scripts {
-        child.arg("--no-build-scripts");
-    }
     if multi {
         child.arg("--id-prefix").arg(id_prefix_for(lang));
-    }
-    if lang == "cobol" {
-        child.args(cobol_args);
     }
     // The per-stream selector for the bundled structural scanner: ONE binary
     // serves every structural stream id, so the spawn must name the stream it
@@ -668,6 +660,17 @@ pub fn spawn_frontend_args(
     if classify::is_structural_language(lang) {
         child.arg("--stream").arg(lang);
     }
+    // Forward this frontend's own opaque `frontends.<id>` option map as JSON:
+    // the child parses it, the core names no property. Always present (`{}` when
+    // the map or key is absent) so a frontend can rely on the variable.
+    let options = frontends
+        .and_then(|m| m.get(lang))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    child.env(
+        "APG_CONFIG",
+        serde_json::to_string(&options).unwrap_or_else(|_| "{}".into()),
+    );
     // The cache-dir hand-off: appended whenever set (never a target list).
     handoff.append(&mut child);
     child

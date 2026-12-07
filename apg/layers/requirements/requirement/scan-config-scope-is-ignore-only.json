@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-config-scope-is-ignore-only",
-  "body": "The scan scope in `apg/config.json` is the `ignore` key alone, beside the non-scan keys `version`, `durable`, `cache` and `context`.",
+  "body": "The scan scope in `apg/config.json` is the `ignore` key alone, beside the per-frontend `frontends` options and the non-scan keys `version`, `durable`, `cache` and `context`.",
   "properties": {},
   "out": [],
   "in": [

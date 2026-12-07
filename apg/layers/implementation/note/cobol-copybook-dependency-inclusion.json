@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "cobol-copybook-dependency-inclusion",
-  "body": "The COBOL frontend self-walks the whole tree (the whole tree is resolved so cross-file references hold); a copybook reached through a `COPY` dependency is found by the `Search` lookup over the including file's directory, the scan root, `copybooks/`, `copy/` and each `--copy-path`, in that order, and every copybook read is emitted as its own `File` node wherever it lies — including one resolved from a `--copy-path` outside the scan root, which enters the graph as a dependency file rather than a walked source (conformant with `cobol-copybook-search` and `cobol-copybook-files`).",
+  "body": "The COBOL frontend self-walks the whole tree (the whole tree is resolved so cross-file references hold); a copybook reached through a `COPY` dependency is found by the `Search` lookup over the including file's directory, the scan root, `copybooks/`, `copy/` and each `frontends.cobol.copy-path` directory (supplied to the frontend in `APG_CONFIG`), in that order, and every copybook read is emitted as its own `File` node wherever it lies — including one resolved from a `frontends.cobol.copy-path` outside the scan root, which enters the graph as a dependency file rather than a walked source (conformant with `cobol-copybook-search` and `cobol-copybook-files`).",
   "properties": {},
   "out": [
     {

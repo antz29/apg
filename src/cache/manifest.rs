@@ -65,11 +65,9 @@ pub struct ScanConfigKey {
     /// Classification itself is built-in-only; only the ignore list can vary,
     /// and the identity constant forces a rerun when the built-in rules change.
     pub classification: String,
-    /// The effective COBOL dialect (`--std`, else `cobol.dialect`, else
-    /// `cobol85`) when a `cobol` language is selected; `None` otherwise, so a
-    /// non-COBOL key is unchanged. Folded into the key so a dialect change
-    /// rebuilds the COBOL facts.
-    pub cobol_dialect: Option<String>,
+    /// Each selected frontend's opaque option map (frontend id → canonical
+    /// JSON text of its `frontends.<id>` object). Eq-safe, opaque to the core.
+    pub frontends: BTreeMap<String, String>,
 }
 
 /// The classification identity digest folded into the cache key: the built-in
@@ -137,8 +135,8 @@ impl CacheKey {
             }
         }
         parts.push(format!("classify={}", config.classification));
-        if let Some(dialect) = &config.cobol_dialect {
-            parts.push(format!("cobol_dialect={dialect}"));
+        for (id, json) in &config.frontends {
+            parts.push(format!("frontend={id}={json}"));
         }
         CacheKey {
             format: crate::cache::FACTS_FORMAT_VERSION,

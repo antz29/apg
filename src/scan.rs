@@ -12,8 +12,8 @@ use crate::frontends::{FrontendHandoff, available_languages, spawn_frontend_args
 use crate::logging::{Log, emit_timing};
 use crate::warm::{reuse_universe, warm_prepared, warm_universe};
 use crate::{
-    artifacts, cache, classify, cobol, delta, find_or_create_apg_root, git, graph, incremental,
-    ingest, layers, progress, run_pipeline, schema, session, specs, timing, version_gate,
+    artifacts, cache, classify, delta, find_or_create_apg_root, git, graph, incremental, ingest,
+    layers, progress, run_pipeline, schema, session, specs, timing, version_gate,
 };
 
 pub fn temp_dir() -> PathBuf {
@@ -74,30 +74,12 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // startup/overhead phase spans argument parsing onward.
     let scan_start = std::time::Instant::now();
     let mut timing = timing::TimingReport::new();
-    let mut no_build_scripts = false;
     let mut no_progress = false;
     let mut force = false;
-    let mut std_flag: Option<String> = None;
-    let mut copy_paths: Vec<String> = Vec::new();
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--std" => {
-                i += 1;
-                if i < args.len() {
-                    std_flag = Some(args[i].clone());
-                }
-            }
-            "--copy-path" => {
-                i += 1;
-                if i < args.len() {
-                    copy_paths.push(args[i].clone());
-                }
-            }
-            "--no-build-scripts" => {
-                no_build_scripts = true;
-            }
             "--no-progress" => {
                 no_progress = true;
             }
@@ -115,12 +97,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         PathBuf::from(&positional[0])
     };
     let project_dir = project_dir.canonicalize()?;
-    // `--copy-path` dirs are resolved against the project so the frontend
-    // always receives absolute paths.
-    let copy_paths: Vec<String> = copy_paths
-        .iter()
-        .map(|d| project_dir.join(d).display().to_string())
-        .collect();
 
     // The checkout-independent identity base (`requirements.requirement.
     // repo-relative-file-identity`): the git toplevel, or the scan root when
@@ -230,21 +206,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // without a detection walk.
     let languages: Vec<String> = available;
     log.ln(&format!("Languages: {}", languages.join(", ")));
-
-    // The COBOL dialect (`--std`, else `cobol.dialect` in apg/config.json, else
-    // cobol85). A refused dialect fails the scan here, before any spawn.
-    let cobol_dialect: Option<&str> = if languages.iter().any(|l| l == "cobol") {
-        let config_text = std::fs::read_to_string(project_dir.join("apg/config.json")).ok();
-        Some(cobol::effective_dialect(
-            std_flag.as_deref(),
-            config_text.as_deref(),
-        )?)
-    } else {
-        None
-    };
-    let cobol_args = cobol_dialect
-        .map(|d| cobol::frontend_args(d, &copy_paths))
-        .unwrap_or_default();
 
     let config = classify::ApgConfig::load(&project_dir);
 
@@ -365,7 +326,17 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         excludes: Vec::new(),
         modules: Vec::new(),
         classification: cache::classification_digest(config.as_ref()),
-        cobol_dialect: cobol_dialect.map(str::to_string),
+        frontends: config
+            .as_ref()
+            .map(|cfg| {
+                cfg.frontends
+                    .iter()
+                    .map(|(id, value)| {
+                        (id.clone(), serde_json::to_string(value).unwrap_or_default())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     };
 
     // The shared fact store's writer gate: a scan that finds another process
@@ -533,12 +504,11 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 lang,
                 &project_dir,
                 &ignore_paths,
-                no_build_scripts,
                 multi,
                 &handoff,
                 &tmp,
                 phase,
-                &cobol_args,
+                config.as_ref().map(|c| &c.frontends),
                 &mut log,
             )? {
                 Some(spool) => {

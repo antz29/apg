@@ -14,7 +14,6 @@ pub mod bicep;
 pub mod cache;
 pub mod classify;
 pub mod cleanup;
-pub mod cobol;
 pub mod delta;
 pub mod frontends;
 pub mod git;
@@ -169,12 +168,6 @@ SCAN OPTIONS:
   Every installed frontend runs over the whole base tree; the only exclusions
   are the built-in prunes (.git, target, node_modules, .worktrees) and the
   apg/config.json `ignore` list.
-  --std <dialect>             COBOL dialect: cobol85 (default), cobol2002,
-                               cobol2014 or ibm (overrides cobol.dialect in
-                               apg/config.json; cobol2023 is refused)
-  --copy-path <dir>           COBOL copybook search directory (repeatable)
-  --no-build-scripts          Rust only: skip cargo build scripts and the
-                              proc-macro server (hermetic scans)
   --no-progress               Progress is on by default when stderr is a
                               terminal; this flag turns off the start line,
                               the per-node symbols and the summary

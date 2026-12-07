@@ -844,9 +844,10 @@ pub fn full_universe(prepared: &Prepared, emitted_fqns: &BTreeSet<String>) -> BT
 /// has a recorded unit. Because it was built from the same tree content, it also
 /// holds the code FQNs and module scaffolding those units carry. Equal content
 /// keys alone are not enough: a key folds only the HEAD sha and the status
-/// entries, not the scan config. A local database built with a different
-/// `--std`/`--copy-path`/`--no-build-scripts` set than the shared record's scan
-/// may lack those units' FQNs, so check (c) finds them missing.
+/// entries, not the scan config. The scan config is the opaque `frontends.<id>`
+/// option maps folded into `CacheKey::compute`, so a local database built with a
+/// different `frontends` map than the shared record's scan may lack those units'
+/// FQNs, and check (c) finds them missing.
 ///
 /// Edge cases:
 /// - A reused file with no recorded unit adds nothing to `reuse_universe`, so it
@@ -854,8 +855,8 @@ pub fn full_universe(prepared: &Prepared, emitted_fqns: &BTreeSet<String>) -> BT
 /// - When the scan root is below the git toplevel, a File FQN differs from the
 ///   checkout-relative path, so the function returns `true` (the fail-safe
 ///   direction).
-/// - Config that neither key includes is not detected: COBOL
-///   `--std`/`--copy-path`, or Rust `--no-build-scripts`.
+/// - Frontend options are not detected here: they live in the `frontends.<id>`
+///   maps folded into `CacheKey::compute`, not in the seed or content key.
 ///
 /// The result only gates the `implemented-by` universe, never a graph row. No
 /// filesystem, no database.

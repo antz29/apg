@@ -1385,12 +1385,12 @@ test.skipIf(!enabled)(
   15000,
 )
 
-// The `apg_scan` tool forwards its `dialect` input as `--std <dialect>` (and
-// nothing when omitted), and never spawns the removed flags (`--language`,
-// `--module`, `--exclude-path`, positional blacklist) — the scan CLI is
+// The `apg_scan` tool exposes only `project` and `force`; stale/removed inputs
+// (`dialect`, `language`, `modules`, `excludePath`, `blacklist`) are ignored and
+// never reach the spawned scan as `--std` or any removed flag. The scan CLI is
 // flagless. Mirrors the stub-argv pattern above.
 test.skipIf(!enabled)(
-  "e2e: apg_scan passes dialect to the spawned scan as --std only when set",
+  "e2e: apg_scan ignores stale scan-flag inputs and never passes --std",
   async () => {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-scan-std-"))
     const { repo, worktree, stub, argv } = scanStubTool(base)
@@ -1412,9 +1412,9 @@ test.skipIf(!enabled)(
       expect(added).toHaveLength(1)
       const tool = added[0]
 
-      // The removed inputs are passed here ON PURPOSE: the reduced schema must
-      // ignore them, so the spawned argv carries only --std and never
-      // --language/--module/--exclude-path or a positional blacklist.
+      // Stale inputs passed ON PURPOSE: the reduced schema ignores them, so the
+      // spawned argv is the plain flagless scan and never --std or any removed
+      // flag.
       expect(
         await tool.execute!(
           {
@@ -1430,12 +1430,18 @@ test.skipIf(!enabled)(
       ).toEqual({
         content: "Scan completed successfully.",
       })
-      expect(argv()).toEqual(["scan", worktree, "--std", "cobol2002"])
+      expect(argv()).toEqual(["scan", worktree])
 
-      expect(await tool.execute!({ project: "suite-scan" }, v2Context(repo))).toEqual({
+      // force still produces its single extra token, never --std.
+      expect(
+        await tool.execute!(
+          { project: "suite-scan", force: true, dialect: "cobol2002" },
+          v2Context(repo),
+        ),
+      ).toEqual({
         content: "Scan completed successfully.",
       })
-      expect(argv()).toEqual(["scan", worktree])
+      expect(argv()).toEqual(["scan", worktree, "--force"])
     } finally {
       if (previousBinary === undefined) delete process.env.APG_BINARY
       else process.env.APG_BINARY = previousBinary

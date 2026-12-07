@@ -174,10 +174,6 @@ pub fn parse_args(argv: &[String]) -> Result<Args, String> {
                     i += 1;
                 }
             },
-            // Rust-only flag threaded through by `apg scan` for every
-            // frontend command line in a multi-language scan; harmless no-op
-            // here.
-            "--no-build-scripts" => i += 1,
             other => {
                 args.excludes.push(other.to_string());
                 i += 1;

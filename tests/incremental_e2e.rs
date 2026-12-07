@@ -1428,15 +1428,14 @@ mod e2e {
                 .expect("the cold scan records this worktree's scan row"),
         )
         .expect("decode the scan record");
-        // The whole-base scan selects every installed frontend, cobol included,
-        // so `cmd_scan` resolves the effective dialect (the fixture config names
-        // none, so the default) and folds it into the key.
+        // The whole-base scan selects every installed frontend, cobol included;
+        // the scan config folds each frontend's opaque `frontends.<id>` option
+        // maps into the key (there is no typed dialect field).
         let config = ScanConfigKey {
             languages,
             classification: apg::cache::classification_digest(
                 apg::classify::ApgConfig::load(&repo.root).as_ref(),
             ),
-            cobol_dialect: Some(apg::cobol::DEFAULT_DIALECT.to_string()),
             ..Default::default()
         };
         assert_eq!(
@@ -1851,15 +1850,14 @@ mod e2e {
         // A changed README makes `md` the sole stage-1 target, so `json` keeps a
         // non-empty observed set with no target of its own and is exactly the
         // language the promotion block decides on.
-        // The whole-base scan selects every installed frontend, cobol included,
-        // so `cmd_scan` resolves the effective dialect (the fixture config names
-        // none, so the default) and folds it into the key.
+        // The whole-base scan selects every installed frontend, cobol included;
+        // the scan config folds each frontend's opaque `frontends.<id>` option
+        // maps into the key (there is no typed dialect field).
         let config = ScanConfigKey {
             languages: scan_languages,
             classification: apg::cache::classification_digest(
                 apg::classify::ApgConfig::load(&repo.root).as_ref(),
             ),
-            cobol_dialect: Some(apg::cobol::DEFAULT_DIALECT.to_string()),
             ..Default::default()
         };
         assert_eq!(

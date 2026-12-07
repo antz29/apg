@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "cobol-language-integration",
-  "body": "The capability that makes COBOL one scanned language of apg, with its scan flags, build artefact, cache identity and release packaging.",
+  "body": "The capability that makes COBOL one scanned language of apg, with its frontend options, build artefact, cache identity and release packaging.",
   "properties": {},
   "out": [
     {
@@ -40,11 +40,6 @@
     {
       "kind": "contains",
       "source": "domain.group.cobol-frontend",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.cobol-driver",
       "properties": {}
     },
     {

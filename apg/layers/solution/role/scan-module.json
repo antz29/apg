@@ -40,11 +40,6 @@
     },
     {
       "kind": "is-role",
-      "source": "solution.component.cobol-driver",
-      "properties": {}
-    },
-    {
-      "kind": "is-role",
       "source": "solution.component.cobol-source-claim",
       "properties": {}
     },

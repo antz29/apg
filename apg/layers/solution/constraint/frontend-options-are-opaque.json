@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "frontend-options-are-opaque",
+  "body": "The core `apg scan` names no frontend-specific property: it passes each frontend's `frontends.<id>` map from `apg/config.json` as opaque JSON in the child's `APG_CONFIG` env, empty when absent, which the frontend alone interprets.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

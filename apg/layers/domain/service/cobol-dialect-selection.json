@@ -76,11 +76,6 @@
       "kind": "realises",
       "source": "solution.component.cobol-dialect-table",
       "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.cobol-driver",
-      "properties": {}
     }
   ]
 }

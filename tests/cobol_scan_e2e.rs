@@ -116,6 +116,36 @@ fn cobol_repo(tag: &str) -> Repo {
     repo
 }
 
+/// Rewrites `apg/config.json`'s `frontends.cobol` options, preserving every
+/// other key (the layout `version` included). The scan forwards this object to
+/// `cobolfrontend` as `APG_CONFIG`, so the options travel through config rather
+/// than a CLI flag. A `None` leaves that key untouched.
+fn cobol_config(repo: &Repo, dialect: Option<&str>, copy_path: Option<&[&str]>) {
+    let path = repo.root.join("apg/config.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let root = value.as_object_mut().unwrap();
+    let frontends = root
+        .entry("frontends")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .unwrap();
+    let cobol = frontends
+        .entry("cobol")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .unwrap();
+    if let Some(dialect) = dialect {
+        cobol.insert("dialect".to_string(), serde_json::json!(dialect));
+    }
+    if let Some(copy_path) = copy_path {
+        cobol.insert("copy-path".to_string(), serde_json::json!(copy_path));
+    }
+    let mut out = serde_json::to_string_pretty(&value).unwrap();
+    out.push('\n');
+    std::fs::write(&path, out).unwrap();
+}
+
 /// Runs `apg scan .` with `args` in `repo` and returns the output plus its
 /// stderr text (the scan log: `Languages:` line, `[scan]` decisions).
 fn scan(repo: &Repo, args: &[&str]) -> (Output, String) {
@@ -210,15 +240,17 @@ mod e2e {
         }
     }
 
-    /// `--copy-path lib` resolves `COPY COPYDEF.` to the copybook: the
-    /// paragraph it declares is located in `lib/COPYDEF.cpy`. Without the
-    /// flag the copybook is not searched, so the declaration is absent.
+    /// `frontends.cobol.copy-path = ["lib"]` resolves `COPY COPYDEF.` to the
+    /// copybook: the paragraph it declares is located in `lib/COPYDEF.cpy`.
+    /// Without the config key the copybook is not searched, so the declaration
+    /// is absent.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn copy_path_resolves_the_copybook() {
         let with = cobol_repo("cobol-copy-on");
-        let (out, log) = scan(&with, &["--copy-path", "lib"]);
-        assert!(out.status.success(), "scan with --copy-path: {log}");
+        cobol_config(&with, None, Some(&["lib"]));
+        let (out, log) = scan(&with, &[]);
+        assert!(out.status.success(), "scan with copy-path config: {log}");
         let rows = query_rows(&with, "MATCH (n:Function) RETURN n.fqn, n.path");
         let found: Vec<(String, String)> = rows
             .iter()
@@ -239,24 +271,26 @@ mod e2e {
 
         let without = cobol_repo("cobol-copy-off");
         let (out, log) = scan(&without, &[]);
-        assert!(out.status.success(), "scan without --copy-path: {log}");
+        assert!(out.status.success(), "scan without copy-path config: {log}");
         let paths = column(
             &query_rows(&without, "MATCH (n:Function) RETURN n.path"),
             "n.path",
         );
         assert!(
             !paths.contains(&"lib/COPYDEF.cpy".to_string()),
-            "without --copy-path the copybook is not searched: {paths:?}"
+            "without copy-path config the copybook is not searched: {paths:?}"
         );
     }
 
-    /// `--std cobol2023` is a refused placeholder: the scan exits non-zero
-    /// with the dialect's message, before any frontend runs.
+    /// `frontends.cobol.dialect = "cobol2023"` is a refused placeholder: the
+    /// COBOL frontend refuses it, so the scan reports the failed frontend and
+    /// exits non-zero with the dialect's message.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn std_cobol2023_is_refused_with_its_message() {
         let repo = cobol_repo("cobol-2023");
-        let (out, log) = scan(&repo, &["--std", "cobol2023"]);
+        cobol_config(&repo, Some("cobol2023"), None);
+        let (out, log) = scan(&repo, &[]);
         assert!(!out.status.success(), "cobol2023 must refuse: {log}");
         assert!(
             log.contains("dialect cobol2023 is a placeholder with no features yet"),
@@ -265,34 +299,36 @@ mod e2e {
     }
 
     /// The dialect folds into the scan cache key: a tree change followed by
-    /// `--std cobol2002` (after a `cobol85` scan) logs `cache key drifted` and
-    /// rebuilds the COBOL facts, while the same dialect on the next change
-    /// reuses them with no drift.
+    /// switching `frontends.cobol.dialect` from `cobol85` to `cobol2002` logs
+    /// `cache key drifted` and rebuilds the COBOL facts, while the same dialect
+    /// on the next change reuses them with no drift.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn std_cobol2002_changes_the_cache_key() {
         let repo = cobol_repo("cobol-cache");
+        cobol_config(&repo, Some("cobol85"), None);
         let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "first scan: {log}");
 
         repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI1'"));
-        let (out, log) = scan(&repo, &["--std", "cobol85"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "cobol85 scan: {log}");
         assert!(
             !log.contains("cache key drifted"),
             "same key must not drift: {log}"
         );
 
+        cobol_config(&repo, Some("cobol2002"), None);
         repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI2'"));
-        let (out, log) = scan(&repo, &["--std", "cobol2002"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "cobol2002 scan: {log}");
         assert!(
             log.contains("cache key drifted"),
-            "--std cobol2002 must change the cache key: {log}"
+            "config cobol2002 must change the cache key: {log}"
         );
 
         repo.write("HELLO.cob", &HELLO.replace("'HI'", "'HI3'"));
-        let (out, log) = scan(&repo, &["--std", "cobol2002"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "repeat cobol2002 scan: {log}");
         assert!(
             !log.contains("cache key drifted"),
@@ -337,7 +373,8 @@ mod e2e {
     }
 
     /// Programs in a subdirectory (`app/`) that COPY a statement-only copybook
-    /// (`lib/STMTS.cpy`) each get a `copy` Uses edge to the copybook File; a
+    /// (`lib/STMTS.cpy`) each get a `copy` Uses edge to the copybook File, with
+    /// `frontends.cobol.copy-path = ["lib"]` written before the first scan; a
     /// copybook-only edit followed by a plain re-scan keeps both rows identical.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
@@ -352,6 +389,7 @@ mod e2e {
         repo.write("app/B.cob", &program("B"));
         repo.write("lib/STMTS.cpy", "           DISPLAY 'S'.\n");
         repo.commit_all("fixture");
+        cobol_config(&repo, None, Some(&["lib"]));
 
         let cypher =
             "MATCH (s:Struct)-[r:Uses]->(f:File) RETURN s.fqn, f.fqn, r.properties ORDER BY s.fqn";
@@ -367,7 +405,7 @@ mod e2e {
                 .collect()
         };
 
-        let (out, log) = scan(&repo, &["--copy-path", "lib"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
         let first = edges(&query_rows(&repo, cypher));
         let expected = vec![
@@ -385,7 +423,7 @@ mod e2e {
         assert_eq!(first, expected, "copy edges after first scan");
 
         repo.write("lib/STMTS.cpy", "           DISPLAY 'T'.\n");
-        let (out, log) = scan(&repo, &["--copy-path", "lib"]);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "re-scan: {log}");
         let second = edges(&query_rows(&repo, cypher));
         assert_eq!(second, expected, "copybook-only re-scan keeps both rows");
@@ -395,6 +433,7 @@ mod e2e {
     /// its METHOD-IDs as `cobol..ACCT.<method>`; a factory and an instance
     /// method sharing a name render `(factory)`/`(instance)`; an INTERFACE-ID
     /// renders its prototype; a subdirectory class renders `cobol.geo.POINT`.
+    /// `frontends.cobol.dialect = "cobol2002"` selects the OO grammar.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo, spawned apg); run via cargo test-e2e"]
     fn oo_class_and_method_fqns_render() {
@@ -407,7 +446,8 @@ mod e2e {
             "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. ROOTP.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n           STOP RUN.\n",
         );
         repo.commit_all("fixture");
-        let (out, log) = scan(&repo, &["--std", "cobol2002"]);
+        cobol_config(&repo, Some("cobol2002"), None);
+        let (out, log) = scan(&repo, &[]);
         assert!(out.status.success(), "scan: {log}");
 
         let structs = column(&query_rows(&repo, "MATCH (n:Struct) RETURN n.fqn"), "n.fqn");

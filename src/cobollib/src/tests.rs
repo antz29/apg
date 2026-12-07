@@ -2277,19 +2277,22 @@ mod unit {
 
         #[test]
         fn every_flag_and_bare_exclude_is_read() {
-            let args = crate::scan::parse_args(&argv(&[
-                "/src",
-                "--id-prefix",
-                "g1",
-                "--cache-dir",
-                "c",
-                "--cache-key",
-                "k",
-                "--copy-path",
-                "cp",
-                "-std=ibm",
-                "sub/x.cob",
-            ]))
+            let args = crate::scan::parse_args(
+                &argv(&[
+                    "/src",
+                    "--id-prefix",
+                    "g1",
+                    "--cache-dir",
+                    "c",
+                    "--cache-key",
+                    "k",
+                    "--copy-path",
+                    "cp",
+                    "-std=ibm",
+                    "sub/x.cob",
+                ]),
+                None,
+            )
             .unwrap();
             assert_eq!(args.root, "/src");
             assert_eq!(args.id_prefix, "g1");
@@ -2300,7 +2303,7 @@ mod unit {
 
         #[test]
         fn defaults_without_flags() {
-            let args = crate::scan::parse_args(&argv(&["/src"])).unwrap();
+            let args = crate::scan::parse_args(&argv(&["/src"]), None).unwrap();
             assert_eq!(args.id_prefix, "n");
             assert_eq!(args.dialect, Dialect::DEFAULT);
             assert!(args.copy_paths.is_empty() && args.excludes.is_empty());
@@ -2308,16 +2311,85 @@ mod unit {
 
         #[test]
         fn value_flag_without_its_value_is_an_exclude() {
-            let args = crate::scan::parse_args(&argv(&["/src", "--copy-path"])).unwrap();
+            let args = crate::scan::parse_args(&argv(&["/src", "--copy-path"]), None).unwrap();
             assert!(args.copy_paths.is_empty());
             assert_eq!(args.excludes, ["--copy-path"]);
         }
 
         #[test]
         fn missing_directory_and_unknown_dialect_are_refused() {
-            assert!(crate::scan::parse_args(&[]).is_err());
-            let err = crate::scan::parse_args(&argv(&["/src", "-std=cobol2023"])).unwrap_err();
+            assert!(crate::scan::parse_args(&[], None).is_err());
+            let err =
+                crate::scan::parse_args(&argv(&["/src", "-std=cobol2023"]), None).unwrap_err();
             assert!(err.contains("placeholder"), "{err}");
+        }
+
+        #[test]
+        fn apg_config_options_win_over_argv() {
+            // A config `dialect` beats an argv `-std=`.
+            let args = crate::scan::parse_args(
+                &argv(&["/src", "-std=ibm"]),
+                Some(r#"{"dialect":"cobol2002"}"#),
+            )
+            .unwrap();
+            assert_eq!(args.dialect, Dialect::Cobol2002);
+
+            // A config `copy-path` list beats an argv `--copy-path`, its order preserved.
+            let args = crate::scan::parse_args(
+                &argv(&["/src", "--copy-path", "argvpath"]),
+                Some(r#"{"copy-path":["ext1","ext2"]}"#),
+            )
+            .unwrap();
+            assert_eq!(args.copy_paths, ["ext1", "ext2"]);
+
+            // One config key leaves the other option argv-derived.
+            let args = crate::scan::parse_args(
+                &argv(&["/src", "--copy-path", "cp"]),
+                Some(r#"{"dialect":"cobol2014"}"#),
+            )
+            .unwrap();
+            assert_eq!(args.dialect, Dialect::Cobol2014);
+            assert_eq!(args.copy_paths, ["cp"]);
+        }
+
+        #[test]
+        fn apg_config_absent_or_invalid_falls_back_to_argv() {
+            // No config: argv `-std=` still applies.
+            let args = crate::scan::parse_args(&argv(&["/src", "-std=ibm"]), None).unwrap();
+            assert_eq!(args.dialect, Dialect::Ibm);
+
+            // Invalid config text is ignored, leaving the `cobol85` default.
+            let args = crate::scan::parse_args(&argv(&["/src"]), Some("not json")).unwrap();
+            assert_eq!(args.dialect, Dialect::Cobol85);
+
+            // A malformed copy-path element and an unknown config dialect are refused.
+            assert!(
+                crate::scan::parse_args(&argv(&["/src"]), Some(r#"{"copy-path":[1]}"#)).is_err()
+            );
+            let err = crate::scan::parse_args(&argv(&["/src"]), Some(r#"{"dialect":"cobol2023"}"#))
+                .unwrap_err();
+            assert!(err.contains("placeholder"), "{err}");
+        }
+    }
+
+    mod copy_paths {
+        use std::path::{Path, PathBuf};
+
+        #[test]
+        fn relative_entries_join_the_root_and_absolute_entries_pass_through() {
+            let root = Path::new("/scan/root");
+            assert_eq!(
+                crate::scan::resolve_copy_paths(root, &["lib".to_string(), "/abs/cp".to_string()]),
+                [PathBuf::from("/scan/root/lib"), PathBuf::from("/abs/cp")]
+            );
+            assert_eq!(
+                crate::scan::resolve_copy_paths(root, &["lib".to_string()]),
+                [PathBuf::from("/scan/root/lib")]
+            );
+            assert_eq!(
+                crate::scan::resolve_copy_paths(root, &["/abs/cp".to_string()]),
+                [PathBuf::from("/abs/cp")]
+            );
         }
     }
 
@@ -4328,7 +4400,7 @@ mod int {
     #[test]
     fn whole_base_scan_without_a_target_list_emits_every_claimed_source() {
         // A bare root is the whole-base invocation: no target list, nothing excluded.
-        let args = crate::scan::parse_args(&["/root".to_string()]).unwrap();
+        let args = crate::scan::parse_args(&["/root".to_string()], None).unwrap();
         assert_eq!(args.root, "/root");
         assert!(args.excludes.is_empty() && args.copy_paths.is_empty());
 

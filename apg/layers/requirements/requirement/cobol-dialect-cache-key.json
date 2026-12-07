@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cobol-dialect-cache-key",
-  "body": "The scan cache key includes the effective COBOL dialect, so a change to cobol.dialect or --std rebuilds the COBOL facts.",
+  "body": "The COBOL dialect is an entry in the `frontends.cobol` option map passed to the frontend in `APG_CONFIG`, and the scan's reuse identity folds the per-frontend option maps opaquely, so a dialect change invalidates the cached COBOL facts.",
   "properties": {
     "feature": "cobol-frontend"
   },

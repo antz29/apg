@@ -1132,13 +1132,12 @@ pub(crate) struct Args {
 }
 
 /// Parses the argv after the program name. A value flag left without its value, and any
-/// unknown argument, is an exclude glob (as the structural frontend treats them).
-pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
+/// unknown argument, is an exclude glob (as the structural frontend treats them). The `APG_CONFIG`
+/// text is this frontend's own options object: a present `dialect`/`copy-path` key wins over argv.
+pub(crate) fn parse_args(argv: &[String], apg_config: Option<&str>) -> Result<Args, String> {
     if argv.len() == 1 && argv[0] == "--list-globs" {
-        println!(
-            "{}",
-            r#"{"streams":[{"language":"cobol","globs":["*.cob","*.cbl","*.cobol","*.cpy"],"residual":false}]}"#
-        );
+        let globs = r#"{"streams":[{"language":"cobol","globs":["*.cob","*.cbl","*.cobol","*.cpy"],"residual":false}]}"#;
+        println!("{globs}");
         std::process::exit(0);
     }
     let Some((root, rest)) = argv.split_first() else {
@@ -1168,6 +1167,25 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--copy-path" => args.copy_paths.push(value),
             // Accepted for the pinned hand-off, then ignored (no native cache).
             _ => {}
+        }
+    }
+    if let Some(config) =
+        apg_config.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+    {
+        if let Some(name) = config.get("dialect").and_then(|v| v.as_str()) {
+            args.dialect = Dialect::from_name(name)?;
+        }
+        if let Some(list) = config.get("copy-path").and_then(|v| v.as_array()) {
+            let mut copy_paths = Vec::with_capacity(list.len());
+            for item in list {
+                let Some(path) = item.as_str() else {
+                    return Err(format!(
+                        "`copy-path` must be a list of strings, found {item}"
+                    ));
+                };
+                copy_paths.push(path.to_string());
+            }
+            args.copy_paths = copy_paths;
         }
     }
     Ok(args)
@@ -1437,6 +1455,23 @@ fn absolutize(path: &Path) -> PathBuf {
     })
 }
 
+/// Resolves each configured copy-path entry against the scan root: a relative entry joins the
+/// (absolute) scan root, an absolute entry passes through. Order is preserved. The result is not
+/// canonicalized — `run` applies [`absolutize`] to match the walk's identities.
+pub(crate) fn resolve_copy_paths(root: &Path, paths: &[String]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .map(|p| {
+            let p = Path::new(p);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            }
+        })
+        .collect()
+}
+
 /// Adds the upper-cased name of each entry in `entries`, and beneath it, to `out`.
 fn declared_names(entries: &[DataEntry], out: &mut BTreeSet<String>) {
     for entry in entries {
@@ -1514,14 +1549,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
 /// resolved so cross-file references hold), writes each file's diagnostics to stderr, then
 /// writes the facts to stdout.
 pub fn run(argv: &[String]) -> Result<(), String> {
-    let args = parse_args(argv)?;
+    let args = parse_args(argv, std::env::var("APG_CONFIG").ok().as_deref())?;
     let root = absolutize(Path::new(&args.root));
     let search = Search {
         scan_root: root.clone(),
-        copy_paths: args
-            .copy_paths
-            .iter()
-            .map(|p| absolutize(Path::new(p)))
+        copy_paths: resolve_copy_paths(&root, &args.copy_paths)
+            .into_iter()
+            .map(|p| absolutize(&p))
             .collect(),
     };
 

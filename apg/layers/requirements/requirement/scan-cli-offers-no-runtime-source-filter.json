@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-cli-offers-no-runtime-source-filter",
-  "body": "`apg scan` and the shipped `apg_scan` tool scan the whole ignore-scoped base tree, with the suite tool's scan inputs limited to `project` and `force` beside the frontend-config passthroughs.",
+  "body": "`apg scan` and the shipped `apg_scan` tool scan the whole ignore-scoped base tree, taking `project` and `force` as the suite tool's inputs and each frontend's options from `apg/config.json`.",
   "properties": {},
   "out": [],
   "in": [

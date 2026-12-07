@@ -10760,6 +10760,119 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// The per-frontend `APG_CONFIG` hand-off on the spawn path, and the argv
+    /// flags the frontends no longer take. A scan must set `APG_CONFIG` on each
+    /// child to that frontend's own `frontends.<id>` JSON (`{}` when absent),
+    /// and must not forward `--std`, `-std=`, `--copy-path` or
+    /// `--no-build-scripts` when no such flag was passed. A stub `gofrontend`
+    /// records exactly what the core hands it.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo + stub frontend + spawned apg); run via cargo test-e2e"]
+    #[cfg(unix)]
+    fn scan_forward_apg_config_and_no_removed_flags() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!(
+            "apg-frontend-config-{}-forward",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        // An isolated frontends dir holding ONLY a stub `gofrontend` (so `go`
+        // is the sole selectable language). The stub records the `APG_CONFIG`
+        // the core sets and every argv token it receives, then exits clean.
+        let fe = base.join("frontends");
+        std::fs::create_dir_all(&fe).unwrap();
+        let config_out = base.join("apg_config.txt");
+        let argv_out = base.join("argv.txt");
+        std::fs::write(
+            fe.join("gofrontend"),
+            format!(
+                "#!/bin/sh\nprintf '%s' \"$APG_CONFIG\" > \"{}\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"{}\"\nexit 0\n",
+                config_out.display(),
+                argv_out.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            fe.join("gofrontend"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        // A scratch repo with a Go source so `go` is selected and the stub
+        // spawned (its empty stream is a successful, empty scan).
+        let repo = testutil::Repo::new("frontend-config-forward");
+        repo.write("main.go", "package main\n\nfunc main() {}\n");
+        repo.commit_all("go source");
+
+        // The recorded hand-off must carry no removed flag, in any run.
+        let assert_no_removed_flags = || {
+            let argv = std::fs::read_to_string(&argv_out).unwrap_or_default();
+            for token in argv.lines() {
+                assert!(token != "--std", "removed flag `--std` forwarded: {argv:?}");
+                assert!(
+                    !token.starts_with("-std="),
+                    "removed `-std=` forwarded: {argv:?}"
+                );
+                assert!(
+                    token != "--copy-path",
+                    "removed flag `--copy-path` forwarded: {argv:?}"
+                );
+                assert!(
+                    token != "--no-build-scripts",
+                    "removed flag `--no-build-scripts` forwarded: {argv:?}"
+                );
+            }
+        };
+        let scan = || {
+            let out = testutil::ApgCommand::new(&["scan", "."])
+                .cwd(&repo.root)
+                .env("HOME", home.to_str().unwrap())
+                .env("APG_FRONTEND_DIR", fe.to_str().unwrap())
+                .output();
+            let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+            assert!(out.status.success(), "scan failed: {stderr}");
+        };
+
+        // Scan 1 — absent `frontends`: the child sees the empty map default.
+        scan();
+        let recorded = std::fs::read_to_string(&config_out).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&recorded).unwrap(),
+            serde_json::json!({}),
+            "an absent frontends map must hand the child `{{}}`: {recorded:?}"
+        );
+        assert_no_removed_flags();
+
+        // Scan 2 — `frontends.go` present: the child sees exactly that value.
+        let cfg_path = repo.root.join("apg/config.json");
+        let mut cfg: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        cfg["frontends"] = serde_json::json!({ "go": { "k": "v" } });
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&cfg).unwrap()).unwrap();
+        repo.commit_all("frontends.go options");
+        // A cold scan: neither the whole-tree fast path nor the fact store may
+        // reuse the first run's empty go stream.
+        let _ = std::fs::remove_file(repo.root.join("apg/.trans/db.lbug"));
+        clear_shared_fact_store(&repo.root);
+
+        scan();
+        let recorded = std::fs::read_to_string(&config_out).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&recorded).unwrap(),
+            serde_json::json!({ "k": "v" }),
+            "frontends.go must be handed to the child verbatim: {recorded:?}"
+        );
+        assert_no_removed_flags();
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// A structural-scan acceptance (scratch /tmp repo, CANDIDATE binary
     /// only — `global.constraint.no-real-project-test`): a REAL scan with the
     /// bundled structural scanner emits a File node for every tracked file it

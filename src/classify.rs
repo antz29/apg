@@ -1,6 +1,7 @@
 pub mod gitignore;
 
 use anyhow::Result;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The `apg/config.json` **cache** section: the project-start cache-copy
@@ -14,11 +15,11 @@ pub struct CacheSection {
     pub project_start: Option<String>,
 }
 
-/// Project-level scan config (`apg/config.json`): the cache-copy choice and the
-/// scan `ignore` list. Code-type classification is built-in-only, so the config
-/// carries no `default`/`types`/`structural`; a legacy config that still does is
-/// accepted (serde ignores the unknown keys) and classified by the same
-/// built-in rules.
+/// Project-level scan config (`apg/config.json`): the cache-copy choice, the
+/// scan `ignore` list, and the opaque per-frontend options. Code-type
+/// classification is built-in-only, so the config carries no
+/// `default`/`types`/`structural`; a legacy config that still does is accepted
+/// (serde ignores the unknown keys) and classified by the same built-in rules.
 #[derive(serde::Deserialize, Default)]
 pub struct ApgConfig {
     /// The cache section (see [`CacheSection`]); `None` means absent.
@@ -35,6 +36,12 @@ pub struct ApgConfig {
     /// behaviour unchanged.
     #[serde(default)]
     pub durable: bool,
+    /// The opaque per-frontend options: `frontends.<id>` maps each frontend id
+    /// to its own JSON property map, kept verbatim so the core never names a
+    /// frontend's option keys. Additive — absent, or absent per id, is an empty
+    /// map.
+    #[serde(default)]
+    pub frontends: BTreeMap<String, serde_json::Value>,
 }
 
 impl ApgConfig {

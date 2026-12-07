@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "core-depends-only-on-the-scanner-interface",
+  "body": "The core depends on a scanner only through this documented interface — its invocation and `APG_CONFIG` option channel, its stdout JSONL stream, its stderr diagnostics and its exit status — and on no frontend-specific option vocabulary, source layout or implementation detail, so each language frontend is interchangeable and can be built, released and hosted in its own repository.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

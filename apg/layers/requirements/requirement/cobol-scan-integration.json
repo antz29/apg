@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cobol-scan-integration",
-  "body": "The apg scan admits COBOL as one language with its own claim, code types, scan flags, build artefact and packaging.",
+  "body": "The apg scan admits COBOL as one language with its own claim, code types, frontend options, build artefact and packaging.",
   "properties": {
     "feature": "cobol-frontend"
   },

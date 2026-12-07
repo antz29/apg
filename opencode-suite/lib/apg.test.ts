@@ -1085,15 +1085,15 @@ test("apg_scan declares a boolean force input and names the from-scratch rebuild
   expect(tool.description ?? "").toContain("from-scratch rebuild")
 })
 
-// The `apg_scan` tool declares a `dialect` string input forwarded as
-// `--std <dialect>`. The removed scan flags (`language`, `modules`,
-// `blacklist`, `excludePath`) are gone from the input schema. The argv it
-// forwards is pinned in the opt-in boundary e2e (it spawns a stub binary).
-test("apg_scan declares a string dialect input and no removed scan-flag inputs", async () => {
+// The `apg_scan` tool exposes exactly `project` and `force`; the retired
+// `dialect` input (and the removed scan flags) are gone from the schema.
+test("apg_scan exposes only the project and force inputs", async () => {
   const tool = await registeredTool(apgScan)
-  expect(tool.input?.properties?.dialect?.type).toBe("string")
-  expect(tool.input?.properties?.dialect?.description).toContain("--std")
-  for (const gone of ["language", "modules", "blacklist", "excludePath"]) {
-    expect(tool.input?.properties?.[gone]).toBeUndefined()
+  const props = tool.input?.properties ?? {}
+  expect(Object.keys(props).sort()).toEqual(["force", "project"])
+  expect(props.project?.type).toBe("string")
+  expect(props.force?.type).toBe("boolean")
+  for (const gone of ["dialect", "language", "modules", "blacklist", "excludePath"]) {
+    expect(props[gone]).toBeUndefined()
   }
 })

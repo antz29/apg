@@ -39,11 +39,6 @@
     },
     {
       "kind": "contains",
-      "target": "solution.component.cobol-driver",
-      "properties": {}
-    },
-    {
-      "kind": "contains",
       "target": "solution.component.cobol-source-claim",
       "properties": {}
     },

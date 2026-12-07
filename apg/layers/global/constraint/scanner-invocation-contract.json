@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "scanner-invocation-contract",
+  "body": "A scanner is invoked with one positional scan-root directory that it walks itself, after which the core may pass only generic arguments: `--id-prefix <prefix>` to prefix every opaque id (default `n`), `--cache-dir <absolute dir>` naming the per-worktree native-artifact directory (which a scanner without a native artifact accepts and ignores), `--stream <id>` selecting one declared stream of a multi-stream artifact, and a trailing tail of repo-relative paths the scanner excludes from its walk. Invoked alone with `--list-globs`, a scanner prints one `{\"streams\":[{\"language\",\"globs\",\"residual\"}]}` JSON object and exits 0 without scanning. The core passes no frontend-specific option flag: a scanner’s own options travel in its `APG_CONFIG` environment variable, the JSON text of its `frontends.<id>` object in `apg/config.json`, which is `{}` when that object is absent and which the scanner alone reads and interprets. The core sets no other variable on the child and passes no stdin, so a scanner runs with the ambient environment and treats any further variable it reads as an optional, implementation-specific override.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -202,7 +202,7 @@ mod unit {
             excludes: vec![],
             modules: vec![],
             classification: classification_digest(None),
-            cobol_dialect: None,
+            frontends: Default::default(),
         };
         let k = CacheKey::compute(&base);
         // The store's explicit facts format version is folded in, beside the
@@ -261,13 +261,14 @@ mod unit {
                 excludes: vec![],
                 modules: vec![],
                 classification: classification_digest(cfg),
-                cobol_dialect: None,
+                frontends: Default::default(),
             })
         };
         let with_ignore = |ignore: Vec<String>| ApgConfig {
             cache: None,
             ignore,
             durable: false,
+            frontends: Default::default(),
         };
 
         // (a) Equal inputs → the same key; an absent config folds the same
@@ -316,7 +317,7 @@ mod unit {
             excludes: vec![],
             modules: vec![],
             classification: digest_a,
-            cobol_dialect: None,
+            frontends: Default::default(),
         };
         let built = CacheKey::compute(&base);
         let mut lang = base.clone();
@@ -331,24 +332,37 @@ mod unit {
         assert!(built.matches(&CacheKey::compute(&base)));
     }
 
-    /// The effective COBOL dialect is part of
-    /// the key only when set, so a dialect change rebuilds the COBOL facts while
-    /// a non-COBOL key stays exactly as it was.
+    /// Each selected frontend's opaque option map is folded into the key by
+    /// id, so a changed `frontends.<id>` map (e.g. the COBOL dialect value)
+    /// moves the key while an identical map leaves it untouched, and adding
+    /// any option map to a bare key moves it. The core names no frontend
+    /// property — the map's JSON text is opaque to it.
     #[test]
-    fn cache_key_folds_the_cobol_dialect() {
+    fn cache_key_folds_the_frontend_options() {
         let base = ScanConfigKey {
             languages: vec!["cobol".into()],
             ..Default::default()
         };
-        let key = |dialect: &str| {
+        let key = |id: &str, json: &str| {
+            let mut frontends = BTreeMap::new();
+            frontends.insert(id.to_string(), json.to_string());
             CacheKey::compute(&ScanConfigKey {
-                cobol_dialect: Some(dialect.into()),
+                frontends,
                 ..base.clone()
             })
         };
-        assert!(!key("cobol85").matches(&key("ibm")));
-        assert!(key("cobol85").matches(&key("cobol85")));
-        assert!(!key("cobol85").matches(&CacheKey::compute(&base)));
+        // (a) An identical per-id map folds to the same key.
+        assert!(
+            key("cobol", r#"{"dialect":"cobol85"}"#)
+                .matches(&key("cobol", r#"{"dialect":"cobol85"}"#))
+        );
+        // (b) A changed value for the same frontend id moves the key.
+        assert!(
+            !key("cobol", r#"{"dialect":"cobol85"}"#)
+                .matches(&key("cobol", r#"{"dialect":"ibm"}"#))
+        );
+        // (c) A non-empty map differs from the bare key with no frontends.
+        assert!(!key("cobol", r#"{"dialect":"cobol85"}"#).matches(&CacheKey::compute(&base)));
     }
 
     #[test]

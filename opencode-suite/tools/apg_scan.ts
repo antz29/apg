@@ -3,7 +3,6 @@ import { apgBinary, resolveProjectWorktree, sessionAncestors, type ToolContext }
 
 type ApgScanInput = {
   project: string
-  dialect?: string
   force?: boolean
 }
 
@@ -22,10 +21,6 @@ export default Plugin.define({
             project: {
               type: "string",
               description: "The registered project name (as recorded by `apg project start` / `apg init`). The tool resolves it to that project's worktree and scans there.",
-            },
-            dialect: {
-              type: "string",
-              description: "COBOL dialect passed as --std: cobol85, cobol2002, cobol2014, or ibm. Only meaningful when scanning cobol.",
             },
             force: {
               type: "boolean",
@@ -54,9 +49,6 @@ export default Plugin.define({
 
           if (input.force) {
             spawnArgs.push("--force")
-          }
-          if (input.dialect) {
-            spawnArgs.push("--std", input.dialect)
           }
 
           const proc = Bun.spawn(spawnArgs, {

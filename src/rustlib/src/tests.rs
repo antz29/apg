@@ -63,6 +63,40 @@ mod unit {
         // No ellipsis marker (U+2026).
         assert!(!identity.contains('…'));
     }
+
+    /// `parse_build_scripts` derives its result solely from the `APG_CONFIG`
+    /// `build-scripts` key — an absent key leaves build scripts enabled. Its
+    /// result is the effective `no_build_scripts` flag (true = disabled).
+    #[test]
+    fn parse_build_scripts_reads_only_apg_config() {
+        use crate::scanner::parse_build_scripts;
+
+        // Absent / empty / malformed / missing-key / non-boolean -> enabled.
+        for text in [
+            None,
+            Some(""),
+            Some("not json"),
+            Some("{}"),
+            Some(r#"{"build-scripts": "no"}"#),
+        ] {
+            assert!(
+                !parse_build_scripts(text),
+                "text {text:?} should leave build scripts enabled"
+            );
+        }
+
+        // The config key is the sole source when it is present.
+        assert!(parse_build_scripts(Some(r#"{"build-scripts": false}"#)));
+        assert!(!parse_build_scripts(Some(r#"{"build-scripts": true}"#)));
+
+        // Unknown keys are ignored.
+        assert!(parse_build_scripts(Some(
+            r#"{"build-scripts": false, "other": 1}"#
+        )));
+        assert!(!parse_build_scripts(Some(
+            r#"{"build-scripts": true, "other": "x"}"#
+        )));
+    }
 }
 
 /// Self-walk parity: with **no target list and no `--module`**, scanning a

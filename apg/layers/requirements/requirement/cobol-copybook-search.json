@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cobol-copybook-search",
-  "body": "A copybook is searched in the including file's directory, the scan root, copybooks/ and copy/ under the scan root, and then each --copy-path directory.",
+  "body": "A copybook is searched in the including file's directory, the scan root, copybooks/ and copy/ under the scan root, and then each `frontends.cobol.copy-path` directory.",
   "properties": {
     "feature": "cobol-frontend"
   },

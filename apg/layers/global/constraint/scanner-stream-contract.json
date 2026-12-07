@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "scanner-stream-contract",
+  "body": "A scanner writes its result to stdout as one JSON object per line in the unified schema and writes nothing else there: the node records `module`, `file`, `struct`, `function`, `agent` and `unresolved`, and the edge records `contains`, `calls`, `uses`, `unresolved_call` and `unresolved_use`. It emits module identities and foreign symbol names verbatim and leaves canonical language-rooted FQN rendering, `code_type` classification and graph assembly to the ingestor; it emits neither the `scan_meta` nor the `lang_switch` control record, which the core injects into the merged stream. Diagnostics, progress and compiler output go to stderr alone, which the core captures to `apg-frontend.log`, and stderr never carries structural output. A scanner flushes its stream and exits 0 on success, and exits non-zero on any failure that would leave the stream incomplete; finding no source of its language is a clean empty stream and exit 0, not a failure. The core treats a non-zero exit as that scanner’s failure and fails the scan after the remaining scanners run.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

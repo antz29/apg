@@ -1181,6 +1181,20 @@ fn sibling_home(repo: &apg::testutil::Repo, tag: &str) -> PathBuf {
     home
 }
 
+/// Writes `dir`'s `apg/config.json` `frontends.cobol.copy-path = ["lib"]`,
+/// preserving every other key (the layout `version` included): the scan
+/// forwards that object to `cobolfrontend` as `APG_CONFIG`, so the copybook
+/// search travels through config rather than a CLI flag.
+fn cobol_lib_copy_path(dir: &Path) {
+    let path = dir.join("apg/config.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    value["frontends"]["cobol"]["copy-path"] = serde_json::json!(["lib"]);
+    let mut out = serde_json::to_string_pretty(&value).unwrap();
+    out.push('\n');
+    std::fs::write(&path, out).unwrap();
+}
+
 /// `cypher`'s `a`/`b`/`p` columns as sorted `"<a> -> <b> <p>"` lines; `p` is
 /// the raw JSON value (`"{}"`, `null`, …), never decoded or re-encoded.
 fn edge_lines(dir: &Path, home: &str, cypher: &str) -> Vec<String> {
@@ -5304,10 +5318,12 @@ mod e2e {
             out
         }
 
-        /// `apg scan . --copy-path lib` (plus `extra`) in
-        /// `dir`; returns its stderr log (the `[load]` decision lines).
+        /// `apg scan .` (plus `extra`) in `dir`, with the copybook search in
+        /// `apg/config.json`'s `frontends.cobol.copy-path`; returns its stderr
+        /// log (the `[load]` decision lines).
         fn scan_log(dir: &Path, home: &str, extra: &[&str]) -> String {
-            let mut args = vec!["scan", ".", "--copy-path", "lib"];
+            cobol_lib_copy_path(dir);
+            let mut args = vec!["scan", "."];
             args.extend_from_slice(extra);
             String::from_utf8_lossy(&apg_cli(dir, home, &args).stderr).into_owned()
         }
@@ -5386,6 +5402,9 @@ mod e2e {
         repo.commit_all("init source");
 
         apg_cli(&repo.root, &home_s, &["init", "."]);
+        // `project start` branches off a clean default, so the copybook
+        // search is committed with the scaffold.
+        cobol_lib_copy_path(&repo.root);
         repo.commit_all("apg init");
         // Main's full scan: the branch DB is seeded from it on `project start`.
         scan_log(&repo.root, &home_s, &[]);
@@ -5473,7 +5492,8 @@ mod e2e {
         const PROG_A: &str = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. PROGA.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n       COPY STMTS.\n           STOP RUN.\n";
         const PROG_B: &str = "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. PROGB.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n       COPY STMTS.\n           STOP RUN.\n";
         let scan = |dir: &Path, home: &str, extra: &[&str]| -> String {
-            let mut args = vec!["scan", ".", "--copy-path", "lib"];
+            cobol_lib_copy_path(dir);
+            let mut args = vec!["scan", "."];
             args.extend_from_slice(extra);
             String::from_utf8_lossy(&apg_ok(dir, home, &args).stderr).into_owned()
         };
@@ -5517,6 +5537,9 @@ mod e2e {
         repo.write("lib/STMTS.cpy", "           DISPLAY 'S'.\n");
         repo.commit_all("init source");
         apg_ok(&repo.root, &home_s, &["init", "."]);
+        // `project start` branches off a clean default, so the copybook
+        // search is committed with the scaffold.
+        cobol_lib_copy_path(&repo.root);
         repo.commit_all("apg init");
         scan(&repo.root, &home_s, &[]);
         apg_ok(&repo.root, &home_s, &["project", "start", "demo"]);

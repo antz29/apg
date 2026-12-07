@@ -178,4 +178,27 @@ mod unit {
         );
         assert_eq!(canonical_struct_fqn("pkg.mod", "Foo"), "pkg.mod.Foo");
     }
+
+    #[test]
+    fn parse_args_treats_unknown_flags_as_excludes() {
+        let argv = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        // `--no-build-scripts` is no longer a tolerated no-op: it falls through
+        // to the generic exclude tail like any other unknown flag.
+        let args = crate::parse_args(&argv(&["root", "--no-build-scripts"]))
+            .expect("a root with an unknown flag parses");
+        assert_eq!(args.excludes, vec!["--no-build-scripts".to_string()]);
+
+        // An unrelated unknown flag is likewise an exclude.
+        let args = crate::parse_args(&argv(&["root", "--unknown-flag"]))
+            .expect("a root with an unknown flag parses");
+        assert_eq!(args.excludes, vec!["--unknown-flag".to_string()]);
+
+        // The generic flags still parse and do not become excludes.
+        let args = crate::parse_args(&argv(&["root", "--id-prefix", "p", "--cache-key", "k"]))
+            .expect("known flags parse");
+        assert_eq!(args.id_prefix, "p");
+        assert_eq!(args.cache_key.as_deref(), Some("k"));
+        assert!(args.excludes.is_empty());
+    }
 }

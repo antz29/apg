@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cobol-dialect-selection",
-  "body": "A scan runs under one dialect read from the cobol.dialect key of apg/config.json, replaced for one run by --std, and defaults to cobol85.",
+  "body": "A COBOL scan runs under one dialect read from the `frontends.cobol.dialect` property of `apg/config.json` and defaulting to cobol85.",
   "properties": {
     "feature": "cobol-frontend"
   },

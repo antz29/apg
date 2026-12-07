@@ -30,14 +30,13 @@ pub(crate) fn run(args: Vec<String>) -> Result<()> {
     }
     if args.len() < 2 {
         eprintln!(
-            "Usage: rustfrontend <dir> [--no-build-scripts] [--cache-dir <dir>] \
+            "Usage: rustfrontend <dir> [--cache-dir <dir>] \
              [--cache-key <key>] [exclude...]"
         );
         std::process::exit(1);
     }
     let root = args[1].clone();
     let mut excludes: Vec<String> = Vec::new();
-    let mut no_build_scripts = false;
     // id prefix (`--id-prefix`, default "n") keeps opaque ids unique across
     // frontends when a scan merges multiple languages.
     let mut id_prefix = "n";
@@ -49,9 +48,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<()> {
         let mut i = 2;
         while i < args.len() {
             let a = args[i].as_str();
-            if a == "--no-build-scripts" {
-                no_build_scripts = true;
-            } else if a == "--id-prefix" && i + 1 < args.len() {
+            if a == "--id-prefix" && i + 1 < args.len() {
                 id_prefix = &args[i + 1];
                 i += 1;
             } else if a == "--cache-dir" && i + 1 < args.len() {
@@ -66,6 +63,9 @@ pub(crate) fn run(args: Vec<String>) -> Result<()> {
             i += 1;
         }
     }
+    // The `APG_CONFIG` `build-scripts` option is the sole source; build scripts
+    // stay enabled when it is absent.
+    let no_build_scripts = parse_build_scripts(std::env::var("APG_CONFIG").ok().as_deref());
     let root_abs = std::path::Path::new(&root);
     let root_abs = root_abs
         .canonicalize()
@@ -131,6 +131,23 @@ pub(crate) fn run(args: Vec<String>) -> Result<()> {
     }
     let _ = w.flush();
     Ok(())
+}
+
+/// Effective build-scripts disablement for the Rust frontend, read solely from
+/// the `APG_CONFIG` `build-scripts` key (a JSON boolean): `false` disables.
+/// Absent config, empty/invalid text, a missing key or a non-boolean value all
+/// leave build scripts enabled.
+pub(crate) fn parse_build_scripts(config_text: Option<&str>) -> bool {
+    if let Some(text) = config_text {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text)
+        {
+            if let Some(serde_json::Value::Bool(build_scripts)) = map.get("build-scripts") {
+                // build-scripts=false disables => no_build_scripts=true
+                return !build_scripts;
+            }
+        }
+    }
+    false
 }
 
 /// Emits facts for one loaded project into the shared stream, returning the

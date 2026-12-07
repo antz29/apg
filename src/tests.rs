@@ -2,6 +2,8 @@ use super::*;
 mod unit {
     use super::*;
 
+    use crate::classify::ApgConfig;
+
     /// The `apg --help` text documents the strict
     /// `add|update|rm` surface for node/edge/plan, no longer names the retired
     /// `plan init`/`plan link` verbs, and leaves the `apg review` line
@@ -356,68 +358,6 @@ mod unit {
         }
     }
 
-    /// cobol-dialect-selection: `--std` wins, else `cobol.dialect`, else cobol85.
-    #[test]
-    fn cobol_dialect_precedence_std_then_config_then_default() {
-        assert_eq!(cobol::effective_dialect(None, None).unwrap(), "cobol85");
-        assert_eq!(
-            cobol::effective_dialect(None, Some(r#"{"version":"0.1"}"#)).unwrap(),
-            "cobol85"
-        );
-        assert_eq!(
-            cobol::effective_dialect(None, Some(r#"{"cobol":{"dialect":"ibm"}}"#)).unwrap(),
-            "ibm"
-        );
-        assert_eq!(
-            cobol::effective_dialect(Some("cobol2002"), Some(r#"{"cobol":{"dialect":"ibm"}}"#))
-                .unwrap(),
-            "cobol2002"
-        );
-        for name in ["cobol85", "cobol2002", "cobol2014", "ibm"] {
-            assert_eq!(cobol::validate_dialect(name).unwrap(), name);
-        }
-    }
-
-    /// cobol-cobol2023-refusal: the placeholder refuses with the dialect-table
-    /// message, from either the flag or the config; unknown names refuse too.
-    #[test]
-    fn cobol2023_and_unknown_dialects_are_refused() {
-        let msg = cobol::validate_dialect("cobol2023")
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            msg,
-            "dialect cobol2023 is a placeholder with no features yet; use cobol85, cobol2002, cobol2014 or ibm"
-        );
-        let from_config =
-            cobol::effective_dialect(None, Some(r#"{"cobol":{"dialect":"cobol2023"}}"#))
-                .unwrap_err()
-                .to_string();
-        assert_eq!(from_config, msg);
-        assert!(
-            cobol::effective_dialect(Some("cobol2023"), None).is_err(),
-            "--std cobol2023 refuses"
-        );
-        assert_eq!(
-            cobol::validate_dialect("cobol1999")
-                .unwrap_err()
-                .to_string(),
-            "unknown dialect `cobol1999`; expected cobol85, cobol2002, cobol2014 or ibm"
-        );
-        assert!(cobol::effective_dialect(None, Some("{not json")).is_err());
-    }
-
-    /// cobol-scan-flags: `-std=<d>` then a repeated `--copy-path <dir>` pair.
-    #[test]
-    fn cobol_frontend_args_carry_std_and_repeated_copy_paths() {
-        assert_eq!(cobol::frontend_args("cobol85", &[]), vec!["-std=cobol85"]);
-        let copies = vec!["copy".to_string(), "lib/cpy".to_string()];
-        assert_eq!(
-            cobol::frontend_args("ibm", &copies),
-            vec!["-std=ibm", "--copy-path", "copy", "--copy-path", "lib/cpy"]
-        );
-    }
-
     /// ps file-edge kinds: exactly `dot-source` / `import-module`, case- and
     /// whitespace-exact; COBOL `copy` is not one of them.
     #[test]
@@ -438,6 +378,39 @@ mod unit {
                 "{kind:?} is not a file-edge kind"
             );
         }
+    }
+
+    /// The `apg/config.json` `frontends` map is opaque: an absent key is an
+    /// empty map, each frontend id's property map keeps unknown keys verbatim,
+    /// and two frontends' maps stay independent.
+    #[test]
+    fn apg_config_frontends_is_an_opaque_map() {
+        // Absent `frontends` defaults to an empty map — both for a bare
+        // document and for one carrying other keys.
+        let bare: ApgConfig = serde_json::from_str("{}").unwrap();
+        assert!(bare.frontends.is_empty(), "absent frontends is empty");
+        let other: ApgConfig = serde_json::from_str(r#"{"ignore":["x"]}"#).unwrap();
+        assert!(
+            other.frontends.is_empty(),
+            "a config without frontends leaves the map empty"
+        );
+
+        // Unknown keys are preserved verbatim — no key dropped or retyped.
+        let cfg: ApgConfig = serde_json::from_str(
+            r#"{"frontends":{"cobol":{"dialect":"cobol2014","extra":[1,2],"nested":{"k":"v"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.frontends["cobol"],
+            serde_json::json!({"dialect": "cobol2014", "extra": [1, 2], "nested": {"k": "v"}})
+        );
+
+        // Two frontends keep their own keys: each map is independent.
+        let split: ApgConfig =
+            serde_json::from_str(r#"{"frontends":{"a":{"x":1},"b":{"y":2}}}"#).unwrap();
+        assert_eq!(split.frontends["a"], serde_json::json!({"x": 1}));
+        assert_eq!(split.frontends["b"], serde_json::json!({"y": 2}));
+        assert_eq!(split.frontends.len(), 2);
     }
 }
 
