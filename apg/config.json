@@ -17,7 +17,8 @@
   },
   "durable": false,
   "ignore": [
-    "src/cobollib/tests/nist/"
+    "src/cobollib/tests/nist/",
+    "apg/backlog/**"
   ],
   "version": "0.36.0"
 }
