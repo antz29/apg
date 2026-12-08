@@ -1013,10 +1013,11 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
 
     scaffold_gitignore(&dir)?;
     scaffold_merge_driver(&dir)?;
-    // Match the committed backlog mode: the local `apg/backlog/` gitignore
-    // entry, the additive `durable` + `apg/backlog/**` ignore config, and the
-    // whole-directory tracking switch (staged, not committed — the user commits
-    // after init).
+    // Match the committed backlog mode: the mode-matched `apg/backlog/`
+    // gitignore entry, the additive `durable` flag (no scan ignore pattern —
+    // the tool-owned top-level `apg/` layout keeps item markdown out of the
+    // graph), and the whole-directory tracking switch (staged, not committed —
+    // the user commits after init).
     scaffold_backlog_layout(&dir)?;
 
     let project_opencode = dir.join(".opencode");
@@ -1142,20 +1143,15 @@ pub fn scaffold_merge_driver(dir: &Path) -> anyhow::Result<bool> {
 /// mode (items are gitignored); durable mode removes it so items are tracked.
 const BACKLOG_GITIGNORE_ENTRY: &str = "apg/backlog/";
 
-/// The committed `apg/config.json` `ignore` glob that keeps the backlog item
-/// markdown out of the scan in **both** modes (durable included, where the
-/// items are tracked).
-const BACKLOG_IGNORE_GLOB: &str = "apg/backlog/**";
-
 /// Heals the backlog queue layout to the repository's committed mode
 /// (`apg/config.json`'s `durable` flag; absent = local). It is the backlog
 /// sibling of [`scaffold_gitignore`]/[`scaffold_merge_driver`], called by
 /// `apg init` (and `apg project start`'s self-heal, which commits the result):
 ///
 /// - **config**: makes the additive `durable` flag explicit (writing `false`
-///   when absent) and ensures the `ignore` list carries `apg/backlog/**`,
-///   preserving every other field/user rule — so the scan produces no File
-///   nodes for item markdown in either mode.
+///   when absent) and touches nothing else — it adds no scan-exclusion rule;
+///   the tool-owned top-level `apg/` layout already keeps item markdown out of
+///   the graph in either mode.
 /// - **gitignore**: local mode keeps the whole-directory `apg/backlog/` entry
 ///   (added if missing); durable mode removes it (only our line, other lines
 ///   untouched; idempotent both ways).
@@ -1172,9 +1168,10 @@ pub fn scaffold_backlog_layout(dir: &Path) -> anyhow::Result<bool> {
     let apg_dir = dir.join(specs::LAYOUT);
 
     // Config: read the committed mode first (absent = local), then make the
-    // mode explicit and ensure the scan-exclusion glob — additive, every other
-    // field preserved. Mirrors `version_gate::ensure_config_version`'s
-    // read-modify-write.
+    // mode explicit — additive, every other field preserved. It adds no
+    // scan-exclusion entry: the tool-owned top-level `apg/` layout already
+    // keeps item markdown out of the graph. Mirrors
+    // `version_gate::ensure_config_version`'s read-modify-write.
     let cfg_path = apg_dir.join("config.json");
     let text =
         std::fs::read_to_string(&cfg_path).unwrap_or_else(|_| DEFAULT_CONFIG_JSON.to_string());
@@ -1190,19 +1187,6 @@ pub fn scaffold_backlog_layout(dir: &Path) -> anyhow::Result<bool> {
     let mut config_changed = false;
     if !obj.contains_key("durable") {
         obj.insert("durable".to_string(), serde_json::Value::Bool(durable));
-        config_changed = true;
-    }
-    let ignore = obj
-        .entry("ignore".to_string())
-        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
-    let arr = ignore.as_array_mut().ok_or_else(|| {
-        anyhow::anyhow!(
-            "{}: `ignore` must be a JSON array of glob strings",
-            cfg_path.display()
-        )
-    })?;
-    if !arr.iter().any(|v| v.as_str() == Some(BACKLOG_IGNORE_GLOB)) {
-        arr.push(serde_json::Value::String(BACKLOG_IGNORE_GLOB.to_string()));
         config_changed = true;
     }
     if config_changed {

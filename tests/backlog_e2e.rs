@@ -948,21 +948,27 @@ mod e2e {
         run_init(&repo, &home);
 
         // The committed config carries the additive `durable: false` (local)
-        // beside the scan-exclusion `ignore` glob, and the local mode
-        // gitignores the whole backlog directory.
+        // and no scan-exclusion rule; the local mode gitignores the whole
+        // backlog directory, and backlog markdown's absence from the graph is
+        // the tool-owned top-level `apg/` layout.
         let cfg = config_json(&repo);
         assert_eq!(
             cfg["durable"].as_bool(),
             Some(false),
             "init writes durable: false (local mode)"
         );
-        let ignore = cfg["ignore"]
-            .as_array()
-            .expect("the config carries an `ignore` array");
+        // The scaffold introduces only the `durable` key: a fresh init adds no
+        // `ignore` array, and never an `apg/backlog/**` entry if one is present.
         assert!(
-            ignore.iter().any(|v| v.as_str() == Some("apg/backlog/**")),
-            "init ensures the apg/backlog/** scan-exclusion glob: {ignore:?}"
+            cfg.get("ignore").is_none(),
+            "init adds no `ignore` key to a fresh config: {cfg}"
         );
+        if let Some(ignore) = cfg.get("ignore").and_then(|v| v.as_array()) {
+            assert!(
+                !ignore.iter().any(|v| v.as_str() == Some("apg/backlog/**")),
+                "no backlog scan-exclusion glob is scaffolded: {ignore:?}"
+            );
+        }
         assert!(
             gitignore_ignores_backlog(&repo),
             "local mode keeps the apg/backlog/ .gitignore entry"
@@ -1128,18 +1134,18 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real FS + git + spawned apg init/scan/query; run via cargo test-e2e"]
-    fn durable_mode_committed_ignore_keeps_backlog_markdown_out_of_the_scan() {
+    fn durable_mode_keeps_backlog_markdown_out_of_the_scan() {
         let (repo, dir) = scratch_backlog("durable-ignore-scan");
         let home = init_home("durable-ignore-scan");
         run_init(&repo, &home); // the local-mode scaffold
 
-        // Durable mode: the scaffold writes the additive `durable: true` plus
-        // the committed `apg/backlog/**` scan-exclusion and tracks the items.
+        // Durable mode: the scaffold writes the additive `durable: true` and
+        // tracks the items; it adds no scan-exclusion rule.
         let ids = ["first", "second", "third"];
         write_items(&dir, &ids);
-        // A control markdown file the scan DOES claim (outside the ignored
-        // tree): its presence proves the scan ran, so the backlog absence is
-        // the ignore entry, not a no-op scan.
+        // A control markdown file the scan DOES claim (outside the tool-owned
+        // `apg/` layout): its presence proves the scan ran, so the backlog
+        // absence is the top-level `apg/` layout prune, not a no-op scan.
         repo.write("docs/control.md", "# control\n");
         set_durable(&repo, true);
         run_init(&repo, &home);
@@ -1162,11 +1168,9 @@ mod e2e {
             "durable mode tracks every item markdown file"
         );
 
-        // A real scan of the bundled structural (md) stream — no per-language
-        // frontend needed.
-        let scan = ApgCommand::new(&["scan", ".", "--language", "md"])
-            .cwd(&repo.root)
-            .output();
+        // A real flagless whole-base scan: every installed frontend runs,
+        // claiming what it can.
+        let scan = ApgCommand::new(&["scan", "."]).cwd(&repo.root).output();
         assert!(
             scan.status.success(),
             "apg scan: {}{}",
@@ -1174,15 +1178,15 @@ mod e2e {
             String::from_utf8_lossy(&scan.stderr)
         );
 
-        // No File node for any apg/backlog/** path: the committed config
-        // ignore entry excluded the tracked item markdown from the scan.
+        // No File node for any apg/backlog/** path: the tool-owned top-level
+        // `apg/` layout pruned the tracked item markdown from the scan.
         assert_eq!(
             query_file_fqns(
                 &repo,
                 "MATCH (f:File) WHERE f.fqn STARTS WITH 'apg/backlog' RETURN f.fqn",
             ),
             Vec::<String>::new(),
-            "apg/backlog/** is excluded from the graph by the committed ignore entry"
+            "apg/backlog/** is excluded from the graph by the tool-owned apg/ layout"
         );
         // The control markdown IS a File node: the scan ran and graphed its
         // files.
@@ -2228,7 +2232,7 @@ mod e2e {
                 "MATCH (f:File) WHERE f.fqn STARTS WITH 'apg/backlog' RETURN f.fqn",
             ),
             Vec::<String>::new(),
-            "the committed apg/backlog/** ignore entry keeps item markdown out of the graph"
+            "the tool-owned top-level apg/ layout keeps item markdown out of the graph"
         );
         assert_eq!(
             query_file_fqns(

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-e2e-scenarios-run-only-in-the-gate",
+  "body": "The backlog scan scenarios here — the inverted `init_scaffolds_the_committed_backlog_config_idempotently` pin, the renamed `durable_mode_keeps_backlog_markdown_out_of_the_scan`, and `durable_scan_is_unaffected_and_emits_no_backlog_file_nodes` — are exercised only by the e2e tier, which the repo gate's hermetic `--e2e` selection runs; they never run under `cargo test --lib`. Re-check this note if `HERMETIC_E2E_EXCLUDES` stops covering `backlog_e2e`, or if these scenarios leave the hermetic selection.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/backlog_e2e.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

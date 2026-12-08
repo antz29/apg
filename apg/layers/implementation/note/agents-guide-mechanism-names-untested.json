@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "agents-guide-mechanism-names-untested",
+  "body": "The \"Scan exclusion\" paragraph in `AGENTS.md` names the mechanism at function/file granularity (`under_apg_layout`, the structural walk prune) without line ranges, and no test pins its wording, so a later rename of either unit would silently stale the guide. Add a grep-style documentation check only if the guide starts drifting; until then the claim is verified against `src/ingest/blacklist.rs` and `src/warm.rs`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "AGENTS.md",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

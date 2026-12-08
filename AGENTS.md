@@ -235,11 +235,13 @@ where the queue lives (absent = local):
 `apg/.trans/**` (the derived `backlog.db` and every other transient artifact) is
 gitignored in **both** modes.
 
-**Scan exclusion (both modes).** `apg init` ensures the committed
-`apg/config.json` `ignore` list carries `apg/backlog/**`, so backlog item markdown
-is never a scan input — a durable-mode tracked item produces no `File`/symbol
-nodes. The entry is additive: every other config field and user `ignore` rule is
-preserved.
+**Scan exclusion (both modes).** Backlog item markdown is never a scan input:
+the tool-owned top-level `apg/` layout is pruned — the structural walk skips
+that directory at the scan root (`src/warm.rs`) and the ingestor drops every
+record whose path or module identity lies under it (`under_apg_layout` in
+`src/ingest/blacklist.rs`), config-independently — so a durable-mode tracked
+item produces no `File`/symbol nodes. No `ignore` rule is involved and
+`apg init` adds none.
 
 **Freshness key (backlog-blind).** The scan freshness content key
 (`filtered_tree_identity` in `src/git/state.rs`) excludes every `apg/backlog/**`
@@ -276,10 +278,10 @@ The project lifecycle commits in durable mode:
 
 **Scaffold / merge-driver.** `apg init` and `apg project start`'s self-heal both
 call `scaffold_backlog_layout`, healing the layout to the committed mode — the
-additive `durable` flag and `apg/backlog/**` `ignore` glob, the `apg/backlog/`
-`.gitignore` entry kept (local) or removed (durable), and the whole `apg/backlog/`
-tracked set switched in one step (durable stages every item; local drops every
-tracked item from the index, files left on disk) so no item is ever half-tracked.
+additive `durable` flag, the `apg/backlog/` `.gitignore` entry kept (local) or
+removed (durable), and the whole `apg/backlog/` tracked set switched in one step
+(durable stages every item; local drops every tracked item from the index, files
+left on disk) so no item is ever half-tracked.
 `apg init` leaves the change staged for the user's own commit; `apg project start`
 commits the healed layout itself. Both also write the `.gitattributes` binding
 `apg/backlog/** merge=apg-durable-node` additively and idempotently beside the

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-scaffold-no-ignore-shape-validation",
+  "body": "`scaffold_backlog_layout` no longer inspects the committed `ignore` value: with the `apg/backlog/**` injection removed, a malformed `ignore` (for example a string instead of an array) is refused only by the scan's config parse, not by `apg init` or `apg project start`'s self-heal, so the heal can report success and leave a config the next scan rejects. Upgrade to an array-of-strings shape check inside the scaffold (without re-introducing any scan pattern) if an init-time diagnostic for a malformed `ignore` is wanted; the scan stays the authority either way.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.scaffold_backlog_layout",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

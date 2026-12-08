@@ -44,9 +44,12 @@ fn db_scan_row(apg: &Path) -> (String, String, String, String) {
 }
 
 /// A fixture repo in durable backlog mode: the committed `apg/config.json`
-/// carries `durable: true` and the scan-exclusion `apg/backlog/**` ignore, and
-/// `apg/backlog/` is not gitignored — so item files written under it are
-/// tracked exactly as durable mode keeps them.
+/// carries `durable: true` and a hand-written committed `apg/backlog/**`
+/// `ignore` entry — fixture data, not a rule `apg init` adds — and
+/// `apg/backlog/` is not gitignored, so item files written under it are
+/// tracked exactly as durable mode keeps them. Backlog markdown stays out of
+/// the scan because the tool-owned top-level `apg/` layout is pruned, not
+/// because of that entry.
 fn durable_backlog_repo(tag: &str) -> Repo {
     let repo = Repo::new(tag);
     repo.write(

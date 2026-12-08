@@ -764,8 +764,10 @@ are branch-local files. A repo opts into **durable** mode with the committed
 
 Durable item files are tracked; `apg init` and `apg project start`'s self-heal
 keep the flag, the `.gitignore` entry and the tracked set matched to the mode.
-In both modes `apg/backlog/**` is in the scan `ignore` list, so item markdown is
-never graphed. The `apg backlog` verbs rewrite the item file and re-derive the
+In both modes item markdown is never graphed: the tool-owned top-level `apg/`
+layout is pruned config-independently by the ingestor (`under_apg_layout`) and
+the structural warm pass (`tool_owned_layout`), and the scaffold adds no scan
+`ignore` pattern. The `apg backlog` verbs rewrite the item file and re-derive the
 disposable `apg/.trans/backlog.db` index; in durable mode they leave the commit
 to you (the project-lifecycle helpers below commit their own item change).
 

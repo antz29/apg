@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-scaffold-matches-the-mode",
-  "body": "`apg init` and `apg project start` scaffold the backlog gitignore and layout entries that match the repository's mode.",
+  "body": "`apg init` and `apg project start` scaffold the backlog `.gitignore` entry, tracked set, and `.gitattributes` binding to the committed mode, introducing only the `durable` key into `apg/config.json`.",
   "properties": {
     "feature": "backlog-board"
   },

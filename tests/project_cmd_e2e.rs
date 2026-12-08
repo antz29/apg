@@ -1214,8 +1214,10 @@ const MERGE_DRIVER_ATTRIBUTES: &str =
     "apg/layers/** merge=apg-durable-node\napg/backlog/** merge=apg-durable-node\n";
 
 /// A durable-mode scratch repo driven by the REAL candidate binary: the
-/// committed `apg/config.json` carries `durable: true` plus the
-/// `apg/backlog/**` scan-exclusion glob, the merge-driver binding is already
+/// committed `apg/config.json` carries `durable: true` beside a hand-written
+/// `apg/backlog/**` `ignore` entry (fixture data — the scaffold adds no
+/// scan-exclusion rule; the tool-owned top-level `apg/` layout is what keeps
+/// item markdown out of the graph), the merge-driver binding is already
 /// committed (so `project start`'s self-heals are no-ops), and one tracked
 /// `apg/backlog/<item>.md` sits in `state`.
 fn durable_scratch(tag: &str, item: &str, state: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -3669,9 +3671,11 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         // The fixture already carries the merge-driver binding and the backlog
-        // layout (mode + scan-exclusion config), so start's self-heal commits
-        // nothing and the scan stays fresh for main's HEAD — the pre-merge
-        // index this test expects to be KEPT.
+        // layout (`scaffold_backlog_layout`'s additive `durable` mode key, the
+        // `.gitignore` entry and the switched tracked set — it adds no
+        // scan-exclusion config), so start's self-heal commits nothing and the
+        // scan stays fresh for main's HEAD — the pre-merge index this test
+        // expects to be KEPT.
         repo.write(".gitattributes", MERGE_DRIVER_ATTRIBUTES);
         apg::install::scaffold_backlog_layout(&repo.root).unwrap();
         repo.commit_all("seed code");
@@ -4629,9 +4633,11 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         // The fixture already carries the merge-driver binding and the backlog
-        // layout (mode + scan-exclusion config), so start's self-heal commits
-        // nothing and the scan stays fresh for main's HEAD — the pre-merge
-        // index this test expects to be KEPT.
+        // layout (`scaffold_backlog_layout`'s additive `durable` mode key, the
+        // `.gitignore` entry and the switched tracked set — it adds no
+        // scan-exclusion config), so start's self-heal commits nothing and the
+        // scan stays fresh for main's HEAD — the pre-merge index this test
+        // expects to be KEPT.
         repo.write(".gitattributes", MERGE_DRIVER_ATTRIBUTES);
         apg::install::scaffold_backlog_layout(&repo.root).unwrap();
         repo.commit_all("seed code");
@@ -7343,10 +7349,11 @@ mod e2e {
         let (base, repo_dir, home) = warm_scratch("seed-rows");
 
         // A realised `apg init` repo already carries the merge-driver binding
-        // and the backlog layout (mode + scan-exclusion config). Commit both
-        // before the scan so start's self-heal commits nothing and the seeded
-        // scan record's content key still matches the branch HEAD — the splice
-        // path this test pins.
+        // and the backlog layout (`scaffold_backlog_layout`'s additive `durable`
+        // mode key, the `.gitignore` entry and the tracked set — it adds no
+        // scan-exclusion config). Commit both before the scan so start's
+        // self-heal commits nothing and the seeded scan record's content key
+        // still matches the branch HEAD — the splice path this test pins.
         std::fs::write(repo_dir.join(".gitattributes"), MERGE_DRIVER_ATTRIBUTES).unwrap();
         apg::install::scaffold_backlog_layout(&repo_dir).unwrap();
         warm_commit_all(&repo_dir, "add merge-driver binding");
