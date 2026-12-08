@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "claimed-code-is-reconciled-before-removal",
+  "body": "Deleting code that a spec implemented-by claim names reconciles or repoints the claim in the same change-set, so the branch spec stays equal to its code.",
+  "properties": {
+    "feature": "plan-review-hardening"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    }
+  ]
+}

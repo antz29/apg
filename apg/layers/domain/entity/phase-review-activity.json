@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "phase-review-activity",
+  "body": "The transient record of a phase's green implementation review, keyed to the phase and the reviewed revision, that the stage loop and the verify gate read to confirm the review.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.reviewed-revision",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.review-integrity",
+      "properties": {}
+    }
+  ]
+}

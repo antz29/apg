@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "apg-plan-phases-old-db-fallback-and-stage-parity",
+  "body": "apg_plan_phases retries its review-column query once on any query error, treating it as a missing-column old DB, and its stage line prints done/total without the Rust render's outstanding-feedback count. Upgrade the error classification if a broken DB must be distinguished from an old one, and extend the stage line if the tool output must match `apg plan render` byte-for-byte.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "opencode-suite/tools/apg_plan_phases.ts",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

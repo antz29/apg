@@ -19,6 +19,16 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-review-deterministic-and-minimal",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.assignment-coverage-follows-the-agent-grant",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.green-phase-review-leaves-a-record",
+      "properties": {}
     }
   ],
   "in": []

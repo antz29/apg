@@ -1322,6 +1322,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -1786,6 +1788,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -1793,6 +1797,8 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".into(),

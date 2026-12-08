@@ -93,12 +93,13 @@ USAGE:
                                apg/.trans/db.lbug (found by walking up from
                                cwd); CSV by default, --json for JSON rows
   apg plan <sub> …            The phased execution plan (transient, branch-local):
-                              add/update/rm/done/undone/note/complete/render/verify
+                              add/update/rm/done/undone/note/complete/review/render/verify
                               (add <project> creates the plan, then authors
                               phases, tasks, and planned Implementation nodes —
                               module/file/struct/function marked planned at the
                               FQN where the code lands; update edits in place;
                               rm refuses while dependents exist unless --force;
+                              review records a green review of a phase;
                               verify is the pre-merge coherence gate)
   apg project <sub> …         Project contexts (worktrees, git2-operated):
                               start <name> — worktree + branch + branch DB off

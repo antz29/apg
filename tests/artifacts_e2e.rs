@@ -109,6 +109,8 @@ fn baseline_records() -> Vec<Record> {
             title: "P1".into(),
             deliverable: "D".into(),
             status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
         },
         Record::Contains {
             from: "foo/plan".into(),
@@ -666,6 +668,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: String::new(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".into(),
@@ -3921,6 +3925,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D1".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-02".to_string(),
@@ -3928,6 +3934,8 @@ mod e2e {
                     title: "P2".to_string(),
                     deliverable: "D2".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),

@@ -452,7 +452,7 @@ fn merge_plan(project: &str) -> Vec<Record> {
     let plan = format!("{project}/plan");
     let phase = format!("{project}/plan.phase-01");
     let task = format!("{project}/plan.phase-01.task-1");
-    vec![
+    let mut records = vec![
         Record::Plan {
             fqn: plan.clone(),
             title: "Life plan".into(),
@@ -464,6 +464,8 @@ fn merge_plan(project: &str) -> Vec<Record> {
             title: "P1".into(),
             deliverable: "the landed spec".into(),
             status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
         },
         Record::Contains {
             from: plan,
@@ -488,7 +490,23 @@ fn merge_plan(project: &str) -> Vec<Record> {
             to: task,
             properties: layers::NodeProperties::default(),
         },
-    ]
+    ];
+    // `project merge`'s verify gate refuses a phase with no green review, so
+    // record one over the phase's own content revision — the same pure helper
+    // the gate recomputes (its fields are excluded from the revision).
+    let revision = apg::plan_cmd::status::phase_review_revision(&records, 1);
+    if let Some(Record::PlanPhase {
+        review_status,
+        reviewed_revision,
+        ..
+    }) = records
+        .iter_mut()
+        .find(|r| matches!(r, Record::PlanPhase { number: 1, .. }))
+    {
+        *review_status = Some("green".to_string());
+        *reviewed_revision = Some(revision);
+    }
+    records
 }
 
 /// Configures the repo-local `apg-durable-node` merge driver to run the built

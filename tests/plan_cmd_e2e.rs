@@ -342,6 +342,8 @@ fn write_plan(apg_root: &Path) -> PathBuf {
             title: "P1".to_string(),
             deliverable: "D".to_string(),
             status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
         },
         Record::Contains {
             from: "foo/plan".to_string(),
@@ -355,7 +357,7 @@ fn write_plan(apg_root: &Path) -> PathBuf {
         to: "foo/plan.phase-01.task-1".to_string(),
         properties: layers::NodeProperties::default(),
     });
-    artifacts::write_jsonl_and_reingest(apg_root, &path, "foo", &records).unwrap();
+    write_plan_jsonl(apg_root, &path, "foo", &records).unwrap();
     path
 }
 
@@ -429,9 +431,12 @@ fn write_node_file(
 }
 
 /// A minimal green plan: Plan + phase-01 (no tasks, no planned nodes, no
-/// feedback) — the gates other than coverage are vacuous.
+/// feedback) — the gates other than coverage are vacuous. Every phase carries
+/// a green review at its content revision (see [`green_reviewed`]), so the
+/// verify gate's early review check passes and coverage/realization are the
+/// subject.
 fn bare_plan() -> Vec<Record> {
-    vec![
+    green_reviewed(&[
         Record::Plan {
             fqn: "foo/plan".to_string(),
             title: "P".to_string(),
@@ -443,13 +448,65 @@ fn bare_plan() -> Vec<Record> {
             title: "P1".to_string(),
             deliverable: "D".to_string(),
             status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
         },
         Record::Contains {
             from: "foo/plan".to_string(),
             to: "foo/plan.phase-01".to_string(),
             properties: layers::NodeProperties::default(),
         },
-    ]
+    ])
+}
+
+/// Records a green review of every `PlanPhase` in `records` at its current
+/// content revision — the in-process equivalent of `apg plan review` — using
+/// the same pure [`phase_review_revision`] helper the writer records and the
+/// verify gate's `green_review_gate` recomputes. A fixture that pins a later
+/// verify blocker (or a green leg) clears the gate's early review check this
+/// way, keeping its intended subject reachable.
+fn green_reviewed(records: &[Record]) -> Vec<Record> {
+    let revisions: BTreeMap<u32, String> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::PlanPhase { number, .. } => {
+                Some((*number, phase_review_revision(records, *number)))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut out = records.to_vec();
+    for r in out.iter_mut() {
+        if let Record::PlanPhase {
+            number,
+            review_status,
+            reviewed_revision,
+            ..
+        } = r
+            && let Some(revision) = revisions.get(number)
+        {
+            *review_status = Some("green".to_string());
+            *reviewed_revision = Some(revision.clone());
+        }
+    }
+    out
+}
+
+/// [`artifacts::write_jsonl_and_reingest`] with every phase green-reviewed
+/// (see [`green_reviewed`]) before the write.
+fn write_plan_jsonl(
+    apg_root: &Path,
+    path: &Path,
+    project: &str,
+    records: &[Record],
+) -> anyhow::Result<()> {
+    artifacts::write_jsonl_and_reingest(apg_root, path, project, &green_reviewed(records))
+}
+
+/// [`write_through`] with every phase green-reviewed (see [`green_reviewed`])
+/// before the write.
+fn write_through_green(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
+    write_through(apg_root, project, &green_reviewed(records))
 }
 
 /// The worktree branch's HEAD sha — the branch an auto-commit would land
@@ -668,6 +725,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -681,7 +740,7 @@ mod e2e {
                 parent: String::new(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
 
         // The gate rejects: the planned node does not resolve to real code.
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
@@ -710,6 +769,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -733,7 +794,7 @@ mod e2e {
                 to: "foo/plan.phase-01".to_string(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
 
         // Green: every planned node is realized, all feedback resolved.
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
@@ -900,6 +961,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -919,7 +982,7 @@ mod e2e {
                 parent: String::new(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         assert!(err.to_string().contains("github.com/x/y.Gateway"), "{err}");
@@ -946,6 +1009,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -969,7 +1034,7 @@ mod e2e {
                 to: "foo/plan.phase-01".to_string(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         assert!(
@@ -1006,6 +1071,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D1".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -1013,6 +1080,8 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D2".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".into(),
@@ -1217,6 +1286,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".into(),
@@ -1406,6 +1477,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".into(),
@@ -1654,6 +1727,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -1853,6 +1928,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -2094,6 +2171,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -2226,6 +2305,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -2445,6 +2526,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -2767,6 +2850,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -2774,6 +2859,8 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-03".into(),
@@ -2781,6 +2868,8 @@ mod e2e {
                 title: "P3".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".into(),
@@ -2963,6 +3052,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlannedNode {
                 fqn: "github.com/x/y.Missing".to_string(),
@@ -2977,7 +3068,7 @@ mod e2e {
                 disposition: String::new(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         assert!(err.to_string().contains("not realized"), "{err}");
@@ -3044,7 +3135,7 @@ mod e2e {
             from: "foo/plan.phase-01.task-2".to_string(),
             to: "github.com/x/y.Gateway".to_string(),
         });
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3085,7 +3176,7 @@ mod e2e {
             to: "foo/plan.phase-01.task-1".to_string(),
             properties: layers::NodeProperties::default(),
         });
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3140,7 +3231,7 @@ mod e2e {
             to: "foo/plan.phase-01.task-1".to_string(),
             properties: layers::NodeProperties::default(),
         });
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3183,7 +3274,7 @@ mod e2e {
             to: "foo/plan.phase-01.task-1".to_string(),
             properties: layers::NodeProperties::default(),
         });
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3236,7 +3327,7 @@ mod e2e {
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let records = bare_plan();
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3344,7 +3435,7 @@ mod e2e {
             properties: layers::NodeProperties::default(),
         });
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3361,7 +3452,7 @@ mod e2e {
             from: "foo/plan.phase-01".to_string(),
             to: "requirements.requirement.cr".to_string(),
         });
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3396,7 +3487,7 @@ mod e2e {
             properties: layers::NodeProperties::default(),
         });
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3424,7 +3515,7 @@ mod e2e {
             properties: layers::NodeProperties::default(),
         });
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3500,7 +3591,7 @@ mod e2e {
             properties: layers::NodeProperties::default(),
         });
         records.extend(task_recs("struct", "modifies", "github.com/x/y.Branch", ""));
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3515,7 +3606,7 @@ mod e2e {
         // Sanity: drop the branch touch -> ONLY the branch claim is a gap; the
         // `main`-only node is never named, proving the base is the merge-base.
         let records = bare_plan();
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3589,7 +3680,7 @@ mod e2e {
         // No task -> every removed/added claim is a gap; assert each lost FQN
         // and its owning solution node is named.
         let records = bare_plan();
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3654,7 +3745,7 @@ mod e2e {
                 });
             }
         }
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3716,7 +3807,7 @@ mod e2e {
             from: "foo/plan.phase-01.task-2".to_string(),
             to: "github.com/x/y.Gateway".to_string(),
         });
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3759,7 +3850,7 @@ mod e2e {
             to: "foo/plan.phase-01.task-1".to_string(),
             properties: layers::NodeProperties::default(),
         });
-        artifacts::write_jsonl_and_reingest(
+        write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
             "foo",
@@ -3779,6 +3870,189 @@ mod e2e {
             "{msg}"
         );
 
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // task-6 (claimed-code reconciliation): a `deletes` that removes code a
+    // SURVIVING `implemented-by` claim still names must reconcile or repoint
+    // that claim in the same change-set (requirement
+    // claimed-code-is-reconciled-before-removal). The pre-existing (unchanged)
+    // claim keeps the added/removed-claim arm inert, so the deletion-drift arm
+    // is unambiguously the subject.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn delete_of_claimed_code_refuses_without_reconciliation() {
+        // A solution node committed on `main` carries an implemented-by claim the
+        // branch never touches — an UNCHANGED, surviving claim, exempt from the
+        // added/removed-claim arm. A plan task `deletes` that claimed code and
+        // the change-set leaves the claim in place: `plan verify` refuses with
+        // the deletion-drift message, naming the solution node and the deleted
+        // FQN.
+        let repo = Repo::new("verify-delete-unreconciled");
+        layers::write_node(
+            &repo.apg_root(),
+            &nf(
+                "solution",
+                "component",
+                "deleted-owner",
+                &[("implemented-by", "github.com/x/y")],
+            ),
+        )
+        .unwrap();
+        repo.commit_all("author the pre-existing solution node");
+        let wt = repo.start_project("foo");
+        db_at(&wt);
+        let apg_root = wt.join(specs::LAYOUT);
+        testutil::write_scan_meta(
+            &apg_root,
+            Some(&repo.head_sha()),
+            true,
+            "2026-09-07T00:00:00Z",
+        );
+
+        // task-1 deletes the claimed code; no claim reconciliation follows.
+        let mut records = bare_plan();
+        records.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-1".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        records.extend(task_recs("module", "deletes", "github.com/x/y", ""));
+        write_plan_jsonl(
+            &apg_root,
+            &specs::plan_jsonl_path(&apg_root, "foo"),
+            "foo",
+            &records,
+        )
+        .unwrap();
+
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("coverage incomplete"), "{msg}");
+        assert!(msg.contains("still claims code"), "{msg}");
+        assert!(msg.contains("solution.component.deleted-owner"), "{msg}");
+        assert!(msg.contains("github.com/x/y"), "{msg}");
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn delete_of_claimed_code_passes_when_the_claim_is_removed_or_repointed() {
+        // Leg (a) — the same change-set REMOVES the surviving claim: the
+        // `deletes` target is no longer claimed, so the deletion-drift arm is
+        // clean. The removed claim is touched by the `deletes` task, so the
+        // added/removed-claim arm is also satisfied.
+        let repo = Repo::new("verify-delete-removed");
+        layers::write_node(
+            &repo.apg_root(),
+            &nf(
+                "solution",
+                "component",
+                "deleted-owner",
+                &[("implemented-by", "github.com/x/y")],
+            ),
+        )
+        .unwrap();
+        repo.commit_all("author the pre-existing solution node");
+        let wt = repo.start_project("foo");
+        db_at(&wt);
+        let apg_root = wt.join(specs::LAYOUT);
+
+        // Rewrite the node with no out edges: the claim is removed.
+        write_solution_node(&apg_root, "component", "deleted-owner", &[]);
+        let sha = wt_commit_paths(
+            &wt,
+            &["apg/layers/solution/component/deleted-owner.json"],
+            "reconcile the claim",
+        );
+        testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
+
+        let mut records = bare_plan();
+        records.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-1".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        records.extend(task_recs("module", "deletes", "github.com/x/y", ""));
+        write_plan_jsonl(
+            &apg_root,
+            &specs::plan_jsonl_path(&apg_root, "foo"),
+            "foo",
+            &records,
+        )
+        .unwrap();
+        assert!(plan_verify_at(&apg_root, "foo").is_ok());
+        testutil::remove(&repo);
+
+        // Leg (b) — REPOINT the claim at replacement code in the same
+        // change-set. A task touches the new code (satisfying the added-claim
+        // arm) and the `deletes` of the old code no longer matches a surviving
+        // claim, so the deletion-drift arm is clean.
+        let repo = Repo::new("verify-delete-repointed");
+        layers::write_node(
+            &repo.apg_root(),
+            &nf(
+                "solution",
+                "component",
+                "deleted-owner",
+                &[("implemented-by", "github.com/x/y")],
+            ),
+        )
+        .unwrap();
+        repo.commit_all("author the pre-existing solution node");
+        let wt = repo.start_project("foo");
+        db_at(&wt);
+        let apg_root = wt.join(specs::LAYOUT);
+
+        // Re-point the claim at replacement code (`github.com/x/y.Store` is a
+        // real scanned Struct in the fixture graph).
+        write_solution_node(
+            &apg_root,
+            "component",
+            "deleted-owner",
+            &["github.com/x/y.Store"],
+        );
+        let sha = wt_commit_paths(
+            &wt,
+            &["apg/layers/solution/component/deleted-owner.json"],
+            "repoint the claim at replacement code",
+        );
+        testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
+
+        let mut records = bare_plan();
+        records.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-1".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        records.extend(task_recs("module", "deletes", "github.com/x/y", ""));
+        // task-2 modifies the replacement code the re-pointed claim names.
+        records.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-2".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        records.push(Record::Task {
+            fqn: "foo/plan.phase-01.task-2".to_string(),
+            title: "T2".to_string(),
+            status: "pending".to_string(),
+        });
+        records.push(Record::StructModify {
+            from: "foo/plan.phase-01.task-2".to_string(),
+            to: "github.com/x/y.Store".to_string(),
+        });
+        write_plan_jsonl(
+            &apg_root,
+            &specs::plan_jsonl_path(&apg_root, "foo"),
+            "foo",
+            &records,
+        )
+        .unwrap();
+        assert!(plan_verify_at(&apg_root, "foo").is_ok());
         testutil::remove(&repo);
     }
 
@@ -3804,6 +4078,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -3839,7 +4115,7 @@ mod e2e {
                 to: "foo/plan.phase-01".to_string(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
 
         // Phase completion is blocked by the PHASE-scope feedback but NOT the
         // structural (Plan-scope) feedback — the milestone routes by scope.
@@ -3857,6 +4133,10 @@ mod e2e {
             plan_complete_at(&apg_root, "foo", 1).is_ok(),
             "structural (Plan-scope) feedback must not block the phase milestone"
         );
+        // Completing the phase flips its durable status, so its recorded review
+        // is stale; re-review it before verify, which must then fail on the
+        // structural feedback rather than the review gate.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
 
         // Apply is blocked by the STRUCTURAL feedback — every scope must be
         // green at the coherence gate.
@@ -3904,6 +4184,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -3927,7 +4209,7 @@ mod e2e {
                 properties: layers::NodeProperties::default(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
 
         // A durable-node review lands in the requirements tier mirror — NOT the
         // plan store, so the old plan-store-only check never saw it.
@@ -3953,6 +4235,10 @@ mod e2e {
             plan_complete_at(&apg_root, "foo", 1).is_ok(),
             "phase milestone must ignore feedback outside its scope"
         );
+        // Completing the phase flips its durable status, so its recorded review
+        // is stale; re-review it so the intended blocker is the tier-mirror
+        // feedback, not the review gate.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
 
         // The coherence gate DOES see it: verify refuses, naming the FQN.
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
@@ -4003,6 +4289,9 @@ mod e2e {
         artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &recs).unwrap();
 
         plan_rm_task_at(&apg_root, "foo", 1, 1, true).unwrap();
+        // Removing the task changes the phase's content revision, so re-review
+        // it; verify must then pass on the emptied cascade, not the stale gate.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
         let recs = specs::read_jsonl(&path).unwrap();
         assert!(
             !recs.iter().any(|r| matches!(r, Record::Task { .. })),
@@ -4438,6 +4727,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -4626,6 +4917,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -4765,6 +5058,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".to_string(),
@@ -4772,6 +5067,8 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".to_string(),
@@ -5172,6 +5469,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D1".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -5179,6 +5478,8 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D2".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-03".into(),
@@ -5186,6 +5487,8 @@ mod e2e {
                 title: "P3".into(),
                 deliverable: "D3".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".into(),
@@ -5477,6 +5780,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan".into(),
@@ -5789,11 +6094,12 @@ mod e2e {
 
     /// E2E: on the MAIN checkout `apg plan render <project>
     /// --out -` reads MAIN's own `.trans/plans` store and prints its content —
-    /// the strategy, the phase-table row, the phase heading and the grouped
-    /// task line — the content remainder beyond the earlier main-checkout
-    /// exit-0 read control. Seeded with the plain JSONL primitive
-    /// (`write_jsonl_and_reingest` refuses on main by design); no `mutation
-    /// refused` text.
+    /// the strategy, the phase-table row (with the `Review`/`Stage` columns),
+    /// the phase heading and its review marker, the phase section's
+    /// `review:`/`stage:` lines and the grouped task line — the content
+    /// remainder beyond the earlier main-checkout exit-0 read control. Seeded
+    /// with the plain JSONL primitive (`write_jsonl_and_reingest` refuses on
+    /// main by design); no `mutation refused` text.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
     fn plan_render_on_main_prints_main_store_content() {
@@ -5810,6 +6116,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "the read".to_string(),
                 status: "done".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "main/plan".to_string(),
@@ -5846,14 +6154,104 @@ mod e2e {
         for needle in [
             "# Plan — Main plan",
             "## Strategy\nread the store",
-            "| 1 | done | the read |  |  |",
-            "## Phase 1 (complete)",
+            "| 1 | done | none | plan | the read |  |  |",
+            "## Phase 1 (complete) [unreviewed]",
+            "review: none",
+            "stage: plan — 1/1 tasks done, 0 outstanding feedback",
             "- [x] `main/plan.phase-01.task-1` — Read the store",
             "  - module modify `github.com/x/y`",
         ] {
             assert!(
                 stdout.contains(needle),
                 "main's plan store content must render (`{needle}`):\n{stdout}"
+            );
+        }
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E, phase-4: `apg plan render` projects the phase's review state and
+    /// derived stage position into the phase table's `Review`/`Stage` columns
+    /// and the phase section's `review:`/`stage:` lines. The review column
+    /// reads `<status> @ <short revision>` from the phase's recorded green
+    /// review (`green_reviewed` computes the same content revision the writer
+    /// records), and the stage position is derived from that review state plus
+    /// the done/total task count — a green phase with mixed task statuses is
+    /// `implement`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
+    fn plan_render_prints_review_and_stage_columns_and_lines() {
+        let repo = Repo::new("plan-render-review-stage");
+        let records = green_reviewed(&[
+            Record::Plan {
+                fqn: "main/plan".to_string(),
+                title: "Main plan".to_string(),
+                strategy: String::new(),
+            },
+            Record::PlanPhase {
+                fqn: "main/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "the feature".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Contains {
+                from: "main/plan".to_string(),
+                to: "main/plan.phase-01".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: "main/plan.phase-01.task-1".to_string(),
+                title: "Done task".to_string(),
+                status: "done".to_string(),
+            },
+            Record::Contains {
+                from: "main/plan.phase-01".to_string(),
+                to: "main/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: "main/plan.phase-01.task-2".to_string(),
+                title: "Pending task".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::Contains {
+                from: "main/plan.phase-01".to_string(),
+                to: "main/plan.phase-01.task-2".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ]);
+        let revision = records
+            .iter()
+            .find_map(|r| match r {
+                Record::PlanPhase {
+                    reviewed_revision, ..
+                } => reviewed_revision.clone(),
+                _ => None,
+            })
+            .unwrap();
+        let short: String = revision.chars().take(8).collect();
+        specs::write_jsonl(&specs::plan_jsonl_path(&repo.apg_root(), "main"), &records).unwrap();
+
+        let out = testutil::spawn_apg(&["plan", "render", "main", "--out", "-"], &repo.root);
+        assert!(
+            out.status.success(),
+            "render must succeed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for needle in [
+            "| Phase | Status | Review | Stage | Deliverable | Satisfies | Prereq |".to_string(),
+            format!("| 1 | pending | green @ {short} | implement | the feature |  |  |"),
+            "## Phase 1 [green]".to_string(),
+            format!("review: green @ {short}"),
+            "stage: implement — 1/2 tasks done, 0 outstanding feedback".to_string(),
+        ] {
+            assert!(
+                stdout.contains(&needle),
+                "render must carry the review/stage projection (`{needle}`):\n{stdout}"
             );
         }
 
@@ -6209,6 +6607,10 @@ mod e2e {
         drop(conn);
         drop(db);
 
+        // Record the authored phase's green review so the review gate passes
+        // and the realization verdict is the subject.
+        plan_review_at(&apg_root, "demo", 1).unwrap();
+
         // GREEN: the bare authored planned node is satisfied by the rooted
         // scanned node (`realization_candidates`' `<root>.<identity>` variant).
         assert!(
@@ -6361,6 +6763,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::PlanPhase {
                     fqn: "demo/plan.phase-02".to_string(),
@@ -6368,6 +6772,8 @@ mod e2e {
                     title: "P2".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "demo/plan".to_string(),
@@ -6489,7 +6895,7 @@ mod e2e {
             )),
             "the planned-node modifies is authored"
         );
-        write_through(&apg_root, "demo", &licensed).unwrap();
+        write_through_green(&apg_root, "demo", &licensed).unwrap();
 
         // Before realization the licensed plan blocks ONLY on the planned-node
         // realization gate — the earlier `creates` licenses the `modifies`.
@@ -6521,7 +6927,7 @@ mod e2e {
             &[task_op("file", "modifies", PLANNED, "")],
         )
         .unwrap();
-        write_through(&apg_root, "demo", &unlicensed).unwrap();
+        write_through_green(&apg_root, "demo", &unlicensed).unwrap();
         let err = plan_verify_at(&apg_root, "demo")
             .expect_err("a planned-node modify with no creator must block verify");
         let msg = format!("{err:#}");
@@ -6561,7 +6967,7 @@ mod e2e {
             &[task_op("file", "creates", PLANNED, "")],
         )
         .unwrap();
-        write_through(&apg_root, "demo", &misordered).unwrap();
+        write_through_green(&apg_root, "demo", &misordered).unwrap();
         let err =
             plan_verify_at(&apg_root, "demo").expect_err("a later-phase creator must block verify");
         let msg = format!("{err:#}");
@@ -6575,7 +6981,7 @@ mod e2e {
 
         // LEG 4 — realization: restore the licensed plan, land the planned
         // File's real source, commit, and re-scan. The gate then passes.
-        write_through(&apg_root, "demo", &licensed).unwrap();
+        write_through_green(&apg_root, "demo", &licensed).unwrap();
         std::fs::create_dir_all(wt.join("docs")).unwrap();
         std::fs::write(wt.join("docs/helper.md"), "# helper\n\nPlanned helper.\n").unwrap();
         wt_commit_paths(&wt, &["docs/helper.md"], "implement helper");
@@ -6859,5 +7265,152 @@ mod e2e {
                     .collect::<Vec<_>>()
             );
         }
+    }
+
+    /// E2E: `apg plan review` records the green review the verify gate requires,
+    /// and `apg plan verify` refuses a phase with no green review and a phase
+    /// whose review went stale after a later edit, then passes once every phase
+    /// is green for its current revision.
+    ///
+    /// The plan is deliberately minimal (one phase, no tasks, no planned nodes,
+    /// no feedback, no solution claims), so the review gate is the only blocker
+    /// and every green leg passes on the review alone.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/db.lbug/git/process); run via cargo test-e2e"]
+    fn plan_review_records_green_and_verify_refuses_unreviewed_and_stale() {
+        let (apg_root, repo, wt) = fixture("phase-review");
+        let path = specs::plan_jsonl_path(&apg_root, "foo");
+        artifacts::write_jsonl_and_reingest(
+            &apg_root,
+            &path,
+            "foo",
+            &[
+                Record::Plan {
+                    fqn: "foo/plan".into(),
+                    title: "P".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "D".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // The CLI error line without the `apg: ` prefix main() prints.
+        let refusal = |out: &std::process::Output| -> String {
+            let err = String::from_utf8_lossy(&out.stderr).to_string();
+            err.strip_prefix("apg: ").unwrap_or(&err).to_string()
+        };
+
+        // 1. Never reviewed: verify refuses, naming phase 1 as unreviewed.
+        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
+        assert!(
+            !out.status.success(),
+            "verify must refuse an unreviewed phase"
+        );
+        assert!(
+            refusal(&out).contains("phase review gate: phase 1 has no green review"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // 2. `apg plan review` records the green review and prints the revision
+        //    it recorded; the store carries `green` plus that same derived
+        //    revision (the writer and the gate share `phase_review_revision`).
+        let out = testutil::spawn_apg(&["plan", "review", "foo", "1"], &wt);
+        assert!(
+            out.status.success(),
+            "plan review: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("Recorded green review of phase 1 of plan foo (reviewed revision "),
+            "{stdout}"
+        );
+        let reviewed = specs::read_jsonl(&path).unwrap();
+        let (status, revision) = reviewed
+            .iter()
+            .find_map(|r| match r {
+                Record::PlanPhase {
+                    number: 1,
+                    review_status,
+                    reviewed_revision,
+                    ..
+                } => Some((review_status.clone(), reviewed_revision.clone())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(status.as_deref(), Some("green"));
+        assert_eq!(revision, Some(phase_review_revision(&reviewed, 1)));
+
+        // Every phase green for its current revision: verify passes end to end.
+        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
+        assert!(
+            out.status.success(),
+            "verify after review: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+
+        // 3. Mutate the reviewed phase (title): its recomputed revision no longer
+        //    matches the recorded one, so verify refuses it as stale.
+        let mut records = specs::read_jsonl(&path).unwrap();
+        plan_update_phase_at(
+            &apg_root,
+            "foo",
+            &mut records,
+            1,
+            Some("P1 (edited after review)"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
+        assert!(!out.status.success(), "verify must refuse a stale review");
+        assert!(
+            refusal(&out).contains("phase review gate: phase 1's review is stale"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // Re-running `apg plan review` re-records at the new revision: green.
+        let out = testutil::spawn_apg(&["plan", "review", "foo", "1"], &wt);
+        assert!(
+            out.status.success(),
+            "re-review: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
+        assert!(
+            out.status.success(),
+            "verify after re-review: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+
+        testutil::remove(&repo);
     }
 }

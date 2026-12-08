@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "review-list-survival-pins-code-targets-only",
+  "body": "The test seeds only code-FQN reviews, so its per-scan `pruned 1` assertion would not catch a future scan that also prunes reviews on a departed File-FQN target. Widen the fixture to File targets if file-target review-list pruning needs pinning.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.review_list_keeps_live_target_and_prunes_deleted_target_across_scan_and_force",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

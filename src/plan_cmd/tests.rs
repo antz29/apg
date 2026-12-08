@@ -15,6 +15,9 @@ mod unit {
     /// compare by the e2e tier.
     fn delta_from_solution_nodes(nodes: &[crate::layers::NodeFile]) -> SpecDelta {
         let mut added_claims: BTreeSet<(String, String)> = BTreeSet::new();
+        // In a whole-branch delta every branch-tip claim is BOTH an added claim
+        // (arm (a)) and a surviving claim (arm (c), the deletion-drift input).
+        let mut surviving_claims: BTreeSet<(String, String)> = BTreeSet::new();
         let mut no_claims: BTreeSet<String> = BTreeSet::new();
         for n in nodes {
             if n.layer != "solution"
@@ -34,12 +37,14 @@ mod unit {
             } else {
                 for c in claims {
                     added_claims.insert((fqn.clone(), c.to_string()));
+                    surviving_claims.insert((fqn.clone(), c.to_string()));
                 }
             }
         }
         SpecDelta {
             added_claims: added_claims.into_iter().collect(),
             removed_claims: Vec::new(),
+            surviving_claims: surviving_claims.into_iter().collect(),
             no_claims: no_claims.into_iter().collect(),
             changed_requirements: Vec::new(),
         }
@@ -57,6 +62,8 @@ mod unit {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -64,6 +71,8 @@ mod unit {
                 title: "P2".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             // A later phase gating this one: incoming edge, must survive.
             Record::Gates {
@@ -329,6 +338,8 @@ mod unit {
                 title: "P".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "foo/plan.phase-01".into(),
@@ -391,6 +402,124 @@ mod unit {
         // No owning-kind or tier wording remains in the render.
         assert!(!out.contains("**source**"), "{out}");
         assert!(!out.contains("**test**"), "{out}");
+        // The section opens with the phase's review state and its derived
+        // stage position: no green review is recorded here, so the stage is
+        // `plan` with the done/total task count and no outstanding feedback.
+        assert!(out.contains("review: none\n"), "{out}");
+        assert!(
+            out.contains("stage: plan — 1/2 tasks done, 0 outstanding feedback\n"),
+            "{out}"
+        );
+    }
+
+    /// The phase section's review/stage lines read the phase's recorded green
+    /// review (its status and short revision), its task statuses and its
+    /// outstanding (not `resolved`) feedback: a green review with tasks still
+    /// pending is at `implement`, while every task done is at
+    /// `implementation review`. Only unresolved feedback is counted.
+    #[test]
+    fn render_phase_tasks_reports_review_state_and_stage_position() {
+        let mixed_phase = "foo/plan.phase-02";
+        let done_task = "foo/plan.phase-02.task-1";
+        let open_task = "foo/plan.phase-02.task-2";
+        let complete_phase = "foo/plan.phase-03";
+        let complete_task = "foo/plan.phase-03.task-1";
+        let records = vec![
+            // A green review on a content revision; the render shows its short
+            // form. One task is done and one pending, so the stage is
+            // `implement`.
+            Record::PlanPhase {
+                fqn: mixed_phase.into(),
+                number: 2,
+                title: "P2".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                review_status: Some("green".into()),
+                reviewed_revision: Some("deadbeefcafebabe".into()),
+            },
+            Record::Contains {
+                from: mixed_phase.into(),
+                to: done_task.into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Contains {
+                from: mixed_phase.into(),
+                to: open_task.into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: done_task.into(),
+                title: "A".into(),
+                status: "done".into(),
+            },
+            Record::Task {
+                fqn: open_task.into(),
+                title: "B".into(),
+                status: "pending".into(),
+            },
+            // One outstanding feedback on the phase, one resolved on a task:
+            // only the outstanding item is counted.
+            Record::Feedback {
+                fqn: "foo/feedback-1".into(),
+                body: "x".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-1".into(),
+                to: mixed_phase.into(),
+            },
+            Record::Feedback {
+                fqn: "foo/feedback-2".into(),
+                body: "y".into(),
+                status: "resolved".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-2".into(),
+                to: done_task.into(),
+            },
+            // A reviewed phase whose every task is done sits at
+            // `implementation review`.
+            Record::PlanPhase {
+                fqn: complete_phase.into(),
+                number: 3,
+                title: "P3".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                review_status: Some("green".into()),
+                reviewed_revision: Some("0123456789abcdef".into()),
+            },
+            Record::Contains {
+                from: complete_phase.into(),
+                to: complete_task.into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: complete_task.into(),
+                title: "C".into(),
+                status: "done".into(),
+            },
+        ];
+
+        let mixed = render_phase_tasks(&records, mixed_phase);
+        assert!(mixed.contains("review: green @ deadbeef\n"), "{mixed}");
+        assert!(
+            mixed.contains("stage: implement — 1/2 tasks done, 1 outstanding feedback\n"),
+            "{mixed}"
+        );
+
+        let complete = render_phase_tasks(&records, complete_phase);
+        assert!(
+            complete.contains("review: green @ 01234567\n"),
+            "{complete}"
+        );
+        assert!(
+            complete.contains(
+                "stage: implementation review — 1/1 tasks done, 0 outstanding feedback\n"
+            ),
+            "{complete}"
+        );
     }
 
     #[test]
@@ -408,6 +537,8 @@ mod unit {
                 title: "P1".into(),
                 deliverable: String::new(),
                 status: String::new(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -415,6 +546,8 @@ mod unit {
                 title: "P2".into(),
                 deliverable: String::new(),
                 status: String::new(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-03".into(),
@@ -422,6 +555,8 @@ mod unit {
                 title: "P3".into(),
                 deliverable: String::new(),
                 status: String::new(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Gates {
                 from: "foo/plan.phase-02".into(),
@@ -540,8 +675,11 @@ mod unit {
         // The fixture models the whole-branch delta (no pre-existing spec):
         // every solution claim is an added claim, the claim-less node a
         // `no_claims` warning (the merge-base compare is exercised by the e2e
-        // tier).
-        let delta = delta_from_solution_nodes(&nodes);
+        // tier). This test is arm (a) only — a `deletes` here is a coverage
+        // touch, NOT a deletion-drift case — so clear the surviving set that
+        // arm (c) reads; deletion drift has its own tests below.
+        let mut delta = delta_from_solution_nodes(&nodes);
+        delta.surviving_claims.clear();
         let report = coverage_check(&records, &delta);
         // Only the reporting component's FQN is untouched: Gateway by the
         // creates, Store by the modifies, Removed by the deletes, and Old plus
@@ -906,6 +1044,111 @@ mod unit {
         assert!(report.requirement_gaps.is_empty(), "{report:?}");
     }
 
+    /// Arm (c) — deletion drift (requirement
+    /// `claimed-code-is-reconciled-before-removal`): a plan task's `deletes` of
+    /// a code FQN a SURVIVING `implemented-by` claim still names removes code
+    /// the branch spec claims, so the claim must be reconciled or repointed in
+    /// the same change-set. Every delete kind (module/file/struct/function)
+    /// flags the owning solution node and the exact deleted code FQN.
+    #[test]
+    fn coverage_flags_deletes_of_code_a_surviving_claim_still_names() {
+        // Each delete kind removes code a surviving claim still names.
+        let cases = [
+            ("module", "github.com/x/y.Mod"),
+            ("file", "github.com/x/y/file.rs"),
+            ("struct", "github.com/x/y.Struct"),
+            ("function", "github.com/x/y.Func"),
+        ];
+        for (kind, deleted) in cases {
+            // The branch tip claims `deleted`, so it survives into the delta.
+            let nodes = vec![nf(
+                "solution",
+                "component",
+                "owned",
+                &[("implemented-by", deleted)],
+            )];
+            let delta = delta_from_solution_nodes(&nodes);
+            assert_eq!(
+                delta.surviving_claims,
+                vec![("solution.component.owned".to_string(), deleted.to_string())],
+                "kind {kind}: the branch tip still claims the deleted code"
+            );
+            let records = task_recs(kind, "deletes", deleted, "");
+            let report = coverage_check(&records, &delta);
+            // The `deletes` discharges the delta-added claim's arm (a) touch...
+            assert!(report.gaps.is_empty(), "kind {kind}: {:?}", report.gaps);
+            // ...but the surviving claim names deleted code: deletion drift.
+            assert_eq!(
+                report.unreconciled_deletes,
+                vec![CoverageGap {
+                    solution: "solution.component.owned".to_string(),
+                    fqn: deleted.to_string(),
+                }],
+                "kind {kind}: a surviving claim on a `deletes` target is a gap"
+            );
+        }
+    }
+
+    /// Arm (c) clean when the claim is REMOVED in the same delta: the removed
+    /// claim is absent from `surviving_claims`, so deleting the code it used to
+    /// claim leaves nothing unreconciled.
+    #[test]
+    fn coverage_clears_deletes_when_the_claim_is_removed_in_the_delta() {
+        let deleted = "github.com/x/y.Removed";
+        let delta = SpecDelta {
+            // The change-set removes the claim (a removed edge or a removed
+            // solution node): it no longer survives at the branch tip.
+            removed_claims: vec![("solution.component.legacy".to_string(), deleted.to_string())],
+            surviving_claims: Vec::new(),
+            ..Default::default()
+        };
+        let report = coverage_check(&task_recs("struct", "deletes", deleted, ""), &delta);
+        assert!(
+            report.unreconciled_deletes.is_empty(),
+            "a removed claim must not be a deletion-drift gap: {report:?}"
+        );
+        // The removed claim remains an arm (a) obligation the `deletes`
+        // discharges, so the delta decision is fully clean.
+        assert!(report.gaps.is_empty(), "{report:?}");
+    }
+
+    /// Arm (c) clean when the claim is REPOINTED in the same delta: the claim
+    /// now names the replacement code, so the deleted FQN is not a surviving
+    /// claim and there is no deletion drift.
+    #[test]
+    fn coverage_clears_deletes_when_the_claim_is_repointed_in_the_delta() {
+        let deleted = "github.com/x/y.Removed";
+        let replacement = "github.com/x/y.Replacement";
+        let delta = SpecDelta {
+            // A re-pointed edge: the OLD target is removed, the NEW target is
+            // added, and only the NEW target survives into the branch tip.
+            added_claims: vec![(
+                "solution.component.legacy".to_string(),
+                replacement.to_string(),
+            )],
+            removed_claims: vec![("solution.component.legacy".to_string(), deleted.to_string())],
+            surviving_claims: vec![(
+                "solution.component.legacy".to_string(),
+                replacement.to_string(),
+            )],
+            ..Default::default()
+        };
+        // The task deletes the old code and creates its replacement, so both
+        // delta claims are touched.
+        let mut records = task_recs("struct", "deletes", deleted, "");
+        records.extend(
+            task_recs("struct", "creates", replacement, "")
+                .into_iter()
+                .skip(1),
+        );
+        let report = coverage_check(&records, &delta);
+        assert!(
+            report.unreconciled_deletes.is_empty(),
+            "a repointed claim must not be a deletion-drift gap: {report:?}"
+        );
+        assert!(report.gaps.is_empty(), "{report:?}");
+    }
+
     /// `realization_candidates` (pure) offers the authored FQN, its identity,
     /// and every `<root>.<identity>` variant — the set whose real realization
     /// satisfies the planned-node gate under either rooting.
@@ -939,6 +1182,8 @@ mod unit {
             title: format!("P{number}"),
             deliverable: String::new(),
             status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
         };
         let task_fqn = |phase: u32, k: u32| format!("foo/plan.phase-{phase:02}.task-{k}");
         let task = |phase: u32, k: u32| Record::Task {
@@ -1121,5 +1366,308 @@ mod unit {
             Record::Details { from, to, .. }
                 if from == "foo/plan.note-2" && to == "foo/plan.phase-01"
         )));
+    }
+
+    /// A minimal two-phase plan: phase 1 has one task with a `FileModify`
+    /// operation and one `Satisfies` edge, phase 2 gates phase 1 and carries its
+    /// own task. Pure in-memory `Record` values — no I/O.
+    fn review_fixture() -> Vec<Record> {
+        vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "D1".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".into(),
+                number: 2,
+                title: "P2".into(),
+                deliverable: "D2".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Satisfies {
+                from: "foo/plan.phase-01".into(),
+                to: "requirements.requirement.R1".into(),
+            },
+            Record::Gates {
+                from: "foo/plan.phase-02".into(),
+                to: "foo/plan.phase-01".into(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".into(),
+                to: "foo/plan.phase-01.task-1".into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".into(),
+                title: "T1".into(),
+                status: "pending".into(),
+            },
+            Record::FileModify {
+                from: "foo/plan.phase-01.task-1".into(),
+                to: "src/a.rs".into(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-02".into(),
+                to: "foo/plan.phase-02.task-1".into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-02.task-1".into(),
+                title: "T2".into(),
+                status: "pending".into(),
+            },
+        ]
+    }
+
+    /// Index of the first fixture record matching `pred`.
+    fn find(records: &[Record], pred: impl Fn(&Record) -> bool) -> usize {
+        records
+            .iter()
+            .position(pred)
+            .expect("fixture record present")
+    }
+
+    /// Apply `change` to a clone of `base` and assert phase 1's revision moves
+    /// away from `expected`.
+    fn assert_flipped(base: &[Record], expected: &str, change: impl FnOnce(&mut Vec<Record>)) {
+        let mut records = base.to_vec();
+        change(&mut records);
+        assert_ne!(phase_review_revision(&records, 1), expected);
+    }
+
+    /// `phase_review_revision` is deterministic (record order never matters) and
+    /// scoped to the named phase: a sibling phase and its task change nothing.
+    #[test]
+    fn phase_review_revision_is_deterministic_and_ignores_siblings() {
+        let base = review_fixture();
+        let rev = phase_review_revision(&base, 1);
+
+        // Same records, any storage order -> the same revision.
+        let mut reordered = base.clone();
+        reordered.reverse();
+        assert_eq!(phase_review_revision(&reordered, 1), rev);
+
+        // An absent phase still has a stable revision of its (empty) state.
+        assert_eq!(
+            phase_review_revision(&base, 3),
+            phase_review_revision(&reordered, 3)
+        );
+        assert_ne!(phase_review_revision(&base, 3), rev);
+
+        // Changing phase 2 — title/deliverable/status, its task, a new Satisfies
+        // edge — leaves phase 1's revision untouched.
+        let p2 = find(&base, |r| matches!(r, Record::PlanPhase { number: 2, .. }));
+        let t2 = find(
+            &base,
+            |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-02.task-1"),
+        );
+        let mut sibling = base.clone();
+        if let Record::PlanPhase {
+            title,
+            deliverable,
+            status,
+            ..
+        } = &mut sibling[p2]
+        {
+            *title = "P2 changed".into();
+            *deliverable = "D2 changed".into();
+            *status = "done".into();
+        }
+        if let Record::Task { title, status, .. } = &mut sibling[t2] {
+            *title = "T2 changed".into();
+            *status = "done".into();
+        }
+        sibling.push(Record::Satisfies {
+            from: "foo/plan.phase-02".into(),
+            to: "requirements.requirement.R2".into(),
+        });
+        assert_eq!(phase_review_revision(&sibling, 1), rev);
+    }
+
+    /// Every input the revision covers — the phase's own fields, its
+    /// `Satisfies`/`Gates` edges, and each task's title/status/operation edges —
+    /// moves it.
+    #[test]
+    fn phase_review_revision_tracks_phase_and_task_changes() {
+        let base = review_fixture();
+        let rev = phase_review_revision(&base, 1);
+        let p1 = find(&base, |r| matches!(r, Record::PlanPhase { number: 1, .. }));
+        let t1 = find(
+            &base,
+            |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"),
+        );
+
+        // Phase title / deliverable / status.
+        assert_flipped(&base, &rev, |r| {
+            if let Record::PlanPhase { title, .. } = &mut r[p1] {
+                *title = "P1 changed".into();
+            }
+        });
+        assert_flipped(&base, &rev, |r| {
+            if let Record::PlanPhase { deliverable, .. } = &mut r[p1] {
+                *deliverable = "D1 changed".into();
+            }
+        });
+        assert_flipped(&base, &rev, |r| {
+            if let Record::PlanPhase { status, .. } = &mut r[p1] {
+                *status = "done".into();
+            }
+        });
+
+        // Satisfies target, and an added outbound Gates edge.
+        let satisfied = find(
+            &base,
+            |r| matches!(r, Record::Satisfies { from, .. } if from == "foo/plan.phase-01"),
+        );
+        assert_flipped(&base, &rev, |r| {
+            if let Record::Satisfies { to, .. } = &mut r[satisfied] {
+                *to = "requirements.requirement.R9".into();
+            }
+        });
+        assert_flipped(&base, &rev, |r| {
+            r.push(Record::Gates {
+                from: "foo/plan.phase-01".into(),
+                to: "foo/plan.phase-03".into(),
+            });
+        });
+
+        // Task title / status.
+        assert_flipped(&base, &rev, |r| {
+            if let Record::Task { title, .. } = &mut r[t1] {
+                *title = "T1 changed".into();
+            }
+        });
+        assert_flipped(&base, &rev, |r| {
+            if let Record::Task { status, .. } = &mut r[t1] {
+                *status = "done".into();
+            }
+        });
+
+        // A changed operation-edge target and an added operation edge.
+        let op = find(&base, |r| matches!(r, Record::FileModify { .. }));
+        assert_flipped(&base, &rev, |r| {
+            if let Record::FileModify { to, .. } = &mut r[op] {
+                *to = "src/b.rs".into();
+            }
+        });
+        assert_flipped(&base, &rev, |r| {
+            r.push(Record::FileCreate {
+                from: "foo/plan.phase-01.task-1".into(),
+                to: "src/c.rs".into(),
+            });
+        });
+    }
+
+    /// `green_review_gate` is empty only when every phase is green at its current
+    /// revision; a never-reviewed phase is unreviewed and a review whose recorded
+    /// revision no longer matches (a phase or task edited after review) is stale.
+    #[test]
+    fn green_review_gate_flags_unreviewed_and_stale_reviews() {
+        let review = |records: &mut Vec<Record>, number: u32| {
+            let rev = phase_review_revision(records, number);
+            let idx = find(
+                records,
+                |r| matches!(r, Record::PlanPhase { number: n, .. } if *n == number),
+            );
+            if let Record::PlanPhase {
+                review_status,
+                reviewed_revision,
+                ..
+            } = &mut records[idx]
+            {
+                *review_status = Some("green".into());
+                *reviewed_revision = Some(rev);
+            }
+        };
+
+        // Both phases reviewed green at their current revision -> no flags.
+        let mut records = review_fixture();
+        review(&mut records, 1);
+        review(&mut records, 2);
+        assert_eq!(green_review_gate(&records), (Vec::new(), Vec::new()));
+
+        // A never-reviewed phase is unreviewed.
+        let mut unreviewed = records.clone();
+        let p1 = find(&unreviewed, |r| {
+            matches!(r, Record::PlanPhase { number: 1, .. })
+        });
+        if let Record::PlanPhase {
+            review_status,
+            reviewed_revision,
+            ..
+        } = &mut unreviewed[p1]
+        {
+            *review_status = None;
+            *reviewed_revision = None;
+        }
+        assert_eq!(green_review_gate(&unreviewed), (vec![1], Vec::new()));
+
+        // A recorded revision that no longer matches is stale.
+        let mut stale = records.clone();
+        if let Record::PlanPhase {
+            reviewed_revision, ..
+        } = &mut stale[p1]
+        {
+            *reviewed_revision = Some("superseded-revision".into());
+        }
+        assert_eq!(green_review_gate(&stale), (Vec::new(), vec![1]));
+
+        // Editing one of the phase's tasks after its review makes it stale too.
+        let mut edited = records.clone();
+        let t1 = find(
+            &edited,
+            |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"),
+        );
+        if let Record::Task { status, .. } = &mut edited[t1] {
+            *status = "done".into();
+        }
+        assert_eq!(green_review_gate(&edited), (Vec::new(), vec![1]));
+    }
+
+    /// The `PlanPhase` record's review fields are optional on the wire: an old
+    /// JSONL line without them loads as `None`, an unreviewed record omits them
+    /// on serialize, and a reviewed record round-trips both.
+    #[test]
+    fn plan_phase_record_serde_round_trips_review_fields() {
+        // Old JSONL lines predate the review fields.
+        let old: Record = serde_json::from_str(
+            r#"{"type":"plan_phase","fqn":"foo/plan.phase-01","number":1,"title":"P1","deliverable":"D1","status":"pending"}"#,
+        )
+        .unwrap();
+        let Record::PlanPhase {
+            review_status,
+            reviewed_revision,
+            ..
+        } = &old
+        else {
+            panic!("expected a PlanPhase record, got {old:?}");
+        };
+        assert!(review_status.is_none());
+        assert!(reviewed_revision.is_none());
+
+        // An unreviewed record omits the keys (skip_serializing_if).
+        let wire = serde_json::to_string(&old).unwrap();
+        assert!(!wire.contains("review_status"), "{wire}");
+        assert!(!wire.contains("reviewed_revision"), "{wire}");
+
+        // A reviewed record round-trips both fields.
+        let reviewed = Record::PlanPhase {
+            fqn: "foo/plan.phase-01".into(),
+            number: 1,
+            title: "P1".into(),
+            deliverable: "D1".into(),
+            status: "pending".into(),
+            review_status: Some("green".into()),
+            reviewed_revision: Some("abc123".into()),
+        };
+        let json = serde_json::to_string(&reviewed).unwrap();
+        assert_eq!(serde_json::from_str::<Record>(&json).unwrap(), reviewed);
     }
 }

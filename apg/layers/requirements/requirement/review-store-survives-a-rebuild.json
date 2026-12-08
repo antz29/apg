@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "review-store-survives-a-rebuild",
+  "body": "A branch scan and its database rebuild preserve every outstanding feedback item whose reviewed target remains in the model, so review state outlives a rebuild.",
+  "properties": {
+    "feature": "plan-review-hardening"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ]
+}

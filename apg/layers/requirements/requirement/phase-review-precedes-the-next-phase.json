@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "phase-review-precedes-the-next-phase",
+  "body": "Execution advances from a phase to the next phase only after that phase's implementation review is green.",
+  "properties": {
+    "feature": "plan-review-hardening"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    }
+  ]
+}

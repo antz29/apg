@@ -1882,6 +1882,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             schema::Record::Contains {
                 from: "main/plan".to_string(),
@@ -1901,6 +1903,8 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             schema::Record::Contains {
                 from: "main/plan".to_string(),
@@ -4690,6 +4694,193 @@ mod e2e {
                 assert!(
                     prompt.contains(needle),
                     "{name} must carry the project-binding prose {needle:?}"
+                );
+            }
+        }
+    }
+
+    /// The embedded `plan-review.md` prompt states the Assignment criterion's
+    /// grant-coverage rule: the assigned Agent's declared `permissions:` grant
+    /// (its `.opencode/agents/**` definition) must cover every operation-edge
+    /// target's file path, the reviewer cites the deciding permission line as
+    /// evidence, any target path the grant excludes is a blocking finding, and
+    /// ownership follows the path glob rather than the language label. The
+    /// needles are pinned as literals against the current template text, not
+    /// read back from it.
+    #[test]
+    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn e2e_plan_review_prompt_states_the_assignment_grant_coverage_rule() {
+        let prompt = AGENTS
+            .iter()
+            .find(|(n, _)| *n == "plan-review.md")
+            .map(|(_, c)| *c)
+            .unwrap_or_else(|| panic!("plan-review.md is in the embedded AGENTS set"));
+
+        for needle in [
+            "`permissions:` grant",
+            "must cover every operation-edge",
+            "target's file path",
+            "cite the deciding permission line as evidence",
+            "A grant excluding any target path is a blocking finding",
+            "Ownership follows the path glob, not the language label",
+        ] {
+            assert!(
+                prompt.contains(needle),
+                "plan-review.md must carry the Assignment grant-coverage prose {needle:?}"
+            );
+        }
+    }
+
+    /// The embedded `plan-writer.md` prompt states the assignment grant-coverage
+    /// rule: confirm the assigned Agent's declared `permissions:` grant covers
+    /// every operation-edge target path before assigning, cite the deciding
+    /// permission line as evidence, treat an excluded path as the wrong
+    /// assignee (pick the path's owner, not the nearest role), and state that
+    /// ownership follows the path glob rather than the language label. The
+    /// needles are pinned as literals against the current template text, not
+    /// read back from it.
+    #[test]
+    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn e2e_plan_writer_prompt_states_the_assignment_grant_coverage_rule() {
+        let prompt = AGENTS
+            .iter()
+            .find(|(n, _)| *n == "plan-writer.md")
+            .map(|(_, c)| *c)
+            .unwrap_or_else(|| panic!("plan-writer.md is in the embedded AGENTS set"));
+
+        for needle in [
+            "Confirm the grant before you assign.",
+            "`permissions:` grant",
+            "must cover **every operation-edge target path**",
+            "cite the deciding permission line as evidence",
+            "the wrong assignee",
+            "pick the path's owner, not the nearest role",
+            "Ownership follows the path glob, not the language label",
+        ] {
+            assert!(
+                prompt.contains(needle),
+                "plan-writer.md must carry the Assignment grant-coverage prose {needle:?}"
+            );
+        }
+    }
+
+    /// The embedded `codebase-navigator.md` prompt states the four staged-flow
+    /// invariants the nine-stage order enforces: the fixed nine-stage sequence
+    /// (spec write through phase review) with each stage gated on its
+    /// predecessor's green review; discovered work re-entering authoring as a
+    /// planned Implementation node plus a `creates` task before its code; a
+    /// `deletes` of claimed code reconciling or repointing its `implemented-by`
+    /// claim in the same change-set; and a deviation being a refusal or a
+    /// recorded exception, never a silent skip. The needles are pinned as
+    /// literals against the current template text, not read back from it.
+    #[test]
+    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn e2e_navigator_prompt_states_the_staged_flow_invariants() {
+        let prompt = AGENTS
+            .iter()
+            .find(|(n, _)| *n == "codebase-navigator.md")
+            .map(|(_, c)| *c)
+            .unwrap_or_else(|| panic!("codebase-navigator.md is in the embedded AGENTS set"));
+
+        for (invariant, needles) in [
+            (
+                "fixed nine-stage order gated on each predecessor's green review",
+                &[
+                    "ORDERED nine-stage sequence",
+                    "no stage may be skipped, merged, or reordered",
+                    "| 1 | Write the spec | `spec-writer` |",
+                    "| 9 | Implementation phase review | `implementation-phase-reviewer` |",
+                    "Each stage is gated on its predecessor's green review",
+                ][..],
+            ),
+            (
+                "discovered work re-enters authoring before its code",
+                &[
+                    "discovered work is planned before it is implemented.",
+                    "Route it to authoring before re-dispatching",
+                    "adds a planned Implementation",
+                    "task per new unit, declared before the code exists",
+                ][..],
+            ),
+            (
+                "claimed-code reconciliation before removal",
+                &[
+                    "a `deletes` of claimed code must reconcile",
+                    "or repoint its `implemented-by` claim in the same change-set",
+                    "a deletion leaving a surviving claim naming deleted code is refused",
+                ][..],
+            ),
+            (
+                "deviation is a refusal or a recorded exception",
+                &[
+                    "A deviation is never a silent skip",
+                    "is a **refusal** or a **recorded exception**",
+                ][..],
+            ),
+        ] {
+            for &needle in needles {
+                assert!(
+                    prompt.contains(needle),
+                    "codebase-navigator.md must carry the {invariant} prose {needle:?}"
+                );
+            }
+        }
+    }
+
+    /// The embedded `plan-writer.md` prompt states the same four staged-flow
+    /// invariants from the authoring side: the fixed nine-stage order (its
+    /// Planning flow) with each stage gated on its predecessor's green review;
+    /// mid-implementation discovery re-entering as a planned Implementation node
+    /// plus a `creates` task declared before the code exists; a `deletes` of
+    /// claimed code reconciling or repointing its `implemented-by` claim in the
+    /// same change-set; and a deviation being a refusal or a recorded exception,
+    /// never a silent skip. The needles are pinned as literals against the
+    /// current template text, not read back from it.
+    #[test]
+    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn e2e_plan_writer_prompt_states_the_staged_flow_invariants() {
+        let prompt = AGENTS
+            .iter()
+            .find(|(n, _)| *n == "plan-writer.md")
+            .map(|(_, c)| *c)
+            .unwrap_or_else(|| panic!("plan-writer.md is in the embedded AGENTS set"));
+
+        for (invariant, needles) in [
+            (
+                "fixed nine-stage order gated on each predecessor's green review",
+                &[
+                    "The navigator runs the fixed nine-stage order",
+                    "each gated on its predecessor's green review",
+                    "No stage is skipped or merged",
+                ][..],
+            ),
+            (
+                "discovered work re-enters authoring before its code",
+                &[
+                    "The coordinator routes mid-implementation discovery back to you",
+                    "declare a **planned Implementation node**",
+                    "`creates` task naming it",
+                    "both declared before the code exists",
+                ][..],
+            ),
+            (
+                "claimed-code reconciliation before removal",
+                &[
+                    "deleting claimed code reconciles or repoints its `implemented-by` claim in the same change-set",
+                ][..],
+            ),
+            (
+                "deviation is a refusal or a recorded exception",
+                &[
+                    "a deviation is a refusal",
+                    "or a recorded exception, never a silent skip",
+                ][..],
+            ),
+        ] {
+            for &needle in needles {
+                assert!(
+                    prompt.contains(needle),
+                    "plan-writer.md must carry the {invariant} prose {needle:?}"
                 );
             }
         }
@@ -11614,6 +11805,11 @@ mod e2e {
                 "agent.implementer",
             ],
         );
+        // Record a green review of the authored phase so the phase-review gate
+        // (check 0 of `plan verify`) admits the plan: this test pins graph
+        // freshness, not review state, and the phase revision never changes
+        // after this point.
+        run(&wt, &["plan", "review", "demo", "1"]);
 
         for i in 0..10 {
             std::fs::write(
@@ -14428,6 +14624,221 @@ mod e2e {
             vec![b_fb.clone()],
             "only the surviving item remains"
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The tool-level read of `global.constraint.feedback-follows-its-target`
+    /// (`requirements.requirement.review-store-survives-a-rebuild`): `apg
+    /// review list` — the authoritative record-set read — keeps an outstanding
+    /// item whose reviewed target remains in the model, reporting it WITH its
+    /// live target after both a whole-tree `apg scan` and the `apg scan
+    /// --force` forced full rebuild, while an item whose reviewed target is
+    /// deleted is pruned from the same record set. This complements (does not
+    /// duplicate) the DB-projection prune assertions of
+    /// `whole_tree_scan_prunes_feedback_for_a_deleted_target` /
+    /// `whole_tree_forced_scan_prunes_feedback_for_a_deleted_target`.
+    ///
+    /// A scratch git repo's `a.go`, `b.go` and `c.go` declare `Alpha`, `Beta`
+    /// and `Gamma`; one open Feedback reviews each code FQN. `a.go` is deleted
+    /// and the whole-tree `apg scan` prunes only its item, leaving the `b.go`
+    /// survivor and the still-live `c.go` item listed with live targets. Then
+    /// `c.go` is deleted and the forced full rebuild prunes only its item. The
+    /// `b.go` survivor stays listed with its live target at both checkpoints;
+    /// each deleted target's item leaves the record set (no row at all).
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn review_list_keeps_live_target_and_prunes_deleted_target_across_scan_and_force() {
+        let (base, repo_dir) = winb_scratch(
+            "review-list-prune",
+            &[
+                ("a.go", "package main\n\ntype Alpha struct{}\n"),
+                (
+                    "b.go",
+                    "package main\n\nfunc main() {}\n\ntype Beta struct{}\n",
+                ),
+                ("c.go", "package main\n\ntype Gamma struct{}\n"),
+            ],
+        );
+        let home = base.join("home");
+        let init = winb_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            init.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        let start = winb_run(&repo_dir, &home, &["project", "start", "review-list"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join("apg").join(".worktrees").join("review-list");
+
+        // Discover the rendered identities from the scanned graph rather than
+        // hardcoding the FQN rendering.
+        let query_one = |q: &str| -> String {
+            let out = testutil::spawn_apg(&["query", q], &wt);
+            assert!(
+                out.status.success(),
+                "{q}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .nth(1)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let a_code = query_one("MATCH (s:Struct) WHERE s.path = 'a.go' RETURN s.fqn");
+        let b_code = query_one("MATCH (s:Struct) WHERE s.path = 'b.go' RETURN s.fqn");
+        let c_code = query_one("MATCH (s:Struct) WHERE s.path = 'c.go' RETURN s.fqn");
+        assert_eq!(a_code, "go.scratch.Alpha", "a.go's Struct FQN");
+        assert_eq!(b_code, "go.scratch.Beta", "b.go's Struct FQN");
+        assert_eq!(c_code, "go.scratch.Gamma", "c.go's Struct FQN");
+
+        // One open item per target: the survivor's target stays, the other two
+        // are deleted in turn. The Feedback FQNs are the ones `review add`
+        // actually attached.
+        let mut attached = Vec::new();
+        for target in [&a_code, &b_code, &c_code] {
+            let out = testutil::spawn_apg(
+                &[
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    "review-list probe",
+                    "--project",
+                    "review-list",
+                ],
+                &wt,
+            );
+            assert!(
+                out.status.success(),
+                "review add {target}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            attached.push(
+                stdout
+                    .trim()
+                    .strip_prefix("Attached ")
+                    .and_then(|rest| rest.split(' ').next())
+                    .expect("review add names the attached feedback")
+                    .to_string(),
+            );
+        }
+        let (a_fb, b_fb, c_fb) = (&attached[0], &attached[1], &attached[2]);
+
+        // The authoritative record-set read: `apg review list`'s four-column
+        // CSV (`f.fqn,f.status,f.disposition,n.fqn`). The reviewed-target
+        // column carries the live FQN, or `<target> (removed target)` when the
+        // projection cannot resolve it, or `(no target)` for an edge-less item.
+        let review_rows = |label: &str| -> Vec<(String, String, String, String)> {
+            let out = testutil::spawn_apg(&["review", "list"], &wt);
+            assert!(
+                out.status.success(),
+                "{label} review list: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(
+                stdout.starts_with("f.fqn,f.status,f.disposition,n.fqn"),
+                "{label}: review list must print its CSV header: {stdout}"
+            );
+            stdout
+                .lines()
+                .skip(1)
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| {
+                    let mut cols = l.split(',');
+                    let fqn = cols.next().unwrap_or("").trim().to_string();
+                    let status = cols.next().unwrap_or("").trim().to_string();
+                    let disposition = cols.next().unwrap_or("").trim().to_string();
+                    let shown = cols.next().unwrap_or("").trim().to_string();
+                    (fqn, status, disposition, shown)
+                })
+                .collect()
+        };
+        let assert_listed_live =
+            |rows: &[(String, String, String, String)], fb: &str, target: &str, label: &str| {
+                let row = rows
+                    .iter()
+                    .find(|r| r.0.as_str() == fb)
+                    .unwrap_or_else(|| panic!("{label}: {fb} must be listed, got {rows:?}"));
+                assert_eq!(row.1, "open", "{label}: {fb} stays open");
+                assert_eq!(
+                    row.3.as_str(),
+                    target,
+                    "{label}: {fb} must show its live target, not a removed-target marker"
+                );
+            };
+        let assert_not_listed =
+            |rows: &[(String, String, String, String)], fb: &str, label: &str| {
+                assert!(
+                    !rows.iter().any(|r| r.0.as_str() == fb),
+                    "{label}: pruned item {fb} must not be listed, got {rows:?}"
+                );
+            };
+
+        // Delete `a.go` and commit: the whole-tree `apg scan` sees a departure
+        // and prunes exactly its item.
+        std::fs::remove_file(wt.join("a.go")).unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[],
+            &[wt.join("a.go").as_path()],
+            "delete a.go",
+        )
+        .unwrap();
+        let scan1 = winb_run(&wt, &home, &["scan", "."]);
+        let scan1_err = String::from_utf8_lossy(&scan1.stderr).into_owned();
+        assert!(scan1.status.success(), "whole-tree scan: {scan1_err}");
+        assert!(
+            scan1_err.contains("pruned 1 feedback record(s) whose target departed the scan"),
+            "the whole-tree scan must report the one removed record: {scan1_err}"
+        );
+        let rows = review_rows("after scan");
+        assert_listed_live(&rows, b_fb, &b_code, "after scan");
+        assert_not_listed(&rows, a_fb, "after scan");
+        // `c.go` is still live at this checkpoint, so its item is still listed
+        // with its live target.
+        assert_listed_live(&rows, c_fb, &c_code, "after scan");
+
+        // Delete `c.go` and commit: the forced full rebuild prunes exactly its
+        // item, leaving the `b.go` survivor.
+        std::fs::remove_file(wt.join("c.go")).unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[],
+            &[wt.join("c.go").as_path()],
+            "delete c.go",
+        )
+        .unwrap();
+        let scan2 = winb_run(&wt, &home, &["scan", ".", "--force"]);
+        let scan2_err = String::from_utf8_lossy(&scan2.stderr).into_owned();
+        assert!(scan2.status.success(), "forced rescan: {scan2_err}");
+        assert!(
+            scan2_err.contains("[scan] forced rebuild (--force) — full scan"),
+            "the rescan must take the forced full path: {scan2_err}"
+        );
+        assert!(
+            scan2_err.contains("pruned 1 feedback record(s) whose target departed the scan"),
+            "the forced scan must report the one removed record: {scan2_err}"
+        );
+        let rows = review_rows("after forced scan");
+        assert_listed_live(&rows, b_fb, &b_code, "after forced scan");
+        assert_not_listed(&rows, a_fb, "after forced scan");
+        assert_not_listed(&rows, c_fb, "after forced scan");
 
         let _ = std::fs::remove_dir_all(&base);
     }

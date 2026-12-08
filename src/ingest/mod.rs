@@ -1431,6 +1431,8 @@ fn ingest_records(
                     title,
                     deliverable,
                     status,
+                    review_status,
+                    reviewed_revision,
                 } => insert_node(
                     &mut graph,
                     fqn,
@@ -1439,6 +1441,8 @@ fn ingest_records(
                         title: Some(title),
                         deliverable: opt(deliverable),
                         status: opt(status),
+                        review_status,
+                        reviewed_revision,
                         ..spec_node(NodeKind::PlanPhase)
                     },
                     None,

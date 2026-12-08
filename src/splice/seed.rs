@@ -258,6 +258,8 @@ pub(crate) fn assembled_authored_identity_with_previous(
                 row.push(empty(&node.title));
                 row.push(empty(&node.deliverable));
                 row.push(empty(&node.status));
+                row.push(empty(&node.review_status));
+                row.push(empty(&node.reviewed_revision));
             }
             NodeKind::Task => {
                 row.push("N".into());
@@ -538,7 +540,15 @@ pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
         ("Plan", &["fqn", "title", "strategy"]),
         (
             "PlanPhase",
-            &["fqn", "number", "title", "deliverable", "status"],
+            &[
+                "fqn",
+                "number",
+                "title",
+                "deliverable",
+                "status",
+                "review_status",
+                "reviewed_revision",
+            ],
         ),
         ("Task", &["fqn", "title", "status"]),
         ("Stakeholder", &["fqn", "name", "body"]),

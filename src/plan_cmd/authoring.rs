@@ -1052,6 +1052,8 @@ pub fn plan_add_phase_at(
         title: title.to_string(),
         deliverable: deliverable.to_string(),
         status: "pending".to_string(),
+        review_status: None,
+        reviewed_revision: None,
     }];
     recs.push(Record::Contains {
         from: plan_fqn.to_string(),

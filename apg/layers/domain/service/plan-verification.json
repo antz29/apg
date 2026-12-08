@@ -79,6 +79,31 @@
       "kind": "driven-by",
       "target": "requirements.requirement.prompt-corpus-repo-generic",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.assignment-coverage-follows-the-agent-grant",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.phase-review-precedes-the-next-phase",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.claimed-code-is-reconciled-before-removal",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.green-phase-review-leaves-a-record",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.discovered-work-re-enters-authoring-before-its-code",
+      "properties": {}
     }
   ],
   "in": [

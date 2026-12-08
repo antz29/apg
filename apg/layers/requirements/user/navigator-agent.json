@@ -564,6 +564,31 @@
       "kind": "requires",
       "target": "requirements.requirement.post-commit-incremental-completes-within-budget",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stage-order-runs-without-a-skip",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.discovered-work-re-enters-authoring-before-its-code",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.phase-review-precedes-the-next-phase",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.claimed-code-is-reconciled-before-removal",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.process-position-is-inspectable",
+      "properties": {}
     }
   ],
   "in": []

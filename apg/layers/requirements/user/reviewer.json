@@ -29,6 +29,16 @@
       "kind": "requires",
       "target": "requirements.requirement.feedback-follows-its-target",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.review-store-survives-a-rebuild",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.review-tools-resolve-the-worktree-store",
+      "properties": {}
     }
   ],
   "in": []

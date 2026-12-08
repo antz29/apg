@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-merge-fixture-phase1-review-only",
+  "body": "The backlog lifecycle fixture's merge_plan builder records a green review for phase 1 only; if the fixture grows a second phase, each phase needs its own recorded reviewed_revision because green_review_gate checks every PlanPhase. Extend the review loop over phases when the fixture gains one.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.merge_plan",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

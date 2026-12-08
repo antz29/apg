@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "review-trace-is-transient-and-consulted",
+  "body": "A green phase review is recorded as a transient review activity on the phase, consulted by the stage loop and the verify gate, and it dies with the branch like every other review record.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

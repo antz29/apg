@@ -160,6 +160,8 @@ fn plan_records(with_feedback: bool) -> Vec<Record> {
             title: "P1".into(),
             deliverable: "D".into(),
             status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
         },
         Record::Contains {
             from: "foo/plan".into(),
@@ -203,7 +205,53 @@ fn plan_records(with_feedback: bool) -> Vec<Record> {
             to: "foo/plan.phase-01.task-1".into(),
         });
     }
-    r
+    green_reviewed(&r)
+}
+
+/// Records a green review of every `PlanPhase` in `records` at its current
+/// content revision — the in-process equivalent of `apg plan review` — using
+/// the same pure [`plan_cmd::status::phase_review_revision`] helper the writer
+/// records and the verify gate's `green_review_gate` recomputes. A fixture that
+/// pins a later verify/merge/sync blocker clears the gate's check 0 this way,
+/// keeping the original blocker reachable.
+fn green_reviewed(records: &[Record]) -> Vec<Record> {
+    let revisions: BTreeMap<u32, String> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::PlanPhase { number, .. } => Some((
+                *number,
+                plan_cmd::status::phase_review_revision(records, *number),
+            )),
+            _ => None,
+        })
+        .collect();
+    let mut out = records.to_vec();
+    for r in out.iter_mut() {
+        if let Record::PlanPhase {
+            number,
+            review_status,
+            reviewed_revision,
+            ..
+        } = r
+            && let Some(revision) = revisions.get(number)
+        {
+            *review_status = Some("green".to_string());
+            *reviewed_revision = Some(revision.clone());
+        }
+    }
+    out
+}
+
+/// `artifacts::write_jsonl_and_reingest` with every phase green-reviewed (see
+/// [`green_reviewed`]) before the write, so the stored transient plan clears
+/// the verify gate's early review check.
+fn write_plan(
+    apg_root: &Path,
+    plan_path: &Path,
+    project: &str,
+    records: &[Record],
+) -> anyhow::Result<()> {
+    artifacts::write_jsonl_and_reingest(apg_root, plan_path, project, &green_reviewed(records))
 }
 
 /// A minimal renderable plan store for `project`: one `Plan` record carrying
@@ -927,6 +975,8 @@ fn apg_projects_plan_records(project: &str) -> Vec<Record> {
             title: "rollout".to_string(),
             deliverable: "re-materialized tiers".to_string(),
             status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
         },
         Record::Contains {
             from: format!("{project}/plan"),
@@ -961,7 +1011,7 @@ fn apg_projects_plan_records(project: &str) -> Vec<Record> {
             properties: layers::NodeProperties::default(),
         });
     }
-    r
+    green_reviewed(&r)
 }
 
 /// Every durable FQN the re-materialization authors — the e2e asserts the
@@ -2145,8 +2195,7 @@ mod e2e {
         );
 
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(&wt_apg, &plan_path, "foo", &plan_records(true))
-            .unwrap();
+        write_plan(&wt_apg, &plan_path, "foo", &plan_records(true)).unwrap();
         // The write invocation's commit holds the spec node file; the plan
         // mutation committed nothing (R8 — .trans never commits).
         let wt_repo = git2::Repository::open(&wt).unwrap();
@@ -2188,7 +2237,7 @@ mod e2e {
             from: "foo/feedback-1".into(),
             to: "foo/plan.phase-01.task-1".into(),
         });
-        artifacts::write_jsonl_and_reingest(&wt_apg, &plan_path, "foo", &recs).unwrap();
+        write_plan(&wt_apg, &plan_path, "foo", &recs).unwrap();
 
         // realize the planned node: the implementer's code lands on the
         // branch (payload gains Widget), is committed, and the branch DB is
@@ -2438,7 +2487,7 @@ mod e2e {
             .join("plans")
             .join("round-trip.jsonl");
         let tip_before_plan = wt_repo.head().unwrap().peel_to_commit().unwrap().id();
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &resolved,
             &plan_path,
             "round-trip",
@@ -2764,7 +2813,7 @@ mod e2e {
             .join(specs::TRANS)
             .join("plans")
             .join("strength.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "strength",
@@ -2780,6 +2829,8 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the merged model".into(),
                     status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "strength/plan".into(),
@@ -3024,7 +3075,7 @@ mod e2e {
         // verify gate refuse (`fixture.mod.Widget` never becomes real code —
         // the fixture payload only has `Store`).
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("fail.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "fail",
@@ -3040,6 +3091,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "fail/plan".to_string(),
@@ -3097,7 +3150,7 @@ mod e2e {
         let wt_apg = wt.join(specs::LAYOUT);
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("test.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "test",
@@ -3113,6 +3166,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "test/plan".to_string(),
@@ -3268,7 +3323,7 @@ mod e2e {
         // planned node, no feedback) so the merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "foo",
@@ -3284,6 +3339,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),
@@ -3473,7 +3530,7 @@ mod e2e {
         // planned node, no feedback) so the merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "foo",
@@ -3489,6 +3546,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),
@@ -3693,7 +3752,7 @@ mod e2e {
         // planned node, no feedback) so the merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "foo",
@@ -3709,6 +3768,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),
@@ -3917,7 +3978,7 @@ mod e2e {
         // merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "foo",
@@ -3933,6 +3994,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),
@@ -4149,7 +4212,7 @@ mod e2e {
         // merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "foo",
@@ -4165,6 +4228,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),
@@ -4411,7 +4476,7 @@ mod e2e {
         // merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "foo",
@@ -4427,6 +4492,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),
@@ -4656,7 +4723,7 @@ mod e2e {
         // merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "foo",
@@ -4672,6 +4739,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),
@@ -4938,7 +5007,7 @@ mod e2e {
         // delta has nothing to cover).
         start_scan_locked(&wt).unwrap();
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "foo",
@@ -4954,6 +5023,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "foo/plan".to_string(),
@@ -5532,6 +5603,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "the merged spec".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "spec-only/plan".into(),
@@ -5561,8 +5634,7 @@ mod e2e {
             .join(specs::TRANS)
             .join("plans")
             .join("spec-only.jsonl");
-        artifacts::write_jsonl_and_reingest(&wt_apg, &plan_path, "spec-only", &plan_records)
-            .unwrap();
+        write_plan(&wt_apg, &plan_path, "spec-only", &plan_records).unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "spec-only").unwrap();
 
         // Snapshot the branch's durable authored model BEFORE the merge — the
@@ -5779,7 +5851,7 @@ mod e2e {
         // requirement, one `modifies` task touching the implemented-by target.
         // The transient store never commits.
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "mini",
@@ -5795,6 +5867,8 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the landed spec".into(),
                     status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "mini/plan".into(),
@@ -5966,7 +6040,7 @@ mod e2e {
         // store (`.trans` never commits) — the same plan shape the merge e2e
         // fixtures write; the sync's re-verify runs this plan's gate.
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "mini",
@@ -5982,6 +6056,8 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the synced change-set".into(),
                     status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "mini/plan".into(),
@@ -6459,7 +6535,7 @@ mod e2e {
         // nothing to cover), authored in the branch's transient store — the
         // same plan shape the merge fixtures write.
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "mini",
@@ -6475,6 +6551,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "the synced change-set".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "mini/plan".to_string(),
@@ -6659,7 +6737,7 @@ mod e2e {
         // The minimal verify-passing plan (an empty change-set delta has nothing
         // to cover) — the same plan shape the merge fixtures write.
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "mini",
@@ -6675,6 +6753,8 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "the synced change-set".to_string(),
                     status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "mini/plan".to_string(),
@@ -6971,7 +7051,7 @@ mod e2e {
         // modify edge — never a create (the File is already real, so a planned
         // node at its FQN would be realize-dead).
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("agents.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "agents",
@@ -6987,6 +7067,8 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the landed agent definition".into(),
                     status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "agents/plan".into(),
@@ -7733,7 +7815,7 @@ mod e2e {
             .join(specs::TRANS)
             .join("plans")
             .join("reg-merge.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "reg-merge",
@@ -8984,7 +9066,7 @@ mod e2e {
         // target) — exactly the merge fixture the CLI round trip uses.
         write_spec_node(&wt_apg, "go.scratch/a.A");
         let plan_path = wt_apg.join(specs::TRANS).join("plans").join("blife.jsonl");
-        artifacts::write_jsonl_and_reingest(
+        write_plan(
             &wt_apg,
             &plan_path,
             "blife",
@@ -9000,6 +9082,8 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the landed spec".into(),
                     status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
                 },
                 Record::Contains {
                     from: "blife/plan".into(),

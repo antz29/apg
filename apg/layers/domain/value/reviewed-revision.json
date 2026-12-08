@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "reviewed-revision",
+  "body": "The revision of a phase's plan, tasks and code that a phase review covers, which a green review activity records.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.phase-review-activity",
+      "properties": {}
+    }
+  ]
+}

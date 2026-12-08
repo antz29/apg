@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "process-position-is-inspectable",
+  "body": "The plan and feedback records expose the change-set's stage position and each phase's review state, so process position is inspected from the graph rather than inferred from prose.",
+  "properties": {
+    "feature": "plan-review-hardening"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ]
+}

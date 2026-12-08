@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "assignment-ownership-follows-the-path-glob",
+  "body": "A plan task's assignment is judged by whether the assigned Agent's declared grant glob covers each operation-edge target path, and access ownership follows that path glob rather than the target's language label.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

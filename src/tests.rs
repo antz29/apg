@@ -56,7 +56,7 @@ mod unit {
         }
         assert!(help.contains("apg plan <sub>"), "plan block present");
         assert!(
-            help.contains("add/update/rm/done/undone/note/complete/render/verify"),
+            help.contains("add/update/rm/done/undone/note/complete/review/render/verify"),
             "the plan subcommand surface names add/update/rm progress verbs"
         );
         assert!(

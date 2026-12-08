@@ -47,7 +47,7 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
         })
         .collect();
     phases.sort_unstable();
-    out.push_str("## Phases\n\n| Phase | Status | Deliverable | Satisfies | Prereq |\n|---|---|---|---|---|\n");
+    out.push_str("## Phases\n\n| Phase | Status | Review | Stage | Deliverable | Satisfies | Prereq |\n|---|---|---|---|---|---|---|\n");
     for n in &phases {
         let pfqn = format!("{project}/plan.phase-{n:02}");
         let (deliverable, status) = records
@@ -76,8 +76,20 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
                 _ => None,
             })
             .collect();
+        let (_, review_status, reviewed_revision, done, total) =
+            phase_review_and_counts(&records, &pfqn);
+        let reviewed = review_status.as_deref().is_some_and(|s| !s.is_empty());
+        let stage = phase_stage_position(reviewed, done, total);
+        let review = match (review_status.as_deref(), reviewed_revision.as_deref()) {
+            (Some(status), Some(rev)) if !status.is_empty() && !rev.is_empty() => {
+                let short: String = rev.chars().take(8).collect();
+                format!("{status} @ {short}")
+            }
+            (Some(status), _) if !status.is_empty() => status.to_string(),
+            _ => "none".to_string(),
+        };
         out.push_str(&format!(
-            "| {n} | {status} | {deliverable} | {} | {} |\n",
+            "| {n} | {status} | {review} | {stage} | {deliverable} | {} | {} |\n",
             satisfies.join(", "),
             prereqs.join(", ")
         ));
@@ -93,7 +105,12 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
             })
             .unwrap_or_default();
         let marker = if pstatus == "done" { " (complete)" } else { "" };
-        out.push_str(&format!("## Phase {n}{marker}\n\n"));
+        let (_, review_status, _, _, _) = phase_review_and_counts(&records, &pfqn);
+        let review_marker = match review_status.as_deref() {
+            Some(status) if !status.is_empty() => format!("[{status}]"),
+            _ => "[unreviewed]".to_string(),
+        };
+        out.push_str(&format!("## Phase {n}{marker} {review_marker}\n\n"));
         out.push_str(&render_phase_tasks(&records, &pfqn));
         out.push('\n');
     }
@@ -137,19 +154,54 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
 /// ```
 ///
 /// A task carrying no operation edge renders the task line alone.
+///
+/// The section opens with the phase's recorded review state and its derived
+/// stage position. The review line is `review: <status> @ <short revision>`
+/// once `apg plan review` has recorded a green review on the phase (the
+/// `PlanPhase` `review_status`/`reviewed_revision` fields), else `review:
+/// none`. The stage line is the position derived from the three inputs this
+/// pure render can see — the recorded review state, the done/total task count,
+/// and the outstanding (not `resolved`) `Feedback` records whose `Reviews` edge
+/// names the phase or one of its tasks — rendered as
+/// `stage: <plan|implement|implementation review> — <done>/<total> tasks done,
+/// <n> outstanding feedback`. Feedback living only in a tier mirror (outside
+/// the plan store this function is handed) is not counted.
 pub(crate) fn render_phase_tasks(records: &[Record], pfqn: &str) -> String {
-    let tasks: Vec<String> = records
+    let (tasks, review_status, reviewed_revision, done, total) =
+        phase_review_and_counts(records, pfqn);
+    let reviewed = review_status.as_deref().is_some_and(|s| !s.is_empty());
+    let targets: Vec<&str> = std::iter::once(pfqn)
+        .chain(tasks.iter().map(String::as_str))
+        .collect();
+    let outstanding = records
         .iter()
         .filter_map(|e| match e {
-            Record::Contains { from, to, .. } if from == pfqn => Some(to.clone()),
+            Record::Reviews { from, to } if targets.iter().any(|t| t == to) => Some(from.as_str()),
             _ => None,
         })
-        .filter(|t| {
-            records
-                .iter()
-                .any(|r| matches!(r, Record::Task { fqn, .. } if fqn == t))
+        .filter(|f| {
+            records.iter().any(|r| {
+                matches!(r, Record::Feedback { fqn, status, .. } if fqn.as_str() == *f && status != "resolved")
+            })
         })
-        .collect();
+        .count();
+
+    let mut out = String::new();
+    match (review_status.as_deref(), reviewed_revision.as_deref()) {
+        (Some(status), Some(rev)) if !status.is_empty() && !rev.is_empty() => {
+            let short: String = rev.chars().take(8).collect();
+            out.push_str(&format!("review: {status} @ {short}\n"));
+        }
+        (Some(status), _) if !status.is_empty() => {
+            out.push_str(&format!("review: {status}\n"));
+        }
+        _ => out.push_str("review: none\n"),
+    }
+    out.push_str(&format!(
+        "stage: {} — {done}/{total} tasks done, {outstanding} outstanding feedback\n\n",
+        phase_stage_position(reviewed, done, total)
+    ));
+
     let mut groups: Vec<(Option<String>, Vec<String>)> = Vec::new();
     for t in tasks {
         let agent = records.iter().find_map(|r| match r {
@@ -161,7 +213,6 @@ pub(crate) fn render_phase_tasks(records: &[Record], pfqn: &str) -> String {
             None => groups.push((agent, vec![t])),
         }
     }
-    let mut out = String::new();
     for (agent, tasks) in groups {
         out.push_str(&format!(
             "**{}**\n",
@@ -201,6 +252,67 @@ pub(crate) fn render_phase_tasks(records: &[Record], pfqn: &str) -> String {
         }
     }
     out
+}
+
+/// One phase's review state and task-completion counts — the shared derivation
+/// behind both the phase section's review/stage lines and the whole-plan phase
+/// table's Review and Stage columns. Returns the phase's task FQNs (those a
+/// `Contains` edge from `pfqn` names and a `Task` record confirms), its recorded
+/// `review_status`/`reviewed_revision`, and its done/total task counts.
+fn phase_review_and_counts(
+    records: &[Record],
+    pfqn: &str,
+) -> (Vec<String>, Option<String>, Option<String>, usize, usize) {
+    let tasks: Vec<String> = records
+        .iter()
+        .filter_map(|e| match e {
+            Record::Contains { from, to, .. } if from == pfqn => Some(to.clone()),
+            _ => None,
+        })
+        .filter(|t| {
+            records
+                .iter()
+                .any(|r| matches!(r, Record::Task { fqn, .. } if fqn == t))
+        })
+        .collect();
+    let (review_status, reviewed_revision) = records
+        .iter()
+        .find_map(|r| match r {
+            Record::PlanPhase {
+                fqn,
+                review_status,
+                reviewed_revision,
+                ..
+            } if fqn == pfqn => Some((review_status.clone(), reviewed_revision.clone())),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let total = tasks.len();
+    let done = tasks
+        .iter()
+        .filter(|t| {
+            records.iter().any(
+                |r| matches!(r, Record::Task { fqn, status, .. } if fqn == *t && status == "done"),
+            )
+        })
+        .count();
+    (tasks, review_status, reviewed_revision, done, total)
+}
+
+/// The change-set stage position derived from a phase's recorded review state
+/// and its task completion: `plan` while no green review is recorded (the
+/// phase's plan is still being authored/reviewed), `implement` once the review
+/// is green and its tasks are incomplete, and `implementation review` once
+/// every task is done. The caller's stage line also carries the outstanding
+/// feedback count.
+fn phase_stage_position(reviewed: bool, done: usize, total: usize) -> &'static str {
+    if !reviewed {
+        "plan"
+    } else if done < total {
+        "implement"
+    } else {
+        "implementation review"
+    }
 }
 
 /// A task's operation edge as `(implementation kind, operation, from, to)`; the

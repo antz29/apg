@@ -8,7 +8,7 @@ use apg::load;
 use apg::review_cmd::*;
 use apg::schema::Record;
 use apg::specs;
-use apg::testutil::{self, Repo, spawn_apg};
+use apg::testutil::{self, ApgCommand, Repo, spawn_apg};
 use common::with_cwd;
 use lbug::Connection;
 use std::path::{Path, PathBuf};
@@ -178,6 +178,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -404,6 +406,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -614,6 +618,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -1338,6 +1344,8 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "main/plan".to_string(),
@@ -1459,6 +1467,187 @@ mod e2e {
             out.lines()
                 .any(|l| l == "foo/feedback-1,open,,domain.entity.order"),
             "the attached review must list in the worktree: {out}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// Every `apg review` verb run from a **nested directory inside the project
+    /// worktree**, with no `APG_PROJECT` binding, resolves the branch
+    /// worktree's own transient store: the Feedback lands in and lists from
+    /// `<worktree>/apg/.trans/...`, never the main checkout's store.
+    ///
+    /// `require_apg_root` walks up from the cwd and disambiguates the layout
+    /// root by its `.trans/` marker, so the walk stops at the worktree's `apg/`
+    /// (three levels above the worktree root is the main checkout's `apg/`);
+    /// with the binding blank the store root, the project key (`foo`, the
+    /// worktree branch) and the database open all stay cwd-resolved.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn review_verbs_from_a_nested_worktree_cwd_resolve_its_own_store() {
+        let (apg_root, repo, wt) = fixture("nested-cwd");
+
+        // A transient plan with one task in the WORKTREE's own plan store; a
+        // plan-family target's FQN carries the project, so `review add` needs
+        // no `--project`.
+        let path = specs::plan_jsonl_path(&apg_root, "foo");
+        let records = vec![
+            Record::Plan {
+                fqn: "foo/plan".to_string(),
+                title: "Foo".to_string(),
+                strategy: String::new(),
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".to_string(),
+                title: "T".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::AssignedTo {
+                from: "foo/plan.phase-01.task-1".to_string(),
+                to: "agent.go-frontend-implementer".to_string(),
+            },
+            Record::ModuleModify {
+                from: "foo/plan.phase-01.task-1".to_string(),
+                to: "github.com/x/y".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan".to_string(),
+                to: "foo/plan.phase-01".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+
+        // A nested directory inside the worktree, below its `apg/` layout root:
+        // the walk-up must stop at the worktree's layout, not climb past it to
+        // the main checkout's `apg/`.
+        let nested = wt.join("src").join("nested").join("deep");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        // Run one verb from `nested` with the project binding explicitly blank
+        // (the raw, cwd-resolved form `apg review` documents).
+        let run = |args: &[&str]| {
+            ApgCommand::new(args)
+                .env("APG_PROJECT", "")
+                .cwd(&nested)
+                .output()
+        };
+
+        // `add`: the Feedback + Reviews halves land in the WORKTREE's plan
+        // store — read back from that exact file, not merely assumed.
+        let added = run(&[
+            "review",
+            "add",
+            "foo/plan.phase-01.task-1",
+            "--body",
+            "nested-cwd review",
+        ]);
+        assert!(
+            added.status.success(),
+            "review add from the nested cwd must resolve the worktree store: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        let wt_recs = specs::read_jsonl(&path).unwrap();
+        assert!(
+            wt_recs
+                .iter()
+                .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-1")),
+            "the Feedback must land in the worktree's plan store"
+        );
+        assert!(
+            wt_recs.iter().any(|r| matches!(
+                r,
+                Record::Reviews { from, to }
+                    if from == "foo/feedback-1" && to == "foo/plan.phase-01.task-1"
+            )),
+            "the Reviews edge must land beside the Feedback in the worktree's plan store"
+        );
+
+        // The main checkout's transient store never receives the item.
+        let main_plan = specs::plan_jsonl_path(&repo.apg_root(), "foo");
+        assert!(
+            !main_plan.exists(),
+            "the item must never land in the main checkout's store: {}",
+            main_plan.display()
+        );
+
+        // `list`: the item lists from the worktree's store at the nested cwd.
+        let listed = run(&["review", "list"]);
+        assert!(
+            listed.status.success(),
+            "review list from the nested cwd must resolve the worktree store: {}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let out = String::from_utf8(listed.stdout).unwrap();
+        assert!(
+            out.starts_with("f.fqn,f.status,f.disposition,n.fqn"),
+            "the list header must be printed: {out}"
+        );
+        assert!(
+            out.lines()
+                .any(|l| l == "foo/feedback-1,open,,foo/plan.phase-01.task-1"),
+            "the worktree item must list from the nested cwd: {out}"
+        );
+
+        // `action`, `reject`, `resolve`: each verb edits the WORKTREE's store.
+        let actioned = run(&["review", "action", "foo/feedback-1", "--fix"]);
+        assert!(
+            actioned.status.success(),
+            "review action from the nested cwd must resolve the worktree store: {}",
+            String::from_utf8_lossy(&actioned.stderr)
+        );
+        assert_eq!(
+            feedback_status(&path, "foo/feedback-1"),
+            ("actioned".to_string(), "fixed".to_string())
+        );
+
+        let rejected = run(&["review", "reject", "foo/feedback-1"]);
+        assert!(
+            rejected.status.success(),
+            "review reject from the nested cwd must resolve the worktree store: {}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+        assert_eq!(
+            feedback_status(&path, "foo/feedback-1"),
+            ("open".to_string(), "rejected".to_string())
+        );
+
+        let resolved = run(&["review", "resolve", "foo/feedback-1"]);
+        assert!(
+            resolved.status.success(),
+            "review resolve from the nested cwd must resolve the worktree store: {}",
+            String::from_utf8_lossy(&resolved.stderr)
+        );
+        assert_eq!(feedback_status(&path, "foo/feedback-1").0, "resolved");
+
+        // No verb leaked into the main checkout's store.
+        assert!(
+            !main_plan.exists(),
+            "no review verb may write the main checkout's store: {}",
+            main_plan.display()
+        );
+        assert!(
+            !repo
+                .apg_root()
+                .join(specs::TRANS)
+                .join("implementation")
+                .join("foo.jsonl")
+                .exists(),
+            "no review verb may write a main-checkout tier mirror"
         );
 
         testutil::remove(&repo);

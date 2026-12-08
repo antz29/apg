@@ -365,6 +365,11 @@ pub enum Record {
     /// complete` marks the phase `done` (PlanExecution-SPEC.md) — a completed
     /// phase is distinguishable from an uncompleted one whose tasks are all
     /// done and feedback resolved.
+    ///
+    /// `review_status` is the recorded green review state (absent until the
+    /// phase is reviewed) and `reviewed_revision` is the phase content revision
+    /// that review recorded — the verify gate recomputes the same revision and
+    /// refuses a stale review.
     PlanPhase {
         fqn: String,
         number: u32,
@@ -373,6 +378,10 @@ pub enum Record {
         deliverable: String,
         #[serde(default)]
         status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reviewed_revision: Option<String>,
     },
 
     /// `{"type":"task","fqn":"<project>/plan.phase-<n>.task-<k>","title":"...","status":"pending"}`

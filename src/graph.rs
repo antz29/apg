@@ -214,6 +214,15 @@ pub struct Node {
     /// own statuses (open/actioned/resolved, pending/done).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// A PlanPhase's recorded green review state; `None` until the phase is
+    /// reviewed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_status: Option<String>,
+    /// A PlanPhase's phase content revision at which its green review was
+    /// recorded; the verify gate recomputes the current revision and refuses a
+    /// stale review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewed_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disposition: Option<String>,
     /// Scan-node properties (SPEC agent-loop hardening): the git state the
@@ -261,6 +270,8 @@ impl Default for Node {
             deliverable: None,
             strategy: None,
             status: None,
+            review_status: None,
+            reviewed_revision: None,
             disposition: None,
             git_sha: None,
             git_clean: None,

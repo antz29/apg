@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "change-set-stages-are-ordered",
+  "body": "Every change-set follows the fixed nine-stage order from spec through implementation review, each stage has exactly one owner, no stage begins before every predecessor's review is green, and a phase's review precedes the next phase's implementation.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-review-prompt-pin-literals",
+  "body": "The e2e pin asserts literal substrings of the wrapped plan-review.md prose, so a reword of that template (or of its plan-writer.md twin pin) will require updating the needles. Upgrade to structural extraction only if the template prose churns often.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.e2e_plan_review_prompt_states_the_assignment_grant_coverage_rule",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

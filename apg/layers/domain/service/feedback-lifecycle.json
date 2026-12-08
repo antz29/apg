@@ -74,6 +74,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.rename-prunes-feedback-on-the-old-fqn",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.process-position-is-inspectable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.review-tools-resolve-the-worktree-store",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.review-store-survives-a-rebuild",
+      "properties": {}
     }
   ],
   "in": [

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "assignment-coverage-follows-the-agent-grant",
+  "body": "A plan task's assigned Agent owns every operation-edge target path, and the plan reviewer verifies that coverage against the agent definition's declared permission grant, so an uncovered path is a blocking assignment error.",
+  "properties": {
+    "feature": "plan-review-hardening"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.plan-review-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    }
+  ]
+}

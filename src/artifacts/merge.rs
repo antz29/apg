@@ -391,6 +391,8 @@ fn node_merge(
             title,
             deliverable,
             status,
+            review_status,
+            reviewed_revision,
         } => Some((
             "PlanPhase",
             fqn,
@@ -399,6 +401,11 @@ fn node_merge(
                 ("title", title.clone()),
                 ("deliverable", deliverable.clone()),
                 ("status", status.clone()),
+                ("review_status", review_status.clone().unwrap_or_default()),
+                (
+                    "reviewed_revision",
+                    reviewed_revision.clone().unwrap_or_default(),
+                ),
             ],
             None,
         )),

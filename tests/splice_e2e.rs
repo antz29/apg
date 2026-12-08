@@ -6353,6 +6353,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "d".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "delta-authored/plan".into(),
@@ -7376,6 +7378,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "d".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "deleted-agent/plan".into(),
@@ -8309,6 +8313,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "d".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "adf/plan".into(),
@@ -8467,6 +8473,7 @@ mod e2e {
                     title,
                     deliverable,
                     status,
+                    ..
                 } => {
                     tree_plan_rows.insert(format!(
                         "N:PlanPhase:{fqn}|{number}|{title}|{deliverable}|{status}"
@@ -8676,6 +8683,8 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "d".into(),
                 status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Contains {
                 from: "adfm/plan".into(),

@@ -44,7 +44,7 @@ pub use verify::*;
 pub(crate) use authoring::{plan_add, plan_rm, plan_update};
 pub(crate) use envelope::{plan_project, require_apg_root};
 pub(crate) use render::plan_render;
-pub(crate) use status::{plan_complete, plan_done, plan_note, plan_undone};
+pub(crate) use status::{plan_complete, plan_done, plan_note, plan_review, plan_undone};
 pub(crate) use verify::{plan_verify, spec_has_requirement};
 
 #[cfg(test)]
@@ -64,14 +64,16 @@ use std::collections::BTreeSet;
 
 pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
-        anyhow::bail!("usage: apg plan <add|update|rm|done|undone|note|complete|render|verify> …");
+        anyhow::bail!(
+            "usage: apg plan <add|update|rm|done|undone|note|complete|review|render|verify> …"
+        );
     };
     match sub {
         // Every mutating verb is a project-context act (R3). The guard runs
         // BEFORE dispatch, so no verb core resolves or loads the project's
         // `.trans/plans/<project>.jsonl` first — an absent context refuses as
         // such, never as `no plan for project …`.
-        "add" | "update" | "rm" | "done" | "undone" | "note" | "complete" => {
+        "add" | "update" | "rm" | "done" | "undone" | "note" | "complete" | "review" => {
             let apg_root = require_apg_root()?;
             crate::git::require_project_context(&apg_root)?;
             match sub {
@@ -81,6 +83,7 @@ pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
                 "done" => plan_done(&args[1..]),
                 "undone" => plan_undone(&args[1..]),
                 "note" => plan_note(&args[1..]),
+                "review" => plan_review(&args[1..]),
                 _ => plan_complete(&args[1..]),
             }
         }

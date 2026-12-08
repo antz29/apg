@@ -540,6 +540,12 @@ test.skipIf(!enabled || !binary)(
       )
       if (phase.exitCode !== 0) throw new Error(`plan phase add failed: ${phase.stderr.toString()}`)
 
+      // The post-rebase re-verify refuses a phase with no green review; record
+      // one at the phase's current content revision (the phase is not edited
+      // afterwards, so the revision stays current).
+      const review = run(["plan", "review", project, "1"], worktree)
+      if (review.exitCode !== 0) throw new Error(`plan review failed: ${review.stderr.toString()}`)
+
       // The branch gains a commit the default lacks, and the default then gains
       // one the branch lacks — a genuine behind-and-ahead rebase, not a
       // fast-forward.

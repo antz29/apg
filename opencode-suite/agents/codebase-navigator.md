@@ -468,9 +468,9 @@ add`/`remove`. **Push/tag are human-approved acts**: the code-writer agents neve
 only the per-repo `release-agent` holds them, and only with explicit consent. The **plan** and
 all **feedback** are **transient** — branch-local, never committed; reach them through the
 `apg_plan*` / `apg_review*` tools. **`apg plan verify <project>`** is the pre-merge coherence
-gate (planned nodes realized, feedback resolved, coverage holds, and a `modifies` of a planned
-node needs an earlier-phase `creates` of the same FQN) — read-only; it prints the merge
-handoff.
+gate (planned nodes realized, feedback resolved, coverage holds, a `modifies` of a planned node
+needs an earlier-phase `creates` of the same FQN, and a `deletes` of claimed code must reconcile
+or repoint its `implemented-by` claim in the same change-set — a deletion leaving a surviving claim naming deleted code is refused) — read-only; it prints the merge handoff.
 ### Per-invocation sessions (a durable write locks the worktree)
 Every database access is a **per-invocation session**: each `apg` invocation opens the worktree
 `db.lbug` **read-only**, does its work and exits. A durable `apg node add|update|rm` / `apg edge
@@ -501,13 +501,13 @@ stage yourself.
 | 7 | Holistic plan review (cross-phase consistency) | `plan-review` |
 | 8 | Implement | the Agent the task's `assigned-to` edge names |
 | 9 | Implementation phase review | `implementation-phase-reviewer` |
-- A later stage never starts before its predecessors are green; a stage is never skipped
-  because it seems unnecessary.
+- **Each stage is gated on its predecessor's green review** (every `Feedback` on it resolved); no stage
+  is skipped, merged, or reordered even when it seems unnecessary.
 - **Implementation (8) MUST NOT begin** until the spec review (2) and the plan reviews (4, 6,
   7) are **green**. No implementer is dispatched against an unreviewed spec or plan.
 - A stage that fails review re-enters its review — **fresh dispatch, never a resume** — until
-  the reviewer is green. Stages 1–2 are *Spec authoring*; 3–7 are *Plan authoring*; 8–9 are
-  *Implementation*.
+  the reviewer is green; stages 1–2 are *Spec authoring*, 3–7 *Plan authoring*, 8–9 *Implementation*.
+  A deviation is never a silent skip: a stage that cannot proceed as ordered is a **refusal** or a **recorded exception** in your report to the coordinator.
 ### Spec authoring (delegate — never author inline)
 When the user wants to turn an idea into a spec, **delegate to `spec-writer`** via `subagent` —
 you never author a spec inline. Its `apg_node`/`apg_edge` authoring covers requirements, domain,

@@ -74,6 +74,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.suite-contract-states-the-project-binding",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stage-order-runs-without-a-skip",
+      "properties": {}
     }
   ],
   "in": [

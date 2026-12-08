@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "record-variant-field-fixture-churn",
+  "body": "Adding a field to a Record variant forces a two-field literal update in roughly seventy exhaustive fixture constructions across tests/** (plus every exhaustive pattern), a suite-wide churn unrelated to the change's behaviour. If schema fields keep growing, add a Default-based constructor/update helper for the plan records to stop the fixture churn.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.schema.Record.PlanPhase",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

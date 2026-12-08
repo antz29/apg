@@ -231,7 +231,7 @@ graph lacks is drift) and may name the Component it `implements`. The code it to
 |---|---|---|
 | `creates` (`*_create`) | builds the **planned** node | planned or still-absent FQN, never scanned code |
 | `modifies` (`*_modify`) | changes code | existing code, or a planned node licensed at verify by a `creates` of the same FQN in an earlier plan phase |
-| `deletes` (`*_delete`) | removes code | existing code only |
+| `deletes` (`*_delete`) | removes code | existing code only; deleting claimed code reconciles or repoints its `implemented-by` claim in the same change-set |
 | `renames` / `moves` | FQN changes | the live source FQN plus `--target` the planned destination |
 A target-less activity is allowed: supply no operation flag at all (an empty edge set).
 
@@ -253,7 +253,11 @@ node**; a **rename/move carries the source plus the destination**; a target-less
 carries an **empty** edge set. Every task is workable by its assigned Agent: the human's
 decision point is plan end, never a phase task.
 ### Planning flow
-Two holistic gates; the navigator orchestrates, and you hold the breakdown or one phase:
+The navigator runs the fixed nine-stage order — spec write (1), spec review (2), plan skeleton (3),
+skeleton review (4), per-phase tasks (5), per-phase review (6), holistic review (7), implement (8),
+phase review (9) — each gated on its predecessor's green review; you author stages 3–7, the re-entry
+point for mid-implementation discovery. No stage is skipped or merged, and a deviation is a refusal
+or a recorded exception, never a silent skip:
 1. **Breakdown** (one writer) — the Plan, every PlanPhase (title, deliverable), the
    `Satisfies`/`Gates` edges, and the delta's planned nodes. **The skeleton only, no tasks.**
 2. **Structural review #1** (one reviewer) — every requirement Satisfied by exactly one phase,

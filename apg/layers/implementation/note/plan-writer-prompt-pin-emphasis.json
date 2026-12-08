@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-writer-prompt-pin-emphasis",
+  "body": "The e2e pin asserts the template's exact markdown emphasis (e.g. the bold phrase \"every operation-edge target path\"), so a prose reflow or bold-removal in plan-writer.md fails the pin and the needle must be updated with the template. Relax to a whitespace-normalized match only if the prompt-pinning convention changes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.e2e_plan_writer_prompt_states_the_assignment_grant_coverage_rule",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

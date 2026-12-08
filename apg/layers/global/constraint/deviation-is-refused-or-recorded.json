@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "deviation-is-refused-or-recorded",
+  "body": "A departure from the stage process is either refused or recorded as an explicit exception in the change-set's records, so no silent deviation bypasses a stage.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

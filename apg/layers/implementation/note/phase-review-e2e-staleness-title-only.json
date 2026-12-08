@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "phase-review-e2e-staleness-title-only",
+  "body": "The staleness e2e leg mutates only the phase title; phase_review_revision's sensitivity to deliverable, Satisfies/Gates, and task changes is covered by the task-11 pure unit tests, so this e2e does not re-prove each revision input. Upgrade to a field-matrix e2e if a user-facing verify regression on another phase field is suspected.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.plan_cmd_e2e.e2e.plan_review_records_green_and_verify_refuses_unreviewed_and_stale",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

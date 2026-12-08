@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "green-review-fixtures-must-rewrite-after-mutation",
+  "body": "A plan fixture that records a green review at write time must re-record it after any later mutation of the phase or its tasks (title, deliverable, status, Satisfies/Gates, or task changes), because green_review_gate compares the recorded revision to the recomputed one and would refuse a stale review. bare_plan()'s revision is valid only for the bare phase; extending or mutating it requires write_plan_jsonl, write_through_green, or a fresh plan_review_at.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.plan_cmd_e2e.write_plan_jsonl",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

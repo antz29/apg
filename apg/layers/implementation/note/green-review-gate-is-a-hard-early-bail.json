@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "green-review-gate-is-a-hard-early-bail",
+  "body": "green_review_gate is a hard early bail in plan_verify_at: a plan with an unreviewed or stale phase reports only the review gate, even when it also has planned-node-realization, feedback, or coverage blockers, because the later checks run only after the review gate passes. Upgrade or reorder when a combined-blocker refusal that names every blocker at once is wanted.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.verify.green_review_gate",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
