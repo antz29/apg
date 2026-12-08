@@ -159,6 +159,21 @@
       "kind": "realises",
       "target": "domain.service.leftover-detection",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.scan-performance",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.timing.TimingReport",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.timing.TimingReport.machine_line",
+      "properties": {}
     }
   ],
   "in": [

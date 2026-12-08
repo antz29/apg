@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "manifest-from-status-uses-capture-time-bytes",
+  "body": "`Manifest::from_status` reflects the captured `StatusCollection`, not the worktree at call time: modified and untracked entries use the bytes captured when the collection was taken. A caller must capture and build within the same pre-scan window; upgrade if a caller ever needs to build from a stale collection after the tree has moved.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.cache.manifest.Manifest.from_status",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

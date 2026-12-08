@@ -99,6 +99,39 @@ pub struct IngestReport {
     pub shadowed_functions: u64,
 }
 
+/// The **real code** FQNs a scan produced: the `Module`/`File`/`Struct`/
+/// `Function` nodes that are not `status: planned`. `Language` roots,
+/// `UnresolvedTarget` names and every authored spec/plan node are excluded, so
+/// a spec layer may validate its `implemented-by`/`details` code references
+/// against exactly the code the scanner emitted. `BTreeSet`-ordered, hence
+/// independent of record order.
+pub type ScannedUniverse = BTreeSet<String>;
+
+/// Derives [`ScannedUniverse`] from an assembled graph (the code graph built
+/// from the scanner stream, before any authored tail is appended).
+pub fn scanned_universe(graph: &Graph) -> ScannedUniverse {
+    graph
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            node.status.is_none()
+                && matches!(
+                    node.kind,
+                    NodeKind::Module | NodeKind::File | NodeKind::Struct | NodeKind::Function
+                )
+        })
+        .map(|(fqn, _)| fqn.clone())
+        .collect()
+}
+
+/// A caller-supplied, deferred spec/plan record batch. [`ingest_records`]
+/// calls it exactly once, after the scanner stream has been consumed and the
+/// code graph built, with the [`ScannedUniverse`] derived from that graph; the
+/// returned records are appended into the same graph through the ordinary
+/// node/edge insertion path before the single finalize. An error aborts the
+/// ingest (and the scan) before finalize, never finalizing a partial graph.
+pub type TailProvider<'a> = Box<dyn FnOnce(&ScannedUniverse) -> anyhow::Result<Vec<Record>> + 'a>;
+
 /// `None` for empty strings, so spec/plan node fields that are absent stay
 /// absent in the DB (queryable with `IS NULL`) instead of storing `""`.
 fn opt(s: String) -> Option<String> {
@@ -278,7 +311,8 @@ pub fn ingest(
     opts: &IngestOptions,
     progress: Option<&mut Progress<'_>>,
 ) -> (Graph, IngestReport) {
-    ingest_records(records, opts, Finalizer::Full, progress)
+    ingest_records(records, opts, Finalizer::Full, progress, None)
+        .expect("a full ingest with no tail cannot fail")
 }
 
 /// [`ingest`] with cached-fact reuse.
@@ -312,8 +346,14 @@ pub fn ingest_with_reuse(
     reuse: Option<&Reuse>,
     mut progress: Option<&mut Progress<'_>>,
 ) -> (Graph, IngestReport) {
-    let (mut graph, report) =
-        ingest_records(records, opts, Finalizer::Deferred, progress.as_deref_mut());
+    let (mut graph, report) = ingest_records(
+        records,
+        opts,
+        Finalizer::Deferred,
+        progress.as_deref_mut(),
+        None,
+    )
+    .expect("a deferred ingest with no tail cannot fail");
     if let Some(reuse) = reuse {
         splice_cached(&mut graph, reuse, progress);
         // One finalize after the cached facts land, so an edge to a cached
@@ -346,7 +386,33 @@ pub fn ingest_delta(
     previous: Option<&PreviousScan>,
     progress: Option<&mut Progress<'_>>,
 ) -> (Graph, IngestReport) {
-    ingest_records(records, opts, Finalizer::Delta(previous), progress)
+    ingest_records(records, opts, Finalizer::Delta(previous), progress, None)
+        .expect("a delta ingest with no tail cannot fail")
+}
+
+/// [`ingest`] with a deferred spec/plan tail: after the scanner stream is
+/// consumed and the code graph built, `tail` is called with the
+/// [`ScannedUniverse`] derived from that graph and its records are appended
+/// into the SAME graph before the single finalize. A provider error is returned
+/// before Pass C/finalize, so a failed tail never finalizes a partial graph.
+pub fn ingest_with_tail(
+    records: impl IntoIterator<Item = Record>,
+    opts: &IngestOptions,
+    progress: Option<&mut Progress<'_>>,
+    tail: Option<TailProvider<'_>>,
+) -> anyhow::Result<(Graph, IngestReport)> {
+    ingest_records(records, opts, Finalizer::Full, progress, tail)
+}
+
+/// [`ingest_delta`] with a deferred spec/plan tail (see [`ingest_with_tail`]).
+pub fn ingest_delta_with_tail(
+    records: impl IntoIterator<Item = Record>,
+    opts: &IngestOptions,
+    previous: Option<&PreviousScan>,
+    progress: Option<&mut Progress<'_>>,
+    tail: Option<TailProvider<'_>>,
+) -> anyhow::Result<(Graph, IngestReport)> {
+    ingest_records(records, opts, Finalizer::Delta(previous), progress, tail)
 }
 
 /// Merges cached per-file fact units into an assembled graph. A fresh node at
@@ -725,6 +791,21 @@ fn load_reusable(
     store.candidate(lang, rel, oid, cache_key)
 }
 
+/// Admit a module FQN into the first-seen-ordered list, once.
+/// Returns true when newly admitted (pushed), false for a duplicate.
+fn admit_module(
+    admitted: &mut std::collections::HashSet<String>,
+    modules: &mut Vec<String>,
+    rooted: String,
+) -> bool {
+    if admitted.insert(rooted.clone()) {
+        modules.push(rooted);
+        true
+    } else {
+        false
+    }
+}
+
 /// The core single-pass ingestor: renders canonical FQNs, inserts nodes, and
 /// resolves edges. See [`ingest`] / [`ingest_with_reuse`].
 ///
@@ -732,12 +813,22 @@ fn load_reusable(
 /// the records land (see [`Finalizer`]). `progress` streams one symbol per
 /// admitted code node ([`insert_node`]); the spec/plan records and the
 /// `ScanMeta`/`Unresolved` control kinds stay silent.
+///
+/// `tail`, when present, is a deferred spec/plan record provider: it is called
+/// once after the scanner stream is consumed and the code graph built, with the
+/// [`ScannedUniverse`] derived from that graph, and its records are appended
+/// into the same graph through the same insertion path before the single
+/// finalize. A provider error is returned before finalize. Returns an error
+/// (rather than a graph) only for such a tail failure; an absent tail cannot
+/// fail.
 fn ingest_records(
     records: impl IntoIterator<Item = Record>,
     opts: &IngestOptions,
     finalizer: Finalizer<'_>,
     mut progress: Option<&mut Progress<'_>>,
-) -> (Graph, IngestReport) {
+    tail: Option<TailProvider<'_>>,
+) -> anyhow::Result<(Graph, IngestReport)> {
+    let mut tail = tail;
     let mut graph = Graph::default();
     let mut skipped = 0u64;
     let mut shadowed_modules = 0u64;
@@ -754,6 +845,10 @@ fn ingest_records(
     // struct and function FQN is claimed, so a colliding module yields to the
     // type.
     let mut modules: Vec<String> = Vec::new();
+    // Membership authority for `modules`: the `Vec` keeps first-seen insertion
+    // order for the deferred module pass, this set makes the duplicate test O(1)
+    // instead of a linear scan over every module record.
+    let mut admitted_modules: HashSet<String> = HashSet::new();
     // The raw (unrooted) module identities seen in the stream, PER LANGUAGE, so
     // a `contains` endpoint can be told from an opaque declaration id and a
     // cross-stream canonical FQN can be rooted by its module prefix.
@@ -797,10 +892,20 @@ fn ingest_records(
             .unwrap()
             .as_nanos()
     ));
-    {
-        let mut sw = BufWriter::new(std::fs::File::create(&spool).unwrap());
-        for r in records {
-            match r {
+    let mut sw = BufWriter::new(std::fs::File::create(&spool).unwrap());
+    // The scanner stream is consumed exactly once. The deferred node passes
+    // below run after it (they need every declaration seen); then the scanned
+    // code universe is derived from the built graph, and the caller's optional
+    // spec/plan tail — resolved against that universe — is streamed through this
+    // SAME record handling into the same graph, before the single finalize. A
+    // tail error aborts before the edge pass and any finalize, leaving no
+    // partially finalized graph.
+    //
+    // `push_record!` is the one record→graph insertion path shared by the
+    // scanner stream and the tail; its `continue` targets the enclosing loop.
+    macro_rules! push_record {
+        ($r:expr) => {
+            match $r {
                 Record::Module { fqn } => {
                     // Language rooting: the frontend emits the module
                     // identity verbatim; the ingestor renders it repo-relative
@@ -819,9 +924,7 @@ fn ingest_records(
                     if !languages.contains(&lang) {
                         languages.push(lang.clone());
                     }
-                    if !modules.contains(&rooted) {
-                        modules.push(rooted);
-                    }
+                    admit_module(&mut admitted_modules, &mut modules, rooted);
                 }
                 Record::Struct {
                     id,
@@ -1472,7 +1575,10 @@ fn ingest_records(
                 ),
                 edge => write_edge(&mut sw, edge),
             }
-        }
+        };
+    }
+    for r in records {
+        push_record!(r);
     }
 
     // Pass B: render function FQNs and insert function nodes. Structs claim
@@ -1635,6 +1741,28 @@ fn ingest_records(
             graph.contains.insert((file_path, fqn));
         }
     }
+
+    // Derive the caller's spec/plan tail against the graph the scanner stream
+    // built, then append it through the same record handling into the same
+    // graph. The spool writer stays open so tail edges join the same edge pass;
+    // it is dropped (flushed) just before Pass C reads the spool.
+    let tail_records = match tail.take() {
+        Some(provider) => {
+            let universe = scanned_universe(&graph);
+            match provider(&universe) {
+                Ok(records) => records,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&spool);
+                    return Err(error);
+                }
+            }
+        }
+        None => Vec::new(),
+    };
+    for r in tail_records {
+        push_record!(r);
+    }
+    drop(sw);
 
     // Pass C: resolve edge endpoints from the spool.
     let resolve =
@@ -2061,14 +2189,14 @@ fn ingest_records(
         Finalizer::Delta(previous) => finalize_delta_graph(&mut graph, previous),
     }
 
-    (
+    Ok((
         graph,
         IngestReport {
             skipped,
             shadowed_modules,
             shadowed_functions,
         },
-    )
+    ))
 }
 
 /// A mutable `Graph` edge-set selector for one task-edge kind.

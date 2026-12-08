@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::classify;
 use crate::incremental;
@@ -459,6 +460,98 @@ pub fn should_spawn_language(warm_complete: bool) -> bool {
     !warm_complete
 }
 
+/// The ceiling on how many frontends one pooled batch spawns concurrently:
+/// frontend spawns are CPU- and I/O-heavy, so the pool is bounded rather than
+/// sized to a many-language repo's full install set.
+pub const FRONTEND_POOL_MAX: usize = 4;
+
+/// The machine-derived pool bound: `available_parallelism` clamped into
+/// `1..=FRONTEND_POOL_MAX`, falling back to `1` when the platform reports no
+/// parallelism. Never zero, so a batch always makes progress.
+fn derived_frontend_pool_bound() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, FRONTEND_POOL_MAX)
+}
+
+/// The frontend pool's concurrency bound from the raw `APG_FRONTEND_POOL`
+/// override value — passed in, never read here, so the unit tier can drive it
+/// without touching the process environment. Three arms:
+///
+/// * absent (`None`) — [`derived_frontend_pool_bound`];
+/// * non-numeric, empty or non-positive (`0`, `-3`, `abc`) — that same derived
+///   bound, never a panic and never a zero bound;
+/// * a positive number — clamped into `1..=FRONTEND_POOL_MAX`.
+pub fn frontend_pool_bound(override_value: Option<&str>) -> usize {
+    match override_value.map(str::trim).map(str::parse::<u64>) {
+        Some(Ok(n)) if n > 0 => n.min(FRONTEND_POOL_MAX as u64) as usize,
+        _ => derived_frontend_pool_bound(),
+    }
+}
+
+/// [`frontend_pool_bound`] from the process environment:
+/// `APG_FRONTEND_POOL` when set, the derived bound otherwise. The policy's
+/// only environment read.
+pub fn frontend_pool_bound_from_env() -> usize {
+    frontend_pool_bound(std::env::var("APG_FRONTEND_POOL").ok().as_deref())
+}
+
+/// The ordered frontend batches for a pool of `bound` concurrent spawns: every
+/// language appears exactly once, in `languages` source order, and no batch
+/// holds more than `bound` (a `bound` of `0` is treated as `1`, so no batch is
+/// empty). Pure — no I/O, no spawn.
+pub fn frontend_batches(languages: &[String], bound: usize) -> Vec<Vec<String>> {
+    languages.chunks(bound.max(1)).map(|b| b.to_vec()).collect()
+}
+
+/// Ordered, one-slot-per-language frontend spool set.
+///
+/// The slots are created once from the run's `languages` order, so
+/// materialisation ([`OrderedSpools::streams`]) yields at most one stream per
+/// language **in `languages` order** regardless of the order the pooled batch
+/// workers completed in. [`OrderedSpools::set`] writes a language's slot **in
+/// place**: a stage-2 re-spawn replaces the language's stage-1 slot rather than
+/// appending a second copy, so a language can never contribute two streams.
+#[derive(Debug)]
+pub struct OrderedSpools {
+    slots: Vec<(String, Option<PathBuf>)>,
+}
+
+impl OrderedSpools {
+    /// A set with one empty slot per language, in `languages` order.
+    pub fn new(languages: &[String]) -> Self {
+        Self {
+            slots: languages.iter().map(|l| (l.clone(), None)).collect(),
+        }
+    }
+
+    /// Record `language`'s outcome **in place**: a spool replaces any earlier
+    /// one, and `None` records a reported failure. A language not in the run's
+    /// `languages` is ignored.
+    pub fn set(&mut self, language: &str, spool: Option<PathBuf>) {
+        if let Some((_, slot)) = self.slots.iter_mut().find(|(l, _)| l == language) {
+            *slot = spool;
+        }
+    }
+
+    /// The present (successful) spools, in `languages` order — exactly one
+    /// stream per language that produced one.
+    pub fn streams(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.slots
+            .iter()
+            .filter_map(|(l, s)| s.as_deref().map(|p| (l.as_str(), p)))
+    }
+
+    /// The present spools as an owned `Vec` in `languages` order — the shape
+    /// [`crate::scan::scanner_records`] consumes.
+    pub fn streams_owned(&self) -> Vec<(String, PathBuf)> {
+        self.streams()
+            .map(|(l, p)| (l.to_string(), p.to_path_buf()))
+            .collect()
+    }
+}
+
 /// The **cache hand-off** every language frontend consumes.
 ///
 /// * `--cache-dir <abs dir>`: the per-worktree toolchain cache root,
@@ -610,14 +703,75 @@ pub fn spawn_frontend(
     )
 }
 
-/// [`spawn_frontend`] plus the `ignore_paths` exclude tail.
-///
-/// `ignore_paths` are the concrete repo-relative paths the config `ignore`
-/// matcher expanded; each is appended to the trailing exclude tail (every
-/// frontend parses bare trailing excludes), so an ignored file or directory is
-/// never emitted by its stream.
+/// The run-log sink a frontend spawn writes its progress into: `Log` mirrors to
+/// stderr and `apg-frontend.log`, while a pooled batch worker holds its own
+/// [`CapturedLog`] so the shared `&mut Log` never has to cross a thread.
+trait SpawnLog {
+    fn write_line(&mut self, msg: &str);
+    fn write_spool_file(&mut self, path: &Path);
+}
+
+impl SpawnLog for Log {
+    fn write_line(&mut self, msg: &str) {
+        Log::ln(self, msg);
+    }
+
+    fn write_spool_file(&mut self, path: &Path) {
+        Log::append_file(self, path);
+    }
+}
+
+/// One spawn's buffered log actions, replayed into the run log at the join so a
+/// pooled pass's output stays in `languages` order rather than completion order.
+#[derive(Debug, Default)]
+struct CapturedLog {
+    ops: Vec<LogOp>,
+}
+
+#[derive(Debug)]
+enum LogOp {
+    Line(String),
+    File(PathBuf),
+}
+
+impl SpawnLog for CapturedLog {
+    fn write_line(&mut self, msg: &str) {
+        self.ops.push(LogOp::Line(msg.to_string()));
+    }
+
+    fn write_spool_file(&mut self, path: &Path) {
+        self.ops.push(LogOp::File(path.to_path_buf()));
+    }
+}
+
+impl CapturedLog {
+    /// Replays the buffered line and file-append actions into the real run log
+    /// in capture order.
+    fn replay(self, log: &mut Log) {
+        for op in self.ops {
+            match op {
+                LogOp::Line(msg) => log.write_line(&msg),
+                LogOp::File(path) => log.write_spool_file(&path),
+            }
+        }
+    }
+}
+
+/// One language's pooled frontend outcome: its spool path (`None` when the
+/// frontend process failed and was reported + skipped, never fatal) and that
+/// spawn's measured wall time.
+#[derive(Debug, Default)]
+pub struct FrontendRun {
+    /// The language's spool, or `None` on a reported, skipped failure.
+    pub spool: Option<PathBuf>,
+    /// The measured spawn+run interval (zero when nothing was spawned).
+    pub elapsed: Duration,
+}
+
+/// [`spawn_frontend_args`]'s body, generic over the log sink so a pooled worker
+/// can buffer its own output without a shared `&mut Log`.
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_frontend_args(
+fn spawn_frontend_impl<L: SpawnLog>(
     lang: &str,
     project_dir: &Path,
     ignore_paths: &[String],
@@ -626,7 +780,7 @@ pub fn spawn_frontend_args(
     tmp: &Path,
     phase: u32,
     frontends: Option<&BTreeMap<String, serde_json::Value>>,
-    log: &mut Log,
+    log: &mut L,
 ) -> anyhow::Result<Option<PathBuf>> {
     // Runtime scan-time toolchain preflight (SPEC:
     // `solution.component.scan-time-preflight`): a selected language whose
@@ -678,7 +832,7 @@ pub fn spawn_frontend_args(
         .stdin(Stdio::null())
         .stdout(Stdio::from(spool_file.try_clone().unwrap()))
         .stderr(Stdio::from(stderr_file.try_clone().unwrap()));
-    log.ln(&format!("[scan] running {lang} frontend..."));
+    log.write_line(&format!("[scan] running {lang} frontend..."));
     let mut frontend_output = child
         .spawn()
         .map_err(|e| anyhow::anyhow!("failed to run the {lang} frontend (`{cmd}`): {e}"))?;
@@ -686,18 +840,159 @@ pub fn spawn_frontend_args(
         .wait()
         .map_err(|e| anyhow::anyhow!("couldn't wait for the {lang} frontend: {e}"))?
         .success();
-    log.append_file(&stderr_spool);
+    log.write_spool_file(&stderr_spool);
     if !ok {
-        log.ln(&format!(
+        log.write_line(&format!(
             "[scan] {lang} frontend failed; skipping this language"
         ));
         for line in tail_of(&stderr_spool, 10) {
-            log.ln(&format!("  [{lang}] {line}"));
+            log.write_line(&format!("  [{lang}] {line}"));
         }
         return Ok(None);
     }
-    log.ln(&format!("[scan] {lang} frontend exited"));
+    log.write_line(&format!("[scan] {lang} frontend exited"));
     Ok(Some(spool))
+}
+
+/// [`spawn_frontend`] plus the `ignore_paths` exclude tail.
+///
+/// `ignore_paths` are the concrete repo-relative paths the config `ignore`
+/// matcher expanded; each is appended to the trailing exclude tail (every
+/// frontend parses bare trailing excludes), so an ignored file or directory is
+/// never emitted by its stream.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_frontend_args(
+    lang: &str,
+    project_dir: &Path,
+    ignore_paths: &[String],
+    multi: bool,
+    handoff: &FrontendHandoff,
+    tmp: &Path,
+    phase: u32,
+    frontends: Option<&BTreeMap<String, serde_json::Value>>,
+    log: &mut Log,
+) -> anyhow::Result<Option<PathBuf>> {
+    spawn_frontend_impl(
+        lang,
+        project_dir,
+        ignore_paths,
+        multi,
+        handoff,
+        tmp,
+        phase,
+        frontends,
+        log,
+    )
+}
+
+/// [`spawn_frontend_args`] buffering its log into a [`CapturedLog`] instead of
+/// the shared run log — the pooled batch workers' private sink.
+#[allow(clippy::too_many_arguments)]
+fn spawn_frontend_captured(
+    lang: &str,
+    project_dir: &Path,
+    ignore_paths: &[String],
+    multi: bool,
+    handoff: &FrontendHandoff,
+    tmp: &Path,
+    phase: u32,
+    frontends: Option<&BTreeMap<String, serde_json::Value>>,
+    log: &mut CapturedLog,
+) -> anyhow::Result<Option<PathBuf>> {
+    spawn_frontend_impl(
+        lang,
+        project_dir,
+        ignore_paths,
+        multi,
+        handoff,
+        tmp,
+        phase,
+        frontends,
+        log,
+    )
+}
+
+/// A pooled batch worker's joined outcome: its language, the buffered log sink,
+/// the measured spawn+run interval, and the spawn result.
+type SpawnOutcome = (
+    String,
+    CapturedLog,
+    Duration,
+    anyhow::Result<Option<PathBuf>>,
+);
+
+/// Run every language in `languages` through the frontend pool: batches from
+/// [`frontend_batches`] are spawned **concurrently on scoped threads**, each
+/// worker buffering its own log sink and timing its own spawn+run, and each
+/// batch is joined before the next so concurrency is bounded by `bound`.
+///
+/// The buffered sinks are replayed into `log` at each join **in `languages`
+/// order** (never completion order), and the returned per-language outcomes
+/// (spool / failure plus each spawn's elapsed time) are likewise in canonical
+/// `languages` order. Every language handed in runs — there is no per-language
+/// or per-file selection here; the warm-complete zero-spawn gate is the caller's.
+#[allow(clippy::too_many_arguments)]
+pub fn run_frontend_batches(
+    languages: &[String],
+    bound: usize,
+    project_dir: &Path,
+    ignore_paths: &[String],
+    multi: bool,
+    handoff: &FrontendHandoff,
+    tmp: &Path,
+    phase: u32,
+    frontends: Option<&BTreeMap<String, serde_json::Value>>,
+    log: &mut Log,
+) -> anyhow::Result<Vec<(String, FrontendRun)>> {
+    let mut runs: Vec<(String, FrontendRun)> = Vec::with_capacity(languages.len());
+    for batch in frontend_batches(languages, bound) {
+        let outcomes: Vec<SpawnOutcome> = std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|lang| {
+                    scope.spawn(move || {
+                        let mut captured = CapturedLog::default();
+                        let started = Instant::now();
+                        let outcome = spawn_frontend_captured(
+                            lang,
+                            project_dir,
+                            ignore_paths,
+                            multi,
+                            handoff,
+                            tmp,
+                            phase,
+                            frontends,
+                            &mut captured,
+                        );
+                        (lang.clone(), captured, started.elapsed(), outcome)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("frontend worker thread panicked"))
+                .collect()
+        });
+        // The batch and its workers are already in `languages` order, so
+        // replaying here — and pushing outcomes here — keeps every pooled pass
+        // in canonical order regardless of which worker finished first.
+        let mut first_err: Option<anyhow::Error> = None;
+        for (lang, captured, elapsed, outcome) in outcomes {
+            captured.replay(log);
+            match outcome {
+                Ok(spool) => runs.push((lang, FrontendRun { spool, elapsed })),
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+    }
+    Ok(runs)
 }
 
 pub mod staging;

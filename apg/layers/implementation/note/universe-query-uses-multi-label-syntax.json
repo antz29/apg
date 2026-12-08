@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "universe-query-uses-multi-label-syntax",
+  "body": "`code_universes_from_db`'s single universe query relies on the pinned `lbug` engine's multi-label syntax `MATCH (n:Module|File|Struct|Function)`. If a future engine pin drops that form, rewrite the predicate as `MATCH (n) WHERE label(n) IN [...]` (equivalent results, but it scans every node table).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.code_universes_from_db",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

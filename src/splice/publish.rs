@@ -109,8 +109,9 @@ fn checkpoint_close_and_fsync(db: Database, temp_path: &Path) -> anyhow::Result<
 
 /// Saves `target` as a same-directory backup, returning its path (`None` when
 /// `target` does not exist). A hard link is preferred: the closed previous
-/// artifact is immutable, so the link is a true O(1) snapshot; a byte copy is
-/// the fallback when the filesystem refuses a link.
+/// artifact is immutable, so the link is a true O(1) snapshot; when the
+/// filesystem refuses a link, [`crate::splice::clone_or_copy`] stages the
+/// bytes instead.
 fn save_backup(target: &Path) -> std::io::Result<Option<PathBuf>> {
     if !target.exists() {
         return Ok(None);
@@ -120,7 +121,7 @@ fn save_backup(target: &Path) -> std::io::Result<Option<PathBuf>> {
     match std::fs::hard_link(target, &backup) {
         Ok(()) => Ok(Some(backup)),
         Err(_) => {
-            std::fs::copy(target, &backup)?;
+            crate::splice::clone_or_copy(target, &backup)?;
             Ok(Some(backup))
         }
     }

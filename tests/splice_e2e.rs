@@ -9882,4 +9882,226 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    /// The warm-cache code-FQN universe (`warm_universe`) and the cached-fact
+    /// replay that assembles the warm graph publish EXACTLY the same `Module`,
+    /// `File`, `Struct` and `Function` code identities — nothing missing,
+    /// nothing extra — so the single-ingest refactor cannot split the
+    /// `implemented-by` universe from the warm graph.
+    ///
+    /// The fixture is an in-process Go-shaped graph (no frontend, no process):
+    /// a pure-intermediate `go.demo` Module with no `File` child (expressible
+    /// only by the module scaffolding), two file-bearing modules below it, a
+    /// Struct with a nested method-bearing Function and a top-level Function.
+    /// Each file's fact unit and the language scaffolding are written through
+    /// the production `FactStore` paths; the cached-fact replay then assembles
+    /// the warm graph from an empty spool. The universe an `implemented-by`
+    /// validation reads must equal both the replay's code nodes and the four
+    /// code tables its assembled database publishes — a universe (or replay)
+    /// that dropped the intermediate module, a package module or a nested unit
+    /// would diverge.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch FactStore dir + db.lbug); run via cargo test-e2e"]
+    fn warm_universe_equals_the_cached_fact_replay_code_nodes() {
+        use apg::cache::{
+            CacheKey, FactStore, FileFragment, FileIndex, Manifest, ModuleScaffolding,
+            ScanConfigKey,
+        };
+        use apg::ingest::{IngestOptions, Reuse, ingest, ingest_with_reuse};
+        use apg::schema::Record;
+
+        let dir = scratch("warm-universe");
+        let store_root = dir.join("facts");
+        let cache_key = CacheKey::compute(&ScanConfigKey::default());
+        let opts = IngestOptions {
+            blacklist: &[],
+            language: "go",
+            config: None,
+            base: None,
+            ignore: None,
+        };
+
+        // The reference graph. `demo` is a pure-intermediate module above two
+        // package modules; `demo/core` carries a Struct with a nested method,
+        // `demo/util` a top-level Function. Each file anchors a located node.
+        let mut records = vec![Record::LangSwitch {
+            language: "go".to_string(),
+        }];
+        for fqn in ["demo", "demo/core", "demo/util"] {
+            records.push(Record::Module {
+                fqn: fqn.to_string(),
+            });
+        }
+        for (from, to) in [("demo", "demo/core"), ("demo", "demo/util")] {
+            records.push(Record::Contains {
+                from: from.to_string(),
+                to: to.to_string(),
+                properties: NodeProperties::default(),
+            });
+        }
+        records.push(Record::File {
+            path: "pkg/a.go".to_string(),
+            parent: "demo/core".to_string(),
+            start_line: 1,
+            end_line: 20,
+        });
+        records.push(Record::File {
+            path: "pkg/b.go".to_string(),
+            parent: "demo/util".to_string(),
+            start_line: 1,
+            end_line: 20,
+        });
+        records.push(Record::Struct {
+            id: "s1".to_string(),
+            parent: "demo/core".to_string(),
+            name: "Core".to_string(),
+            path: "pkg/a.go".to_string(),
+            start: 0,
+            end: 1,
+            start_line: 1,
+            end_line: 1,
+        });
+        records.push(Record::Function {
+            id: "f1".to_string(),
+            parent: "demo/core.Core".to_string(),
+            name: "Method".to_string(),
+            params: vec![],
+            file: "pkg/a.go".to_string(),
+            path: "pkg/a.go".to_string(),
+            start: 0,
+            end: 1,
+            start_line: 1,
+            end_line: 1,
+        });
+        records.push(Record::Function {
+            id: "f2".to_string(),
+            parent: "demo/util".to_string(),
+            name: "Run".to_string(),
+            params: vec![],
+            file: "pkg/b.go".to_string(),
+            path: "pkg/b.go".to_string(),
+            start: 0,
+            end: 1,
+            start_line: 1,
+            end_line: 1,
+        });
+        let (full, _) = ingest(records, &opts, None);
+
+        // Record each unit and the language scaffolding through the production
+        // `FactStore` paths, exactly as a writer scan does.
+        let files = [("pkg/a.go", "oid-a"), ("pkg/b.go", "oid-b")];
+        let observed: BTreeMap<String, String> = files
+            .iter()
+            .map(|(path, oid)| ((*path).to_string(), (*oid).to_string()))
+            .collect();
+        let index = FileIndex::build(&full);
+        let scaffolding = ModuleScaffolding::extract(&full, Path::new("/x"));
+        let digest = ModuleScaffolding::inputs_digest("go", &observed);
+        let mut store = FactStore::at(store_root.clone());
+        for (path, oid) in files {
+            let frag = FileFragment::from_index(&index, path, path, oid, "go");
+            store.put(&frag, "/x", &cache_key).unwrap();
+        }
+        store
+            .put_scaffolding("go", &scaffolding["go"], &cache_key, &digest)
+            .unwrap();
+        store.save_index().unwrap();
+        drop(store);
+
+        // The universe `warm_universe` hands the `implemented-by` validation,
+        // derived from the shared store's re-based facts + scaffolding.
+        let manifest = Manifest {
+            root: "/x".to_string(),
+            entries: observed.clone(),
+        };
+        let langs: BTreeSet<String> = ["go".to_string()].into_iter().collect();
+        let universe = apg::warm::warm_universe(&store_root, &cache_key, &manifest, &langs);
+
+        // The cached-fact warm replay: an empty spool, every unit from the store.
+        let replay_store = FactStore::at(store_root.clone()).load();
+        let replay = ingest_with_reuse(
+            Vec::<Record>::new(),
+            &opts,
+            Some(&Reuse {
+                store: &replay_store,
+                cache_key: &cache_key,
+                files: files
+                    .iter()
+                    .map(|(p, oid)| ((*p).to_string(), "go".to_string(), (*oid).to_string()))
+                    .collect(),
+                reader_root: "/x".to_string(),
+                skipped_langs: langs.clone(),
+            }),
+            None,
+        )
+        .0;
+        drop(replay_store);
+
+        // The replay's published `Module`/`File`/`Struct`/`Function` code
+        // nodes — exactly the four kinds (and the no-`planned` rule) the warm
+        // universe carries.
+        let replayed: BTreeSet<String> = replay
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                n.status.is_none()
+                    && matches!(
+                        n.kind,
+                        NodeKind::Module | NodeKind::File | NodeKind::Struct | NodeKind::Function
+                    )
+            })
+            .map(|(fqn, _)| fqn.clone())
+            .collect();
+
+        // The four code tables the assembled database publishes.
+        let published_db = dir.join("db").join("db.lbug");
+        std::fs::create_dir_all(published_db.parent().unwrap()).unwrap();
+        build_db(&published_db, &replay);
+        let published = Database::new(&published_db, fixture_db_config().read_only(true)).unwrap();
+        let conn = Connection::new(&published).unwrap();
+        let mut db_code: BTreeSet<String> = BTreeSet::new();
+        for table in ["Module", "File", "Struct", "Function"] {
+            let (names, rows) =
+                query_rows(&conn, &format!("MATCH (n:{table}) RETURN n.fqn AS fqn")).unwrap();
+            let i = column_index(&names, "fqn").unwrap();
+            db_code.extend(rows.iter().map(|row| cell(row, i)));
+        }
+        drop(conn);
+        drop(published);
+
+        // The fixture must genuinely carry every split-sensitive shape, or an
+        // equality over empty sets would pass vacuously.
+        for fqn in [
+            "go.demo",
+            "go.demo/core",
+            "go.demo/util",
+            "go.demo/core.Core",
+            "go.demo/core.Core.Method",
+            "go.demo/util.Run",
+            "pkg/a.go",
+            "pkg/b.go",
+        ] {
+            assert!(
+                replayed.contains(fqn),
+                "the cached-fact replay must publish `{fqn}`: {replayed:?}"
+            );
+            assert!(
+                universe.contains(fqn),
+                "the warm universe must carry `{fqn}`: {universe:?}"
+            );
+        }
+
+        // The guard: the two seams are identical — one ingest refactor that
+        // split them would fail here with a named missing/extra identity.
+        assert_eq!(
+            universe, replayed,
+            "warm_universe must equal exactly the cached-fact replay's code identities"
+        );
+        assert_eq!(
+            universe, db_code,
+            "warm_universe must equal the assembled database's four code tables"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

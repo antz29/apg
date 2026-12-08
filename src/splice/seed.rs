@@ -4,6 +4,7 @@
 //! dispatches on.
 
 use std::collections::{BTreeMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -23,10 +24,11 @@ pub fn db_path(apg_root: &Path) -> PathBuf {
 /// Seeds the splice working DB from the database at `previous`.
 ///
 /// Happy path: `previous` exists, opens, and its schema matches this binary's —
-/// the file is whole-copied to a temp sibling in the same directory and the copy
-/// is opened read-write. Every validation failure yields a [`SeedFallback`] and
-/// the caller runs the existing full load. The previous DB is only ever read (it
-/// is opened read-only during validation) and is never modified.
+/// the file is copy-on-write cloned (byte-copied where the platform/filesystem
+/// cannot clone) to a temp sibling in the same directory and the copy is opened
+/// read-write. Every validation failure yields a [`SeedFallback`] and the caller
+/// runs the existing full load. The previous DB is only ever read (it is opened
+/// read-only during validation) and is never modified.
 ///
 /// The caller owns the disposition of the returned copy: pass it to the delta
 /// application and publish, or [`discard`](SeededDb::discard) it when abandoning
@@ -39,11 +41,11 @@ pub fn seed(previous: &Path) -> SeedDecision {
         return SeedDecision::FullLoad(fallback);
     }
 
-    let temp_path = temp_sibling(previous);
+    let temp_path = temp_sibling(previous, "seed");
     // A leftover at this exact pid+nanos path is impossible, but a clear first
-    // guarantees `fs::copy` can never fail on one.
+    // guarantees the clone/copy can never fail on one.
     let _ = std::fs::remove_file(&temp_path);
-    if let Err(e) = std::fs::copy(previous, &temp_path) {
+    if let Err(e) = clone_or_copy(previous, &temp_path) {
         return SeedDecision::FullLoad(SeedFallback::Unreadable(format!(
             "seed copy of {} failed: {e}",
             previous.display()
@@ -966,8 +968,9 @@ pub(super) fn cypher_escape(value: &str) -> String {
 }
 
 /// The temp sibling of `target`, in the SAME directory as `target` so the
-/// publish is an atomic, same-filesystem `rename`.
-fn temp_sibling(target: &Path) -> PathBuf {
+/// publish is an atomic, same-filesystem `rename`. `tag` separates the seed's
+/// own temp from [`clone_or_copy`]'s staged temp.
+fn temp_sibling(target: &Path, tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -977,7 +980,82 @@ fn temp_sibling(target: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "db.lbug".to_string());
     let dir = target.parent().unwrap_or_else(|| Path::new("."));
-    dir.join(format!(".{file}.seed-{}-{nanos}.tmp", std::process::id()))
+    dir.join(format!(".{file}.{tag}-{}-{nanos}.tmp", std::process::id()))
+}
+
+/// Stages `src` at `dst`: a copy-on-write clone where the platform/filesystem
+/// supports one, a plain byte copy on any unsupported/failed clone.
+///
+/// The staged bytes go to a fresh same-directory temp sibling and are renamed
+/// over `dst` only once complete, so `dst` may exist (replace semantics), a
+/// reader never observes a partial file, and a failed clone or copy leaves the
+/// previous `dst` untouched.
+pub(crate) fn clone_or_copy(src: &Path, dst: &Path) -> io::Result<()> {
+    let tmp = temp_sibling(dst, "copy");
+    let _ = std::fs::remove_file(&tmp);
+    let staged = match clone_file(src, &tmp) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Unsupported or failed clone (e.g. cross-device, a filesystem
+            // without CoW support): discard the partial clone and byte-copy.
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::copy(src, &tmp).map(|_| ())
+        }
+    };
+    match staged.and_then(|()| std::fs::rename(&tmp, dst)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+/// A single-file copy-on-write clone; `dst` must not exist.
+#[cfg(target_os = "macos")]
+fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let src_c = std::ffi::CString::new(src.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let dst_c = std::ffi::CString::new(dst.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: both pointers come from live, non-null, NUL-terminated `CString`s,
+    // and `dst` must not exist (see the function's doc above).
+    let rc = unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    std::fs::set_permissions(dst, src.metadata()?.permissions())
+}
+
+/// A single-file copy-on-write clone via the `FICLONE` ioctl; `dst` must not
+/// exist.
+#[cfg(target_os = "linux")]
+fn clone_file(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+
+    let from = std::fs::File::open(src)?;
+    let to = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dst)?;
+    // SAFETY: `to` and `from` are two live, owned `File` fds for the duration of
+    // the call.
+    let rc = unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE, from.as_raw_fd()) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    std::fs::set_permissions(dst, from.metadata()?.permissions())
+}
+
+/// No CoW clone on other platforms: report `ENOTSUP` so [`clone_or_copy`] falls
+/// back to the plain byte copy.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn clone_file(_src: &Path, _dst: &Path) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::ENOTSUP))
 }
 
 // ---------------------------------------------------------------------------

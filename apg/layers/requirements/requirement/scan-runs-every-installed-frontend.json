@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-runs-every-installed-frontend",
-  "body": "Every installed frontend runs on every scan and scans only the files its own declared globs match, so the core keeps zero detection table and zero language selection.",
+  "body": "A scan either reuses recorded state and spawns zero frontends, or rebuilds from the tree and runs the whole installed set, each scanning only files its declared globs match, so the core keeps zero detection table and zero language selection.",
   "properties": {},
   "out": [],
   "in": [

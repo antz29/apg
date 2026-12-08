@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "pipeline-delta-fallback-carries-no-tail",
+  "body": "The delta full-load fallback (a splice that is declined or fails) still assembles via `ingest_with_reuse`, which has no tail variant, so the deferred spec/plan tail does not reach that fallback path. The fallback fix captures the authored batch by cloning it: the original `Vec<Record>` returns to the delta ingest while a clone is held for the fallback, so peak memory on the delta path briefly holds two copies of the spec/plan batch. Upgrade by adding a tail-aware reuse ingest when a tail must also be applied on that fallback, and to a move-out-and-back split if tail batches ever grow large.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.pipeline.run_pipeline_impl",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

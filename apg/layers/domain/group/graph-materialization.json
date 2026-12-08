@@ -22,6 +22,11 @@
       "kind": "contains",
       "target": "domain.service.scan-orchestration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.scan-performance",
+      "properties": {}
     }
   ],
   "in": []

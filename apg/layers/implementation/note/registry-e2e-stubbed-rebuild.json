@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "registry-e2e-stubbed-rebuild",
-  "body": "The re-init `created_at` preservation assertion in `registry_init_registers_one_main_row` (`tests/project_cmd_e2e.rs`) compares two back-to-back `apg init` runs. The stored `created_at` carries one-second granularity (`now_unix()`, whole seconds), so two runs inside the same second cannot distinguish a re-created row from a preserved one. Upgrade by seeding a sentinel `created_at` at least one second before the second init when re-init preservation must be proven exactly.",
+  "body": "The re-init `created_at` preservation assertion in `registry_init_registers_one_main_row` (`tests/project_cmd_e2e.rs`) compares two back-to-back `apg init` runs. The stored `created_at` carries one-second granularity (`now_unix()`, whole seconds), so two runs inside the same second cannot distinguish a re-created row from a preserved one. Separately, the two fixture-carry comments in this file enumerate `scaffold_backlog_layout`'s written surfaces in prose — the additive `durable` mode key, the `.gitignore` entry and the tracked set — so they are a second statement of that function's contract. Upgrade the first by seeding a sentinel `created_at` at least one second before the second init when re-init preservation must be proven exactly; re-check and extend the comments if the function gains a fourth written surface.",
   "properties": {},
   "out": [
     {

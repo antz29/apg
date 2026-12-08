@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "tail-parity-oracle-code-rows-only",
+  "body": "The parity oracle here compares the code graph (five code node tables plus five code rel tables); authored spec/plan rows are asserted present on the tail arm but not compared row-for-row against the concatenated arm, because both arms replay the identical captured record batch. Upgrade to a full authored-table comparison if a future path ever derives spec records differently per ingest path.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.ingest_e2e.e2e.tail_batch_equals_the_concatenated_stream_with_exact_universe_and_single_consumption",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

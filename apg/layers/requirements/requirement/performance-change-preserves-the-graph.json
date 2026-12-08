@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "performance-change-preserves-the-graph",
+  "body": "Each performance change leaves the scanned graph's node and edge set identical to the prior scan's modulo ordering, except a deliberate ignore-list change.",
+  "properties": {
+    "feature": "scan-performance"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-performance",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    }
+  ]
+}

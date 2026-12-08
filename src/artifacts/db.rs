@@ -620,16 +620,15 @@ impl ArtifactDb {
         let conn = self.conn()?;
         let mut scanned = BTreeSet::new();
         let mut planned = BTreeSet::new();
-        for label in PLANNED_CODE_LABELS {
-            let result = conn.query(&format!("MATCH (n:{label}) RETURN n.fqn, n.status"))?;
-            for row in result {
-                let fqn = row.first().map(|v| v.to_string()).unwrap_or_default();
-                let status = row.get(1).map(|v| v.to_string()).unwrap_or_default();
-                if status == "planned" {
-                    planned.insert(fqn);
-                } else {
-                    scanned.insert(fqn);
-                }
+        let labels = PLANNED_CODE_LABELS.join("|");
+        let result = conn.query(&format!("MATCH (n:{labels}) RETURN n.fqn, n.status"))?;
+        for row in result {
+            let fqn = row.first().map(|v| v.to_string()).unwrap_or_default();
+            let status = row.get(1).map(|v| v.to_string()).unwrap_or_default();
+            if status == "planned" {
+                planned.insert(fqn);
+            } else {
+                scanned.insert(fqn);
             }
         }
         Ok((scanned, planned))

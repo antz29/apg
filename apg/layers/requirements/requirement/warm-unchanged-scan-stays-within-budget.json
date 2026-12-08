@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "warm-unchanged-scan-stays-within-budget",
+  "body": "A warm scan of an unchanged tree completes within two seconds through the freshness fast path and cached-fact assembly, spawning zero frontends.",
+  "properties": {
+    "feature": "scan-performance"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-performance",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    }
+  ]
+}

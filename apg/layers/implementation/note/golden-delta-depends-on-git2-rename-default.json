@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "golden-delta-depends-on-git2-rename-default",
+  "body": "The golden `Delta` in this test includes a committed-rename arm that leans on libgit2's default `DiffFindOptions` similarity threshold. If a future `git2` upgrade changes rename detection defaults, the fixture would report a delete+add pair instead and the golden must be re-derived at that bump.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.git_e2e.e2e.one_status_collection_threads_a_delta_equal_to_the_standalone_golden",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -406,9 +406,11 @@ fn seed_fact_rows(main_apg_root: &Path, main_root: &Path, wt_dir: &Path) -> anyh
 /// worktree's `apg/.trans` (files and nested directories), skipping the
 /// **top-level** `cache` entry — the toolchain cache is materialised separately
 /// by the cache-copy policy (a nested directory merely named `cache` is an
-/// ordinary scan artifact and still copies). Reads only the `.trans` tree —
-/// never the source tree — creates `dst`, and is a no-op when `src` and `dst`
-/// are the same directory.
+/// ordinary scan artifact and still copies). Each file is staged through
+/// [`crate::splice::clone_or_copy`] (the seeded `db.lbug` included), so a CoW
+/// clone is used where the filesystem supports one and a byte copy otherwise.
+/// Reads only the `.trans` tree — never the source tree — creates `dst`, and is
+/// a no-op when `src` and `dst` are the same directory.
 fn copy_trans_artifacts(src: &Path, dst: &Path) -> anyhow::Result<()> {
     copy_trans_contents(src, dst, true)
 }
@@ -427,7 +429,7 @@ fn copy_trans_contents(src: &Path, dst: &Path, top_level: bool) -> anyhow::Resul
         if entry.file_type()?.is_dir() {
             copy_trans_contents(&entry.path(), &to, false)?;
         } else {
-            std::fs::copy(entry.path(), &to)?;
+            crate::splice::clone_or_copy(&entry.path(), &to)?;
         }
     }
     Ok(())

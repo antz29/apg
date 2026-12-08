@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "pool-parity-completion-order-not-observed",
+  "body": "The pool canonicalises the run log at batch join, so a run's actual worker finish order is not recorded in any output; this test therefore proves graph identity across serial and concurrent runs plus languages-order replay stability (and exercises genuine multi-worker execution), not that a given run's completion order actually differed. Add a direct completion-order assertion if a future frontend log or spool debug dump exposes per-worker finish timestamps.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.pooled_scan_assembles_the_same_graph_whichever_frontend_finishes_first",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

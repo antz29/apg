@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "incremental-cost-follows-the-delta",
-  "body": "An incremental scan's work follows its delta and a fixed per-scan cost, so a larger repository leaves a one-file rescan's time and memory unchanged.",
+  "body": "An incremental scan's in-place applied database update follows its delta and a fixed per-scan cost, while every installed frontend still walks the whole base tree.",
   "properties": {},
   "out": [],
   "in": []

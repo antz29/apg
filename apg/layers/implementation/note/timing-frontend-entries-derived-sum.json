@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "timing-frontend-entries-derived-sum",
+  "body": "The per-frontend elapsed entries are recorded per **spawn**: each pool worker times its own spawn (`src/frontends.rs`), and the pool join records one entry per spawn in canonical languages order (`src/scan.rs`), with `frontend_sum_ns` derived by exact summation at `machine_line` emission rather than stored and `frontend_ns` kept as the phase wall. Limit: an entry is per spawn, not per language, so a stage-2 cascaded language appends a second entry and the sum counts spawns rather than distinct languages; a consumer wanting a per-language total must fold duplicates itself. Upgrade to a per-language accumulator (or a dedicated recorder) if a consumer needs a per-language timing or the sum must equal the distinct-language total.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.timing.TimingReport.machine_line",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

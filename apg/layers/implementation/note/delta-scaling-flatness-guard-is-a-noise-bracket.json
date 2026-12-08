@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "delta-scaling-flatness-guard-is-a-noise-bracket",
+  "body": "The delta-scaling test's assembly-flatness guard is a test-side noise bracket (wide assembly at most 2× the one-file assembly plus ~2 ms), not a runtime contract: it proves no ingest-assembly term grows with delta width on the current whole-base design. Tighten to an exact relation only if a real delta-width term ever appears in ingest-assembly.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.incremental_e2e.e2e.delta_scaling_bounds_and_assembly_flatness_on_a_scratch_repo",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

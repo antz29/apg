@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "warm-universe-guard-single-language-fixture",
+  "body": "The warm-universe guard fixture is single-language (`go`): `ModuleScaffolding::inputs_digest` filters entries per language and `warm_universe`/`warm_prepared` call it identically, so this test does not independently exercise a cross-language scaffolding-digest split (the existing poisoned-scaffolding / reused-stream tests cover that). Upgrade to a two-language fixture if a future change touches `inputs_digest`'s per-language partitioning.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.splice_e2e.e2e.warm_universe_equals_the_cached_fact_replay_code_nodes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

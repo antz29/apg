@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "status-collection-captures-full-index",
+  "body": "The `StatusCollection` captures the full index on every capture, so a freshness-only `git_state` call now pays an O(tracked) index iteration the old path did not; only the scan path needs the index rows. Upgrade to a lazily captured index (or a freshness-only capture that skips it) if the warm 2 s budget shows the index cost.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.git.state.StatusCollection",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

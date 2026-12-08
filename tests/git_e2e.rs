@@ -591,6 +591,17 @@ mod e2e {
             is_fresh(&apg) && is_fresh_with_state(&apg, &fresh),
             "a fresh tree must read fresh through both entry points"
         );
+        // The collect-all captured-state entry point agrees with the fast-path
+        // predicate on the SAME state: consuming `fresh` yields Fresh, never a
+        // differing input.
+        assert_eq!(
+            is_fresh_with_state(&apg, &fresh),
+            matches!(
+                freshness_differences_with(&apg, &fresh),
+                FreshnessSnapshot::Fresh { .. }
+            ),
+            "the two captured-state entry points must agree on the fresh verdict"
+        );
 
         // Byte-identical touch: mtime is never consulted — both stay fresh.
         let p = repo.root.join("apg/config.json");
@@ -638,6 +649,31 @@ mod e2e {
         assert!(
             !is_fresh(&apg) && !is_fresh_with_state(&apg, &edited),
             "a one-byte edit at the same sha must read stale through both entry points"
+        );
+        // Both directions agree on the SAME captured state: the collect-all
+        // verdict is Stale naming the content key, and the fast-path predicate
+        // reads stale too.
+        let differing = match freshness_differences_with(&apg, &edited) {
+            FreshnessSnapshot::Stale { differing, .. } => differing,
+            FreshnessSnapshot::Fresh { .. } => panic!("an edit must read stale, not fresh"),
+            FreshnessSnapshot::NotApplicable { .. } => {
+                panic!("a fixture with a database and a HEAD sha is never not-applicable")
+            }
+            FreshnessSnapshot::Contended { .. } => {
+                panic!("a readable fixture must never read contended")
+            }
+        };
+        assert!(
+            differing.contains(&"content key"),
+            "the stale captured-state verdict must name the content key: {differing:?}"
+        );
+        assert_eq!(
+            is_fresh_with_state(&apg, &edited),
+            matches!(
+                freshness_differences_with(&apg, &edited),
+                FreshnessSnapshot::Fresh { .. }
+            ),
+            "the two captured-state entry points must agree on the stale verdict"
         );
         testutil::remove(&repo);
     }
@@ -2856,6 +2892,114 @@ mod e2e {
         );
 
         drop(writer);
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // One status collection threads the delta (phase-05 task-8)
+    // ------------------------------------------------------------------
+
+    /// One captured [`StatusCollection`] threads the delta: on a fixed
+    /// full-state fixture (a committed rename beside a worktree addition, a
+    /// worktree deletion of a tracked file and a worktree modification) the
+    /// delta computed through the collection-fed entry equals the standalone
+    /// [`apg::delta::compute`] — and both equal a hard-coded golden [`Delta`]
+    /// pinning today's added/removed/modified/renamed output. The
+    /// collection-fed entry takes the `&StatusCollection` itself (no
+    /// `StatusSource` argument); the closing arm proves it consumes that
+    /// captured state rather than re-walking status — after the tree gains
+    /// ANOTHER untracked file the already-captured collection still yields the
+    /// golden delta, while a fresh standalone capture sees the new addition.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
+    fn one_status_collection_threads_a_delta_equal_to_the_standalone_golden() {
+        use apg::delta::{Delta, compute, compute_with_status};
+        use std::collections::BTreeSet;
+
+        let repo = fixture_repo("delta-one-collection");
+        let git = git2_repo(&repo);
+
+        // Fixed full-state base: one file to modify, one to delete in the
+        // worktree, one to rename in a commit.
+        repo.write("base/keep.txt", "keep\n");
+        repo.write("base/remove.txt", "remove\n");
+        repo.write("base/rename-old.txt", "rename me\n");
+        let base = repo.commit_all("base files");
+
+        // A COMMITTED rename, detected on the diff half (status rename
+        // detection stays off): identical bytes at the new path.
+        let old = std::fs::read(repo.root.join("base/rename-old.txt")).unwrap();
+        std::fs::remove_file(repo.root.join("base/rename-old.txt")).unwrap();
+        std::fs::write(repo.root.join("base/rename-new.txt"), old).unwrap();
+        repo.commit_all("rename base/rename-old.txt -> base/rename-new.txt");
+
+        // The working-tree half at HEAD: an untracked addition, a tracked
+        // deletion and a tracked modification.
+        repo.write("added.txt", "added\n");
+        std::fs::remove_file(repo.root.join("base/remove.txt")).unwrap();
+        repo.write("base/keep.txt", "keep, modified\n");
+
+        // ONE collection — the scan's single capture.
+        let source = RepoStatusSource::scan(&git);
+        let collection = source
+            .capture()
+            .expect("the fixture's one status walk must succeed");
+        assert!(
+            collection.renames.is_empty(),
+            "rename detection is off: a committed rename is not a status rename"
+        );
+        let status_paths: BTreeSet<&str> =
+            collection.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            status_paths,
+            BTreeSet::from(["added.txt", "base/keep.txt", "base/remove.txt"]),
+            "the one capture must carry exactly the working-tree half"
+        );
+
+        // The collection-fed delta and the standalone one-collection reference.
+        let threaded = compute_with_status(&repo.root, &base, &collection)
+            .expect("the collection-fed delta must compute");
+        let standalone = compute(&repo.root, &base).expect("the standalone delta must compute");
+        assert_eq!(
+            threaded, standalone,
+            "the collection-threaded delta must equal the standalone capture"
+        );
+
+        // The hard-coded golden Delta for this fixed fixture: today's output,
+        // working-tree-wins normalization included.
+        let golden = Delta {
+            added: BTreeSet::from(["added.txt".to_string()]),
+            modified: BTreeSet::from(["base/keep.txt".to_string()]),
+            removed: BTreeSet::from(["base/remove.txt".to_string()]),
+            renamed: vec![(
+                "base/rename-old.txt".to_string(),
+                "base/rename-new.txt".to_string(),
+            )],
+        };
+        assert_eq!(
+            threaded, golden,
+            "the threaded delta must match the hard-coded golden Delta"
+        );
+        assert_eq!(
+            standalone, golden,
+            "the standalone delta must match the same hard-coded golden Delta"
+        );
+
+        // No second status walk: a later untracked file is invisible to the
+        // already-captured collection (compute_with_status has no source to
+        // capture from), while a fresh standalone capture sees it.
+        repo.write("late.txt", "late\n");
+        let threaded_stale = compute_with_status(&repo.root, &base, &collection)
+            .expect("the stale collection still computes");
+        assert_eq!(
+            threaded_stale, golden,
+            "the collection-fed entry consumes the passed collection, never a fresh walk"
+        );
+        let fresh = compute(&repo.root, &base).expect("a fresh standalone delta computes");
+        assert!(
+            fresh.added.contains("late.txt"),
+            "a fresh standalone capture must see the later untracked file: {fresh:?}"
+        );
         testutil::remove(&repo);
     }
 }

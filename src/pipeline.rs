@@ -4,8 +4,10 @@
 //! A cohesive single-responsibility module: the ingested graph, the recorded
 //! facts, and the derived `db.lbug` database.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use lbug::{Connection, Database, SystemConfig};
 
@@ -78,6 +80,40 @@ pub(crate) fn run_pipeline_with(
     progress: Option<&mut Progress<'_>>,
     db_config: Option<SystemConfig>,
 ) -> anyhow::Result<timing::PipelineTimings> {
+    run_pipeline_impl(
+        records,
+        blacklist,
+        path_excludes,
+        language,
+        config,
+        input,
+        base,
+        log,
+        progress,
+        db_config,
+        None,
+    )
+}
+
+/// The pipeline body shared by [`run_pipeline`] and [`run_pipeline_with`]: the
+/// full-scan and delta ingest calls carry the deferred spec/plan `tail`, while
+/// the warm-reuse path has no tail variant and replays its cached facts
+/// unchanged. Crate-visible so `cmd_scan` can pass a tail through the same body;
+/// [`run_pipeline`] and [`run_pipeline_with`] keep passing `None`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_pipeline_impl(
+    records: impl IntoIterator<Item = schema::Record>,
+    blacklist: &[String],
+    path_excludes: &[String],
+    language: &str,
+    config: Option<&classify::ApgConfig>,
+    input: Option<&incremental::PipelineInput>,
+    base: Option<&Path>,
+    log: &mut Log,
+    progress: Option<&mut Progress<'_>>,
+    db_config: Option<SystemConfig>,
+    tail: Option<ingest::TailProvider<'_>>,
+) -> anyhow::Result<timing::PipelineTimings> {
     // This function owns two reported phases. Ingest-assembly
     // covers the ingestor passes, cleanup, and the fact-store recording from
     // entry to the DB dispatch below; db-load covers that dispatch (splice OR
@@ -97,6 +133,12 @@ pub(crate) fn run_pipeline_with(
     // survives the whole function because the full re-assembly fallback
     // replays it; the delta ingest only borrows it.
     let mut delta_spool: Vec<schema::Record> = Vec::new();
+    // The authored spec/plan tail batch the delta ingest consumes, captured so
+    // the full-load fallback can apply the SAME records: `ingest_with_reuse`
+    // has no tail variant, so without this the fallback would publish a graph
+    // missing every authored row the delta tail resolved. It stays empty when
+    // no tail is passed or no delta ingest runs.
+    let captured_tail: Rc<RefCell<Option<Vec<schema::Record>>>> = Rc::new(RefCell::new(None));
     let (mut graph, report) = {
         // Stream the scanner JSONL straight into the ingestor. On the WARM path
         // the target-only spool is ingested here and the unaffected files'
@@ -160,14 +202,28 @@ pub(crate) fn run_pipeline_with(
                         .cloned(),
                 );
             }
-            ingest::ingest_delta(
+            // Record the batch the delta tail produces so the full-load
+            // fallback can re-apply it, then hand the SAME records to the delta
+            // ingest unchanged.
+            let tail: Option<ingest::TailProvider<'_>> = tail.map(|provider| {
+                let captured = Rc::clone(&captured_tail);
+                Box::new(
+                    move |universe: &ingest::ScannedUniverse| -> anyhow::Result<Vec<schema::Record>> {
+                        let records = provider(universe)?;
+                        *captured.borrow_mut() = Some(records.clone());
+                        Ok(records)
+                    },
+                ) as ingest::TailProvider<'_>
+            });
+            ingest::ingest_delta_with_tail(
                 delta_spool.iter().cloned(),
                 &opts,
                 input.and_then(|i| i.previous.as_ref()),
                 progress,
-            )
+                tail,
+            )?
         } else {
-            ingest::ingest(records, &opts, progress)
+            ingest::ingest_with_tail(records, &opts, progress, tail)?
         }
     };
     log.ln(&format!("Skipped {} blacklisted messages", report.skipped));
@@ -407,6 +463,14 @@ pub(crate) fn run_pipeline_with(
             base,
             ignore: ignore.as_ref(),
         };
+        // The fallback re-assembles the FULL graph, so it must carry the
+        // authored spec/plan rows the delta tail produced — the same records a
+        // splice applies as DML or a full scan chains after the scanner stream.
+        // Applied only here, in the branch mutually exclusive with a successful
+        // splice, so nothing double-inserts.
+        if let Some(authored) = captured_tail.borrow_mut().take() {
+            delta_spool.extend(authored);
+        }
         let (mut assembled, _) =
             ingest::ingest_with_reuse(delta_spool.iter().cloned(), &opts, Some(&reuse), None);
         // The ORDINARY cleanup: this is the full graph, not a delta-shaped

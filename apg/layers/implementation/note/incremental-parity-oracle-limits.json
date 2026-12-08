@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "incremental-parity-oracle-limits",
-  "body": "The parity oracle exercises the structural streams (md/yaml/sh) only, keeping the test frontend-toolchain-free; add a per-language code-frontend arm when a code-language scaffolding replay path changes. Its discriminating power also depends on setup ordering: the foreign record must be written after the main cold scan, or a digest-blind scaffolding lookup is no longer modelled — preserve that ordering if the fixture changes.",
+  "body": "The parity oracle exercises the structural streams (md/yaml/sh) only, keeping the test frontend-toolchain-free; add a per-language code-frontend arm when a code-language scaffolding replay path changes. Its discriminating power also depends on setup ordering: the foreign record must be written after the main cold scan, or a digest-blind scaffolding lookup is no longer modelled — preserve that ordering if the fixture changes. The post-commit equality arm compares at DB-row level (code node rows, Language roots, whole containment), not edge-property identity on `Calls`/`Uses`; upgrade to the phase-2 `CodeGraphSnapshot` comparator if a future delta arm can change rel properties.",
   "properties": {},
   "out": [
     {

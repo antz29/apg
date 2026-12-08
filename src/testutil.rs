@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use crate::graph::{Location, Node, NodeKind};
-use crate::layers::{InEdge, NodeFile, OutEdge};
+use crate::layers::{InEdge, NodeFile, OutEdge, properties_from_json, properties_json};
 use crate::load;
 use crate::specs;
 
@@ -1193,14 +1193,15 @@ pub fn task_recs(
 }
 
 /// A hermetic stand-in for `apg scan` (tests never spawn frontends): pipes the
-/// checkout's `*.scan.jsonl` payloads through the real ingest pipeline, then
-/// chains the same post-code leg `cmd_scan` assembles — the durable
-/// `apg/layers` tree via `layers::ingest_tree` plus the transient `.trans/`
-/// plan store and feedback tier mirrors — writing the derived `db.lbug` into
-/// the checkout's own `apg/.trans/`. The fixture's recorded state is that
-/// database alone: no `graph.jsonl` export enters its description. The
-/// `scan_meta` records the real git state of the checkout, so staleness
-/// behaves exactly like a real scan.
+/// checkout's `*.scan.jsonl` payloads through the real ingest pipeline, whose
+/// in-ingest tail chains the same post-code leg `cmd_scan` assembles — the
+/// durable `apg/layers` tree via `layers::ingest_tree` plus the transient
+/// `.trans/` plan store and feedback tier mirrors — against the scanned universe
+/// derived from the stream's own graph, writing the derived `db.lbug` into the
+/// checkout's own `apg/.trans/`. The fixture's recorded state is that database
+/// alone: no `graph.jsonl` export enters its description. The `scan_meta`
+/// records the real git state of the checkout, so staleness behaves exactly like
+/// a real scan.
 ///
 /// `run_pipeline` writes relative to the process cwd, so every scan is
 /// serialized behind a process-wide lock: concurrent scans (tests run in
@@ -1229,8 +1230,9 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
     let state = crate::git::git_state(&apg_root);
 
     // The scanner-shaped records (scan_meta + payloads) — the same stream
-    // `cmd_scan` builds, kept separate so it can be pre-ingested for the
-    // scanned code-FQN universe `ingest_tree` validates against.
+    // `cmd_scan` builds. The scanned code-FQN universe `ingest_tree` validates
+    // against is derived by the in-ingest tail below from the graph this stream
+    // builds, so the stream is consumed once (the pre-ingest pass is gone).
     let mut scanner_records: Vec<crate::schema::Record> = Vec::new();
     scanner_records.push(crate::schema::Record::ScanMeta {
         git_sha: state.sha.clone(),
@@ -1255,35 +1257,6 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
         }
     }
 
-    // Pre-ingest the scanner stream to compute the scanned code-FQN universe
-    // (mirrors cmd_scan).
-    let scanned_code: std::collections::BTreeSet<String> = {
-        let (pre, _) = crate::ingest::ingest(
-            scanner_records.clone(),
-            &crate::ingest::IngestOptions {
-                blacklist: &[],
-                language: "go",
-                config: None,
-                base: None,
-                ignore: None,
-            },
-            None,
-        );
-        pre.nodes
-            .iter()
-            .filter(|(_, n)| {
-                matches!(
-                    n.kind,
-                    crate::graph::NodeKind::Module
-                        | crate::graph::NodeKind::Struct
-                        | crate::graph::NodeKind::Function
-                        | crate::graph::NodeKind::File
-                ) && n.status.is_none()
-            })
-            .map(|(f, _)| f.clone())
-            .collect()
-    };
-
     // The transient legs (`.trans/plans/*.jsonl` — the plan store — plus the
     // five `.trans/<tier>/*.jsonl` feedback mirrors, SPEC §5) — the committed
     // spec/note durable halves are gone; spec data comes from the `apg/layers`
@@ -1303,15 +1276,19 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
         }
     }
 
-    // Ingest the durable `apg/layers` tree into new-model records (mirrors
-    // cmd_scan), validating pairing/code-refs/constraints against the scanned
-    // code and the planned-node universe.
-    let layers_records = crate::layers::ingest_tree(&apg_root, &scanned_code, &planned)?;
-
-    let records = scanner_records
-        .into_iter()
-        .chain(layers_records)
-        .chain(transient_records);
+    // The deferred spec/plan tail (mirrors `cmd_scan`): `layers::ingest_tree`
+    // runs inside the single ingest, against the scanned universe derived from
+    // the graph the scanner stream built, and its records plus the transient
+    // records are appended into that same graph before the one finalize. A
+    // layer/spec-identity error propagates out of the pipeline and fails the
+    // harness (the db is never left partially written), exactly as the retired
+    // pre-ingest path's `?` did.
+    let tail: crate::ingest::TailProvider<'_> = Box::new(
+        move |emitted: &crate::ingest::ScannedUniverse| -> anyhow::Result<Vec<crate::schema::Record>> {
+            let layers = crate::layers::ingest_tree(&apg_root, emitted, &planned)?;
+            Ok(layers.into_iter().chain(transient_records).collect())
+        },
+    );
 
     let old = std::env::current_dir()?;
     std::env::set_current_dir(&trans_dir)?;
@@ -1320,8 +1297,8 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
         // The fixture-sized config: the test process never sets `APG_DB_*`
         // (process-wide `set_var` is banned), so `system_config` alone would
         // open at the engine default here.
-        crate::pipeline::run_pipeline_with(
-            records,
+        crate::pipeline::run_pipeline_impl(
+            scanner_records,
             &[],
             &[],
             "go",
@@ -1331,9 +1308,9 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
             &mut log,
             None,
             Some(fixture_db_config()),
+            Some(tail),
         )
-        .expect("run_pipeline_with");
-        Ok(())
+        .map(|_| ())
     };
     std::env::set_current_dir(old)?;
     result
@@ -1353,3 +1330,369 @@ pub fn copy_dir(src: &Path, dst: &Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// `db.lbug` code-graph snapshot reader: exports the comparator's identical row
+// shape, so the e2e crates can compare two scan paths with the same oracle.
+// ---------------------------------------------------------------------------
+
+/// The code node tables the snapshot exports, identity-only (the comparator's
+/// `NodeRow` carries a label and an FQN).
+const SNAPSHOT_NODE_TABLES: [&str; 5] =
+    ["Module", "File", "Struct", "Function", "UnresolvedTarget"];
+
+/// The five code rel tables the snapshot exports, each row's source + kind +
+/// target plus the property columns the table itself declares.
+const SNAPSHOT_REL_TABLES: [&str; 5] = [
+    "Contains",
+    "Calls",
+    "Uses",
+    "UnresolvedCall",
+    "UnresolvedUse",
+];
+
+/// Reads the code-graph snapshot from the existing `db.lbug` at `db_path`,
+/// opened read-only at [`fixture_db_config`] (never the engine default).
+///
+/// Node rows are the [`SNAPSHOT_NODE_TABLES`] `(label, fqn)` identities. Edge
+/// rows are each [`SNAPSHOT_REL_TABLES`] `(source, kind, target)` plus the
+/// property columns that table's `table_info` declares — discovered per table
+/// rather than hard-coded, so a rel table that gains `properties` (or
+/// `target_type`) contributes it with no change here. A table declaring
+/// neither, like `UnresolvedUse` today, contributes no property values. The
+/// two scan paths are compared with [`CodeGraphSnapshot::matches`] /
+/// [`CodeGraphSnapshot::first_difference`].
+pub fn read_code_graph_snapshot(db_path: &Path) -> anyhow::Result<CodeGraphSnapshot> {
+    let db = lbug::Database::new(db_path, fixture_db_config().read_only(true))
+        .map_err(|e| anyhow::anyhow!("open {}: {e}", db_path.display()))?;
+    let conn = lbug::Connection::new(&db)?;
+
+    let mut nodes = Vec::new();
+    for label in SNAPSHOT_NODE_TABLES {
+        let (_, rows) =
+            crate::splice::query_rows(&conn, &format!("MATCH (n:{label}) RETURN n.fqn"))?;
+        for row in rows {
+            nodes.push(NodeRow::new(label, crate::splice::cell(&row, 0)));
+        }
+    }
+
+    let mut edges = Vec::new();
+    for table in SNAPSHOT_REL_TABLES {
+        let columns = rel_property_columns(&conn, table)?;
+        let mut projection = vec!["a.fqn".to_string(), "b.fqn".to_string()];
+        projection.extend(columns.iter().map(|column| format!("r.{column}")));
+        let (_, rows) = crate::splice::query_rows(
+            &conn,
+            &format!(
+                "MATCH (a)-[r:{table}]->(b) RETURN {}",
+                projection.join(", ")
+            ),
+        )?;
+        for row in rows {
+            let mut edge = EdgeRow::new(
+                crate::splice::cell(&row, 0),
+                table,
+                crate::splice::cell(&row, 1),
+            );
+            for (i, column) in columns.iter().enumerate() {
+                match column.as_str() {
+                    "properties" => edge.properties = Some(crate::splice::cell(&row, i + 2)),
+                    "target_type" => edge.target_type = Some(crate::splice::cell(&row, i + 2)),
+                    _ => {}
+                }
+            }
+            edges.push(edge);
+        }
+    }
+
+    Ok(CodeGraphSnapshot::new(nodes, edges))
+}
+
+/// The property columns a rel table declares, in `table_info` order — the
+/// schema-driven projection list [`read_code_graph_snapshot`] uses.
+fn rel_property_columns(conn: &lbug::Connection, table: &str) -> anyhow::Result<Vec<String>> {
+    let (_, rows) =
+        crate::splice::query_rows(conn, &format!("CALL table_info('{table}') RETURN name"))?;
+    Ok(rows.iter().map(|row| crate::splice::cell(row, 0)).collect())
+}
+
+// ---------------------------------------------------------------------------
+// Code-graph parity comparator: order-insensitive node/edge row sets with a
+// readable first difference. A pure in-memory model shared by the unit tier
+// and the e2e crates (the `db.lbug` snapshot reader exports this identical
+// row shape).
+// ---------------------------------------------------------------------------
+
+/// One node row's identity in a code-graph snapshot: the node's FQN plus the
+/// label (kind) it is stored under. Node parity is identity-only — a
+/// node row's non-identity columns (path, line span) are not part of the
+/// snapshot's node set.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NodeRow {
+    pub label: String,
+    pub fqn: String,
+}
+
+impl NodeRow {
+    /// A node row with the given label/kind and FQN.
+    pub fn new(label: impl Into<String>, fqn: impl Into<String>) -> NodeRow {
+        NodeRow {
+            label: label.into(),
+            fqn: fqn.into(),
+        }
+    }
+}
+
+/// One edge row's identity in a code-graph snapshot: source + relationship
+/// kind + target + the schema-driven property columns a code rel-table row
+/// carries.
+///
+/// `properties` is the rel table's serialized `properties` column, live on
+/// `Contains`, `Calls` and `Uses` today and on `UnresolvedUse` the moment
+/// that table declares the column — the comparator canonicalises it for every
+/// kind with no per-table branch, so a code rel table that gains the column
+/// needs no change here. `None` (an absent/unset column), the empty or
+/// whitespace-only string, and `{}` all canonicalise alike (the empty map).
+/// `target_type` is the `UnresolvedCall` column carrying a Go func-value
+/// call's function type, empty otherwise; `None` and empty compare alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeRow {
+    pub source: String,
+    pub kind: String,
+    pub target: String,
+    pub properties: Option<String>,
+    pub target_type: Option<String>,
+}
+
+impl EdgeRow {
+    /// An edge row with the given source, relationship kind and target, and
+    /// no property columns set.
+    pub fn new(
+        source: impl Into<String>,
+        kind: impl Into<String>,
+        target: impl Into<String>,
+    ) -> EdgeRow {
+        EdgeRow {
+            source: source.into(),
+            kind: kind.into(),
+            target: target.into(),
+            properties: None,
+            target_type: None,
+        }
+    }
+
+    /// The canonical identity used for parity comparison: the endpoints and
+    /// kind verbatim, the property columns decoded and re-encoded into their
+    /// canonical form.
+    fn identity(&self) -> EdgeIdentity {
+        EdgeIdentity {
+            source: self.source.clone(),
+            kind: self.kind.clone(),
+            target: self.target.clone(),
+            properties: canonical_properties(self.properties.as_deref()),
+            target_type: canonical_target_type(self.target_type.as_deref()),
+        }
+    }
+}
+
+/// A canonical edge identity — the row's source, kind, target and its
+/// property columns in canonical form.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct EdgeIdentity {
+    source: String,
+    kind: String,
+    target: String,
+    properties: String,
+    target_type: Option<String>,
+}
+
+/// A code-graph snapshot's order-insensitive row set: node identities and edge
+/// identities. Two snapshots are parity-equal when their node sets match and
+/// their edge multisets match, regardless of row order.
+#[derive(Debug, Clone, Default)]
+pub struct CodeGraphSnapshot {
+    pub nodes: Vec<NodeRow>,
+    pub edges: Vec<EdgeRow>,
+}
+
+impl CodeGraphSnapshot {
+    /// A snapshot of the given rows (order is not significant).
+    pub fn new(nodes: Vec<NodeRow>, edges: Vec<EdgeRow>) -> CodeGraphSnapshot {
+        CodeGraphSnapshot { nodes, edges }
+    }
+
+    /// True when the two snapshots have identical node sets and edge multisets
+    /// (order-insensitive), property columns compared canonically.
+    pub fn matches(&self, other: &CodeGraphSnapshot) -> bool {
+        self.first_difference(other).is_none()
+    }
+
+    /// The first difference between the two snapshots, or `None` when they are
+    /// parity-equal. Node differences are reported first (deterministically),
+    /// then edge differences, whose report names the edge identity — source,
+    /// kind and target — and the differing property column.
+    pub fn first_difference(&self, other: &CodeGraphSnapshot) -> Option<String> {
+        let left_nodes: BTreeSet<(&str, &str)> = self
+            .nodes
+            .iter()
+            .map(|n| (n.fqn.as_str(), n.label.as_str()))
+            .collect();
+        let right_nodes: BTreeSet<(&str, &str)> = other
+            .nodes
+            .iter()
+            .map(|n| (n.fqn.as_str(), n.label.as_str()))
+            .collect();
+        if let Some((fqn, label)) = left_nodes.difference(&right_nodes).next() {
+            return Some(format!(
+                "node `{fqn}` of kind `{label}` exists only in the first graph"
+            ));
+        }
+        if let Some((fqn, label)) = right_nodes.difference(&left_nodes).next() {
+            return Some(format!(
+                "node `{fqn}` of kind `{label}` exists only in the second graph"
+            ));
+        }
+
+        let left = edges_by_triple(&self.edges);
+        let right = edges_by_triple(&other.edges);
+        let triples: BTreeSet<&(String, String, String)> =
+            left.keys().chain(right.keys()).collect();
+        for triple in triples {
+            let empty: &[EdgeIdentity] = &[];
+            let l = left.get(triple).map(Vec::as_slice).unwrap_or(empty);
+            let r = right.get(triple).map(Vec::as_slice).unwrap_or(empty);
+            if l == r {
+                continue;
+            }
+            let (source, kind, target) = triple;
+            return Some(describe_edge_difference(source, kind, target, l, r));
+        }
+        None
+    }
+}
+
+/// Group edges by their `(source, kind, target)` triple, each group's
+/// identities sorted so the comparison and the first-difference report are
+/// deterministic.
+fn edges_by_triple(edges: &[EdgeRow]) -> BTreeMap<(String, String, String), Vec<EdgeIdentity>> {
+    let mut out: BTreeMap<(String, String, String), Vec<EdgeIdentity>> = BTreeMap::new();
+    for edge in edges {
+        let id = edge.identity();
+        out.entry((id.source.clone(), id.kind.clone(), id.target.clone()))
+            .or_default()
+            .push(id);
+    }
+    for ids in out.values_mut() {
+        ids.sort();
+    }
+    out
+}
+
+/// Canonicalise the serialized `properties` column: decode then re-encode
+/// through the crate's own property helpers, because an unset/empty column and
+/// `{}` differ textually while decoding to the same empty map.
+fn canonical_properties(raw: Option<&str>) -> String {
+    let map = properties_from_json(raw.unwrap_or_default())
+        .unwrap_or_else(|e| panic!("code-graph snapshot: {e}"));
+    properties_json(&map)
+}
+
+/// Canonicalise the `target_type` column: an absent or blank value is the same
+/// as no value.
+fn canonical_target_type(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Count each `(properties, target_type)` column tuple within one
+/// `(source, kind, target)` group, so a property difference and a
+/// multiplicity difference are both visible.
+fn column_counts(edges: &[EdgeIdentity]) -> BTreeMap<(String, Option<String>), usize> {
+    let mut out: BTreeMap<(String, Option<String>), usize> = BTreeMap::new();
+    for edge in edges {
+        *out.entry((edge.properties.clone(), edge.target_type.clone()))
+            .or_default() += 1;
+    }
+    out
+}
+
+/// Render the first difference inside one `(source, kind, target)` group:
+/// name the edge identity and either the differing property column or the
+/// differing multiplicity.
+fn describe_edge_difference(
+    source: &str,
+    kind: &str,
+    target: &str,
+    left: &[EdgeIdentity],
+    right: &[EdgeIdentity],
+) -> String {
+    let left_counts = column_counts(left);
+    let right_counts = column_counts(right);
+    let keys: BTreeSet<&(String, Option<String>)> =
+        left_counts.keys().chain(right_counts.keys()).collect();
+    for key in keys {
+        let lc = left_counts.get(key).copied().unwrap_or(0);
+        let rc = right_counts.get(key).copied().unwrap_or(0);
+        if lc == rc {
+            continue;
+        }
+        let (properties, target_type) = key;
+        // The same column tuple on both sides, with a different multiplicity.
+        if lc > 0 && rc > 0 {
+            return format!(
+                "edge `{kind}` `{source}` -> `{target}` with properties `{properties}` and target_type `{target_type:?}` occurs {lc} time(s) in the first graph and {rc} in the second"
+            );
+        }
+        // The tuple exists on only one side: pair it with the other side's
+        // nearest tuple to name a single differing column.
+        if rc == 0 {
+            if let Some((other, _)) = right_counts
+                .keys()
+                .find(|(p, t)| t == target_type && p != properties)
+            {
+                return format!(
+                    "edge `{kind}` `{source}` -> `{target}` differs in `properties`: first graph `{properties}`, second graph `{other}`"
+                );
+            }
+            if let Some((_, other)) = right_counts
+                .keys()
+                .find(|(p, t)| p == properties && t != target_type)
+            {
+                return format!(
+                    "edge `{kind}` `{source}` -> `{target}` differs in `target_type`: first graph `{target_type:?}`, second graph `{other:?}`"
+                );
+            }
+            return format!(
+                "edge `{kind}` `{source}` -> `{target}` with properties `{properties}` and target_type `{target_type:?}` exists only in the first graph"
+            );
+        }
+        // `lc == 0`: the tuple exists only on the second side.
+        if let Some((other, _)) = left_counts
+            .keys()
+            .find(|(p, t)| t == target_type && p != properties)
+        {
+            return format!(
+                "edge `{kind}` `{source}` -> `{target}` differs in `properties`: first graph `{other}`, second graph `{properties}`"
+            );
+        }
+        if let Some((_, other)) = left_counts
+            .keys()
+            .find(|(p, t)| p == properties && t != target_type)
+        {
+            return format!(
+                "edge `{kind}` `{source}` -> `{target}` differs in `target_type`: first graph `{other:?}`, second graph `{target_type:?}`"
+            );
+        }
+        return format!(
+            "edge `{kind}` `{source}` -> `{target}` with properties `{properties}` and target_type `{target_type:?}` exists only in the second graph"
+        );
+    }
+    // Unreachable when the caller only describes a group whose sorted identity
+    // vectors already differ; kept as a named last resort rather than a bare
+    // "not equal".
+    format!("edge `{kind}` `{source}` -> `{target}` differs in its property columns")
+}
+
+#[cfg(test)]
+mod tests;

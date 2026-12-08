@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "pool-bound-env-wrapper-untested",
+  "body": "`frontend_pool_bound_from_env` (the `APG_FRONTEND_POOL` read) is deliberately untested in the unit tier, so a renamed environment variable or a changed variable-to-`Option` mapping is observable only through a scan-level/e2e path, not `cargo test --lib`; the pure `frontend_pool_bound` receives the raw value and carries the arm tests. Upgrade to a dedicated test if this wrapper gains logic beyond `std::env::var(..).ok().as_deref()`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.frontends.frontend_pool_bound_from_env",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -442,34 +442,41 @@ pub fn is_build_output_path(path: &str) -> bool {
 /// Simple glob matcher: `*` matches any run (including `/`), `?` matches a
 /// single character.
 pub fn matches_glob(pattern: &str, path: &str) -> bool {
-    let pat: Vec<char> = pattern.chars().collect();
-    let txt: Vec<char> = path.chars().collect();
-    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut pi = 0usize;
+    let mut ti = 0usize;
     let mut star = None;
     let mut star_ti = 0usize;
-    while ti < txt.len() {
-        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == txt[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < pat.len() && pat[pi] == '*' {
+    while ti < path.len() {
+        let tc = path[ti..].chars().next().expect("ti < path.len()");
+        let pc = pattern[pi..].chars().next();
+        if let Some(c) = pc
+            && (c == '?' || c == tc)
+        {
+            pi += c.len_utf8();
+            ti += tc.len_utf8();
+        } else if pc == Some('*') {
             star = Some(pi);
             star_ti = ti;
             pi += 1;
-            while pi < pat.len() && pat[pi] == '*' {
+            while pattern[pi..].starts_with('*') {
                 pi += 1;
             }
         } else if let Some(sp) = star {
             pi = sp + 1;
-            star_ti += 1;
+            let next = path[star_ti..]
+                .chars()
+                .next()
+                .expect("star_ti < ti < path.len()");
+            star_ti += next.len_utf8();
             ti = star_ti;
         } else {
             return false;
         }
     }
-    while pi < pat.len() && pat[pi] == '*' {
+    while pattern[pi..].starts_with('*') {
         pi += 1;
     }
-    pi == pat.len()
+    pi == pattern.len()
 }
 
 #[cfg(test)]

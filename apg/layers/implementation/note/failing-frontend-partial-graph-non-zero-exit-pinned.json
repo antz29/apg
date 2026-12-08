@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "failing-frontend-partial-graph-non-zero-exit-pinned",
+  "body": "This failing-frontend parity test pins the current partial-graph-then-non-zero-exit contract: a spawned-but-failed frontend is skipped, the partial graph is written, and `cmd_scan` aggregates the failure into a non-zero exit naming the language (with `stderr` saying the graph is partial). If `cmd_scan`'s failure aggregation ever changes to exit 0, this test's `!status.success()` assertion and its `stderr` \"partial graph written\" check must change with it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.a_failing_frontend_is_skipped_and_reported_while_the_remaining_languages_still_graph",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

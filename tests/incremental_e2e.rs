@@ -1098,7 +1098,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp repo/worktrees/spawned apg/redb store); run via cargo test-e2e"]
     fn fresh_worktree_warm_assembles_from_the_shared_scan_row_with_zero_frontends() {
-        use apg::testutil::{ApgCommand, Repo};
+        use apg::testutil::{ApgCommand, Repo, read_code_graph_snapshot};
 
         let repo = Repo::new("warm-shared-row");
         repo.write("go.mod", "module scratch\n\ngo 1.21\n");
@@ -1140,6 +1140,10 @@ mod e2e {
             String::from_utf8_lossy(&cold.stderr)
         );
         let main_ids = code_identities(&repo.root);
+        // The cold scan's full node-and-edge graph — the oracle the fresh
+        // worktree's warm assembly must reproduce (phase 2's comparator).
+        let cold_graph = read_code_graph_snapshot(&repo.root.join("apg/.trans/db.lbug"))
+            .unwrap_or_else(|e| panic!("read the cold scan's code graph: {e:#}"));
         let store_root = repo.root.join(".git/apg");
         let store = FactStore::at(store_root.clone()).load();
         let main_id = worktree_id(&repo.root);
@@ -1173,6 +1177,16 @@ mod e2e {
             code_identities(&wt),
             main_ids,
             "the warm assembly reproduces the same tree's graph"
+        );
+        // Beyond the identity set: the warm assembly must equal the cold scan
+        // through phase 2's node-and-edge oracle (identical nodes and edges
+        // modulo ordering, property columns canonicalised).
+        let warm_graph = read_code_graph_snapshot(&wt.join("apg/.trans/db.lbug"))
+            .unwrap_or_else(|e| panic!("read the warm assembly's code graph: {e:#}"));
+        assert!(
+            warm_graph.matches(&cold_graph),
+            "the warm assembly from the shared row must reproduce the cold scan's code graph: {}",
+            warm_graph.first_difference(&cold_graph).unwrap_or_default()
         );
         let store = FactStore::at(store_root.clone()).load();
         assert!(
@@ -1939,6 +1953,156 @@ mod e2e {
                 .any(|f| f.rel == "data.json"),
             "a promoted json file is re-emitted, never spliced: {:?}",
             prepared.reuse_candidates
+        );
+
+        let _ = std::fs::remove_dir_all(&repo.root);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Delta scaling on a real scratch repo (candidate binary only): at a FIXED
+    /// tracked-file scale, both a one-file and a wider (several-file) committed
+    /// post-commit delta finish under a fixed 15 s wall bound, and the
+    /// `ingest-assembly` phase does not grow with delta width — assembly
+    /// consumes the whole emitted (whole-base) stream, so it has no delta term.
+    /// The delta term lives in `db-load`: the post-commit scan dispatches the
+    /// seeded splice/update build (`[load] splice: … full load skipped`), while a
+    /// `--force` scan of the SAME tree runs a from-scratch full load
+    /// (`[load] Database::new`). The measured figures are printed on one stable,
+    /// greppable line for the gate report to quote. Self-contained
+    /// (`global.constraint.self-contained-tests`): scratch `/tmp` repo only.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/fact store/db.lbug); run via cargo test-e2e"]
+    fn delta_scaling_bounds_and_assembly_flatness_on_a_scratch_repo() {
+        use apg::testutil::{ApgCommand, Repo};
+
+        // A fixed 15 s wall bound on each committed delta, a fixed tracked-file
+        // scale, and a delta WIDER than one file (six changed in one commit).
+        const WALL_BOUND_MS: u128 = 15_000;
+        const TRACKED_FILES: usize = 10;
+        const WIDE_DELTA_FILES: usize = 6;
+
+        let repo = Repo::new("delta-scaling");
+        repo.write("go.mod", "module scratch\n\ngo 1.21\n");
+        for i in 0..TRACKED_FILES {
+            repo.write(
+                &format!("src/f{i}.go"),
+                &format!("package src\n\nfunc F{i}() int {{ return {i} }}\n"),
+            );
+        }
+        repo.commit_all("fixture");
+        assert!(repo.is_clean(), "the fixture tree must be clean");
+
+        let home =
+            std::env::temp_dir().join(format!("apg-delta-scaling-home-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let home_s = home.to_string_lossy().into_owned();
+
+        // Run one scan and return `(wall_ms, ingest_assembly_ns, db_load_ns,
+        // stderr)`. The machine-readable `[timing-json]` line is the per-phase
+        // report; the wall is measured around the whole process spawn.
+        let scan = |args: &[&str]| -> (u128, u64, u64, String) {
+            let started = std::time::Instant::now();
+            let out = ApgCommand::new(args)
+                .cwd(&repo.root)
+                .env("HOME", &home_s)
+                .output();
+            let wall_ms = started.elapsed().as_millis();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            let line = stderr
+                .lines()
+                .find(|l| l.starts_with(apg::timing::MACHINE_PREFIX))
+                .unwrap_or_else(|| panic!("no [timing-json] line in: {stderr}"));
+            let json = line
+                .strip_prefix(apg::timing::MACHINE_PREFIX)
+                .unwrap_or(line);
+            let value: serde_json::Value = serde_json::from_str(json)
+                .unwrap_or_else(|e| panic!("bad timing JSON {line}: {e}"));
+            let assembly = value
+                .get("ingest_assembly_ns")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(|| panic!("ingest_assembly_ns missing: {line}"));
+            let db_load = value
+                .get("db_load_ns")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(|| panic!("db_load_ns missing: {line}"));
+            (wall_ms, assembly, db_load, stderr)
+        };
+
+        // The cold full scan: no seed to splice, so it full-loads and records
+        // the baseline database and fact store the deltas diff against.
+        let (_, _, _, cold_err) = scan(&["scan", "."]);
+        assert!(
+            !cold_err.contains("[load] splice:") && cold_err.contains("[load] Database::new"),
+            "the cold scan must be a from-scratch full load: {cold_err}"
+        );
+
+        // A ONE-FILE committed delta (a body-only edit: no signature change).
+        repo.write("src/f0.go", "package src\n\nfunc F0() int { return 100 }\n");
+        repo.commit_all("one-file delta");
+        let (one_wall_ms, one_asm_ns, one_db_ns, one_err) = scan(&["scan", "."]);
+        assert!(
+            one_err.contains("[load] splice:") && one_err.contains("full load skipped"),
+            "a committed one-file delta must take the seeded splice, not a full load: {one_err}"
+        );
+
+        // A WIDE committed delta: several files changed in one commit, at the
+        // SAME tracked-file scale (so the only variable is delta width).
+        for i in 1..=WIDE_DELTA_FILES {
+            repo.write(
+                &format!("src/f{i}.go"),
+                &format!("package src\n\nfunc F{i}() int {{ return {} }}\n", 1000 + i),
+            );
+        }
+        repo.commit_all("wide delta");
+        let (wide_wall_ms, wide_asm_ns, wide_db_ns, wide_err) = scan(&["scan", "."]);
+        assert!(
+            wide_err.contains("[load] splice:") && wide_err.contains("full load skipped"),
+            "a committed wide delta must also take the seeded splice: {wide_err}"
+        );
+
+        // A `--force` scan of the SAME tree: discard the index and rebuild from
+        // scratch — the from-scratch full load the delta's splice is measured
+        // against.
+        let (_, _, force_db_ns, force_err) = scan(&["scan", ".", "--force"]);
+        assert!(
+            force_err.contains("[load] Database::new")
+                && !(force_err.contains("[load] splice:")
+                    && force_err.contains("full load skipped")),
+            "--force must run the from-scratch full load, never the splice: {force_err}"
+        );
+
+        // (1) Both committed deltas finish under the fixed 15 s wall bound.
+        assert!(
+            one_wall_ms < WALL_BOUND_MS,
+            "one-file delta wall {one_wall_ms}ms must be under {WALL_BOUND_MS}ms"
+        );
+        assert!(
+            wide_wall_ms < WALL_BOUND_MS,
+            "wide delta wall {wide_wall_ms}ms must be under {WALL_BOUND_MS}ms"
+        );
+
+        // (2) Assembly has NO delta term: at a fixed tracked-file scale the
+        // emitted (whole-base) stream drives `ingest-assembly`, so a six-file
+        // delta must not grow it proportionally to delta width (6x). Allow a 2x
+        // + 2 ms bracket for scheduling noise; the point is no width growth.
+        let assembly_cap_ns = one_asm_ns.saturating_mul(2).saturating_add(2_000_000);
+        assert!(
+            wide_asm_ns <= assembly_cap_ns,
+            "ingest-assembly must not grow with delta width: one={one_asm_ns}ns wide={wide_asm_ns}ns (cap {assembly_cap_ns}ns)"
+        );
+
+        // (3) The delta term is in db-load: both deltas dispatched the splice
+        // (asserted above), the force scan the full load. Print all figures.
+        println!(
+            "delta scaling: one_file_wall_ms={one_wall_ms} wide_wall_ms={wide_wall_ms} \
+             one_assembly_ns={one_asm_ns} wide_assembly_ns={wide_asm_ns} \
+             splice_db_load_ns={one_db_ns} force_db_load_ns={force_db_ns} \
+             wide_splice_db_load_ns={wide_db_ns}"
         );
 
         let _ = std::fs::remove_dir_all(&repo.root);

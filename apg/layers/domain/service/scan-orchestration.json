@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "scan-orchestration",
-  "body": "The capability that runs every installed frontend on every scan, each frontend exposing its declared globs through `--list-globs` and self-walking the ignore-scoped base tree, with zero runtime source filters.",
+  "body": "The capability that either reuses recorded state with zero frontend spawns or runs the whole installed set over the tree, each frontend exposing globs via `--list-globs` and self-walking the ignore-scoped tree, with zero runtime source filters.",
   "properties": {},
   "out": [
     {

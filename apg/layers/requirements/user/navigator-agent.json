@@ -559,6 +559,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-commit-is-outside-the-freshness-key",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.post-commit-incremental-completes-within-budget",
+      "properties": {}
     }
   ],
   "in": []

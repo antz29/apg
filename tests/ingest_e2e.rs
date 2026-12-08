@@ -1,11 +1,11 @@
 mod common;
 
 use apg::classify::gitignore::Gitignore;
-use apg::graph::NodeKind;
+use apg::graph::{Graph, NodeKind};
 use apg::ingest::*;
 use apg::layers::NodeProperties;
 use apg::schema::{Record, SCAN_HEAD};
-use apg::testutil::{fixture_db_config, schema_db_at};
+use apg::testutil::{CodeGraphSnapshot, EdgeRow, NodeRow, fixture_db_config, schema_db_at};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -233,6 +233,136 @@ fn clear_shared_fact_store(repo_root: &Path) {
     }
     for name in ["index", "facts"] {
         let _ = std::fs::remove_dir_all(store.join(name));
+    }
+}
+
+/// Writes a small spine fixture tree under `<root>/layers/…`: a service
+/// `driven-by` a requirement, a component `realises` the service and is
+/// `implemented-by` the fixture's scanned `Store` struct. Fully paired in/out
+/// halves, so `layers::ingest_tree` validates it.
+fn write_fixture_spec_tree(root: &Path) {
+    let mut req = apg::testutil::node("requirements", "requirement", "place-order");
+    req.in_edges.push(apg::testutil::in_edge(
+        "driven-by",
+        "domain.service.checkout",
+    ));
+    let mut svc = apg::testutil::node("domain", "service", "checkout");
+    svc.out.push(apg::testutil::out_edge(
+        "driven-by",
+        "requirements.requirement.place-order",
+    ));
+    svc.in_edges.push(apg::testutil::in_edge(
+        "realises",
+        "solution.component.payments",
+    ));
+    let mut comp = apg::testutil::node("solution", "component", "payments");
+    comp.out.push(apg::testutil::out_edge(
+        "realises",
+        "domain.service.checkout",
+    ));
+    comp.out.push(apg::testutil::out_edge(
+        "implemented-by",
+        "go.fixture.mod.Store",
+    ));
+    for n in [req, svc, comp] {
+        apg::layers::write_node(root, &n).unwrap();
+    }
+}
+
+/// The code-graph parity snapshot of an in-memory [`Graph`]: the five code node
+/// tables and the five code rel tables [`apg::testutil::read_code_graph_snapshot`]
+/// reads, built from the graph's own sets (so the two ingest paths compare under
+/// the same oracle without a database round-trip). A rel row's `properties`
+/// column is the graph's stored `NodeProperties`, canonicalised by the
+/// comparator.
+fn code_snapshot(graph: &Graph) -> CodeGraphSnapshot {
+    let nodes = graph
+        .nodes
+        .iter()
+        .filter_map(|(fqn, node)| {
+            let label = match node.kind {
+                NodeKind::Module => "Module",
+                NodeKind::File => "File",
+                NodeKind::Struct => "Struct",
+                NodeKind::Function => "Function",
+                NodeKind::UnresolvedTarget => "UnresolvedTarget",
+                _ => return None,
+            };
+            Some(NodeRow::new(label, fqn.clone()))
+        })
+        .collect();
+    let mut edges = Vec::new();
+    let properties = |kind: &'static str, from: &str, to: &str| {
+        graph
+            .edge_properties
+            .get(&(kind, from.to_string(), to.to_string()))
+            .map(apg::layers::properties_json)
+    };
+    for (from, to) in &graph.contains {
+        let mut edge = EdgeRow::new(from.clone(), "Contains", to.clone());
+        edge.properties = properties("contains", from, to);
+        edges.push(edge);
+    }
+    for (from, to) in &graph.calls {
+        let mut edge = EdgeRow::new(from.clone(), "Calls", to.clone());
+        edge.properties = properties("calls", from, to);
+        edges.push(edge);
+    }
+    for (from, to) in &graph.uses {
+        let mut edge = EdgeRow::new(from.clone(), "Uses", to.clone());
+        edge.properties = properties("uses", from, to);
+        edges.push(edge);
+    }
+    for (from, to, target_type) in &graph.unresolved_calls {
+        let mut edge = EdgeRow::new(from.clone(), "UnresolvedCall", to.clone());
+        edge.target_type = Some(target_type.clone());
+        edges.push(edge);
+    }
+    for (from, to) in &graph.unresolved_uses {
+        edges.push(EdgeRow::new(from.clone(), "UnresolvedUse", to.clone()));
+    }
+    CodeGraphSnapshot::new(nodes, edges)
+}
+
+/// A one-shot scanner record stream whose `next()` yields are counted and whose
+/// single `IntoIterator` claim is observable: a second consumption of the same
+/// stream panics, and the caller compares the yield count to the known length.
+struct CountingRecords {
+    records: Vec<Record>,
+    yields: std::rc::Rc<std::cell::Cell<usize>>,
+    claimed: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+struct CountingIter {
+    inner: std::vec::IntoIter<Record>,
+    yields: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Iterator for CountingIter {
+    type Item = Record;
+
+    fn next(&mut self) -> Option<Record> {
+        let next = self.inner.next();
+        if next.is_some() {
+            self.yields.set(self.yields.get() + 1);
+        }
+        next
+    }
+}
+
+impl IntoIterator for CountingRecords {
+    type Item = Record;
+    type IntoIter = CountingIter;
+
+    fn into_iter(self) -> CountingIter {
+        assert!(
+            !self.claimed.replace(true),
+            "the scanner stream was consumed more than once"
+        );
+        CountingIter {
+            inner: self.records.into_iter(),
+            yields: self.yields,
+        }
     }
 }
 
@@ -4226,8 +4356,268 @@ mod e2e {
             code["File"]
         );
 
+        // (6) POST-COMMIT DELTA ARM: commit a second localized md edit so the
+        // tree is CLEAN at a new committed HEAD — a committed change (not the
+        // dirty working-tree edit above), so the incremental scan derives its
+        // delta from the recorded commit and splices the seeded previous
+        // database rather than taking the unchanged-tree fast path or a
+        // from-scratch load. The other worktree's record is still the most
+        // recently written one in the shared store at this point.
+        repo.write("docs/a.md", "# A\n\nthird\n");
+        repo.commit_all("third");
+        assert!(
+            repo.is_clean(),
+            "the post-commit arm must start from a clean committed tree"
+        );
+        let committed = scan(&repo.root, &["scan", "."]);
+        assert!(
+            committed.contains("[scan] incremental: 1 target file(s),"),
+            "the committed localized edit must be a one-file delta: {committed}"
+        );
+        assert!(
+            committed.contains("[load] splice:"),
+            "the committed delta must take the splice path: {committed}"
+        );
+        assert!(
+            committed.contains("full load skipped"),
+            "the splice must publish the seeded previous database plus the applied update: {committed}"
+        );
+        assert!(
+            !committed.contains("[load] writing parquet load files"),
+            "the committed delta's splice path must skip the full load: {committed}"
+        );
+        let committed_db = snapshot.join("committed-incremental.lbug");
+        std::fs::copy(db_of(&repo.root), &committed_db).unwrap();
+
+        // The correctness reference: a --force full rebuild of the SAME
+        // committed tree, with the sibling worktree's records still beside
+        // main's in the shared store.
+        let committed_forced = scan(&repo.root, &["scan", ".", "--force"]);
+        assert!(
+            committed_forced.contains("[load] writing parquet load files"),
+            "the committed forced rebuild must full-load: {committed_forced}"
+        );
+        assert!(
+            !committed_forced.contains("[load] splice:"),
+            "the committed forced rebuild must not splice: {committed_forced}"
+        );
+
+        // The post-commit oracle: identical code-node rows (identity, location,
+        // code_type, status), identical Language roots and identical
+        // containment — with nothing replayed from the other worktree's yaml
+        // record.
+        let committed_code = db_code_rows(&committed_db);
+        for label in ["Module", "File", "Struct"] {
+            assert!(
+                !committed_code[label].is_empty(),
+                "the committed code-table oracle must see {label} rows: {committed_code:?}"
+            );
+        }
+        assert_eq!(
+            committed_code,
+            db_code_rows(&db_of(&repo.root)),
+            "the committed delta's every Module/File/Struct/Function row must equal the forced full rebuild's"
+        );
+        let committed_languages = db_language_rows(&committed_db);
+        assert_eq!(
+            committed_languages,
+            db_language_rows(&db_of(&repo.root)),
+            "the committed delta's every Language root must equal the forced full rebuild's"
+        );
+        for lang in ["md", "yaml", "sh"] {
+            assert!(
+                committed_languages.contains(&vec![lang.to_string()]),
+                "the {lang} root must be present after the committed delta: {committed_languages:?}"
+            );
+        }
+        let committed_containment = db_containment_rows(&committed_db);
+        assert!(
+            !committed_containment.is_empty(),
+            "the committed containment oracle must see edges"
+        );
+        assert_eq!(
+            committed_containment,
+            db_containment_rows(&db_of(&repo.root)),
+            "the committed delta's every containment edge must equal the forced full rebuild's"
+        );
+        assert!(
+            !committed_code["Module"]
+                .iter()
+                .any(|r| r[0] == "yaml.other"),
+            "the other worktree's yaml scaffolding must not be replayed post-commit: {:?}",
+            committed_code["Module"]
+        );
+        assert!(
+            !committed_code["File"]
+                .iter()
+                .any(|r| r[0] == "other/extra.yaml"),
+            "the other worktree's yaml file must not be spliced post-commit: {:?}",
+            committed_code["File"]
+        );
+
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&snapshot);
         let _ = std::fs::remove_dir_all(&repo.root);
+    }
+
+    /// The in-ingest tail: the deferred spec/plan batch appended after the
+    /// scanner stream's graph is built yields exactly the graph a plain ingest
+    /// of the concatenated scanner+spec+plan stream builds; the tail provider
+    /// receives the universe of every REAL scanned code FQN and no planned
+    /// placeholder; and the scanner stream is consumed exactly once.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp spool dir/fixture spec tree); run via cargo test-e2e"]
+    fn tail_batch_equals_the_concatenated_stream_with_exact_universe_and_single_consumption() {
+        // The scanner stream: one Go stream with a module, a file, a struct and
+        // a function — the real code FQNs the tail's universe must carry.
+        let scanner_records = vec![
+            Record::LangSwitch {
+                language: "go".to_string(),
+            },
+            Record::Module {
+                fqn: "fixture.mod".to_string(),
+            },
+            srec("g1", "fixture.mod", "Store", "/abs/store.go"),
+            frec("g2", "fixture.mod", "Save", "/abs/store.go"),
+            file_rec("/abs/store.go", "fixture.mod", 10),
+        ];
+        let expected_universe: ScannedUniverse = apg::testutil::code_universe(&[
+            "go.fixture.mod",
+            "/abs/store.go",
+            "go.fixture.mod.Store",
+            "go.fixture.mod.Save",
+        ]);
+
+        // The fixture spec tree (read by `layers::ingest_tree` in the tail) and
+        // the planned transient batch the tail also carries.
+        let root = std::env::temp_dir().join(format!(
+            "apg-ingest-tail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        write_fixture_spec_tree(&root);
+        let planned: BTreeSet<String> =
+            ["go.fixture.mod.Planned".to_string()].into_iter().collect();
+        let transient_records = vec![Record::PlannedNode {
+            fqn: "go.fixture.mod.Planned".to_string(),
+            kind: "struct".to_string(),
+            name: "Planned".to_string(),
+            parent: "go.fixture.mod".to_string(),
+        }];
+
+        let opts = IngestOptions {
+            blacklist: &[],
+            language: "go",
+            config: None,
+            base: None,
+            ignore: None,
+        };
+
+        // (1) The tail-carrying ingest. The provider records the universe it was
+        // handed and the exact record batch it returned, so the concatenated
+        // arm below replays the SAME spec/plan records.
+        let seen: std::rc::Rc<std::cell::RefCell<Option<ScannedUniverse>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let batch_seen: std::rc::Rc<std::cell::RefCell<Option<Vec<Record>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let tail: TailProvider<'_> = {
+            let seen = seen.clone();
+            let batch_seen = batch_seen.clone();
+            let root = root.clone();
+            let planned = planned.clone();
+            Box::new(move |emitted: &ScannedUniverse| {
+                *seen.borrow_mut() = Some(emitted.clone());
+                let layers = apg::layers::ingest_tree(&root, emitted, &planned)?;
+                let batch: Vec<Record> = layers.into_iter().chain(transient_records).collect();
+                *batch_seen.borrow_mut() = Some(batch.clone());
+                Ok(batch)
+            })
+        };
+
+        let yields = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let claimed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let counting = CountingRecords {
+            records: scanner_records.clone(),
+            yields: yields.clone(),
+            claimed: claimed.clone(),
+        };
+        let (tail_graph, _) = ingest_with_tail(counting, &opts, None, Some(tail))
+            .expect("the tail ingest must succeed");
+
+        // (3) Consumed exactly once: every record yielded exactly once and the
+        // one-shot stream was claimed exactly once.
+        assert!(claimed.get(), "the scanner stream must be claimed once");
+        assert_eq!(
+            yields.get(),
+            scanner_records.len(),
+            "the scanner stream must be consumed exactly once"
+        );
+
+        // (2) Universe exact: every real code FQN, set-equal, and no planned
+        // placeholder (nor the Language root, which is scaffolding).
+        let universe = seen.borrow().clone().expect("the tail provider ran");
+        assert_eq!(
+            universe, expected_universe,
+            "the tail universe must be exactly the scanned Module/File/Struct/Function FQNs"
+        );
+        assert!(
+            !universe.contains("go.fixture.mod.Planned"),
+            "a planned placeholder is never part of the scanned universe"
+        );
+        assert!(
+            !universe.contains("go"),
+            "the Language root is scaffolding, not scanned code"
+        );
+
+        // The tail batch really landed: the authored nodes, the spine edges and
+        // the implemented-by claim are in the tail-built graph.
+        assert!(
+            tail_graph
+                .nodes
+                .contains_key("requirements.requirement.place-order")
+        );
+        assert!(tail_graph.nodes.contains_key("domain.service.checkout"));
+        assert!(tail_graph.nodes.contains_key("solution.component.payments"));
+        assert!(tail_graph.driven_by.contains(&(
+            "domain.service.checkout".to_string(),
+            "requirements.requirement.place-order".to_string()
+        )));
+        assert!(tail_graph.realises.contains(&(
+            "solution.component.payments".to_string(),
+            "domain.service.checkout".to_string()
+        )));
+        assert!(tail_graph.spec_implemented_by.contains(&(
+            "solution.component.payments".to_string(),
+            "go.fixture.mod.Store".to_string()
+        )));
+        assert_eq!(
+            tail_graph.nodes["go.fixture.mod.Planned"].status.as_deref(),
+            Some("planned"),
+            "the planned placeholder rides the tail as before"
+        );
+
+        // (1) The concatenated arm: the identical scanner stream followed by the
+        // identical spec/plan batch, in one ingest with no tail.
+        let batch = batch_seen.borrow().clone().expect("the tail provider ran");
+        let mut flat_records = scanner_records;
+        flat_records.extend(batch);
+        let (flat_graph, _) = ingest(flat_records, &opts, None);
+
+        let tail_snapshot = code_snapshot(&tail_graph);
+        let flat_snapshot = code_snapshot(&flat_graph);
+        assert!(
+            tail_snapshot.matches(&flat_snapshot),
+            "the tail graph must equal the concatenated-stream graph: {}",
+            tail_snapshot
+                .first_difference(&flat_snapshot)
+                .unwrap_or_else(|| "<no difference>".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

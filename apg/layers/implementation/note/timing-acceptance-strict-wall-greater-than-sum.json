@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "timing-acceptance-strict-wall-greater-than-sum",
+  "body": "The real-scan timing acceptance checks that the phase wall is a distinct figure (`frontend_ns != frontend_sum_ns`) and picks the truthful ordering from the effective pool bound and the recorded entry count: an overlapping pass (bound > 1 and more entries than the bound, so a full batch ran its spawns concurrently) asserts the wall is below the per-spawn aggregate, while a smaller or serial pass asserts the wall is at or above it. The substantive check remains `frontend_sum_ns` equalling the exact computed entry sum. Limit: the overlap arm keys on `entries.len() > bound`, so a pass that stages more than one but at most `bound` frontends (a single partial batch) takes the serial arm even though that batch still overlaps; upgrade to a batch-composition check if a checkout ever stages fewer frontends than `frontend_pool_bound` (this repo stages 12 with a bound of at most 4, so the overlap arm is always taken here). The fast-path arm's empty-`APG_FRONTEND_DIR` sentinel must carry a non-spawnable artifact (a sentinel directory holding one non-executable `gofrontend`): a bare empty directory is not a sentinel because `frontends::frontend_cmd` then falls through to the compile-time baked `APG_FRONTEND_*` paths and a mis-taken fast path would still spawn a working frontend; upgrade if that baked fallback is ever removed. The `db.lbug` byte-for-byte assertions compare the main database file only, not its WAL/shm sidecars (matching the freshness acceptance).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.acceptance_scan_emits_per_phase_timing_report_with_fast_path_skip_marker",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

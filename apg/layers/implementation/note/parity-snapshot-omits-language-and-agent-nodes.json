@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parity-snapshot-omits-language-and-agent-nodes",
+  "body": "`read_code_graph_snapshot` exports the five code node tables (Module, File, Struct, Function, UnresolvedTarget) and the five code rel tables, and omits `Language` roots and `Agent` nodes, so two snapshots that differ only in a Language root (e.g. an installed frontend that ran empty) or in an agent definition compare equal. Upgrade by adding those node tables to the reader when a parity arm must prove an empty frontend ran or compare agent definitions. The comparison is by node identity `(label, fqn)` and the five code rel tables' `properties`/`target_type`; node location columns (`path`/`start_line`/`end_line`) and any rel table outside `Contains`/`Calls`/`Uses`/`UnresolvedCall`/`UnresolvedUse` are out of parity scope — upgrade if a scan-path change can alter locations or add a rel table without altering identities.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.testutil.read_code_graph_snapshot",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

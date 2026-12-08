@@ -790,6 +790,7 @@ HERMETIC_E2E_EXCLUDES=(
   # one-file-rescan bound): hermetic in language terms, but deliberately the
   # heavy scenario the full selection alone runs.
   main_e2e:acceptance_one_file_rescan_stays_under_the_value_threshold
+  main_e2e:acceptance_cold_forced_scan_stays_under_the_value_threshold
 
   # splice_e2e — Rust, rust+agent, cobol, sql and ps fixture scans.
   splice_e2e:planned_node_realizes_on_the_splice_for_every_kind

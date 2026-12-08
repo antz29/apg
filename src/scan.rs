@@ -8,12 +8,16 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 
-use crate::frontends::{FrontendHandoff, available_languages, spawn_frontend_args};
+use crate::frontends::{
+    FrontendHandoff, OrderedSpools, available_languages, frontend_pool_bound_from_env,
+    run_frontend_batches,
+};
+use crate::git::state::StatusSource;
 use crate::logging::{Log, emit_timing};
 use crate::warm::{reuse_universe, warm_prepared, warm_universe};
 use crate::{
-    artifacts, cache, classify, delta, find_or_create_apg_root, git, graph, incremental, ingest,
-    layers, progress, run_pipeline, schema, session, specs, timing, version_gate,
+    artifacts, cache, classify, delta, find_or_create_apg_root, git, incremental, ingest, layers,
+    progress, schema, session, specs, timing, version_gate,
 };
 
 pub fn temp_dir() -> PathBuf {
@@ -27,9 +31,8 @@ pub fn temp_dir() -> PathBuf {
 /// Build the scanner JSONL record stream from the frontend spools: a
 /// `lang_switch` record before each language's records plus the leading
 /// `scan_meta` control record. Borrows the spool paths (reopening each file)
-/// so it can be run twice — once for the pre-ingest that computes
-/// `ingest_tree`'s scanned code-FQN universe, then again for the real
-/// pipeline.
+/// so it can be run twice — once for the stage-1 signature pass, then again for
+/// the real pipeline.
 pub fn scanner_records<'a>(
     spools: &'a [(String, PathBuf)],
     git_state: &'a git::GitState,
@@ -113,10 +116,43 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // immediately and silently fall back to the per-call oracle.
     let _probe_guard = git::ScanProbeGuard::install(git::IgnoreProbe::new(&identity_base));
 
+    // The ONE recursion-enabled git status capture for the whole scan: taken
+    // here, before the freshness probe, it feeds both the git state below (the
+    // freshness/content-key fold, the warm probe and the scan_meta record) and
+    // the incremental preparation later, so a successful scan path never walks
+    // git status twice. `git::git_state` remains the standalone reference.
+    let status_repo = git2::Repository::discover(&project_dir).ok();
+    let status_sha = status_repo.as_ref().and_then(crate::git::state::head_sha);
+    let status_collection = status_repo
+        .as_ref()
+        .and_then(|repo| git::RepoStatusSource::scan(repo).capture());
+
     // The git state this scan runs under (repo HEAD sha + tree cleanliness),
     // recorded as the scan_meta control record and the DB's Scan node so later
-    // spec/plan/review mutations can refuse to run against a stale DB.
-    let git_state = git::git_state(&project_dir);
+    // spec/plan/review mutations can refuse to run against a stale DB. Folded
+    // from the one collection above, reproducing `git::git_state`'s fail-closed
+    // shapes exactly (no repo / unborn HEAD ⇒ no sha; a failed status walk ⇒
+    // sha but not clean and no verifiable content key).
+    let git_state = match (
+        status_repo.as_ref(),
+        status_sha.as_ref(),
+        status_collection.as_ref(),
+    ) {
+        (Some(repo), Some(sha), Some(collection)) => {
+            git::git_state_from(repo, sha.clone(), collection)
+        }
+        (_, Some(sha), None) => git::GitState {
+            sha: Some(sha.clone()),
+            clean: false,
+            content_key: None,
+        },
+        _ => git::GitState {
+            sha: None,
+            clean: false,
+            content_key: None,
+        },
+    };
+    drop(status_repo);
 
     // R10 version gate: `apg scan` is a layout-touching op, so the repo must
     // carry a versioned layout — `apg init` is the layout entry/upgrade act
@@ -391,8 +427,21 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         None
     };
     let warm_complete = warm.is_some();
-    let mut incremental =
-        warm.unwrap_or_else(|| incremental::prepare(&project_dir, &apg_root, &scan_config, force));
+    // Feed the one captured collection to the incremental/delta preparation so
+    // it derives the status half and the current manifest without a second
+    // status walk. A failed capture has no collection to pass; fall back to the
+    // reference `prepare`, whose own capture fails the same way and lands on the
+    // same fail-closed full-scan path.
+    let mut incremental = warm.unwrap_or_else(|| match status_collection.as_ref() {
+        Some(collection) => incremental::prepare_with_status(
+            &project_dir,
+            &apg_root,
+            &scan_config,
+            force,
+            collection,
+        ),
+        None => incremental::prepare(&project_dir, &apg_root, &scan_config, force),
+    });
     // Capture the previous database's snapshot once, past the fast-path return
     // and inside the blocking worktree lock: the read-only handle `capture`
     // opens is released before it returns, so the rebuild below can replace
@@ -477,8 +526,13 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     let tmp = temp_dir();
     std::fs::create_dir_all(&tmp).unwrap();
     let multi = languages.len() > 1;
-    let mut spools: Vec<(String, PathBuf)> = Vec::new();
+    // One ordered slot per language: each pooled pass writes its spools in
+    // place, so a language contributes exactly one stream in `languages` order
+    // regardless of worker completion order.
+    let mut spools = OrderedSpools::new(&languages);
     let mut failed: Vec<String> = Vec::new();
+    // The pool's concurrency bound, resolved once for both passes.
+    let frontend_bound = frontend_pool_bound_from_env();
 
     // Stage 1: every installed frontend runs over the whole base on every
     // changed-tree scan (full or incremental) — no per-language target filter.
@@ -491,17 +545,15 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     let mut phase = 1u32;
     let mut targets_rel = incremental.targets_rel.clone();
     loop {
-        for lang in &languages {
-            if !crate::frontends::should_spawn_language(warm_complete) {
-                if phase == 1 {
-                    log.ln(&format!(
-                        "[scan] {lang}: recorded scan at HEAD — frontend skipped (warm cache)"
-                    ));
-                }
-                continue;
-            }
-            match spawn_frontend_args(
-                lang,
+        if crate::frontends::should_spawn_language(warm_complete) {
+            // Run the WHOLE installed set through the pool. `run_frontend_batches`
+            // returns its per-language outcomes in `languages` order (worker
+            // completion order never leaks), so the timing entries and the
+            // failure list are recorded in canonical order; each `FrontendRun`
+            // carries the spawn's own elapsed time, measured inside its worker.
+            let runs = run_frontend_batches(
+                &languages,
+                frontend_bound,
                 &project_dir,
                 &ignore_paths,
                 multi,
@@ -510,15 +562,26 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                 phase,
                 config.as_ref().map(|c| &c.frontends),
                 &mut log,
-            )? {
-                Some(spool) => {
-                    // A stage-2 re-run replaces the language's stage-1 spool, so
-                    // each language contributes exactly one stream (no duplicate
-                    // emission / FQN collision).
-                    spools.retain(|(l, _)| l != lang);
-                    spools.push((lang.clone(), spool));
+            )?;
+            for (lang, run) in runs {
+                timing.frontend_entries.push((lang.clone(), run.elapsed));
+                match run.spool {
+                    // A stage-2 re-run replaces the language's stage-1 spool in
+                    // place, so each language contributes exactly one stream (no
+                    // duplicate emission / FQN collision).
+                    Some(spool) => spools.set(&lang, Some(spool)),
+                    // A failed re-spawn never erases that language's good
+                    // stage-1 spool: keep it and record the failure.
+                    None => failed.push(lang),
                 }
-                None => failed.push(lang.clone()),
+            }
+        } else if phase == 1 {
+            // Warm-complete hit: a pure reuse of the recorded row, so the pool
+            // is driven with ZERO spawns (never a per-language subset).
+            for lang in &languages {
+                log.ln(&format!(
+                    "[scan] {lang}: recorded scan at HEAD — frontend skipped (warm cache)"
+                ));
             }
         }
         if phase == 2 || incremental.full_scan.is_some() {
@@ -531,8 +594,9 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             } else {
                 languages.join(",")
             };
+            let phase1_spools = spools.streams_owned();
             let (phase1_graph, _) = ingest::ingest(
-                scanner_records(&spools[..], &git_state),
+                scanner_records(&phase1_spools, &git_state),
                 &ingest::IngestOptions {
                     blacklist: &[],
                     language: &phase1_lang,
@@ -623,16 +687,19 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     // state this scan ran under) leads the whole stream; the ingestor turns it
     // into the DB's `Scan` row.
     //
-    // The scanner stream is built by a helper (borrowing the spool paths) so
-    // it can be read twice: once for a pre-ingest that computes the scanned
-    // code-FQN universe (the honest renderer reuse for `ingest_tree`'s
-    // `implemented-by` validation), and once for the real pipeline.
-    // Ingest-assembly starts at the pre-ingest/universe work
-    // below and continues through `run_pipeline`'s own ingestion; the DB build
-    // after that in `run_pipeline` is the db-load phase.
+    // The scanner stream is built by a helper (borrowing the spool paths) so it
+    // can be read twice: once for the stage-1 signature pass and once for the
+    // real pipeline.
+    // Ingest-assembly starts at the universe work below and continues through
+    // `run_pipeline`'s own ingestion; the DB build after that in `run_pipeline`
+    // is the db-load phase.
     let assembly_start = std::time::Instant::now();
 
-    let records = scanner_records(&spools, &git_state);
+    // The final ordered spool set (stage 2 where it ran), one stream per
+    // language in `languages` order. Bound once so the pipeline consumes the
+    // same borrowed stream list.
+    let spool_streams = spools.streams_owned();
+    let records = scanner_records(&spool_streams, &git_state);
 
     // Cleanup span validation is per-language: keep the single-language value,
     // and disable it (by joining) for mixed scans where the check cannot be
@@ -643,122 +710,52 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         languages.join(",")
     };
 
-    // Pre-ingest the scanner stream to compute the scanned code-FQN universe
-    // `ingest_tree` validates `implemented-by` refs against (real → real).
+    // The scanned code-FQN universe `ingest_tree` validates `implemented-by`
+    // refs against (real → real). A FULL and an INCREMENTAL scan DEFER it to the
+    // in-ingest tail: the scanner stream builds the graph once,
+    // `ingest::scanned_universe` derives exactly this universe from that graph,
+    // and the tail resolves the layer tree against it before the single
+    // finalize — the stream is never consumed a second time. The warm path has
+    // no tail variant and still derives its own universe up front.
     //
-    // FULL-UNIVERSE SEAM: on the incremental path the spool
-    // holds only the re-emitted target facts, so a language skipped/emission-
-    // filtered this scan would vanish from the universe and `validate_code_refs`
-    // would falsely bail `spec drift`. Derive the FULL universe instead from the
-    // previous database's captured scanned universe (the sole full code-identity
-    // source) MINUS the delta's removed FQNs UNION the delta's emitted real code
-    // FQNs — never the target-only spool. On a full scan the full spool IS the
-    // universe.
+    // FULL-UNIVERSE SEAM: on the incremental path the spool holds only the
+    // re-emitted target facts, so a language skipped/emission-filtered this scan
+    // would vanish from the graph's universe and `validate_code_refs` would
+    // falsely bail `spec drift`. The delta tail derives the FULL universe from
+    // the previous database's captured scanned universe (the sole full
+    // code-identity source) MINUS the delta's removed FQNs UNION the delta
+    // graph's own emitted real code FQNs — never the target-only spool — and
+    // unions in the reused files' code FQNs.
     //
     // Warm-cache path: the spool is EMPTY (zero frontends) and
     // a fresh worktree has no local database, so derive the universe from the
     // shared store's re-based facts + module scaffolding — exactly the nodes the
     // warm assembly produces.
-    let scanned_code: BTreeSet<String> = if warm_complete {
+    let defer_layers = !warm_complete;
+    let scanned_code: Option<BTreeSet<String>> = if warm_complete {
         let warm_langs: BTreeSet<String> = languages.iter().cloned().collect();
-        warm_universe(
+        Some(warm_universe(
             &incremental.store_root,
             &incremental.cache_key,
             &incremental.manifest,
             &warm_langs,
-        )
-    } else if incremental.full_scan.is_some() {
-        let (pre, _) = ingest::ingest(
-            scanner_records(&spools, &git_state),
-            &ingest::IngestOptions {
-                blacklist: &[],
-                language: &cleanup_language,
-                config: config.as_ref(),
-                base: Some(&identity_base),
-                ignore: ignore.as_ref(),
-            },
-            None,
-        );
-        pre.nodes
-            .iter()
-            .filter(|(_, n)| {
-                matches!(
-                    n.kind,
-                    graph::NodeKind::Module
-                        | graph::NodeKind::Struct
-                        | graph::NodeKind::Function
-                        | graph::NodeKind::File
-                ) && n.status.is_none()
-            })
-            .map(|(f, _)| f.clone())
-            .collect()
+        ))
     } else {
-        // The delta's emitted real code FQNs: pre-ingest the target-only spool
-        // to discover exactly which FQNs this scan's frontends produced.
-        let (emitted, _) = ingest::ingest(
-            scanner_records(&spools, &git_state),
-            &ingest::IngestOptions {
-                blacklist: &[],
-                language: &cleanup_language,
-                config: config.as_ref(),
-                base: Some(&identity_base),
-                ignore: ignore.as_ref(),
-            },
-            None,
-        );
-        let emitted_fqns: BTreeSet<String> = emitted
-            .nodes
-            .iter()
-            .filter(|(_, n)| {
-                matches!(
-                    n.kind,
-                    graph::NodeKind::Module
-                        | graph::NodeKind::Struct
-                        | graph::NodeKind::Function
-                        | graph::NodeKind::File
-                ) && n.status.is_none()
-            })
-            .map(|(f, _)| f.clone())
-            .collect();
-        let mut universe = incremental::full_universe(&incremental, &emitted_fqns);
-        // The reused files' facts are spliced from the shared store, not
-        // re-emitted, so they contribute no spool FQNs. This checkout's previous
-        // database can lag the shared store (another worktree scanned ahead), so
-        // union in the reused units' own code FQNs — otherwise a reused file
-        // newer than the local database would drop out of the universe and
-        // falsely trip `spec drift`.
-        // Skipped when the local seed matches the store and every reused unit is
-        // already in the local database (the one-file rescan's O(files) decode).
-        // The index is loaded only once the keys match; an empty (or unreadable)
-        // index makes every reused file count as having a recorded unit, so each
-        // one is checked against `previous.scanned` and the union runs only if
-        // some reused file is missing from the local database.
-        let store = std::cell::OnceCell::new();
-        if let Some(plan) = &reuse_plan
-            && incremental::reuse_universe_needed(
-                incremental.previous.as_ref(),
-                incremental
-                    .previous
-                    .as_ref()
-                    .and_then(|p| p.content_key.as_deref()),
-                incremental.recorded_content_key.as_deref(),
-                &plan.files,
-                |lang, rel, oid| {
-                    let store: &cache::FactStore =
-                        store.get_or_init(|| cache::FactStore::at(plan.store_root.clone()).load());
-                    store.is_empty() || store.has_unit(lang, rel, oid, &plan.cache_key)
-                },
-            )
-        {
-            universe.extend(reuse_universe(
-                &plan.store_root,
-                &plan.cache_key,
-                &plan.files,
-                &plan.skipped_langs,
-            ));
-        }
-        universe
+        None
     };
+
+    // The incremental delta's universe base, taken before `pipeline_input` moves
+    // the captured previous scan into it: the previous database's scanned
+    // universe MINUS the delta's removed FQNs (`full_universe` with an empty
+    // emitted set). The delta tail unions in the delta graph's own emitted code
+    // FQNs and the reused files' universe, exactly as the retired pre-ingest
+    // composed it.
+    let delta_universe: Option<BTreeSet<String>> =
+        if !warm_complete && incremental.full_scan.is_none() {
+            Some(incremental::full_universe(&incremental, &BTreeSet::new()))
+        } else {
+            None
+        };
 
     // The whole-tree prune of `global.constraint.feedback-follows-its-target`:
     // a Feedback dies with its target, but only a scan that saw the WHOLE tree
@@ -814,23 +811,29 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
 
     // Ingest the durable `apg/layers/` tree into the new-model records,
     // validating pairing / code-refs / constraints (R14/R16) against the
-    // scanned graph and the planned-node universe.
-    let layers_records = layers::ingest_tree(&apg_root, &scanned_code, &planned)?;
-
-    if !layers_records.is_empty() || !transient_records.is_empty() {
-        log.ln(&format!(
-            "Layer tree + transient inputs: {} layer-node records, {} transient records",
-            layers_records.len(),
-            transient_records.len(),
-        ));
+    // scanned graph and the planned-node universe. The full and incremental
+    // paths DEFER this to the in-ingest tail below: they need the universe
+    // derived from the graph the ingest builds, so resolving it here would mean
+    // a second stream pass. The warm path resolves it up front from its
+    // pre-derived universe.
+    let mut layers_records: Vec<schema::Record> = Vec::new();
+    if let Some(scanned_code) = scanned_code.as_ref() {
+        layers_records = layers::ingest_tree(&apg_root, scanned_code, &planned)?;
+        if !layers_records.is_empty() || !transient_records.is_empty() {
+            log.ln(&format!(
+                "Layer tree + transient inputs: {} layer-node records, {} transient records",
+                layers_records.len(),
+                transient_records.len(),
+            ));
+        }
     }
-
-    let records = records.chain(layers_records).chain(transient_records);
 
     // The pipeline input: the store to splice cached facts from and to
     // record the completed scan back into THIS worktree's store rows. The store
     // is ALWAYS recorded (a full scan records the cold baseline the next scan
-    // diffs against); only `reuse` is `None` on the full path.
+    // diffs against); only `reuse` is `None` on the full path. Built before the
+    // tail so the tail's reused-file union reads the SAME captured previous
+    // scan and recorded content key, never a second read.
     let pipeline_input = if incremental.store_root.as_os_str().is_empty() {
         None
     } else {
@@ -856,6 +859,85 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         })
     };
 
+    // The deferred spec/plan tail on the full and incremental paths:
+    // `layers::ingest_tree` runs inside the single ingest, against the universe
+    // `scanned_universe` derives from the graph the scanner stream built, and its
+    // records plus the planned transient tail are appended into that same graph
+    // before the one finalize. On the incremental path the graph is the DELTA
+    // graph, so the tail composes the full universe from the pre-taken base, the
+    // delta graph's own emitted code FQNs and the reused files' universe. A
+    // layer/spec-identity error propagates out of the pipeline and fails the
+    // scan; no partial graph is written.
+    let mut authored = layers_records;
+    let tail_counts = std::cell::Cell::new((0usize, 0usize));
+    let tail: Option<ingest::TailProvider<'_>> = if defer_layers {
+        let apg_root = &apg_root;
+        let counts = &tail_counts;
+        let reuse_plan = reuse_plan.as_ref();
+        let previous = pipeline_input.as_ref().and_then(|i| i.previous.as_ref());
+        let recorded_key = pipeline_input
+            .as_ref()
+            .and_then(|i| i.recorded_content_key.as_deref());
+        Some(Box::new(
+            move |emitted: &ingest::ScannedUniverse| -> anyhow::Result<Vec<schema::Record>> {
+                let layers = match delta_universe {
+                    // The full path: the graph IS the whole scan, so its real
+                    // code FQNs are the universe.
+                    None => layers::ingest_tree(apg_root, emitted, &planned)?,
+                    Some(mut universe) => {
+                        universe.extend(emitted.iter().cloned());
+                        // The reused files' facts are spliced from the shared
+                        // store, not re-emitted, so they contribute no delta
+                        // graph FQNs. This checkout's previous database can lag
+                        // the shared store (another worktree scanned ahead), so
+                        // union in the reused units' own code FQNs — otherwise a
+                        // reused file newer than the local database would drop
+                        // out of the universe and falsely trip `spec drift`.
+                        // Skipped when the local seed matches the store and every
+                        // reused unit is already in the local database (the
+                        // one-file rescan's O(files) decode). The index is loaded
+                        // only once the keys match; an empty (or unreadable)
+                        // index makes every reused file count as having a
+                        // recorded unit, so each one is checked against
+                        // `previous.scanned` and the union runs only if some
+                        // reused file is missing from the local database.
+                        if let Some(plan) = reuse_plan {
+                            let store = std::cell::OnceCell::new();
+                            if incremental::reuse_universe_needed(
+                                previous,
+                                previous.and_then(|p| p.content_key.as_deref()),
+                                recorded_key,
+                                &plan.files,
+                                |lang, rel, oid| {
+                                    let store: &cache::FactStore = store.get_or_init(|| {
+                                        cache::FactStore::at(plan.store_root.clone()).load()
+                                    });
+                                    store.is_empty()
+                                        || store.has_unit(lang, rel, oid, &plan.cache_key)
+                                },
+                            ) {
+                                universe.extend(reuse_universe(
+                                    &plan.store_root,
+                                    &plan.cache_key,
+                                    &plan.files,
+                                    &plan.skipped_langs,
+                                ));
+                            }
+                        }
+                        layers::ingest_tree(apg_root, &universe, &planned)?
+                    }
+                };
+                counts.set((layers.len(), transient_records.len()));
+                Ok(layers.into_iter().chain(transient_records).collect())
+            },
+        ))
+    } else {
+        authored.extend(transient_records);
+        None
+    };
+
+    let records = records.chain(authored);
+
     timing.add(timing::Phase::IngestAssembly, assembly_start.elapsed());
     // The live progress stream belongs to the tree-scanning
     // path, so the emitter exists only past the fast-path return above —
@@ -866,17 +948,43 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
     let mut stderr = std::io::stderr();
     let mut progress = progress::Progress::new(gate, &mut stderr);
     progress.start();
-    let pipeline_timings = run_pipeline(
-        records,
-        &[],
-        &[],
-        &cleanup_language,
-        config.as_ref(),
-        pipeline_input.as_ref(),
-        Some(&identity_base),
-        &mut log,
-        Some(&mut progress),
-    )?;
+    let pipeline_timings = if defer_layers {
+        crate::pipeline::run_pipeline_impl(
+            records,
+            &[],
+            &[],
+            &cleanup_language,
+            config.as_ref(),
+            pipeline_input.as_ref(),
+            Some(&identity_base),
+            &mut log,
+            Some(&mut progress),
+            None,
+            tail,
+        )?
+    } else {
+        crate::run_pipeline(
+            records,
+            &[],
+            &[],
+            &cleanup_language,
+            config.as_ref(),
+            pipeline_input.as_ref(),
+            Some(&identity_base),
+            &mut log,
+            Some(&mut progress),
+        )?
+    };
+    // The deferred tail's record counts are known only once the ingest has
+    // resolved the layer tree against the graph it built.
+    if defer_layers {
+        let (layer_records, transient) = tail_counts.get();
+        if layer_records > 0 || transient > 0 {
+            log.ln(&format!(
+                "Layer tree + transient inputs: {layer_records} layer-node records, {transient} transient records"
+            ));
+        }
+    }
     // The record commit returned inside `run_pipeline`: clear the intent in its
     // own transaction, then run the collector in the collector's own — never
     // inside the record transaction. Both are best-effort cache hygiene: a

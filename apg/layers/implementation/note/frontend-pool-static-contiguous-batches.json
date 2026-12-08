@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "frontend-pool-static-contiguous-batches",
+  "body": "The frontend pool partitions the language list into contiguous static batches (`slice::chunks(bound)`), so one slow frontend delays the rest of its batch and there is no dynamic work-stealing to rebalance a pass. Upgrade to a work-stealing queue only if per-frontend spawn latency is observed to skew a batch.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.frontends.frontend_batches",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

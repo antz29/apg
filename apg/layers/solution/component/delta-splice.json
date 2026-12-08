@@ -44,6 +44,11 @@
       "kind": "realises",
       "target": "domain.service.incremental-delta-splice",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.scan-performance",
+      "properties": {}
     }
   ],
   "in": [

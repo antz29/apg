@@ -456,6 +456,157 @@ mod unit {
         assert!(!space.is_ignored("trailing"));
     }
 
+    /// [`matches_glob`] takes everything but `*` and `?` literally and
+    /// compares case-sensitively: an exact string matches, while a case change,
+    /// a differing character, a different length and a regex-flavoured `.`
+    /// (which is an ordinary character here) do not.
+    #[test]
+    fn matches_glob_is_literal_exact_and_case_sensitive() {
+        for (pattern, path) in [("src/main.rs", "src/main.rs"), ("a.b", "a.b"), ("é", "é")] {
+            assert!(matches_glob(pattern, path), "{pattern} must match {path}");
+        }
+        for (pattern, path) in [
+            ("src/main.rs", "src/Main.rs"),
+            ("src/main.rs", "src/main.rss"),
+            ("src/main.rs", "src/main.r"),
+            ("a.b", "axb"),
+            ("é", "e"),
+            ("abc", "abcd"),
+        ] {
+            assert!(
+                !matches_glob(pattern, path),
+                "{pattern} must not match {path}"
+            );
+        }
+    }
+
+    /// In [`matches_glob`] `*` spans any run including `/` (the whole remainder
+    /// of a path, so `src/*` reaches a nested file) and matches the empty run;
+    /// a mismatching tail still fails.
+    #[test]
+    fn matches_glob_star_spans_slash_and_matches_the_empty_run() {
+        for (pattern, path) in [
+            ("src/*.rs", "src/a/b.rs"),
+            ("src/*.rs", "src/main.rs"),
+            ("*.rs", "a/b/c.rs"),
+            ("a*b", "ab"),
+            ("a*b", "ax/yb"),
+            ("a*", "a"),
+            ("src/*", "src/a/b.rs"),
+            ("*", ""),
+        ] {
+            assert!(matches_glob(pattern, path), "{pattern} must match {path}");
+        }
+        for (pattern, path) in [
+            ("src/*.rs", "src/a/b.txt"),
+            ("src/*.rs", "src2/a.rs"),
+            ("a*b", ""),
+        ] {
+            assert!(
+                !matches_glob(pattern, path),
+                "{pattern} must not match {path}"
+            );
+        }
+    }
+
+    /// In [`matches_glob`] `?` matches exactly one character — a multi-byte
+    /// UTF-8 scalar counts as one — and never zero characters or part of a
+    /// character.
+    #[test]
+    fn matches_glob_question_matches_one_character_including_multibyte() {
+        for (pattern, path) in [
+            ("?at", "cat"),
+            ("?", "a"),
+            ("?", "é"),
+            ("?", "🦀"),
+            ("??", "éa"),
+            ("a?c", "aéc"),
+            ("?é", "éé"),
+        ] {
+            assert!(matches_glob(pattern, path), "{pattern} must match {path}");
+        }
+        for (pattern, path) in [
+            ("?at", "at"),
+            ("?at", "coat"),
+            ("?", ""),
+            ("??", "é"),
+            ("a?c", "ac"),
+            ("a?c", "aëéc"),
+        ] {
+            assert!(
+                !matches_glob(pattern, path),
+                "{pattern} must not match {path}"
+            );
+        }
+    }
+
+    /// [`matches_glob`] backtracks across multiple stars: `a*b*c` matches at
+    /// any split, consecutive stars behave like one, and a later required
+    /// literal that never appears fails rather than falsely matching.
+    #[test]
+    fn matches_glob_stars_backtrack_across_later_stars() {
+        for (pattern, path) in [
+            ("a*b*c", "aXXbYYc"),
+            ("a*b*c", "abc"),
+            ("a*b*c", "aYYcbZZc"),
+            ("**", "a/b"),
+            ("a**b", "ab"),
+            ("a**b", "a/x/b"),
+            ("*a*b", "xxaxxb"),
+        ] {
+            assert!(matches_glob(pattern, path), "{pattern} must match {path}");
+        }
+        for (pattern, path) in [
+            ("a*b*c", "aXXbYY"),
+            ("a*b*c", "aXXbYYcZ"),
+            ("a**b", "a/x/c"),
+            ("*a*b", "xxaxxc"),
+        ] {
+            assert!(
+                !matches_glob(pattern, path),
+                "{pattern} must not match {path}"
+            );
+        }
+    }
+
+    /// Empty and degenerate [`matches_glob`] patterns: the empty pattern
+    /// matches only the empty path, a lone `*` (and any run of stars) matches
+    /// everything including the empty run, a `?` never matches zero
+    /// characters, and a trailing star is absorbed.
+    #[test]
+    fn matches_glob_empty_and_star_only_edges() {
+        assert!(matches_glob("", ""));
+        assert!(!matches_glob("", "a"));
+        assert!(!matches_glob("", "/"));
+        assert!(matches_glob("*", ""));
+        assert!(matches_glob("*", "a/b/c"));
+        assert!(matches_glob("**", ""));
+        assert!(matches_glob("***", "a"));
+        assert!(matches_glob("*?", "a"));
+        assert!(!matches_glob("*?", ""));
+        assert!(matches_glob("a*", "abc"));
+        assert!(matches_glob("a*", "a"));
+        assert!(!matches_glob("a*", ""));
+        assert!(matches_glob("*a", "a"));
+        assert!(!matches_glob("*a", ""));
+    }
+
+    /// [`matches_glob`] reads a simple glob, not gitignore syntax: `/` is an
+    /// ordinary character (no anchoring), `!` is literal (no negation) and
+    /// `[...]` is literal (no character class), so only `*` and `?` are
+    /// special.
+    #[test]
+    fn matches_glob_reads_glob_syntax_not_gitignore() {
+        assert!(matches_glob("/x", "/x"));
+        assert!(!matches_glob("/x", "x"));
+        assert!(matches_glob("!keep.log", "!keep.log"));
+        assert!(!matches_glob("!keep.log", "keep.log"));
+        assert!(matches_glob("[abc].txt", "[abc].txt"));
+        assert!(!matches_glob("[abc].txt", "a.txt"));
+        assert!(matches_glob("^a$", "^a$"));
+        assert!(!matches_glob("^a$", "a"));
+    }
+
     /// The additive `ignore` config key: an absent key deserializes to an empty
     /// list that excludes nothing, and a present list round-trips into the
     /// matcher. Pure `serde_json::from_str` — no filesystem.

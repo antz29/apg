@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "one-status-collection-yields-clean-and-content-key",
-  "body": "A checkout's cleanliness and content key both derive from one git status collection taken with the recursion-enabled untracked options, and cleanliness is that collection's emptiness.",
+  "body": "A scan takes one git status collection with the recursion-enabled untracked options, and its cleanliness, content key, delta and manifest all derive from that one collection.",
   "properties": {
     "feature": "scan-change-identity"
   },

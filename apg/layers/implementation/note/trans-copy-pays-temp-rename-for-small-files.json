@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "trans-copy-pays-temp-rename-for-small-files",
+  "body": "Every regular `.trans` artifact now pays `clone_or_copy`'s per-file same-directory temp plus `rename` (two extra syscalls); only `db.lbug` is large enough to benefit from the copy-on-write clone, so the tiny config/log/plan files are slightly slower than a bare `std::fs::copy`. Upgrade by restricting the helper to files above a size threshold if `.trans` ever accretes many small files.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.start.copy_trans_contents",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

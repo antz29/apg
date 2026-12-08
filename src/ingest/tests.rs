@@ -40,6 +40,20 @@ fn fqns(decls: &[FuncDecl]) -> HashMap<String, String> {
     render_function_fqns(decls).into_iter().collect()
 }
 
+/// Inserts one hand-built node into an in-memory [`Graph`], so the
+/// [`scanned_universe`] tests compose a graph directly instead of driving the
+/// ingest pipeline (no filesystem, database, git or process).
+fn add_node(graph: &mut Graph, fqn: &str, kind: NodeKind, status: Option<&str>) {
+    graph.nodes.insert(
+        fqn.to_string(),
+        Node {
+            kind,
+            status: status.map(str::to_string),
+            ..Node::default()
+        },
+    );
+}
+
 mod unit {
     use super::*;
 
@@ -1718,6 +1732,176 @@ mod unit {
         assert!(!graph.nodes.contains_key(vanished_fn));
         assert!(!graph.nodes.contains_key(vanished_call_target));
         assert!(!graph.nodes.contains_key(vanished_use_target));
+    }
+
+    /// [`scanned_universe`] keeps exactly the real code FQNs it is handed —
+    /// one `Module`, `File`, `Struct` and `Function` — and nothing else. The
+    /// returned `BTreeSet` is sorted and unique, so building the same node set
+    /// in reverse order yields the identical universe.
+    #[test]
+    fn scanned_universe_returns_exactly_the_real_code_fqns() {
+        let nodes = [
+            ("rust.apg", NodeKind::Module),
+            ("src/ingest/mod.rs", NodeKind::File),
+            ("rust.apg.ingest.Finalizer", NodeKind::Struct),
+            ("rust.apg.ingest.scanned_universe", NodeKind::Function),
+        ];
+
+        let mut graph = Graph::default();
+        for (fqn, kind) in nodes {
+            add_node(&mut graph, fqn, kind, None);
+        }
+        let expected: BTreeSet<String> = nodes.iter().map(|(fqn, _)| fqn.to_string()).collect();
+
+        assert_eq!(scanned_universe(&graph), expected);
+
+        // Order-independence: the same nodes inserted in reverse are the same set.
+        let mut reversed = Graph::default();
+        for (fqn, kind) in nodes.into_iter().rev() {
+            add_node(&mut reversed, fqn, kind, None);
+        }
+        assert_eq!(scanned_universe(&reversed), expected);
+    }
+
+    /// A `status: planned` placeholder is code a scan did not emit, so every
+    /// planned kind is excluded while the real nodes stay.
+    #[test]
+    fn scanned_universe_excludes_planned_placeholders() {
+        let mut graph = Graph::default();
+        add_node(&mut graph, "rust.apg", NodeKind::Module, None);
+        add_node(
+            &mut graph,
+            "rust.apg.planned_mod",
+            NodeKind::Module,
+            Some("planned"),
+        );
+        add_node(&mut graph, "src/apg.rs", NodeKind::File, Some("planned"));
+        add_node(&mut graph, "rust.apg.real.Type", NodeKind::Struct, None);
+        add_node(
+            &mut graph,
+            "rust.apg.real.Type.method",
+            NodeKind::Function,
+            Some("planned"),
+        );
+
+        let universe = scanned_universe(&graph);
+
+        assert_eq!(
+            universe,
+            ["rust.apg", "rust.apg.real.Type"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<BTreeSet<_>>()
+        );
+        assert!(!universe.contains("rust.apg.planned_mod"));
+        assert!(!universe.contains("src/apg.rs"));
+        assert!(!universe.contains("rust.apg.real.Type.method"));
+    }
+
+    /// The non-code graph nodes — a `Language` root, `UnresolvedTarget`
+    /// placeholders, and every authored spec/plan/feedback kind — are excluded,
+    /// leaving only the real code FQNs.
+    #[test]
+    fn scanned_universe_excludes_language_unresolved_and_authored_nodes() {
+        let mut graph = Graph::default();
+        for (fqn, kind) in [
+            ("rust.apg", NodeKind::Module),
+            ("src/ingest/mod.rs", NodeKind::File),
+            ("rust", NodeKind::Language),
+            ("fmt.Errorf", NodeKind::UnresolvedTarget),
+            ("requirements.requirement.scan-speed", NodeKind::Requirement),
+            ("domain.service.ingest", NodeKind::Service),
+            ("solution.component.ingestor", NodeKind::Component),
+            ("global.constraint.lazy", NodeKind::Constraint),
+            ("implementation.note.scan-speed", NodeKind::Note),
+            ("demo", NodeKind::Plan),
+            ("demo/plan.phase-01", NodeKind::PlanPhase),
+            ("demo/plan.phase-01.task-1", NodeKind::Task),
+            ("demo/feedback-1", NodeKind::Feedback),
+        ] {
+            add_node(&mut graph, fqn, kind, None);
+        }
+
+        assert_eq!(
+            scanned_universe(&graph),
+            ["rust.apg", "src/ingest/mod.rs"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<BTreeSet<_>>()
+        );
+    }
+
+    /// `admit_module` keeps the arrival order and never sorts: three roots
+    /// admitted out of lexicographic order land in exactly the order they were
+    /// seen, and each admission reports `true`.
+    #[test]
+    fn admit_module_keeps_first_seen_order_not_sorted() {
+        let mut admitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut modules: Vec<String> = Vec::new();
+
+        for root in ["go.z", "go.a", "go.m"] {
+            assert!(
+                admit_module(&mut admitted, &mut modules, root.to_string()),
+                "{root} is a new root and must be admitted"
+            );
+        }
+
+        assert_eq!(modules, ["go.z", "go.a", "go.m"]);
+    }
+
+    /// A repeated root is admitted exactly once: the repeat returns `false`,
+    /// the list length is unchanged, no duplicate exists, and the other roots'
+    /// order is untouched.
+    #[test]
+    fn admit_module_admits_a_repeated_root_once() {
+        let mut admitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut modules: Vec<String> = Vec::new();
+        for root in ["go.a", "go.m", "go.z"] {
+            assert!(admit_module(&mut admitted, &mut modules, root.to_string()));
+        }
+
+        assert!(!admit_module(
+            &mut admitted,
+            &mut modules,
+            "go.m".to_string()
+        ));
+        assert!(!admit_module(
+            &mut admitted,
+            &mut modules,
+            "go.m".to_string()
+        ));
+
+        assert_eq!(modules.len(), 3);
+        assert_eq!(modules, ["go.a", "go.m", "go.z"]);
+        assert_eq!(modules.iter().filter(|m| *m == "go.m").count(), 1);
+    }
+
+    /// A mixed sequence of new and repeated roots leaves `modules` in
+    /// first-occurrence order and `admitted` holding exactly the distinct
+    /// roots.
+    #[test]
+    fn admit_module_mixed_sequence_keeps_first_occurrence_order() {
+        let mut admitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut modules: Vec<String> = Vec::new();
+
+        let mut results = Vec::new();
+        for root in ["go.z", "go.a", "go.z", "go.m", "go.a", "go.z"] {
+            results.push(admit_module(&mut admitted, &mut modules, root.to_string()));
+        }
+
+        assert_eq!(
+            results,
+            [true, true, false, true, false, false],
+            "only a root's first occurrence is newly admitted"
+        );
+        assert_eq!(modules, ["go.z", "go.a", "go.m"]);
+        assert_eq!(
+            admitted,
+            ["go.z", "go.a", "go.m"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<std::collections::HashSet<_>>()
+        );
     }
 }
 

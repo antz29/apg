@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "clone-or-copy-crash-leaves-temp-file",
+  "body": "`clone_or_copy` stages through a pid+nanos temp sibling and renames it into place, so a process crash between the clone/copy and the rename leaves one stray `.*.copy-*.tmp` file in `apg/.trans` (harmless to correctness and freshness). Upgrade to a sweep or startup cleanup if stale staging files are ever observed accumulating.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.splice.seed.clone_or_copy",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

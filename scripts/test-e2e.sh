@@ -33,6 +33,13 @@
 # CARGO_TARGET_DIR, else the main checkout's `target/` — and the process exits
 # non-zero if any binary fails.
 #
+# PINNED-SCALE SERIAL PASS
+# The contention-sensitive pinned-scale acceptances (E2E_PINNED_SCALE_SCENARIOS)
+# measure wall clock, so they must not share the host with the concurrent pool.
+# The pool skips them and a serial pass afterwards runs each alone, one binary
+# at a time, at --test-threads=1 with --nocapture so the measured wall reaches
+# the log. A scenario named by an incoming --exclude is skipped there too.
+#
 # macOS default bash 3.2 has no `wait -n`, so the pool waits on specific pids.
 set -euo pipefail
 
@@ -50,6 +57,15 @@ LOG_DIR="$TARGET_DIR/e2e-logs"
 # address space at libtest's default parallelism. Extend this space-separated
 # list as new heavy crates appear.
 E2E_HEAVY_BINARIES="splice_e2e"
+
+# Contention-sensitive pinned-scale scenarios — their wall-clock acceptances
+# (e.g. the 60 s one-file-rescan bound) are measured, so the pool skips each one
+# and the serial pass after the pool runs it alone at --test-threads=1 with
+# --nocapture. `<binary>:<test-substring>`; later phases extend these tests, so
+# keying by name covers them. Extend this newline-separated list as new
+# measured acceptances appear.
+E2E_PINNED_SCALE_SCENARIOS="main_e2e:acceptance_cold_forced_scan_stays_under_the_value_threshold
+main_e2e:acceptance_one_file_rescan_stays_under_the_value_threshold"
 
 usage() {
   cat <<'EOF'
@@ -220,6 +236,29 @@ is_heavy() {
   return 1
 }
 
+# A pinned-scale scenario is excluded exactly as the pool excludes any test: the
+# whole binary named (`<binary>`) or a `<binary>:<substring>` whose substring is
+# contained in the test name (libtest --skip semantics).
+is_scenario_excluded() {
+  local bin=$1 test=$2 k=0 entry eb skip
+  while [ "$k" -lt "${#EXCLUDES[@]}" ]; do
+    entry=${EXCLUDES[$k]}
+    k=$((k + 1))
+    eb=${entry%%:*}
+    if [ "$eb" != "$bin" ]; then continue; fi
+    case "$entry" in
+      "$bin") return 0 ;;
+      "$bin":*)
+        skip=${entry#"$bin":}
+        if [ -n "$skip" ]; then
+          case "$test" in *"$skip"*) return 0 ;; esac
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
 run_one() {
   local name=$1 exe=$2 threads=$3 skips=$4
   local log="$LOG_DIR/$name.log" status="$LOG_DIR/$name.status"
@@ -265,6 +304,15 @@ while [ "$i" -lt "${#BINS[@]}" ]; do
     continue
   fi
 
+  # The pinned-scale scenarios for this binary move to the serial pass below,
+  # never the pool: their wall-clock bounds must not compete with the pool.
+  for pentry in $E2E_PINNED_SCALE_SCENARIOS; do
+    pbin=${pentry%%:*}
+    if [ "$pbin" = "$name" ]; then
+      skips="${skips}${pentry#*:}"$'\n'
+    fi
+  done
+
   threads=$THREADS
   if is_heavy "$name" && [ "$threads" -gt 2 ]; then
     threads=2
@@ -287,6 +335,42 @@ while [ "$active" -gt 0 ]; do
 done
 
 failed=0
+
+# Serial pinned-scale pass: one binary at a time, --test-threads=1 and
+# --nocapture, so each measured wall reaches its log with no pool load behind
+# it. The pool skipped these scenarios; an incoming --exclude still skips them
+# here (the hermetic --e2e selection names both). Failures surface in the
+# summary below, whose status files carry the result.
+printf '\n=== e2e runner: pinned-scale serial pass (threads=1, --nocapture) ===\n'
+for entry in $E2E_PINNED_SCALE_SCENARIOS; do
+  pbin=${entry%%:*}
+  ptest=${entry#*:}
+  pexe=""
+  k=0
+  while [ "$k" -lt "${#BINS[@]}" ]; do
+    if [ "${BINS[$k]}" = "$pbin" ]; then
+      pexe=${EXES[$k]}
+      break
+    fi
+    k=$((k + 1))
+  done
+  if [ -z "$pexe" ]; then
+    printf '  skip  %-20s (binary not discovered)\n' "$pbin:$ptest"
+    continue
+  fi
+  if is_scenario_excluded "$pbin" "$ptest"; then
+    printf '  skip  %-20s (--exclude)\n' "$pbin:$ptest"
+    continue
+  fi
+  plog="$LOG_DIR/$pbin.pinned-scale-$ptest.log"
+  pstatus="$LOG_DIR/$pbin.pinned-scale-$ptest.status"
+  printf '=== %s:%s (serial, 1 thread) ===\n' "$pbin" "$ptest" >"$plog"
+  prc=0
+  "$pexe" "e2e::$ptest" --ignored --test-threads=1 --nocapture >>"$plog" 2>&1 || prc=$?
+  printf '\n[test-e2e] exit %s\n' "$prc" >>"$plog"
+  printf '%s\n' "$prc" >"$pstatus"
+done
+
 printf '\n=== e2e summary ===\n'
 i=0
 while [ "$i" -lt "${#BINS[@]}" ]; do
@@ -305,6 +389,25 @@ while [ "$i" -lt "${#BINS[@]}" ]; do
   else
     failed=1
     printf '  %-8s %-20s log: %s (exit %s)\n' FAILED "$name" "$log" "$rc"
+  fi
+done
+
+# Pinned-scale serial-pass results (a missing status means it was skipped).
+for entry in $E2E_PINNED_SCALE_SCENARIOS; do
+  pbin=${entry%%:*}
+  ptest=${entry#*:}
+  plog="$LOG_DIR/$pbin.pinned-scale-$ptest.log"
+  pstatus="$LOG_DIR/$pbin.pinned-scale-$ptest.status"
+  if [ ! -f "$pstatus" ]; then
+    printf '  %-8s %-20s (pinned-scale, skipped)\n' skipped "$pbin:$ptest"
+    continue
+  fi
+  read -r prc <"$pstatus" || prc=1
+  if [ "$prc" -eq 0 ]; then
+    printf '  %-8s %-20s log: %s\n' passed "$pbin:$ptest" "$plog"
+  else
+    failed=1
+    printf '  %-8s %-20s log: %s (exit %s)\n' FAILED "$pbin:$ptest" "$plog" "$prc"
   fi
 done
 

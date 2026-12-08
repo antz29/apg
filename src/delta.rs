@@ -24,6 +24,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{CacheKey, FactStore, Manifest, ScanConfigKey, worktree_id};
+use crate::git::state::{RepoStatusSource, StatusCollection, StatusSource};
 
 /// The three status sets a git delta resolves to, plus the rename pairs. Paths
 /// are checkout-relative (`/`-separated).
@@ -329,8 +330,40 @@ pub fn full_scan_reason(
 /// committed `diff --name-status -M` PLUS the index/working-tree/untracked
 /// status. `recorded_sha` must be an ancestor of HEAD (the caller checks
 /// [`full_scan_reason`] first).
+///
+/// This is the standalone, one-collection reference: it captures a single
+/// [`StatusCollection`] through the same recursion-enabled,
+/// rename-detection-off walk the content key folds, then delegates to
+/// [`compute_with_status`]. A caller that already holds that collection (the
+/// scan's one capture) feeds it straight to [`compute_with_status`] instead.
 pub fn compute(apg_root: &Path, recorded_sha: &str) -> anyhow::Result<Delta> {
     let repo = git2::Repository::discover(apg_root)?;
+    let status = RepoStatusSource::scan(&repo)
+        .capture()
+        .ok_or_else(|| anyhow::anyhow!("git status: capture failed"))?;
+    compute_in_repo(&repo, recorded_sha, &status)
+}
+
+/// Computes the same delta from the recorded commit to the current tree, but
+/// takes the index/working-tree/untracked half from the caller's already
+/// captured [`StatusCollection`] — no second status walk. The committed half is
+/// the identical `diff --name-status -M` the standalone [`compute`] runs.
+pub fn compute_with_status(
+    apg_root: &Path,
+    recorded_sha: &str,
+    status: &StatusCollection,
+) -> anyhow::Result<Delta> {
+    let repo = git2::Repository::discover(apg_root)?;
+    compute_in_repo(&repo, recorded_sha, status)
+}
+
+/// The committed + status delta over an already-discovered repository and a
+/// captured status collection.
+fn compute_in_repo(
+    repo: &git2::Repository,
+    recorded_sha: &str,
+    status: &StatusCollection,
+) -> anyhow::Result<Delta> {
     let mut delta = Delta::default();
 
     // 1. Committed changes: recorded tree -> HEAD tree, with rename detection.
@@ -358,32 +391,37 @@ pub fn compute(apg_root: &Path, recorded_sha: &str) -> anyhow::Result<Delta> {
         );
     }
 
-    // 2. Index/working-tree/untracked state (`git status --porcelain`).
-    let mut sopts = git2::StatusOptions::new();
-    sopts
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
-    let statuses = repo.statuses(Some(&mut sopts))?;
-    for entry in statuses.iter() {
-        let s = entry.status();
-        let path = entry.path().unwrap_or_default().to_string();
-        // A rename's old path comes from the head→index or index→workdir diff.
-        let rename_old = entry
-            .head_to_index()
-            .or_else(|| entry.index_to_workdir())
-            .and_then(|d| {
-                if d.status() == git2::Delta::Renamed {
-                    d.old_file().path().map(|p| p.to_string_lossy().to_string())
-                } else {
-                    None
-                }
-            });
+    // 2. Index/working-tree/untracked state (`git status --porcelain`), folded
+    //    from the caller's captured collection — pure, no second status walk.
+    fold_status_into(&mut delta, status);
+
+    // A path can appear in both the committed diff and the status (e.g. a file
+    // deleted in a commit then re-added untracked). Normalise so a path is not
+    // both removed and added: the working-tree status wins (it is the present
+    // truth).
+    for p in delta.added.clone() {
+        delta.removed.remove(&p);
+    }
+    Ok(delta)
+}
+
+/// The pure status-entry fold: a captured collection's index/working-tree/
+/// untracked state into `delta`. No repository, index or filesystem access.
+///
+/// Rename detection is off for every collection the scan captures, so a real
+/// rename arrives as the flattened delete+add pair and `renames` is inert
+/// parity data; when an old path is present it is carried as the renamed pair,
+/// exactly as the pre-collection status loop did.
+fn fold_status_into(delta: &mut Delta, status: &StatusCollection) {
+    for entry in &status.entries {
+        let s = git2::Status::from_bits_truncate(entry.bits);
+        let path = &entry.path;
         if s.intersects(git2::Status::INDEX_RENAMED | git2::Status::WT_RENAMED) {
-            if let Some(old) = rename_old {
-                delta.renamed.push((old, path.clone()));
-            } else {
-                delta.modified.insert(path.clone());
+            match status.renames.iter().find(|r| &r.path == path) {
+                Some(rename) => delta.renamed.push((rename.old.clone(), path.clone())),
+                None => {
+                    delta.modified.insert(path.clone());
+                }
             }
         } else if s.intersects(git2::Status::INDEX_NEW | git2::Status::WT_NEW) {
             delta.added.insert(path.clone());
@@ -399,15 +437,6 @@ pub fn compute(apg_root: &Path, recorded_sha: &str) -> anyhow::Result<Delta> {
             delta.modified.insert(path.clone());
         }
     }
-
-    // A path can appear in both the committed diff and the status (e.g. a file
-    // deleted in a commit then re-added untracked). Normalise so a path is not
-    // both removed and added: the working-tree status wins (it is the present
-    // truth).
-    for p in delta.added.clone() {
-        delta.removed.remove(&p);
-    }
-    Ok(delta)
 }
 
 /// The incremental plan: the full-scan reason (if any) plus the git delta when
@@ -432,8 +461,30 @@ impl Plan {
 
 /// The one entry point the scan orchestration uses: evaluate the fallbacks,
 /// then compute the delta (or report the full-scan reason), or report the
-/// recorded-HEAD warm-cache condition.
+/// recorded-HEAD warm-cache condition. The standalone, one-collection
+/// reference — it captures its own status collection.
 pub fn plan(apg_root: &Path, store_root: Option<&Path>, config: &ScanConfigKey) -> Plan {
+    plan_impl(apg_root, store_root, config, None)
+}
+
+/// The collection-fed [`plan`]: identical except the delta's status half comes
+/// from the caller's already-captured [`StatusCollection`], so a scan that
+/// captured one collection performs no second status walk.
+pub fn plan_with_status(
+    apg_root: &Path,
+    store_root: Option<&Path>,
+    config: &ScanConfigKey,
+    status: &StatusCollection,
+) -> Plan {
+    plan_impl(apg_root, store_root, config, Some(status))
+}
+
+fn plan_impl(
+    apg_root: &Path,
+    store_root: Option<&Path>,
+    config: &ScanConfigKey,
+    status: Option<&StatusCollection>,
+) -> Plan {
     let current_key = CacheKey::compute(config);
     let (record, verdict) = scan_state(apg_root, store_root, &current_key);
     match verdict {
@@ -449,9 +500,13 @@ pub fn plan(apg_root: &Path, store_root: Option<&Path>, config: &ScanConfigKey) 
         },
         ScanVerdict::Incremental => {
             // The verdict guarantees a record; an unreadable sha/commit is a
-            // full-scan (`compute` errors -> DeltaUnavailable).
+            // full-scan (`compute*` errors -> DeltaUnavailable).
             let sha = record.map(|r| r.sha).unwrap_or_default();
-            match compute(apg_root, &sha) {
+            let delta = match status {
+                Some(status) => compute_with_status(apg_root, &sha, status),
+                None => compute(apg_root, &sha),
+            };
+            match delta {
                 Ok(delta) => Plan {
                     delta: Some(delta),
                     full_scan: None,

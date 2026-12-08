@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "cold-forced-scan-completes-within-budget",
+  "body": "A cold forced scan of this repository completes within thirty seconds, with every installed frontend running over the whole ignore-scoped base tree.",
+  "properties": {
+    "feature": "scan-performance"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-performance",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    }
+  ]
+}

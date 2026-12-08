@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "matches-glob-reads-glob-syntax-not-gitignore",
-  "body": "This matcher spans `/` with `*` and treats only `*` and `?` as special, so it reads a simple glob rather than gitignore syntax with anchoring, negation and a directory-only rule.",
+  "body": "This matcher spans `/` with `*` and treats only `*` and `?` as special, so it reads a simple glob rather than gitignore syntax with anchoring, negation and a directory-only rule. It keeps the original worst-case quadratic backtracking (many `*segment` groups against a long path; patterns are short frontend globs, so it is not reclaimed — upgrade to a linear-time matcher only if user-supplied ignore lists can grow long or adversarial). `?` matches one Unicode scalar value, not one grapheme cluster, so a combining sequence (e.g. `e` + U+0301) consumes two `?` — upgrade only if user-facing globs must treat a grapheme cluster as one character.",
   "properties": {},
   "out": [
     {

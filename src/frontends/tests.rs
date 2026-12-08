@@ -1,5 +1,36 @@
 use super::*;
 
+/// Distinct language names for a batch-policy fixture: `lang0 .. lang(n-1)`.
+fn language_names(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("lang{i}")).collect()
+}
+
+/// The `(language, spool-path)` pairs a materialisation must yield for
+/// `languages`, whose slots carry `spools` (`None` = an absent stream), in
+/// `languages` order — the expected [`OrderedSpools::streams_owned`] shape.
+fn expected_streams(languages: &[String], spools: &[Option<&str>]) -> Vec<(String, PathBuf)> {
+    languages
+        .iter()
+        .zip(spools)
+        .filter_map(|(language, spool)| spool.map(|p| (language.clone(), PathBuf::from(p))))
+        .collect()
+}
+
+/// Assert the spool set materialises exactly `expected` in order through both
+/// [`OrderedSpools::streams`] and [`OrderedSpools::streams_owned`].
+fn assert_streams(spools: &OrderedSpools, expected: &[(String, PathBuf)]) {
+    let owned = spools.streams_owned();
+    assert_eq!(
+        owned, expected,
+        "streams_owned must yield the expected order"
+    );
+    let borrowed: Vec<(String, PathBuf)> = spools
+        .streams()
+        .map(|(language, path)| (language.to_string(), path.to_path_buf()))
+        .collect();
+    assert_eq!(borrowed, expected, "streams must yield the expected order");
+}
+
 mod unit {
     use super::*;
 
@@ -293,6 +324,236 @@ mod unit {
         assert!(
             matches!(claim_owner("foo.bin", &[]), ClaimOwner::Unclaimed),
             "an empty stream slice claims nothing"
+        );
+    }
+
+    /// The batch policy partitions a language list into contiguous chunks: every
+    /// language appears exactly once, in source order, and no batch exceeds the
+    /// effective bound (`bound == 0` is treated as `1`, a bound above the count
+    /// yields one batch).
+    #[test]
+    fn frontend_batches_partition_languages_once_in_source_order_within_the_bound() {
+        for (count, bound) in [
+            (1usize, 1usize),
+            (5, 1),
+            (7, 3), // a prime count not divisible by the bound
+            (12, 4),
+            (6, 4),
+            (3, 9), // bound > count
+            (6, 0), // 0 is treated as 1
+        ] {
+            let languages = language_names(count);
+            let batches = frontend_batches(&languages, bound);
+            let flattened: Vec<String> = batches.iter().flatten().cloned().collect();
+            assert_eq!(
+                flattened, languages,
+                "count={count} bound={bound}: batches do not reproduce the source order"
+            );
+            // Distinct names make the multiset check exact.
+            let mut seen = std::collections::BTreeSet::new();
+            for language in &flattened {
+                assert!(
+                    seen.insert(language.clone()),
+                    "count={count} bound={bound}: {language} appears more than once"
+                );
+            }
+            let effective = bound.max(1);
+            for batch in &batches {
+                assert!(
+                    !batch.is_empty() && batch.len() <= effective,
+                    "count={count} bound={bound}: a batch of {} is outside 1..={effective}",
+                    batch.len()
+                );
+            }
+            assert_eq!(
+                batches.iter().map(Vec::len).sum::<usize>(),
+                count,
+                "count={count} bound={bound}: a language was lost or duplicated"
+            );
+        }
+    }
+
+    /// An empty language list yields no batches at all — never one empty batch,
+    /// whatever the bound.
+    #[test]
+    fn frontend_batches_of_an_empty_language_list_are_empty() {
+        for bound in [0usize, 1, 4, 99] {
+            assert!(
+                frontend_batches(&[], bound).is_empty(),
+                "bound={bound}: an empty language list must yield no batches"
+            );
+        }
+    }
+
+    /// The absent override (`None`) falls to the machine-derived bound, which is
+    /// always inside `1..=FRONTEND_POOL_MAX`; no CPU count is hard-coded, and
+    /// the unit tier never touches the process environment.
+    #[test]
+    fn frontend_pool_bound_absent_uses_the_derived_bound_within_the_pool_ceiling() {
+        let derived = frontend_pool_bound(None);
+        assert!(
+            (1..=FRONTEND_POOL_MAX).contains(&derived),
+            "the derived bound {derived} is outside 1..={FRONTEND_POOL_MAX}"
+        );
+    }
+
+    /// Every non-positive or unparseable override value falls back to the same
+    /// machine-derived bound as an absent one: never a panic, never a zero
+    /// bound.
+    #[test]
+    fn frontend_pool_bound_non_positive_or_unparseable_falls_back_to_the_derived_bound() {
+        let derived = frontend_pool_bound(None);
+        for value in ["abc", "", "0", "-3", "  ", "999999999999999999999999999999"] {
+            let bound = frontend_pool_bound(Some(value));
+            assert_eq!(bound, derived, "{value:?} must fall to the derived bound");
+            assert!(bound >= 1, "{value:?} produced a zero bound");
+        }
+    }
+
+    /// A positive override value is clamped into `1..=FRONTEND_POOL_MAX`: `1`
+    /// stays `1`, `3` and `4` are inside the ceiling, and `99` caps at it.
+    #[test]
+    fn frontend_pool_bound_positive_values_clamp_into_the_pool_ceiling() {
+        assert_eq!(frontend_pool_bound(Some("1")), 1);
+        for value in ["3", "4", "99"] {
+            let bound = frontend_pool_bound(Some(value));
+            assert!(
+                (1..=FRONTEND_POOL_MAX).contains(&bound),
+                "{value:?} produced {bound}, outside 1..={FRONTEND_POOL_MAX}"
+            );
+        }
+        assert_eq!(frontend_pool_bound(Some("4")), 4);
+        assert_eq!(frontend_pool_bound(Some("99")), FRONTEND_POOL_MAX);
+        assert_eq!(
+            frontend_pool_bound(Some(" 4 ")),
+            4,
+            "surrounding whitespace is trimmed"
+        );
+    }
+
+    /// The slots are materialised in the constructor's `languages` order, never
+    /// insertion order: setting the third language first, then the first, then
+    /// the second still yields `lang0, lang1, lang2`.
+    #[test]
+    fn ordered_spools_yield_streams_in_languages_order_not_insertion_order() {
+        let languages = language_names(3);
+        let mut spools = OrderedSpools::new(&languages);
+        spools.set(&languages[2], Some(PathBuf::from("spool-lang2")));
+        spools.set(&languages[0], Some(PathBuf::from("spool-lang0")));
+        spools.set(&languages[1], Some(PathBuf::from("spool-lang1")));
+        assert_streams(
+            &spools,
+            &expected_streams(
+                &languages,
+                &[
+                    Some("spool-lang0"),
+                    Some("spool-lang1"),
+                    Some("spool-lang2"),
+                ],
+            ),
+        );
+    }
+
+    /// Setting each language once yields exactly one stream per language — none
+    /// duplicated, none missing — in `languages` order.
+    #[test]
+    fn ordered_spools_hold_exactly_one_stream_per_language() {
+        let languages = language_names(5);
+        let mut spools = OrderedSpools::new(&languages);
+        for language in &languages {
+            spools.set(language, Some(PathBuf::from(format!("spool-{language}"))));
+        }
+        let streams = spools.streams_owned();
+        assert_eq!(
+            streams.len(),
+            languages.len(),
+            "one set language must yield exactly one stream"
+        );
+        let names: Vec<&str> = spools.streams().map(|(language, _)| language).collect();
+        let unique: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(names.len(), unique.len(), "a language stream repeated");
+        assert_eq!(
+            unique.len(),
+            languages.len(),
+            "a language stream is missing"
+        );
+        assert_streams(
+            &spools,
+            &expected_streams(
+                &languages,
+                &[
+                    Some("spool-lang0"),
+                    Some("spool-lang1"),
+                    Some("spool-lang2"),
+                    Some("spool-lang3"),
+                    Some("spool-lang4"),
+                ],
+            ),
+        );
+    }
+
+    /// A stage-2 re-set of one language replaces that slot in place: the yield
+    /// still holds exactly one entry for it, carrying the newer spool, with the
+    /// count and the other languages unchanged — never an appended second copy.
+    #[test]
+    fn ordered_spools_set_replaces_a_language_slot_in_place() {
+        let languages = language_names(3);
+        let mut spools = OrderedSpools::new(&languages);
+        for language in &languages {
+            spools.set(language, Some(PathBuf::from(format!("stage1-{language}"))));
+        }
+        spools.set(&languages[1], Some(PathBuf::from("stage2-lang1")));
+        assert_streams(
+            &spools,
+            &expected_streams(
+                &languages,
+                &[
+                    Some("stage1-lang0"),
+                    Some("stage2-lang1"),
+                    Some("stage1-lang2"),
+                ],
+            ),
+        );
+        assert_eq!(
+            spools.streams_owned().len(),
+            languages.len(),
+            "a re-set language must not contribute a second stream"
+        );
+    }
+
+    /// `set(None)` clears just that language's slot — no entry for it — leaving
+    /// the other streams and the overall order intact.
+    #[test]
+    fn ordered_spools_set_none_clears_only_that_language() {
+        let languages = language_names(3);
+        let mut spools = OrderedSpools::new(&languages);
+        for language in &languages {
+            spools.set(language, Some(PathBuf::from(format!("spool-{language}"))));
+        }
+        spools.set(&languages[1], None);
+        assert_streams(
+            &spools,
+            &expected_streams(
+                &languages,
+                &[Some("spool-lang0"), None, Some("spool-lang2")],
+            ),
+        );
+    }
+
+    /// A language whose slot was never set is absent from the materialisation,
+    /// while the present streams still follow `languages` order.
+    #[test]
+    fn ordered_spools_omit_never_set_languages_in_languages_order() {
+        let languages = language_names(4);
+        let mut spools = OrderedSpools::new(&languages);
+        spools.set(&languages[3], Some(PathBuf::from("spool-lang3")));
+        spools.set(&languages[0], Some(PathBuf::from("spool-lang0")));
+        assert_streams(
+            &spools,
+            &expected_streams(
+                &languages,
+                &[Some("spool-lang0"), None, None, Some("spool-lang3")],
+            ),
         );
     }
 }

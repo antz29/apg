@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cache::{CacheKey, FactStore, Manifest, ScanConfigKey, worktree_id};
 use crate::delta::{self, Delta, FullScanReason, ScanRecord};
+use crate::git::{RepoStatusSource, StatusCollection, StatusSource};
 use crate::graph::{Graph, NodeKind};
 use crate::impact::depindex::rel;
 use crate::impact::{DepIndex, OverloadIndex, SignatureMap, signatures_of_graph};
@@ -433,8 +434,46 @@ fn departed_against(
 /// The signature early cutoff uses the persisted signature map: a changed file
 /// whose byte edit did not alter its exported signature does **not** pull its
 /// reverse dependencies; its own facts are still re-emitted.
+///
+/// This is the standalone reference: it captures its own [`StatusCollection`]
+/// through the scan's one status walk, then delegates to
+/// [`prepare_with_status`].
 pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force: bool) -> Prepared {
+    let status = git2::Repository::discover(apg_root)
+        .ok()
+        .and_then(|repo| RepoStatusSource::scan(&repo).capture());
+    prepare_impl(scan_root, apg_root, config, force, status.as_ref())
+}
+
+/// The collection-fed [`prepare`]: the same outputs, but the delta's status
+/// half and the current manifest both derive from the caller's already-captured
+/// [`StatusCollection`] — no second status walk and no whole-tree manifest
+/// walk. The recorded scan row and recorded manifest are still loaded from the
+/// shared store exactly as [`prepare`] loads them.
+pub fn prepare_with_status(
+    scan_root: &Path,
+    apg_root: &Path,
+    config: &ScanConfigKey,
+    force: bool,
+    status: &StatusCollection,
+) -> Prepared {
+    prepare_impl(scan_root, apg_root, config, force, Some(status))
+}
+
+fn prepare_impl(
+    scan_root: &Path,
+    apg_root: &Path,
+    config: &ScanConfigKey,
+    force: bool,
+    status: Option<&StatusCollection>,
+) -> Prepared {
     let cache_key = CacheKey::compute(config);
+    // The current manifest: from the caller's one collection when it supplied
+    // one, else the standalone whole-tree/index capture.
+    let manifest_of = |root: &Path| match status {
+        Some(collection) => Manifest::from_status(root, collection),
+        None => Manifest::build(root),
+    };
     let store_root = match FactStore::resolve(apg_root) {
         Ok(s) => s.root,
         Err(_) => {
@@ -450,14 +489,14 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
                 removed_fqns: BTreeSet::new(),
                 departed_fqns: BTreeSet::new(),
                 reuse_candidates: Vec::new(),
-                manifest: Manifest::build(scan_root),
+                manifest: manifest_of(scan_root),
                 recorded_content_key: None,
                 previous: None,
             };
         }
     };
     if force {
-        let manifest = Manifest::build(scan_root);
+        let manifest = manifest_of(scan_root);
         let recorded = Manifest::load(&store_root, scan_root);
         let state = State::load(&store_root, scan_root);
         let departed_fqns = departed_against(recorded.as_ref(), &state, &manifest, scan_root);
@@ -480,8 +519,15 @@ pub fn prepare(scan_root: &Path, apg_root: &Path, config: &ScanConfigKey, force:
     // splice seeds the LOCAL db.lbug and must refuse it when its own recorded
     // key differs — another worktree scanned in between.
     let recorded_content_key = ScanRecord::load(&store_root, scan_root).and_then(|r| r.content_key);
-    let plan = delta::plan(apg_root, Some(&store_root), config);
-    let manifest = Manifest::build(scan_root);
+    // The delta: the caller's collection when it supplied one, else the
+    // standalone capture the reference path performs.
+    let plan = match status {
+        Some(collection) => {
+            delta::plan_with_status(apg_root, Some(&store_root), config, collection)
+        }
+        None => delta::plan(apg_root, Some(&store_root), config),
+    };
+    let manifest = manifest_of(scan_root);
     if let Some(reason) = plan.full_scan {
         // A full scan still records its manifest/facts on completion (the cold
         // baseline the next scan diffs against); only reuse is disabled. The

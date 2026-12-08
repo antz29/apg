@@ -650,4 +650,273 @@ mod unit {
             "a retried read keeps the contention wording and the pair it spent"
         );
     }
+
+    /// `StatusCollection::is_clean` is exactly "no status entry": an empty
+    /// collection is clean, one entry of any shape is not, and the index
+    /// entries (which never fold into the content key) never dirty it. Pure:
+    /// constructed values handed to the seam, no repository.
+    #[test]
+    fn status_collection_is_clean_only_when_it_holds_no_entry() {
+        let empty = StatusCollection::default();
+        assert!(empty.is_clean());
+        assert_eq!(
+            empty.fold("head"),
+            fold_status_entries("head", &[]),
+            "an empty collection folds to the standalone head-only key"
+        );
+
+        let one = StatusCollection {
+            entries: vec![StatusEntry {
+                path: "src/lib.rs".into(),
+                bits: 0,
+                index_oid: None,
+                content: None,
+            }],
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert!(!one.is_clean(), "one entry is a change");
+        assert!(!one.fold("head").0);
+
+        let index_only = StatusCollection {
+            entries: Vec::new(),
+            index: vec![IndexEntry {
+                path: "src/lib.rs".into(),
+                mode: 0o100644,
+                oid: "0123abcd".into(),
+                flags: 0,
+            }],
+            renames: Vec::new(),
+        };
+        assert!(
+            index_only.is_clean(),
+            "index entries alone are a clean status collection"
+        );
+    }
+
+    /// The collection's fold is the standalone primitive over its entries: for
+    /// a fixed non-backlog entry set it returns the same `(clean, key)` tuple,
+    /// bit-identical key included.
+    #[test]
+    fn status_collection_fold_matches_fold_status_entries() {
+        let entries = vec![
+            StatusEntry {
+                path: "src/b.rs".into(),
+                bits: 0x0000_0100,
+                index_oid: Some("bbbb".into()),
+                content: Some(b"b".to_vec()),
+            },
+            StatusEntry {
+                path: "src/a.rs".into(),
+                bits: 0x0000_0001,
+                index_oid: None,
+                content: Some(b"a".to_vec()),
+            },
+            StatusEntry {
+                path: "src/c.rs".into(),
+                bits: 0x0000_0080,
+                index_oid: None,
+                content: None,
+            },
+        ];
+        let collection = StatusCollection {
+            entries: entries.clone(),
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+
+        let (clean, key) = collection.fold("deadbeef");
+        let (expected_clean, expected_key) = fold_status_entries("deadbeef", &entries);
+        assert_eq!(clean, expected_clean);
+        assert_eq!(key, expected_key, "bit-identical content key");
+        assert!(!clean);
+    }
+
+    /// The backlog filter keeps `apg/backlog/**` out of the content key only:
+    /// a backlog entry never moves the key, but it is still a real status entry
+    /// so it keeps the raw collection unclean. Every other path keeps folding.
+    #[test]
+    fn status_collection_backlog_entries_are_excluded_from_the_key_not_clean() {
+        let backlog = StatusEntry {
+            path: "apg/backlog/item.md".into(),
+            bits: 0x0000_0002,
+            index_oid: None,
+            content: Some(b"item".to_vec()),
+        };
+        let real = StatusEntry {
+            path: "src/lib.rs".into(),
+            bits: 0x0000_0100,
+            index_oid: Some("0123abcd".into()),
+            content: Some(b"one".to_vec()),
+        };
+        let head_only = fold_status_entries("tree", &[]).1;
+
+        let collection = StatusCollection {
+            entries: vec![backlog.clone()],
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert!(
+            !collection.is_clean(),
+            "a backlog entry is still a real status entry"
+        );
+        assert_eq!(
+            collection.fold("tree"),
+            (false, head_only.clone()),
+            "a backlog-only collection keeps clean false yet the head-only key"
+        );
+
+        let mixed = StatusCollection {
+            entries: vec![backlog, real.clone()],
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert_eq!(
+            mixed.fold("tree").1,
+            fold_status_entries("tree", std::slice::from_ref(&real)).1,
+            "the backlog entry is dropped before the status fold"
+        );
+
+        // Only the exact `apg/backlog` root prefix is excluded, not a longer
+        // sibling name.
+        let sibling = StatusCollection {
+            entries: vec![StatusEntry {
+                path: "apg/backlogs/item.md".into(),
+                ..real
+            }],
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert_ne!(
+            sibling.fold("tree").1,
+            head_only,
+            "a non-backlog sibling prefix still folds"
+        );
+    }
+
+    /// Rename old paths are inert parity data: adding `RenameOld` rows changes
+    /// neither the clean verdict nor the content key.
+    #[test]
+    fn status_collection_renames_are_inert() {
+        let entry = StatusEntry {
+            path: "src/new.rs".into(),
+            bits: 0x0000_0002,
+            index_oid: None,
+            content: Some(b"body".to_vec()),
+        };
+        let plain = StatusCollection {
+            entries: vec![entry.clone()],
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        let renamed = StatusCollection {
+            entries: vec![entry],
+            index: Vec::new(),
+            renames: vec![RenameOld {
+                path: "src/new.rs".into(),
+                old: "src/old.rs".into(),
+            }],
+        };
+        assert_eq!(plain.fold("tree"), renamed.fold("tree"));
+        assert_eq!(plain.is_clean(), renamed.is_clean());
+
+        let renames_only = StatusCollection {
+            entries: Vec::new(),
+            index: Vec::new(),
+            renames: vec![RenameOld {
+                path: "src/new.rs".into(),
+                old: "src/old.rs".into(),
+            }],
+        };
+        assert!(renames_only.is_clean());
+        assert_eq!(renames_only.fold("tree"), fold_status_entries("tree", &[]));
+    }
+
+    /// Entry order is irrelevant: the fold sorts by `(path, bits)`, so the
+    /// same entries supplied reversed produce the same `(clean, key)`.
+    #[test]
+    fn status_collection_fold_is_order_independent() {
+        let entries = vec![
+            StatusEntry {
+                path: "src/a.rs".into(),
+                bits: 0x0000_0001,
+                index_oid: None,
+                content: Some(b"a".to_vec()),
+            },
+            StatusEntry {
+                path: "src/b.rs".into(),
+                bits: 0x0000_0100,
+                index_oid: Some("bbbb".into()),
+                content: None,
+            },
+            StatusEntry {
+                path: "src/c.rs".into(),
+                bits: 0x0000_0080,
+                index_oid: None,
+                content: None,
+            },
+        ];
+        let forward = StatusCollection {
+            entries: entries.clone(),
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        let mut reversed_entries = entries;
+        reversed_entries.reverse();
+        let reversed = StatusCollection {
+            entries: reversed_entries,
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert_eq!(forward.fold("deadbeef"), reversed.fold("deadbeef"));
+    }
+
+    /// The collection fold agrees with the pinned digest: the same fixed entry
+    /// set and HEAD produce the pinned key, and an empty collection folds to
+    /// the pinned head-only key.
+    #[test]
+    fn status_collection_fold_matches_the_pinned_digest() {
+        let head = "0123456789abcdef0123456789abcdef01234567";
+        let entries = vec![
+            StatusEntry {
+                path: "a.txt".into(),
+                bits: 0x0000_0001,
+                index_oid: Some("1111111111111111111111111111111111111111".into()),
+                content: Some(b"alpha".to_vec()),
+            },
+            StatusEntry {
+                path: "b.txt".into(),
+                bits: 0x0000_0100,
+                index_oid: Some("2222222222222222222222222222222222222222".into()),
+                content: None,
+            },
+            StatusEntry {
+                path: "c.txt".into(),
+                bits: 0x0000_0020,
+                index_oid: None,
+                content: Some(b"gamma".to_vec()),
+            },
+            StatusEntry {
+                path: "d.txt".into(),
+                bits: 0x0000_8000,
+                index_oid: None,
+                content: None,
+            },
+        ];
+        let collection = StatusCollection {
+            entries,
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert_eq!(
+            collection.fold(head),
+            (false, "88227b9c35351ba6".to_string()),
+            "the collection fold reproduces the pinned non-empty digest"
+        );
+        assert_eq!(
+            StatusCollection::default().fold(head),
+            (true, "1b6e0c21d8c6042d".to_string()),
+            "an empty collection reproduces the pinned head-only digest"
+        );
+    }
 }

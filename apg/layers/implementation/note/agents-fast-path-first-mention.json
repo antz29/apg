@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "agents-fast-path-first-mention",
-  "body": "AGENTS.md first names the unchanged-tree fast path inside the --force sentence. Limit: the fast path has no dedicated section or anchor, so later prose that refers to it has no canonical definition to point at. Upgrade when the freshness fast path gets its own prose section in AGENTS.md.",
+  "body": "AGENTS.md first names the unchanged-tree fast path inside the --force sentence, and its \"Scan exclusion\" paragraph names the mechanism at function/file granularity (`under_apg_layout` in `src/ingest/blacklist.rs`, the structural walk prune in `src/warm.rs`) without line ranges. Limits: the fast path has no dedicated section or anchor, so later prose that refers to it has no canonical definition to point at; and no test pins the exclusion paragraph's mechanism names, so a rename of either unit would silently stale the guide. Upgrade by giving the fast path its own prose section, and add a grep-style documentation check only if the guide starts drifting.",
   "properties": {},
   "out": [
     {

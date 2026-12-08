@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "in-ingest-tail-authored-records-only",
+  "body": "The in-ingest tail runs after the deferred Function/Module/Language/File passes have already run, so it must carry only authored spec/plan records: a scanner code record placed there would be buffered and edge-spliced but never inserted into the node graph. Upgrade if a caller ever needs code records appended after the scanner stream.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.ingest.ingest_records",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

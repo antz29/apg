@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "pooled-spawn-log-replays-at-batch-join",
+  "body": "`run_frontend_batches` gives each worker its own buffered log sink and replays the sinks into the run log only when the batch joins, so a frontend's progress lines are not emitted live while its batch is running; the replay order is the languages order, not completion order. Upgrade to a channel-backed sink if live per-language progress during a batch becomes required.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.frontends.run_frontend_batches",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

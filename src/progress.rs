@@ -49,6 +49,12 @@ pub const START_LINE: &str = "Scan running...";
 ///
 /// The gate is the resolved terminal/flag decision, so every method is a no-op
 /// while it is false and the caller never branches on it.
+///
+/// Per-node symbols are appended to an in-memory buffer and written to the
+/// writer in one batch at the next flush point ([`Progress::start`], each
+/// [`Progress::language`] boundary, [`Progress::summary`], and drop), so a scan
+/// of many nodes costs one write per language segment instead of one write per
+/// node while emitting the identical bytes in the identical order.
 pub struct Progress<'a> {
     /// Whether the stream is enabled (stderr is a terminal and the run carries
     /// no `--no-progress` flag).
@@ -56,6 +62,8 @@ pub struct Progress<'a> {
     /// Where the start line, the per-node symbols, and the summary go: stderr
     /// in a real scan, an in-memory buffer under test.
     out: &'a mut dyn Write,
+    /// The node symbols admitted since the last flush, in emission order.
+    pending: String,
     /// Per-kind tallies, indexed by the kind's position in [`KINDS`].
     counts: [usize; KINDS.len()],
     /// The per-language node tally, one `(language, node count)` entry per
@@ -73,28 +81,44 @@ impl<'a> Progress<'a> {
         Self {
             gate,
             out,
+            pending: String::new(),
             counts: [0; KINDS.len()],
             languages: Vec::new(),
             current: None,
         }
     }
 
-    /// Print [`START_LINE`] before the first node enters the graph. A no-op
+    /// Write the buffered node symbols to the writer in one batch and clear
+    /// the buffer. The bytes are the ones [`Progress::node`] appended, in the
+    /// same order, so the flush points only change how many writes carry them.
+    fn flush(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let _ = self.out.write_all(self.pending.as_bytes());
+        self.pending.clear();
+    }
+
+    /// Print [`START_LINE`] before the first node enters the graph, flushing
+    /// any buffered symbols first so the start line keeps its place. A no-op
     /// while the gate is off.
     pub fn start(&mut self) {
         if self.gate {
+            self.flush();
             let _ = writeln!(self.out, "{START_LINE}");
         }
     }
 
-    /// Record a scanned language: establish its bucket in the closing
-    /// per-language tally and make it the language subsequent `node`
-    /// admissions count against. Re-selecting an already-recorded language
-    /// keeps its position and running count. A no-op while the gate is off.
+    /// Record a scanned language: flush the symbols admitted under the previous
+    /// language, establish its bucket in the closing per-language tally and make
+    /// it the language subsequent `node` admissions count against. Re-selecting
+    /// an already-recorded language keeps its position and running count. A
+    /// no-op while the gate is off.
     pub fn language(&mut self, language: &str) {
         if !self.gate {
             return;
         }
+        self.flush();
         let index = match self.languages.iter().position(|(name, _)| name == language) {
             Some(index) => index,
             None => {
@@ -105,11 +129,11 @@ impl<'a> Progress<'a> {
         self.current = Some(index);
     }
 
-    /// Emit one admitted node: its kind's symbol to the writer, one increment
-    /// of that kind's tally, and one increment of the current language's tally
-    /// (none while [`Progress::language`] has selected no language). Kinds
-    /// outside the five code kinds stream nothing. A no-op while the gate is
-    /// off.
+    /// Emit one admitted node: append its kind's symbol to the batch buffer,
+    /// one increment of that kind's tally, and one increment of the current
+    /// language's tally (none while [`Progress::language`] has selected no
+    /// language). Kinds outside the five code kinds stream nothing. A no-op
+    /// while the gate is off.
     pub fn node(&mut self, kind: NodeKind) {
         if !self.gate {
             return;
@@ -117,7 +141,7 @@ impl<'a> Progress<'a> {
         let Some(index) = kind_index(kind) else {
             return;
         };
-        let _ = write!(self.out, "{}", KINDS[index].0);
+        self.pending.push_str(KINDS[index].0);
         self.counts[index] += 1;
         if let Some(current) = self.current {
             self.languages[current].1 += 1;
@@ -126,13 +150,15 @@ impl<'a> Progress<'a> {
 
     /// Print the closing summary on its own line: the [`KINDS`] legend with one
     /// node count per kind, then one count per scanned language (omitted when
-    /// [`Progress::language`] recorded none). A leading newline ends the
-    /// trailing run of node symbols, which [`Progress::node`] leaves
-    /// unterminated. A no-op while the gate is off.
+    /// [`Progress::language`] recorded none). The buffered node symbols are
+    /// flushed first, and a leading newline ends that trailing run of symbols,
+    /// which [`Progress::node`] leaves unterminated. A no-op while the gate is
+    /// off.
     pub fn summary(&mut self) {
         if !self.gate {
             return;
         }
+        self.flush();
         let _ = writeln!(self.out);
         for (index, (symbol, label)) in KINDS.iter().enumerate() {
             let separator = if index == 0 { "" } else { ", " };
@@ -147,6 +173,15 @@ impl<'a> Progress<'a> {
             let _ = write!(self.out, "{separator}{language}: {count}");
         }
         let _ = writeln!(self.out);
+    }
+}
+
+impl Drop for Progress<'_> {
+    /// Flush the batch a caller left unflushed (a run with no summary, or an
+    /// in-memory test that never reaches one), so dropping the emitter can
+    /// never lose an admitted symbol.
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 

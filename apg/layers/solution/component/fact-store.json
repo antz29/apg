@@ -54,6 +54,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.cache.fragment.ModuleScaffolding.inputs_digest",
       "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.scan-performance",
+      "properties": {}
     }
   ],
   "in": [

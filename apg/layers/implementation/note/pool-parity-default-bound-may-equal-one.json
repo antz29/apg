@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "pool-parity-default-bound-may-equal-one",
+  "body": "The default-bound arm of this parity test reads `frontend_pool_bound(None)`, so on a single-core machine the derived bound resolves to 1 and the two runs become behaviourally identical: the test still proves graph parity but no longer exercises concurrency. Upgrade by driving the first run with an explicit `APG_FRONTEND_POOL` greater than 1 if a strict \"the two bounds must differ\" requirement is ever wanted.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.parity_e2e.e2e.pooled_and_pool_of_one_scans_are_parity_equal_and_every_installed_frontend_runs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -76,10 +76,19 @@ pub(crate) const FRONTEND_SKIPPED_MARKER: &str = "frontend-skipped";
 /// when it did no work) and the frontend phase additionally carries a
 /// `frontend-skipped` flag so a fast path is distinguishable from a genuinely
 /// instant frontend run.
+///
+/// The frontend phase also carries one entry per frontend that ran — the
+/// language id and that frontend's own elapsed spawn time — in the order the
+/// caller recorded them. The machine line's derived `frontend_sum_ns` is their
+/// aggregate; `frontend_ns` remains the phase-wall figure and is a distinct
+/// number (below the per-frontend sum when more than one frontend runs).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TimingReport {
     durations: [Duration; 4],
     frontend_skipped: bool,
+    /// One `(language id, elapsed)` entry per frontend that ran this scan, in
+    /// the order recorded (a run-stable order once the caller canonicalises it).
+    pub(crate) frontend_entries: Vec<(String, Duration)>,
 }
 
 impl TimingReport {
@@ -135,7 +144,27 @@ impl TimingReport {
     /// The machine-readable JSON line (prefixed by [`MACHINE_PREFIX`]). Durations
     /// are nanoseconds so the line round-trips exactly through
     /// [`TimingReport::from_machine_line`].
+    ///
+    /// Besides the four phase durations, the line carries `frontend_entries` —
+    /// one `{language, elapsed_ns}` object per frontend that ran, in recorded
+    /// order — and the derived `frontend_sum_ns`, their aggregate. `frontend_ns`
+    /// stays the phase-wall figure (a distinct number, not the aggregate).
     pub(crate) fn machine_line(&self) -> String {
+        let frontend_entries: Vec<serde_json::Value> = self
+            .frontend_entries
+            .iter()
+            .map(|(language, elapsed)| {
+                serde_json::json!({
+                    "language": language,
+                    "elapsed_ns": elapsed.as_nanos() as u64,
+                })
+            })
+            .collect();
+        let frontend_sum: Duration = self
+            .frontend_entries
+            .iter()
+            .map(|(_, elapsed)| *elapsed)
+            .sum();
         let json = serde_json::json!({
             "type": "scan_timing",
             "startup_ns": self.duration(Phase::Startup).as_nanos() as u64,
@@ -143,6 +172,8 @@ impl TimingReport {
             "ingest_assembly_ns": self.duration(Phase::IngestAssembly).as_nanos() as u64,
             "db_load_ns": self.duration(Phase::DbLoad).as_nanos() as u64,
             "frontend_skipped": self.frontend_skipped(),
+            "frontend_entries": frontend_entries,
+            "frontend_sum_ns": frontend_sum.as_nanos() as u64,
         });
         format!("{MACHINE_PREFIX}{json}")
     }
@@ -152,6 +183,11 @@ impl TimingReport {
     /// malformed or foreign line is never mistaken for a report). The parser is
     /// the report model's reader and is exercised by the in-process round-trip
     /// tests and the real-scan acceptance test.
+    ///
+    /// `frontend_entries` is read back in its recorded order. Both it and the
+    /// derived `frontend_sum_ns` are optional: a line written before they
+    /// existed still parses (to an empty entry list, with the sum recomputed
+    /// from the entries on emission rather than stored).
     pub fn from_machine_line(line: &str) -> Option<TimingReport> {
         let line = line.trim();
         let json = line.strip_prefix(MACHINE_PREFIX).unwrap_or(line);
@@ -170,6 +206,13 @@ impl TimingReport {
         }
         if value.get("frontend_skipped")?.as_bool()? {
             report.mark_frontend_skipped();
+        }
+        if let Some(entries) = value.get("frontend_entries") {
+            for entry in entries.as_array()? {
+                let language = entry.get("language")?.as_str()?.to_string();
+                let elapsed = Duration::from_nanos(entry.get("elapsed_ns")?.as_u64()?);
+                report.frontend_entries.push((language, elapsed));
+            }
         }
         Some(report)
     }

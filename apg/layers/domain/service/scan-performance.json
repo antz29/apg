@@ -1,0 +1,66 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "scan-performance",
+  "body": "The capability that keeps every scan path inside its time budget: a cold forced scan, a warm unchanged-tree scan and a post-commit incremental scan each finish within its bound while the assembled graph is unchanged.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.warm-unchanged-scan-stays-within-budget",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-frontends-run-in-a-bounded-parallel-pool",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-ingests-the-record-stream-once",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cold-forced-scan-completes-within-budget",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scan-timing-attributes-elapsed-to-each-frontend",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.performance-change-preserves-the-graph",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.post-commit-incremental-completes-within-budget",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "realises",
+      "source": "solution.component.delta-splice",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.fact-store",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.scan-driver",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.graph-materialization",
+      "properties": {}
+    }
+  ]
+}

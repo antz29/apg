@@ -46,10 +46,9 @@ pub(crate) fn discover_repo(dir: &Path) -> anyhow::Result<git2::Repository> {
 /// no untracked non-ignored files (ignored content — `apg/.trans/`,
 /// `apg/.worktrees/` — never counts).
 fn repo_is_clean(repo: &git2::Repository) -> bool {
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(true);
-    repo.statuses(Some(&mut opts))
-        .map(|ss| ss.is_empty())
+    RepoStatusSource::untracked_only(repo)
+        .capture()
+        .map(|collection| collection.is_clean())
         .unwrap_or(false)
 }
 
@@ -166,6 +165,9 @@ pub fn path_is_ignored(main_root: &Path, path: &Path) -> bool {
 /// working-tree status-entry fold, so a backlog-only commit or edit never moves
 /// the key. `clean` stays the raw status emptiness (display only); the key is
 /// the verdict input.
+///
+/// Both facts fold from ONE [`StatusCollection`] captured through a
+/// [`StatusSource`] (one status walk, rename detection off).
 pub fn git_state(dir: &Path) -> GitState {
     let Ok(repo) = git2::Repository::discover(dir) else {
         return GitState {
@@ -181,46 +183,31 @@ pub fn git_state(dir: &Path) -> GitState {
             content_key: None,
         };
     };
-    // ONE status collection yields both facts (cleanliness and content key).
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
-    let (clean, content_key) = match repo.statuses(Some(&mut opts)) {
-        Ok(statuses) => {
-            let workdir = repo.workdir().map(Path::to_path_buf);
-            let index = repo.index().ok();
-            let entries: Vec<StatusEntry> = statuses
-                .iter()
-                .map(|e| {
-                    let path = e.path().unwrap_or_default().to_string();
-                    let index_oid = index
-                        .as_ref()
-                        .and_then(|i| i.get_path(Path::new(&path), 0))
-                        .map(|ie| ie.id.to_string());
-                    let content = workdir
-                        .as_ref()
-                        .map(|wd| wd.join(&path))
-                        .filter(|full| full.is_file())
-                        .and_then(|full| std::fs::read(full).ok());
-                    StatusEntry {
-                        path,
-                        bits: e.status().bits(),
-                        index_oid,
-                        content,
-                    }
-                })
-                .collect();
-            let clean = entries.is_empty();
-            (clean, filtered_tree_identity(&repo, &entries))
-        }
+    match RepoStatusSource::scan(&repo).capture() {
+        Some(collection) => git_state_from(&repo, sha, &collection),
         // A failed walk fails closed: not clean, and no verifiable identity (a
         // missing content key reads stale).
-        Err(_) => (false, None),
-    };
+        None => GitState {
+            sha: Some(sha),
+            clean: false,
+            content_key: None,
+        },
+    }
+}
+
+/// Folds a captured [`StatusCollection`] into a [`GitState`] under `sha`, so a
+/// caller that took the one collection can reuse it for the delta and manifest
+/// without a second walk. Cleanliness and the content key both come from
+/// `collection`; `sha` is the HEAD the caller resolved.
+pub fn git_state_from(
+    repo: &git2::Repository,
+    sha: String,
+    collection: &StatusCollection,
+) -> GitState {
+    let content_key = tree_identity(repo).map(|tree_key| collection.fold(&tree_key).1);
     GitState {
         sha: Some(sha),
-        clean,
+        clean: collection.is_clean(),
         content_key,
     }
 }
@@ -268,6 +255,173 @@ pub fn fold_status_entries(head: &str, entries: &[StatusEntry]) -> (bool, String
         }
     }
     (entries.is_empty(), format!("{h:016x}"))
+}
+
+/// One index entry flattened to plain data: the tracked-file half of a status
+/// collection, so the manifest builder can consume it without a repository
+/// handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// The workdir-relative, `/`-separated path.
+    pub path: String,
+    /// The git file mode (regular, symlink, gitlink, …).
+    pub mode: u32,
+    /// The staged blob/commit object id.
+    pub oid: String,
+    /// The `git2` index-entry flags (the stage bits select a merge stage).
+    pub flags: u16,
+}
+
+/// One rename's old path carried beside its status entry. Rename detection is
+/// OFF for every collection this module captures, so this is normally empty; it
+/// is inert parity data for the delta fold and is never digested into the
+/// content key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameOld {
+    /// The entry's working-tree path (the status entry's own path).
+    pub path: String,
+    /// The old path the entry's diff delta names.
+    pub old: String,
+}
+
+/// The one git status collection: the index entries and the flattened status
+/// entries captured together, with rename detection off. Cleanliness, the
+/// content key, the delta and the manifest all derive from this one value, so a
+/// scan never walks git status twice.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusCollection {
+    /// The flattened `git status` entries.
+    pub entries: Vec<StatusEntry>,
+    /// The index entries read alongside them.
+    pub index: Vec<IndexEntry>,
+    /// Rename old paths — inert parity data (empty with rename detection off).
+    pub renames: Vec<RenameOld>,
+}
+
+impl StatusCollection {
+    /// The raw clean verdict: the collection holds no status entry. Ignored
+    /// content never appears in the collection, so it never dirties this.
+    pub fn is_clean(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Folds the collection into `(clean, content_key)` for the given
+    /// non-backlog HEAD-tree key: clean is the raw emptiness and the key is the
+    /// backlog-filtered status fold. Pure — no repository or filesystem. The
+    /// rename old paths are never folded in.
+    pub fn fold(&self, tree_key: &str) -> (bool, String) {
+        (
+            self.is_clean(),
+            filtered_status_key(tree_key, &self.entries),
+        )
+    }
+}
+
+/// The seam over the one status collection. [`RepoStatusSource`] captures it
+/// from libgit2; a unit test can supply a pure or counting source without a
+/// repository.
+pub trait StatusSource {
+    /// Captures the one collection. `None` when the status walk fails (fail
+    /// closed — the caller then has no verifiable identity).
+    fn capture(&self) -> Option<StatusCollection>;
+}
+
+/// The libgit2-backed [`StatusSource`] for a checkout.
+pub struct RepoStatusSource<'a> {
+    repo: &'a git2::Repository,
+    recurse_untracked_dirs: bool,
+}
+
+impl<'a> RepoStatusSource<'a> {
+    /// The scan's capture: recursion-enabled untracked directories, ignored
+    /// content excluded, rename detection off.
+    pub fn scan(repo: &'a git2::Repository) -> Self {
+        Self {
+            repo,
+            recurse_untracked_dirs: true,
+        }
+    }
+
+    /// The clean probes' historical capture: untracked files only (no
+    /// recursion), ignored content excluded, rename detection off.
+    pub fn untracked_only(repo: &'a git2::Repository) -> Self {
+        Self {
+            repo,
+            recurse_untracked_dirs: false,
+        }
+    }
+}
+
+impl StatusSource for RepoStatusSource<'_> {
+    fn capture(&self) -> Option<StatusCollection> {
+        let index = self.repo.index().ok();
+        let index_entries: Vec<IndexEntry> = index
+            .as_ref()
+            .map(|index| {
+                index
+                    .iter()
+                    .map(|entry| IndexEntry {
+                        path: String::from_utf8_lossy(&entry.path).into_owned(),
+                        mode: entry.mode,
+                        oid: entry.id.to_string(),
+                        flags: entry.flags,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut opts = git2::StatusOptions::new();
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(self.recurse_untracked_dirs)
+            .include_ignored(false);
+        // Rename detection stays off: a rename arrives as a delete+add pair,
+        // which keeps the delta's add/remove flattening and the content key
+        // bit-identical to the pre-collection capture.
+        let statuses = self.repo.statuses(Some(&mut opts)).ok()?;
+        let workdir = self.repo.workdir().map(Path::to_path_buf);
+        let mut entries = Vec::new();
+        let mut renames = Vec::new();
+        for entry in statuses.iter() {
+            let path = entry.path().unwrap_or_default().to_string();
+            let status = entry.status();
+            let index_oid = index
+                .as_ref()
+                .and_then(|index| index.get_path(Path::new(&path), 0))
+                .map(|index_entry| index_entry.id.to_string());
+            let content = workdir
+                .as_ref()
+                .map(|wd| wd.join(&path))
+                .filter(|full| full.is_file())
+                .and_then(|full| std::fs::read(full).ok());
+            if status.intersects(git2::Status::INDEX_RENAMED | git2::Status::WT_RENAMED)
+                && let Some(old) = entry
+                    .head_to_index()
+                    .or_else(|| entry.index_to_workdir())
+                    .filter(|delta| delta.status() == git2::Delta::Renamed)
+                    .and_then(|delta| {
+                        delta
+                            .old_file()
+                            .path()
+                            .map(|old| old.to_string_lossy().into_owned())
+                    })
+            {
+                renames.push(RenameOld {
+                    path: path.clone(),
+                    old,
+                });
+            }
+            entries.push(StatusEntry {
+                path,
+                bits: status.bits(),
+                index_oid,
+                content,
+            });
+        }
+        Some(StatusCollection {
+            entries,
+            index: index_entries,
+            renames,
+        })
+    }
 }
 
 /// The `/`-separated repo-relative prefix of the backlog item store. It is
@@ -331,6 +485,17 @@ fn tree_identity(repo: &git2::Repository) -> Option<String> {
     Some(format!("{h:016x}"))
 }
 
+/// The backlog-filtered status fold over `tree_key` (the non-backlog HEAD-tree
+/// key): the working-tree half of the content-identity key. Pure.
+fn filtered_status_key(tree_key: &str, entries: &[StatusEntry]) -> String {
+    let filtered: Vec<StatusEntry> = entries
+        .iter()
+        .filter(|entry| !is_backlog_path(&entry.path))
+        .cloned()
+        .collect();
+    fold_status_entries(tree_key, &filtered).1
+}
+
 /// The tree/content-identity key with every `apg/backlog/**` path excluded from
 /// **both** folds: the tracked HEAD tree ([`tree_identity`], backlog subtree
 /// skipped) and the working-tree status collection ([`fold_status_entries`]
@@ -343,12 +508,7 @@ fn tree_identity(repo: &git2::Repository) -> Option<String> {
 /// unverifiable identity never matches a recorded key.
 pub fn filtered_tree_identity(repo: &git2::Repository, entries: &[StatusEntry]) -> Option<String> {
     let tree_key = tree_identity(repo)?;
-    let filtered: Vec<StatusEntry> = entries
-        .iter()
-        .filter(|entry| !is_backlog_path(&entry.path))
-        .cloned()
-        .collect();
-    Some(fold_status_entries(&tree_key, &filtered).1)
+    Some(filtered_status_key(&tree_key, entries))
 }
 
 /// The recorded state of the scan that built the live DB (its own `Scan` row,

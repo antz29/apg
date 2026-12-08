@@ -8251,9 +8251,18 @@ mod e2e {
     /// BOTH lines (human `[timing]` + machine `[timing-json]`) carrying all
     /// four phases with NO skip marker; a no-op re-scan of the unchanged repo
     /// takes the freshness fast-path and its report marks the frontend phase
-    /// `frontend-skipped`; a content edit forces a normal scan whose report
-    /// clears the marker. The in-process model/round-trip assertions stay in
-    /// `apg.timing::tests::unit`; this test supplies the real-scan
+    /// `frontend-skipped` — it reuses `db.lbug` BYTE-FOR-BYTE while
+    /// `APG_FRONTEND_DIR` points at a sentinel directory whose only frontend
+    /// cannot spawn (so a mis-taken path fails instead of quietly running
+    /// one), and the fast path still applies after a byte-identical touch (the
+    /// decision is content identity, never mtime); a content edit forces a
+    /// normal scan whose report clears the marker. On a frontend-running scan
+    /// the machine line carries
+    /// one `frontend_entries` object per spawn (a non-empty language and its own
+    /// positive `elapsed_ns`), a `frontend_sum_ns` equal to their exact sum, and
+    /// the distinct phase-wall `frontend_ns`; the fast-path line carries no
+    /// entries and a zero aggregate. The in-process model/round-trip assertions
+    /// stay in `apg.timing::tests::unit`; this test supplies the real-scan
     /// coverage the acceptance requires. Candidate binary only, against a scratch
     /// `/tmp` git repo (`global.constraint.no-real-project-test`).
     #[test]
@@ -8275,20 +8284,25 @@ mod e2e {
         std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
         scratch_commit_all(&repo_dir, "init source");
 
-        let run_in = |dir: &Path, args: &[&str]| -> std::process::Output {
-            let out = testutil::ApgCommand::new(args)
-                .cwd(dir)
-                .env("HOME", &home_s)
-                .output();
-            assert!(
-                out.status.success(),
-                "{args:?} in {}: {}{}",
-                dir.display(),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            out
-        };
+        let run_in_with_env =
+            |dir: &Path, args: &[&str], envs: &[(&str, &str)]| -> std::process::Output {
+                let mut cmd = testutil::ApgCommand::new(args)
+                    .cwd(dir)
+                    .env("HOME", &home_s);
+                for &(key, value) in envs {
+                    cmd = cmd.env(key, value);
+                }
+                let out = cmd.output();
+                assert!(
+                    out.status.success(),
+                    "{args:?} in {}: {}{}",
+                    dir.display(),
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                out
+            };
+        let run_in = |dir: &Path, args: &[&str]| run_in_with_env(dir, args, &[]);
         let stderr_of =
             |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).into_owned();
         let machine_report = |stderr: &str| -> apg::timing::TimingReport {
@@ -8298,6 +8312,106 @@ mod e2e {
                 .unwrap_or_else(|| panic!("no machine-readable timing line in: {stderr}"));
             apg::timing::TimingReport::from_machine_line(line)
                 .unwrap_or_else(|| panic!("the timing line must parse: {line}"))
+        };
+        // The raw machine JSON, so the per-frontend entries (and the derived
+        // aggregate beside the phase-wall figure) are readable from the test
+        // crate — the report's fields are `pub(crate)`.
+        let machine_json = |stderr: &str| -> serde_json::Value {
+            let line = stderr
+                .lines()
+                .find(|l| l.starts_with(apg::timing::MACHINE_PREFIX))
+                .unwrap_or_else(|| panic!("no machine-readable timing line in: {stderr}"));
+            let json = line
+                .strip_prefix(apg::timing::MACHINE_PREFIX)
+                .unwrap_or(line);
+            serde_json::from_str(json)
+                .unwrap_or_else(|e| panic!("the timing line must be JSON: {line}: {e}"))
+        };
+        let frontend_entries = |json: &serde_json::Value| -> Vec<(String, u64)> {
+            json.get("frontend_entries")
+                .and_then(|v| v.as_array())
+                .unwrap_or_else(|| panic!("the machine line must carry frontend_entries: {json}"))
+                .iter()
+                .map(|entry| {
+                    let language = entry
+                        .get("language")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_else(|| panic!("every entry carries a language: {entry}"))
+                        .to_string();
+                    let elapsed_ns = entry
+                        .get("elapsed_ns")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or_else(|| panic!("every entry carries elapsed_ns: {entry}"));
+                    (language, elapsed_ns)
+                })
+                .collect()
+        };
+        // A frontend-running scan records one entry per spawn (each with its own
+        // elapsed time), a `frontend_sum_ns` equal to their exact sum, and a
+        // distinct positive phase-wall `frontend_ns` that brackets the whole
+        // spawn loop.
+        let assert_per_frontend_timing = |label: &str, stderr: &str| {
+            let json = machine_json(stderr);
+            let entries = frontend_entries(&json);
+            assert!(
+                !entries.is_empty(),
+                "{label}: a frontend-running scan records at least one entry: {json}"
+            );
+            for (language, elapsed_ns) in &entries {
+                assert!(
+                    !language.is_empty(),
+                    "{label}: every frontend entry names its language: {json}"
+                );
+                assert!(
+                    *elapsed_ns > 0,
+                    "{label}: frontend `{language}` recorded a positive elapsed_ns: {json}"
+                );
+            }
+            let computed_sum: u64 = entries.iter().map(|(_, ns)| *ns).sum();
+            let sum_ns = json
+                .get("frontend_sum_ns")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(|| panic!("{label}: frontend_sum_ns is reported: {json}"));
+            assert_eq!(
+                sum_ns, computed_sum,
+                "{label}: frontend_sum_ns is the exact sum of the entries: {json}"
+            );
+            let wall_ns = json
+                .get("frontend_ns")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_else(|| panic!("{label}: frontend_ns is reported: {json}"));
+            assert!(
+                wall_ns > 0,
+                "{label}: the phase-wall frontend figure is positive: {json}"
+            );
+            // The wall is a distinct figure, never the entries' aggregate (a
+            // wall mistakenly replaced by the sum would fail here).
+            assert_ne!(
+                wall_ns, sum_ns,
+                "{label}: the wall is distinct from the aggregate (wall={wall_ns} sum={sum_ns}): {json}"
+            );
+            // Pick the truthful ordering from the real pool bound and the
+            // recorded entry count: a full `bound`-sized batch (more entries
+            // than the bound, and a bound above one) runs its spawns
+            // concurrently, so the phase wall lands below the per-spawn
+            // aggregate (each spawn's own elapsed time overlaps the others').
+            // Any smaller or serial pass covers every spawn end to end, so its
+            // wall is at or above the aggregate.
+            let bound = apg::frontends::frontend_pool_bound_from_env();
+            if bound > 1 && entries.len() > bound {
+                assert!(
+                    wall_ns < sum_ns,
+                    "{label}: the pooled batch overlaps spawns, so the wall {wall_ns} is below the aggregate {sum_ns} (bound={bound}, entries={}): {json}",
+                    entries.len()
+                );
+            } else {
+                assert!(
+                    wall_ns >= sum_ns,
+                    "{label}: a serial pass's wall {wall_ns} covers the aggregate {sum_ns} (bound={bound}, entries={}): {json}",
+                    entries.len()
+                );
+            }
+            (entries.len(), sum_ns, wall_ns)
         };
         let assert_four_phases = |stderr: &str| {
             assert!(stderr.contains("[timing]"), "human line emitted: {stderr}");
@@ -8323,10 +8437,43 @@ mod e2e {
             !machine_report(&cold).frontend_skipped(),
             "a full scan's machine line must clear the skip marker"
         );
+        let (cold_entries, cold_sum, cold_wall) =
+            assert_per_frontend_timing("cold full scan", &cold);
+        eprintln!(
+            "cold scan: {cold_entries} frontend entries, sum={cold_sum}ns wall={cold_wall}ns"
+        );
 
         // ---- (2) no-op re-scan: fast-path, all four phases + skip marker ----
-        let noop = stderr_of(&run_in(&repo_dir, &["scan", "."]));
+        // The fast path must reuse `db.lbug` byte-for-byte, so snapshot the
+        // main database file around the re-scan. The re-scan runs with
+        // `APG_FRONTEND_DIR` pointed at a sentinel whose only frontend artifact
+        // cannot be spawned (an empty dir would fall through to the
+        // compile-time baked artifact paths): if the path were mis-taken and a
+        // frontend spawned, the spawn itself would fail the scan.
+        let db_path = repo_dir
+            .join(specs::LAYOUT)
+            .join(specs::TRANS)
+            .join("db.lbug");
+        let db_before_noop = std::fs::read(&db_path).unwrap();
+        let sentinel_frontends = base.join("frontends-sentinel");
+        std::fs::create_dir_all(&sentinel_frontends).unwrap();
+        std::fs::write(sentinel_frontends.join("gofrontend"), "not an executable\n").unwrap();
+        let sentinel_s = sentinel_frontends.to_str().unwrap();
+        let noop = stderr_of(&run_in_with_env(
+            &repo_dir,
+            &["scan", "."],
+            &[("APG_FRONTEND_DIR", sentinel_s)],
+        ));
         assert!(noop.contains("fast-path"), "fast-path verdict: {noop}");
+        assert!(
+            !noop.contains("[scan] running"),
+            "the fast-path must spawn no frontend under the sentinel dir: {noop}"
+        );
+        assert_eq!(
+            std::fs::read(&db_path).unwrap(),
+            db_before_noop,
+            "the fast-path must reuse db.lbug byte-for-byte, not rebuild it"
+        );
         assert_four_phases(&noop);
         assert!(
             noop.contains("frontend-skipped"),
@@ -8335,6 +8482,49 @@ mod e2e {
         assert!(
             machine_report(&noop).frontend_skipped(),
             "the fast-path machine line must carry frontend_skipped"
+        );
+        let noop_json = machine_json(&noop);
+        assert!(
+            frontend_entries(&noop_json).is_empty(),
+            "the fast-path runs no frontend, so there are no entries: {noop_json}"
+        );
+        assert_eq!(
+            noop_json.get("frontend_sum_ns").and_then(|v| v.as_u64()),
+            Some(0),
+            "a skipped frontend phase aggregates to zero: {noop_json}"
+        );
+        assert_eq!(
+            noop_json.get("frontend_ns").and_then(|v| v.as_u64()),
+            Some(0),
+            "a skipped frontend phase has a zero phase wall: {noop_json}"
+        );
+
+        // ---- (2b) a byte-identical touch stays on the fast path ----
+        // Rewrite `main.go` with exactly its committed bytes: the mtime moves,
+        // the content identity does not, so the decision must still be FRESH —
+        // proving it is content-based, never mtime-based — and the database is
+        // again reused untouched.
+        let main_go = repo_dir.join("main.go");
+        let main_go_bytes = std::fs::read(&main_go).unwrap();
+        std::fs::write(&main_go, &main_go_bytes).unwrap();
+        let db_before_touch = std::fs::read(&db_path).unwrap();
+        let touched = stderr_of(&run_in(&repo_dir, &["scan", "."]));
+        assert!(
+            touched.contains("fast-path"),
+            "a byte-identical touch must stay on the fast path: {touched}"
+        );
+        assert!(
+            touched.contains("frontend-skipped"),
+            "the touched-tree re-scan must still mark the frontend phase skipped: {touched}"
+        );
+        assert!(
+            machine_report(&touched).frontend_skipped(),
+            "the touched-tree machine line must still carry frontend_skipped"
+        );
+        assert_eq!(
+            std::fs::read(&db_path).unwrap(),
+            db_before_touch,
+            "the fast path after a byte-identical touch must reuse db.lbug byte-for-byte"
         );
 
         // ---- (3) a content edit forces a normal scan: the marker clears ----
@@ -8352,6 +8542,11 @@ mod e2e {
         assert!(
             !machine_report(&edited).frontend_skipped(),
             "the normal scan's machine line must clear the skip marker"
+        );
+        let (edited_entries, edited_sum, edited_wall) =
+            assert_per_frontend_timing("content-edit scan", &edited);
+        eprintln!(
+            "content-edit scan: {edited_entries} frontend entries, sum={edited_sum}ns wall={edited_wall}ns"
         );
 
         let _ = std::fs::remove_dir_all(&base);
@@ -13086,8 +13281,17 @@ mod e2e {
     /// 1. a cold full scan establishes the baseline and records the cold
     ///    `ingest_assembly_ns` from the machine-readable `[timing-json]` line;
     /// 2. ONE `.txt` edit rescans via the incremental delta path and completes
-    ///    in under the pinned **60 s** wall clock;
-    /// 3. the incremental `ingest_assembly_ns` is under a fixed ceiling
+    ///    in under the pinned **60 s** wall clock — this uncommitted arm is the
+    ///    sole named evidence for the one-file-rescan requirement;
+    /// 3. committing that same one-file edit leaves the tree CLEAN at the new
+    ///    content, and the committed rescan still dispatches the delta splice:
+    ///    `[scan] incremental: 1 target file(s)` plus `[load] splice:` with
+    ///    `full load skipped` — the seeded previous database plus the applied
+    ///    update, never a from-scratch load — under the same **60 s** bound,
+    ///    with its measured `committed delta: wall=… ms` printed. This is
+    ///    where the delta term lives: the splice's DB-build dispatch, not
+    ///    ingest assembly (below);
+    /// 4. the incremental `ingest_assembly_ns` is under a fixed ceiling
     ///    (`INCREMENTAL_ASSEMBLY_CEILING_NS`, 10 s), generous to a warm
     ///    object-store cache. It is NOT compared as a fraction of the cold
     ///    full assembly: under the whole-base-scan design every frontend
@@ -13096,17 +13300,20 @@ mod e2e {
     ///    assembly tracks the emitted file count by design. The discriminating
     ///    guard is this fixed ceiling together with the every-table `--force`
     ///    equivalence below, not a cold-fraction;
-    /// 4. the incrementally published `db.lbug` equals a `--force` full
+    /// 5. the incrementally published `db.lbug` equals a `--force` full
     ///    rebuild of the SAME tree on EVERY table (row-for-row, multiplicity
     ///    included; only the `Scan.scanned_at` wall clock is normalised), so
     ///    the delta path cannot silently diverge at scale;
-    /// 5. adding ONE durable `apg/layers/global/constraint` node file (a
+    /// 6. adding ONE durable `apg/layers/global/constraint` node file (a
     ///    spec-only delta whose authored rows the seed does not represent)
     ///    **full-loads**: the scan takes the delta dispatch, the splice guard
     ///    refuses with the `UnrepresentedAuthored` line, `[load] writing
     ///    parquet load files` runs and `full load skipped` NEVER appears — and
     ///    the new authored `Constraint` row is present, which a splice (it
     ///    writes no authored row) could not produce.
+    /// 7. an unchanged-tree re-scan takes the freshness fast path — zero
+    ///    frontends and `db.lbug` byte-identical — inside a fixed **2 s** warm
+    ///    ceiling, with its measured wall printed for the gate report.
     ///
     /// Scratch `/tmp` git repo only, CANDIDATE binary only
     /// (`global.constraint.no-real-project-test`).
@@ -13184,6 +13391,10 @@ mod e2e {
         // A fixed absolute ingest-assembly ceiling (10 s), comfortably inside
         // the 60 s wall-clock gate.
         const INCREMENTAL_ASSEMBLY_CEILING_NS: u64 = 10_000_000_000;
+        // The fixed warm no-op ceiling: an unchanged >50k-file tree takes the
+        // freshness fast path with zero frontends and no DB rebuild, so only
+        // the content walk is on the clock.
+        const WARM_NOOP_WALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
         // >50k tracked files: 501 directories × 100 tiny `misc` files.
         const PER_DIR: usize = 100;
         const DIR_COUNT: usize = 501;
@@ -13323,6 +13534,42 @@ mod e2e {
             "the delta ingest-assembly must stay under the {INCREMENTAL_ASSEMBLY_CEILING_NS} ns fixed ceiling; got {inc_assembly_ns} ns (cold full assembly {cold_assembly_ns} ns)"
         );
 
+        // ---- (2b) warm no-op: the unchanged tree takes the fast path ------
+        // The scan above recorded this edited, uncommitted tree, so a re-scan
+        // of the same bytes is FRESH: it must reuse `db.lbug` with zero
+        // frontends and rebuild nothing, costing only the freshness walk. The
+        // measured wall is printed for the human gate and bounded by a fixed
+        // warm ceiling.
+        let warm_db = repo_dir.join("apg/.trans/db.lbug");
+        let db_before_warm = std::fs::read(&warm_db).unwrap();
+        let warm_start = std::time::Instant::now();
+        let warm = stderr_of(&run_in(&repo_dir, &["scan", "."]));
+        let warm_wall = warm_start.elapsed();
+        assert!(
+            warm.contains("[scan] fast-path:"),
+            "an unchanged tree must take the fast path: {warm}"
+        );
+        assert!(
+            warm.contains("frontend-skipped"),
+            "the fast-path must mark the frontend phase skipped: {warm}"
+        );
+        assert!(
+            !warm.contains("[scan] running"),
+            "the fast-path must spawn no frontend: {warm}"
+        );
+        assert_eq!(
+            std::fs::read(&warm_db).unwrap(),
+            db_before_warm,
+            "the fast-path must reuse db.lbug byte-for-byte, not rebuild it"
+        );
+        eprintln!("warm no-op: wall={} ms", warm_wall.as_millis());
+        assert!(
+            warm_wall < WARM_NOOP_WALL_LIMIT,
+            "the warm no-op rescan must finish under the pinned {} s ceiling; took {:?}",
+            WARM_NOOP_WALL_LIMIT.as_secs(),
+            warm_wall
+        );
+
         // ---- (3) whole-table equivalence: incremental == --force ----------
         let db_path = repo_dir.join("apg/.trans/db.lbug");
         let incremental_db = every_table_snapshot(&db_path);
@@ -13371,6 +13618,71 @@ mod e2e {
             discrepancies.join("\n")
         );
 
+        // ---- (3b) committed one-file delta: the splice shape stays ------
+        // Commit the same one-file edit so the tracked tree is CLEAN at the
+        // new content — the shape a user's own commit leaves. The committed
+        // rescan must still dispatch the incremental delta (the recorded
+        // scan predates the new HEAD) and, with every authored row
+        // represented in the seed and a code-only delta, apply it as a
+        // DB-build splice — the seeded previous database plus the applied
+        // update — never a from-scratch load. The measured wall is printed
+        // for the human gate and held to the same 60 s bound.
+        let edited = "note 0 edited\n";
+        scratch_commit_all(&repo_dir, "fixture: edit one misc file");
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let committed_blob = repo
+            .head()
+            .unwrap()
+            .peel_to_tree()
+            .unwrap()
+            .get_path(Path::new("d000/f00000.txt"))
+            .unwrap()
+            .to_object(&repo)
+            .unwrap()
+            .peel_to_blob()
+            .unwrap()
+            .content()
+            .to_vec();
+        assert_eq!(
+            committed_blob.as_slice(),
+            edited.as_bytes(),
+            "the one-file edit must be committed at the new content"
+        );
+        // The tracked tree carries no pending change (the tool's transient
+        // `apg/.trans`, `apg/.scratch` and `apg/.worktrees` dirs are
+        // gitignored by design).
+        let mut status_opts = git2::StatusOptions::new();
+        status_opts.include_untracked(false);
+        let dirty: Vec<String> = repo
+            .statuses(Some(&mut status_opts))
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.path().map(|p| p.to_string()))
+            .collect();
+        assert!(
+            dirty.is_empty(),
+            "the committed one-file edit must leave no pending tracked change; dirty: {dirty:?}"
+        );
+        let committed_start = std::time::Instant::now();
+        let committed = stderr_of(&run_in(&repo_dir, &["scan", "."]));
+        let committed_wall = committed_start.elapsed();
+        assert!(
+            committed.contains("[scan] incremental: 1 target file(s),"),
+            "the committed one-file edit must take the delta path with exactly one target: {committed}"
+        );
+        assert!(
+            committed.contains("[load] splice:") && committed.contains("full load skipped"),
+            "the committed one-file rescan must splice the seeded previous database \
+             and skip the from-scratch load: {committed}"
+        );
+        eprintln!("committed delta: wall={} ms", committed_wall.as_millis());
+        assert!(
+            committed_wall < WALL_CLOCK_LIMIT,
+            "the committed one-file rescan must finish under the same pinned 60 s \
+             threshold as the uncommitted arm; took {:?}",
+            committed_wall
+        );
+
         // ---- (4) spec-only delta: the full-load refusal stays intact ------
         // ONE durable node file (a global constraint — prose, no spine edges)
         // is a spec-only delta: its authored row is in the assembled graph but
@@ -13413,6 +13725,138 @@ mod e2e {
                 .iter()
                 .any(|r| db_text(r, 0) == "global.constraint.acceptance-spec-only"),
             "the full load must project the new authored Constraint row (a splice writes no authored row): {constraint_rows:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The COLD-BUDGET acceptance beside the pinned-scale one-file rescan: a
+    /// `--force` (true rebuild) scan of the SAME >50k-file scratch tree — no
+    /// fast path, no recorded-fact reuse, no target selection — completes
+    /// within the accepted **30 s** cold ceiling, and its measured wall clock
+    /// is printed for the gate report.
+    ///
+    /// This is the cold arm the incremental and warm/no-op arms are judged
+    /// against: a cold forced scan is the most a rebuild can cost, so nothing
+    /// downstream of it may exceed it. The fixture is the LIGHTEST shape that
+    /// crosses the pinned scale (identical to
+    /// `acceptance_one_file_rescan_stays_under_the_value_threshold`): >50k
+    /// tracked files, all tiny residual `misc` sources, sharded over 501
+    /// directories, so only the bundled structural scanner does real work.
+    ///
+    /// Scratch `/tmp` git repo only, CANDIDATE binary only
+    /// (`global.constraint.no-real-project-test`). Hermetic-excluded from
+    /// `scripts/gate.sh --e2e` (it needs the real full scan at scale) and run
+    /// by `--e2e-full`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (>50k-file scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn acceptance_cold_forced_scan_stays_under_the_value_threshold() {
+        // The accepted cold-budget threshold for a from-scratch forced rebuild.
+        const COLD_FORCED_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+        // >50k tracked files: 501 directories × 100 tiny `misc` files — the
+        // same pinned-scale shape the one-file rescan acceptance builds.
+        const PER_DIR: usize = 100;
+        const DIR_COUNT: usize = 501;
+        const TRACKED_FLOOR: usize = 50_000;
+
+        let base = std::env::temp_dir().join(format!("apg-netbeans-cold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Keep `apg init` hermetic/fast: pre-create the opencode plugin dir so
+        // it never shells out to bun install.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let home_s = home.to_str().unwrap().to_string();
+
+        scratch_repo_init(&repo_dir);
+        // The fixture: >50k tiny residual-`misc` sources. A `.txt` file is
+        // claimed only by the bundled structural scanner's residual stream and
+        // emits a `File` record alone — the cheapest possible per-file graph
+        // fact, so the scale is real without any parser cost.
+        for d in 0..DIR_COUNT {
+            let dir = repo_dir.join(format!("d{d:03}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..PER_DIR {
+                let i = d * PER_DIR + f;
+                std::fs::write(dir.join(format!("f{i:05}.txt")), format!("note {i}\n")).unwrap();
+            }
+        }
+        scratch_commit_all(&repo_dir, "fixture: >50k tracked files");
+        let tracked = git2::Repository::open(&repo_dir)
+            .unwrap()
+            .index()
+            .unwrap()
+            .len();
+        assert!(
+            tracked > TRACKED_FLOOR,
+            "the fixture must cross the 50k tracked-file scale; got {tracked}"
+        );
+
+        let run_in = |dir: &Path, args: &[&str]| -> std::process::Output {
+            let out = testutil::ApgCommand::new(args)
+                .cwd(dir)
+                .env("HOME", &home_s)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?} in {}: {}{}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        };
+
+        run_in(&repo_dir, &["init", "."]);
+        scratch_commit_all(&repo_dir, "apg init");
+
+        // The cold forced scan: `--force` discards any db.lbug and bypasses
+        // both reuse paths, so every staged frontend re-runs over the whole
+        // base and the database is rebuilt from scratch.
+        let cold_start = std::time::Instant::now();
+        let out = run_in(&repo_dir, &["scan", ".", "--force"]);
+        let cold_wall = cold_start.elapsed();
+        let cold = String::from_utf8_lossy(&out.stderr);
+
+        // A true rebuild: a full load, never a splice, no incremental target
+        // selection, and the frontend phase actually ran (never the fast path).
+        assert!(
+            cold.contains("[load] writing parquet load files"),
+            "the cold forced scan must be a full load: {cold}"
+        );
+        assert!(
+            !cold.contains("full load skipped"),
+            "a --force rebuild must never splice: {cold}"
+        );
+        assert!(
+            !cold.contains("[scan] incremental:"),
+            "a --force rebuild must never take the delta/target-selection path: {cold}"
+        );
+        assert!(
+            !cold.contains("frontend-skipped"),
+            "a --force rebuild must run the frontend phase, never the fast path: {cold}"
+        );
+
+        // The forced scan must have graphed the WHOLE base — the structural
+        // frontend walked all >50k files, not a zero-frontend no-op.
+        let counted = db_query(&repo_dir, "MATCH (f:File) RETURN count(f)");
+        let files = db_num(&counted[0], 0) as usize;
+        assert!(
+            files > TRACKED_FLOOR,
+            "the cold forced scan must graph every >50k file; got {files}"
+        );
+
+        eprintln!(
+            "[cold] forced scan: tracked={tracked} files={files} wall={} ms ({:.3} s)",
+            cold_wall.as_millis(),
+            cold_wall.as_secs_f64()
+        );
+        assert!(
+            cold_wall < COLD_FORCED_LIMIT,
+            "the cold forced scan must finish under the pinned 30 s threshold; took {:?} over {tracked} tracked files",
+            cold_wall
         );
 
         let _ = std::fs::remove_dir_all(&base);

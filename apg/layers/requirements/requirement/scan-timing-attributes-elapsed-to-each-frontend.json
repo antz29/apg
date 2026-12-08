@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "scan-timing-attributes-elapsed-to-each-frontend",
+  "body": "The scan's machine-readable timing readout reports each frontend's own elapsed time beside the four phase durations, and the aggregate frontend duration is the sum of those per-frontend times.",
+  "properties": {
+    "feature": "scan-performance"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scan-performance",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.scan-operator",
+      "properties": {}
+    }
+  ]
+}

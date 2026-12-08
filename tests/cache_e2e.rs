@@ -786,6 +786,75 @@ mod e2e {
         assert!(sub_manifest.entries.contains_key("a.rs"));
         assert!(!sub_manifest.entries.contains_key("sub/a.rs"));
 
+        // The scan builds its manifest from ONE captured index+status
+        // collection instead of walking git status again. That collection-fed
+        // builder must reproduce Manifest::build (its standalone one-collection
+        // reference) and the walk_files baseline exactly over this same full
+        // fixture shape — root, entries, content identities and modes alike.
+        use apg::git::StatusSource;
+
+        let collection = apg::git::RepoStatusSource::scan(&git)
+            .capture()
+            .expect("the fixture repo's status walk must succeed");
+        assert!(
+            collection.renames.is_empty(),
+            "rename detection is off: the capture must carry no detected rename"
+        );
+        let from_status = Manifest::from_status(&root, &collection);
+        assert_eq!(
+            from_status, manifest,
+            "the collection-fed manifest must equal Manifest::build entry for entry"
+        );
+        assert_eq!(
+            from_status.entries, baseline,
+            "the collection-fed manifest must equal the walk_files baseline"
+        );
+        // The round is non-vacuous: the collection carries a worktree-modified
+        // tracked file and an untracked addition beside the staged pair.
+        let status_paths: std::collections::BTreeSet<&str> =
+            collection.entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(
+            status_paths.contains("modified.txt"),
+            "the capture must carry the modified tracked file"
+        );
+        assert!(
+            status_paths.contains("untracked.txt"),
+            "the capture must carry the untracked addition"
+        );
+
+        // Rename-bearing arm: move a tracked file in the worktree without
+        // staging it, leaving the old path deleted and the new path untracked.
+        // With rename detection off the status arrives as a delete+add pair, so
+        // the collection-fed builder must still equal Manifest::build and must
+        // drop the old path while carrying the new one at the same content.
+        std::fs::rename(
+            repo.root.join("committed.txt"),
+            repo.root.join("renamed.txt"),
+        )
+        .unwrap();
+        let renamed = apg::git::RepoStatusSource::scan(&git)
+            .capture()
+            .expect("the status walk after the rename must succeed");
+        assert!(
+            renamed.renames.is_empty(),
+            "a worktree rename must arrive as a delete+add pair, never a detected rename"
+        );
+        let renamed_from_status = Manifest::from_status(&root, &renamed);
+        let renamed_build = Manifest::build(&root);
+        assert_eq!(
+            renamed_from_status, renamed_build,
+            "the collection-fed manifest must equal Manifest::build for the rename state"
+        );
+        assert!(
+            !renamed_from_status.entries.contains_key("committed.txt"),
+            "the renamed-away old path must be dropped"
+        );
+        assert_eq!(
+            renamed_from_status.entries.get("renamed.txt"),
+            manifest.entries.get("committed.txt"),
+            "the renamed-to new path must carry the old path's content identity"
+        );
+
         let _ = std::fs::remove_dir_all(&repo.root);
     }
 

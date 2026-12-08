@@ -99,6 +99,36 @@
       "kind": "requires",
       "target": "requirements.requirement.base-set-is-the-walk-minus-the-ignore-list",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-ingests-the-record-stream-once",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-frontends-run-in-a-bounded-parallel-pool",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scan-timing-attributes-elapsed-to-each-frontend",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.performance-change-preserves-the-graph",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cold-forced-scan-completes-within-budget",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.warm-unchanged-scan-stays-within-budget",
+      "properties": {}
     }
   ],
   "in": []
