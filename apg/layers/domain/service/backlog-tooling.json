@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-terminal-item-records-its-reason",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-reads-present-positional-order",
+      "properties": {}
     }
   ],
   "in": [

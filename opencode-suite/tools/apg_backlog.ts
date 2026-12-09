@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_backlog",
         options: { codemode: false },
         description:
-          "Read the main checkout's backlog queue (`apg backlog board` / `apg backlog list`). The queue is ONE main-checkout store at `apg/backlog/` — never a project worktree — so the tool resolves the registered project to its worktree, derives the main checkout root, and runs the read there. `view: \"board\"` (default) prints the five-bucket board (later/next/now/doing/done), each bucket in queue order; `view: \"list\"` prints one tab-separated row per item (id, state, rank, reason, body). `add`/`move`/`update`/`rm`/`promote` are separate tools.",
+          "Read the main checkout's backlog queue (`apg backlog board` / `apg backlog list`). The queue is ONE main-checkout store at `apg/backlog/` — never a project worktree — so the tool resolves the registered project to its worktree, derives the main checkout root, and runs the read there. `view: \"board\"` (default) prints the five-bucket board (later/next/now/doing/done), each bucket in queue order; `view: \"list\"` prints one tab-separated row per item (id, state, reason, body). `add`/`move`/`update`/`rm`/`promote` are separate tools.",
         input: {
           type: "object",
           properties: {

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "add-confirmation-position-falls-back-to-zero",
+  "body": "The add confirmation's position falls back to 0 when the just-written item is somehow absent from the reloaded bucket (unreachable after a successful write, since the item file was just written and loaded); upgrade to a hard error if `load_dir` ever gains filtering that could drop a written item.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog_cmd.backlog_add",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

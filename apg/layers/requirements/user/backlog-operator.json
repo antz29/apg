@@ -59,6 +59,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-done-transition-requires-a-reason",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-reads-present-positional-order",
+      "properties": {}
     }
   ],
   "in": []

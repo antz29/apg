@@ -208,7 +208,21 @@ fn backlog_add(args: &[String]) -> Result<()> {
     };
     write_item(&queue.dir, &item)?;
     refresh_index(&queue)?;
-    println!("Added backlog item `{id}` ({} rank {rank})", state.as_str());
+    // Report the item's resulting queue position, never the internal rank.
+    let items = load_dir(&queue.dir)?;
+    let bucket: Vec<&BacklogItem> = ordered(&items)
+        .into_iter()
+        .filter(|other| other.state == state)
+        .collect();
+    let position = bucket
+        .iter()
+        .position(|other| other.id.as_str() == id.as_str())
+        .map_or(0, |at| at + 1);
+    println!(
+        "Added backlog item `{id}` to {} at position {position} of {}",
+        state.as_str(),
+        bucket.len()
+    );
     Ok(())
 }
 
@@ -276,10 +290,20 @@ fn backlog_move(args: &[String]) -> Result<()> {
     let moved = move_item(&item, state, prev, next);
     write_item(&queue.dir, &moved)?;
     refresh_index(&queue)?;
+    // Report the item's resulting position, never the internal rank.
+    let items = load_dir(&queue.dir)?;
+    let bucket: Vec<&BacklogItem> = ordered(&items)
+        .into_iter()
+        .filter(|other| other.state == state)
+        .collect();
+    let position = bucket
+        .iter()
+        .position(|other| other.id.as_str() == id.as_str())
+        .map_or(0, |at| at + 1);
     println!(
-        "Moved backlog item `{id}` to {} (rank {})",
+        "Moved backlog item `{id}` to {} at position {position} of {}",
         state.as_str(),
-        moved.rank
+        bucket.len()
     );
     Ok(())
 }
@@ -343,13 +367,12 @@ fn backlog_list(args: &[String]) -> Result<()> {
     }
     let queue = Queue::resolve()?;
     let index = open_fresh(&queue.index, &queue.dir)?;
-    println!("id\tstate\trank\treason\tbody");
+    println!("id\tstate\treason\tbody");
     for item in index.list()? {
         println!(
-            "{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}",
             item.id,
             item.state.as_str(),
-            item.rank,
             item.reason.map(|reason| reason.as_str()).unwrap_or("-"),
             escape(&item.body)
         );
@@ -368,7 +391,7 @@ fn backlog_board(args: &[String]) -> Result<()> {
     for (state, items) in index.board()? {
         println!("{}", state.as_str());
         for item in items {
-            println!("  {}\t{}\t{}", item.id, item.rank, escape(&item.body));
+            println!("  {}\t{}", item.id, escape(&item.body));
         }
     }
     Ok(())

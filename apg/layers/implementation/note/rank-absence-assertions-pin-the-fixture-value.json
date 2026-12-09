@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "rank-absence-assertions-pin-the-fixture-value",
+  "body": "The rank-free e2e assertions pin the fixture item's sparse rank value (`1024`) rather than a column position, so they need revisiting only if a fixture id or body ever carries that digit string; upgrade when a fixture body or id starts carrying digits that collide.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.e2e.list_and_board_reads_omit_the_rank_column",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "move-confirmation-reports-served-order",
+  "body": "The move confirmation reports the item's served position after the write, so a move whose sparse-rank insertion collapses at bucket exhaustion (where the sparse-rank computation returns the neighbour's rank unchanged) reports the true id-tiebroken order rather than the requested before/after slot; the served order is the contract, and exact placement after exhaustion needs the bucket-renumber path.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog_cmd.backlog_move",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-reads-present-positional-order",
+  "body": "Every non-diagnostic `apg backlog` output states position, never the internal rank: the board and list reads present each bucket's items in positional order, and the `add` and `move` confirmations state the item's resulting position.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    }
+  ]
+}

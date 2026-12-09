@@ -816,7 +816,7 @@ to you (the project-lifecycle helpers below commit their own item change).
 - `update <id> [--body <text>] [--state <s>] [--rank <n>]` — edit an item in
   place.
 - `list` — one tab-separated row per item in queue order, the columns `id`,
-  `state`, `rank`, `reason` and `body`; `board` — the five buckets, each in
+  `state`, `reason` and `body`; `board` — the five buckets, each in
   queue order.
 - `promote <id>` — advance one state (`later` → `next` → `now` → `doing` →
   `done`; an item already `done` stays `done`).

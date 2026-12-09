@@ -1462,8 +1462,8 @@ mod e2e {
 
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("first\tnext\t1024\t-\tFirst item"),
-            "list shows the five-column row: {list}"
+            list.contains("first\tnext\t-\tFirst item"),
+            "list shows the four-column row (no rank): {list}"
         );
         assert!(list.contains("First item"), "list shows the body: {list}");
 
@@ -1478,6 +1478,55 @@ mod e2e {
 
         // The derived index was materialised beside the item files.
         assert!(index_path(&repo.root).exists());
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + spawned apg backlog list/board; run via cargo test-e2e"]
+    fn list_and_board_reads_omit_the_rank_column() {
+        let (repo, dir) = scratch_backlog("cli-rank-free");
+        let item = BacklogItem {
+            id: "pulled".into(),
+            state: BacklogState::Now,
+            rank: 1024,
+            body: "pulled body".into(),
+            bucket: None,
+            reason: None,
+        };
+        write_backlog_item(&dir, &item);
+
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list.lines().next(),
+            Some("id\tstate\treason\tbody"),
+            "list headers the four rank-free columns: {list}"
+        );
+        let row = list
+            .lines()
+            .find(|line| line.starts_with("pulled\t"))
+            .unwrap_or_else(|| panic!("list serves the item: {list}"));
+        assert_eq!(row, "pulled\tnow\t-\tpulled body", "list row: {row}");
+        let fields: Vec<&str> = row.split('\t').collect();
+        assert_eq!(fields.len(), 4, "list row has four fields: {row}");
+        assert_eq!(
+            fields[2], "-",
+            "the third field is the reason, never a rank: {row}"
+        );
+        assert!(
+            !row.contains("1024"),
+            "the sparse rank is not a list column: {row}"
+        );
+
+        let board = backlog_ok(&repo, &["board"]);
+        assert!(
+            board.lines().any(|line| line == "  pulled\tpulled body"),
+            "board row is indented id and body, no rank field: {board}"
+        );
+        assert!(
+            !board.contains("1024"),
+            "the sparse rank is not a board field: {board}"
+        );
 
         testutil::remove(&repo);
     }
@@ -1548,6 +1597,118 @@ mod e2e {
         let moved = reread_item(&repo, "e");
         assert_eq!(moved.state, BacklogState::Done);
         assert_eq!(moved.reason, Some(BacklogReason::Merged));
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg backlog add/move; run via cargo test-e2e"]
+    fn add_and_move_confirmations_state_position_not_rank() {
+        let (repo, _dir) = scratch_backlog("cli-add-move-confirmation");
+
+        // `add` into an empty bucket: position 1 of 1, no rank.
+        let first = backlog_ok(
+            &repo,
+            &["add", "first", "--body", "First", "--state", "next"],
+        );
+        assert!(
+            first.contains("Added backlog item `first` to next at position 1 of 1"),
+            "an empty-bucket add reports position 1 of 1: {first}"
+        );
+        let first_rank = reread_item(&repo, "first").rank;
+        assert!(!first.contains("rank"), "the add says no `rank`: {first}");
+        assert!(
+            !first.contains(&first_rank.to_string()),
+            "the add prints no rank value ({first_rank}): {first}"
+        );
+
+        // A second append: position 2 of 2.
+        let second = backlog_ok(
+            &repo,
+            &["add", "second", "--body", "Second", "--state", "next"],
+        );
+        assert!(
+            second.contains("Added backlog item `second` to next at position 2 of 2"),
+            "a second append reports position 2 of 2: {second}"
+        );
+        let second_rank = reread_item(&repo, "second").rank;
+        assert!(!second.contains("rank"), "the add says no `rank`: {second}");
+        assert!(
+            !second.contains(&second_rank.to_string()),
+            "the add prints no rank value ({second_rank}): {second}"
+        );
+
+        // An explicit `--rank` inserted between the two slots the item in the
+        // middle: the *resulting position* (2 of 3), not its rank and not the
+        // bucket end blindly.
+        let between_rank = first_rank + (second_rank - first_rank) / 2;
+        let between_rank_arg = between_rank.to_string();
+        let between = backlog_ok(
+            &repo,
+            &[
+                "add",
+                "between",
+                "--body",
+                "Between",
+                "--state",
+                "next",
+                "--rank",
+                &between_rank_arg,
+            ],
+        );
+        assert!(
+            between.contains("Added backlog item `between` to next at position 2 of 3"),
+            "a mid-bucket insert reports its true position 2 of 3: {between}"
+        );
+        assert!(
+            !between.contains("rank"),
+            "the insert says no `rank`: {between}"
+        );
+        assert!(
+            !between.contains(&between_rank_arg),
+            "the insert prints no rank value ({between_rank}): {between}"
+        );
+
+        // Seed a destination bucket so the move lands between two neighbours.
+        backlog_ok(
+            &repo,
+            &["add", "now-a", "--body", "Now A", "--state", "now"],
+        );
+        backlog_ok(
+            &repo,
+            &["add", "now-b", "--body", "Now B", "--state", "now"],
+        );
+
+        let moved = backlog_ok(&repo, &["move", "first", "now", "--before", "now-b"]);
+        assert!(
+            moved.contains("Moved backlog item `first` to now at position 2 of 3"),
+            "the move reports its true destination position 2 of 3: {moved}"
+        );
+        let moved_rank = reread_item(&repo, "first").rank;
+        assert!(!moved.contains("rank"), "the move says no `rank`: {moved}");
+        assert!(
+            !moved.contains(&moved_rank.to_string()),
+            "the move prints no rank value ({moved_rank}): {moved}"
+        );
+
+        // The reported position is the destination bucket's served order:
+        // `list` and `board` both place `first` between `now-a` and `now-b`.
+        let list = backlog_ok(&repo, &["list"]);
+        let now_a = list.find("now-a\tnow").expect("now-a in now");
+        let first_now = list.find("first\tnow").expect("first moved to now");
+        let now_b = list.find("now-b\tnow").expect("now-b in now");
+        assert!(
+            now_a < first_now && first_now < now_b,
+            "list serves first at position 2 of the now bucket: {list}"
+        );
+        let board = backlog_ok(&repo, &["board"]);
+        let now_a = board.find("now-a").expect("now-a on the board");
+        let first_now = board.find("first").expect("first on the board");
+        let now_b = board.find("now-b").expect("now-b on the board");
+        assert!(
+            now_a < first_now && first_now < now_b,
+            "board serves first at position 2 of the now bucket: {board}"
+        );
 
         testutil::remove(&repo);
     }
@@ -1756,8 +1917,8 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next().unwrap(),
-            "id\tstate\trank\treason\tbody",
-            "list prints the five-column header"
+            "id\tstate\treason\tbody",
+            "list prints the four-column header"
         );
         assert!(list.contains("dropped\tdone"), "{list}");
         assert!(
@@ -1925,8 +2086,8 @@ mod e2e {
         // No rebuild verb: `list` rebuilds the stale index itself.
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("pulled\tnow\t5"),
-            "the pulled edit is served: {list}"
+            list.contains("pulled\tnow\t-\tafter a pull"),
+            "the pulled edit is served as a four-column row (id, state, reason, body — no rank): {list}"
         );
         assert!(list.contains("after a pull"), "{list}");
 
@@ -2333,8 +2494,8 @@ mod e2e {
         // No `rebuild`/`sync` verb: the next read re-derives the stale index.
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("pulled\tnow\t5"),
-            "the pulled item is served by list: {list}"
+            list.contains("pulled\tnow\t-\tpulled body"),
+            "the pulled item is served as a four-column row (id, state, reason, body — no rank): {list}"
         );
         assert!(list.contains("pulled body"), "{list}");
         assert!(
