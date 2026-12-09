@@ -34,6 +34,16 @@
       "kind": "implemented-by",
       "target": "rust.apg.backlog_cmd.backlog_update",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog_cmd.backlog_move",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog_cmd.backlog_promote",
+      "properties": {}
     }
   ],
   "in": []

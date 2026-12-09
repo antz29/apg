@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "backlog-doing-acquired-only-by-a-claim",
+  "body": "A backlog item acquires `doing` only through the project start claim, so every other queue verb refuses that destination by naming `apg project start <id>` and a `doing` item always names a live project.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

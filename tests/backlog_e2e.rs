@@ -52,6 +52,17 @@ fn write_backlog_item(dir: &Path, item: &BacklogItem) {
     write_item(dir, &item.id, &item.render());
 }
 
+/// Writes `id` as a `doing` item directly: `apg project start`'s claim is the
+/// only CLI path into `doing`, so a hand-edited (or pulled) queue is what the
+/// `doing` fixtures model.
+fn write_doing_item(dir: &Path, id: &str, rank: i64) {
+    write_item(
+        dir,
+        id,
+        &format!("---\nstate: doing\nrank: {rank}\n---\n{id} body\n"),
+    );
+}
+
 /// Every `*.md` file directly in `dir`, keyed by file name, for byte-identical
 /// before/after comparison.
 fn snapshot(dir: &Path) -> BTreeMap<String, String> {
@@ -1378,6 +1389,22 @@ mod e2e {
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn add_writes_the_item_file_and_list_board_serve_it() {
         let repo = Repo::new("cli-add");
+        // `doing` is claim-only: `add` refuses it and writes nothing.
+        let out = run_backlog(
+            &repo,
+            &["add", "claimed-only", "--body", "x", "--state", "doing"],
+        );
+        assert!(!out.status.success(), "add --state doing refuses");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg project start claimed-only"),
+            "the refusal names the claim: {err}"
+        );
+        assert!(
+            !backlog_item_path(&repo, "claimed-only").exists(),
+            "a refused add writes no item file"
+        );
+
         backlog_ok(
             &repo,
             &["add", "first", "--body", "First item", "--state", "next"],
@@ -1449,6 +1476,16 @@ mod e2e {
         let c = list.find("c\tnow").expect("c in now");
         assert!(b < a && a < c, "a slotted between b and c: {list}");
 
+        // `doing` is claim-only: moving into it refuses and leaves the item put.
+        let out = run_backlog(&repo, &["move", "a", "doing"]);
+        assert!(!out.status.success(), "move a doing refuses");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg project start a"),
+            "the refusal names the claim: {err}"
+        );
+        assert_eq!(reread_item(&repo, "a").state, BacklogState::Now);
+
         testutil::remove(&repo);
     }
 
@@ -1502,6 +1539,18 @@ mod e2e {
         assert_eq!(item.state, BacklogState::Now);
         assert_eq!(item.rank, 7);
 
+        // `doing` is claim-only: `update --state doing` refuses and leaves it put.
+        let out = run_backlog(&repo, &["update", "task", "--state", "doing"]);
+        assert!(!out.status.success(), "update --state doing refuses");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg project start task"),
+            "the refusal names the claim: {err}"
+        );
+        let item = reread_item(&repo, "task");
+        assert_eq!(item.state, BacklogState::Now);
+        assert_eq!(item.body, "revised body");
+
         assert!(backlog_ok(&repo, &["list"]).contains("revised body"));
         testutil::remove(&repo);
     }
@@ -1518,17 +1567,24 @@ mod e2e {
         assert_eq!(reread_item(&repo, "p").state, BacklogState::Next);
         backlog_ok(&repo, &["promote", "p"]);
         assert_eq!(reread_item(&repo, "p").state, BacklogState::Now);
+        // The now → doing crossing is claim-only: promote refuses it.
+        let out = run_backlog(&repo, &["promote", "p"]);
+        assert!(!out.status.success(), "the now → doing crossing refuses");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg project start p"),
+            "the refusal names the claim: {err}"
+        );
+        assert_eq!(reread_item(&repo, "p").state, BacklogState::Now);
         testutil::remove(&repo);
     }
 
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn complete_lands_done_without_a_reason() {
-        let repo = Repo::new("cli-complete");
-        backlog_ok(
-            &repo,
-            &["add", "done-me", "--body", "finish", "--state", "doing"],
-        );
+        let (repo, dir) = scratch_backlog("cli-complete");
+        // A hand-edited `doing` item: the claim is the only CLI path into it.
+        write_doing_item(&dir, "done-me", 10);
         backlog_ok(&repo, &["complete", "done-me"]);
         let item = reread_item(&repo, "done-me");
         assert_eq!(item.state, BacklogState::Done);
@@ -1548,26 +1604,15 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem/CLI; run via cargo test-e2e"]
     fn complete_dropped_records_the_reason_and_keeps_the_item_on_the_board() {
-        let repo = Repo::new("cli-complete-dropped");
+        let (repo, dir) = scratch_backlog("cli-complete-dropped");
         backlog_ok(
             &repo,
             &[
                 "add", "dropped", "--body", "abandon", "--state", "next", "--rank", "10",
             ],
         );
-        backlog_ok(
-            &repo,
-            &[
-                "add",
-                "bare",
-                "--body",
-                "unrecorded",
-                "--state",
-                "doing",
-                "--rank",
-                "20",
-            ],
-        );
+        // A hand-edited `doing` item: the claim is the only CLI path into it.
+        write_doing_item(&dir, "bare", 20);
 
         // `--dropped` records the abandonment reason and leaves the item in
         // `done` on the board (the file stays; the board includes `done`).
@@ -2149,7 +2194,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem + real redb registry + spawned apg; run via cargo test-e2e"]
     fn lint_reports_the_three_inconsistencies_of_a_durable_queue() {
-        let repo = Repo::new("phase11-lint");
+        let (repo, dir) = scratch_backlog("phase11-lint");
         // Two `next` items share a sparse rank (a hand-edited collision).
         backlog_ok(
             &repo,
@@ -2163,13 +2208,9 @@ mod e2e {
                 "add", "dup-b", "--body", "b", "--state", "next", "--rank", "10",
             ],
         );
-        // `doing` whose id names no live registered project.
-        backlog_ok(
-            &repo,
-            &[
-                "add", "doing-x", "--body", "c", "--state", "doing", "--rank", "20",
-            ],
-        );
+        // `doing` whose id names no live registered project (hand-edited: the
+        // claim is the only CLI path into `doing`).
+        write_doing_item(&dir, "doing-x", 20);
         // `done` with no recorded completion reason.
         backlog_ok(
             &repo,

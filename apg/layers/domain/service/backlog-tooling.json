@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-list-header-omits-the-project-column",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-doing-is-a-claim-only-destination",
+      "properties": {}
     }
   ],
   "in": [

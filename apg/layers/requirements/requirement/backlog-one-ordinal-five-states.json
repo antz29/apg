@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-one-ordinal-five-states",
-  "body": "Every item holds one ordinal position across the five states `later`, `next`, `now`, `doing` and `done`, priority is that position rather than a field, and any item may move between any states.",
+  "body": "Every item holds one ordinal position across the five states `later`, `next`, `now`, `doing` and `done`, priority is that position rather than a field, and an item occupies any bucket, taking `doing` only through a project start claim.",
   "properties": {
     "feature": "backlog-board"
   },

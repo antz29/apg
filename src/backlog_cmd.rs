@@ -91,6 +91,15 @@ fn parse_state(word: &str) -> Result<BacklogState> {
         })
 }
 
+/// The refusal for the claim-only `doing` destination: only `apg project start
+/// <id>` moves an item into `doing`, so no queue verb can leave a `doing` item
+/// without a live project behind it.
+fn doing_requires_claim(id: &str) -> anyhow::Error {
+    anyhow!(
+        "refused: `doing` is a claim-only destination — run `apg project start {id}` to claim item `{id}` (an item's id is its project name) and move it into `doing`."
+    )
+}
+
 /// Refuses an id that is not a single, traversal-free file stem: the id is the
 /// item file name, so it must stay inside `apg/backlog/`.
 fn validate_id(id: &str) -> Result<()> {
@@ -157,6 +166,9 @@ fn backlog_add(args: &[String]) -> Result<()> {
         Some(word) => parse_state(&word)?,
         None => BacklogState::Later,
     };
+    if state == BacklogState::Doing {
+        return Err(doing_requires_claim(id));
+    }
     let body = p
         .get("body")
         .with_context(|| "backlog add requires --body")?;
@@ -203,6 +215,9 @@ fn backlog_move(args: &[String]) -> Result<()> {
     };
     validate_id(id)?;
     let state = parse_state(state_word)?;
+    if state == BacklogState::Doing {
+        return Err(doing_requires_claim(id));
+    }
     let queue = Queue::resolve()?;
     let items = load_dir(&queue.dir)?;
     let item = items
@@ -290,7 +305,11 @@ fn backlog_update(args: &[String]) -> Result<()> {
         item.body = body;
     }
     if let Some(word) = p.get("state") {
-        item.state = parse_state(&word)?;
+        let state = parse_state(&word)?;
+        if state == BacklogState::Doing {
+            return Err(doing_requires_claim(id));
+        }
+        item.state = state;
     }
     if let Some(raw) = p.get("rank") {
         item.rank = raw
@@ -352,6 +371,9 @@ fn backlog_promote(args: &[String]) -> Result<()> {
     validate_id(id)?;
     let queue = Queue::resolve()?;
     let item = load_item(&queue.dir, id)?;
+    if item.state == BacklogState::Now {
+        return Err(doing_requires_claim(id));
+    }
     let promoted = promote(&item);
     write_item(&queue.dir, &promoted)?;
     refresh_index(&queue)?;
