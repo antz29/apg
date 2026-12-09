@@ -187,8 +187,8 @@ fn apg_root_from_backlog_file(path: &Path) -> Option<PathBuf> {
 /// merge the driver runs for a conflicted backlog item.
 ///
 /// Git passes `%O` (base), `%A` (ours — the file git expects the result in) and
-/// `%B` (theirs). The metadata fields (`state`, `rank`, `bucket`, `reason`,
-/// `project`) merge per field, and the body merges line by line, diff3-style:
+/// `%B` (theirs). The metadata fields (`state`, `rank`, `bucket`, `reason`)
+/// merge per field, and the body merges line by line, diff3-style:
 /// disjoint changed regions combine into one canonical body, overlapping
 /// changed regions conflict. It is never a text union. On any conflict it
 /// returns an error, leaving `%A` untouched; on success it writes the canonical
@@ -224,13 +224,6 @@ pub fn merge_backlog_item(
         &base.reason,
         &ours.reason,
         &theirs.reason,
-        &mut conflicts,
-    );
-    merged.project = three_way(
-        "project",
-        &base.project,
-        &ours.project,
-        &theirs.project,
         &mut conflicts,
     );
 
@@ -283,7 +276,6 @@ fn read_backlog_base(path: &Path, ours: &BacklogItem) -> anyhow::Result<BacklogI
             body: String::new(),
             bucket: None,
             reason: None,
-            project: None,
         });
     }
     let mut item = BacklogItem::parse(path, &text)

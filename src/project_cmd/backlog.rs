@@ -1,6 +1,6 @@
 //! Backlog item ↔ project integration: the helpers `project start`/`delete`/
-//! `merge` use to claim, release and complete the single item linked to a live
-//! project. Every helper acts on the **main checkout's** `apg/backlog/<id>.md`
+//! `merge` use to claim, release and complete the item whose id is the project
+//! name. Every helper acts on the **main checkout's** `apg/backlog/<id>.md`
 //! item files — never a project worktree — and commits the one item file when
 //! the queue is tracked (durable mode), leaving a gitignored (local-mode) item
 //! as a branch-local edit with no commit.
@@ -69,11 +69,11 @@ fn write_item(main_apg_root: &Path, item: &BacklogItem, msg: &str) -> Result<()>
     Ok(())
 }
 
-/// Claims item `id` for `project`: records the item's pre-claim state as its
-/// release bucket, moves it to `doing` and links it to the project. Refuses an
-/// item already `doing` (already claimed), so a live project never claims a
-/// second time. Durable mode commits the item; local mode writes it only.
-pub fn claim(main_apg_root: &Path, project: &str, id: &str) -> Result<()> {
+/// Claims item `id` — whose id is the project name — recording its pre-claim
+/// state as its release bucket and moving it to `doing`. Refuses an item already
+/// `doing` (already claimed), so a live project never claims a second time.
+/// Durable mode commits the item; local mode writes it only.
+pub fn claim(main_apg_root: &Path, id: &str) -> Result<()> {
     let mut item = load_item(main_apg_root, id)?;
     if item.state == BacklogState::Doing {
         bail!(
@@ -82,40 +82,27 @@ pub fn claim(main_apg_root: &Path, project: &str, id: &str) -> Result<()> {
     }
     item.bucket = Some(item.state);
     item.state = BacklogState::Doing;
-    item.project = Some(project.to_string());
     write_item(
         main_apg_root,
         &item,
-        &format!("apg: claim backlog item `{id}` for project `{project}`"),
+        &format!("apg: claim backlog item `{id}`"),
     )
 }
 
-/// The id of the single `doing` item linked to `project`, or `None` when no
-/// item names it. More than one match is refused deterministically, listing
-/// every matching id: releasing or completing the wrong item is destructive, so
-/// a hand-edited double link is never guessed.
+/// The id of the `doing` item whose id is the project name, or `None` when no
+/// such item is claimed. The item id is the project identity, so at most one
+/// item can match.
 pub fn find_linked(main_apg_root: &Path, project: &str) -> Result<Option<String>> {
-    let linked: Vec<String> = load_dir(&backlog_dir(main_apg_root))?
+    Ok(load_dir(&backlog_dir(main_apg_root))?
         .into_iter()
-        .filter(|item| {
-            item.state == BacklogState::Doing && item.project.as_deref() == Some(project)
-        })
-        .map(|item| item.id)
-        .collect();
-    match linked.as_slice() {
-        [] => Ok(None),
-        [id] => Ok(Some(id.clone())),
-        ids => bail!(
-            "refused: project `{project}` is linked to more than one `doing` backlog item ({}): refusing to guess which one to release or complete. Fix: edit the item files so exactly one `doing` item names `{project}`.",
-            ids.join(", ")
-        ),
-    }
+        .find(|item| item.state == BacklogState::Doing && item.id == project)
+        .map(|item| item.id))
 }
 
-/// Releases the item linked to `project` back to its stored release bucket and
-/// clears the project link. A project with no linked item is a no-op. Refuses
-/// when the item records no bucket, rather than guessing a destination state.
-/// Durable mode commits the item; local mode writes it only.
+/// Releases the item whose id is the project name back to its stored release
+/// bucket. A project with no claimed item is a no-op. Refuses when the item
+/// records no bucket, rather than guessing a destination state. Durable mode
+/// commits the item; local mode writes it only.
 pub fn release(main_apg_root: &Path, project: &str) -> Result<()> {
     let Some(id) = find_linked(main_apg_root, project)? else {
         return Ok(());
@@ -123,12 +110,11 @@ pub fn release(main_apg_root: &Path, project: &str) -> Result<()> {
     let mut item = load_item(main_apg_root, &id)?;
     let Some(bucket) = item.bucket.take() else {
         bail!(
-            "refused: backlog item `{id}` linked to project `{project}` records no pre-claim bucket, so it cannot be released to a state. Fix: add a `bucket: <later|next|now|doing|done>` line to {}.",
+            "refused: backlog item `{id}` (project `{project}`) records no pre-claim bucket, so it cannot be released to a state. Fix: add a `bucket: <later|next|now|doing|done>` line to {}.",
             item_path(main_apg_root, &id).display()
         );
     };
     item.state = bucket;
-    item.project = None;
     write_item(
         main_apg_root,
         &item,
@@ -136,13 +122,12 @@ pub fn release(main_apg_root: &Path, project: &str) -> Result<()> {
     )
 }
 
-/// Renders item `id` as terminal (`done`, `reason: merged`) with its bucket and
-/// project link cleared — the markdown `apg project merge` lands the completed
-/// item with. Reads the item; writes nothing.
+/// Renders item `id` as terminal (`done`, `reason: merged`) with its bucket
+/// cleared — the markdown `apg project merge` lands the completed item with.
+/// Reads the item; writes nothing.
 pub fn terminal_markdown(main_apg_root: &Path, id: &str) -> Result<String> {
     let item = load_item(main_apg_root, id)?;
     let mut done = complete(&item, Some(BacklogReason::Merged));
     done.bucket = None;
-    done.project = None;
     Ok(done.render())
 }

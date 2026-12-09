@@ -278,7 +278,7 @@ pub fn project_start_at_with(
     // gitignored and is written with no commit. Start without `--claim` is
     // unchanged.
     if let Some(id) = claim {
-        super::backlog::claim(&identity.main_root.join(specs::LAYOUT), name, id)?;
+        super::backlog::claim(&identity.main_root.join(specs::LAYOUT), id)?;
     }
 
     // Create branch + worktree (git2 only; the worktree's own HEAD is set to

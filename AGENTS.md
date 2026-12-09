@@ -260,21 +260,22 @@ durable mode the queue is tracked, but committing queue edits is the user's act.
 The project lifecycle commits in durable mode:
 
 - **claim** — `apg project start <name> --claim <item-id>` moves the item to
-  `doing`, records its pre-claim bucket and the project name, and makes exactly
-  one local commit of the item file on the default branch (never pushed) before
-  the worktree is cut, so the new branch inherits it; local mode writes the
-  gitignored item with no commit.
-- **release** — `apg project delete <name>` returns the linked item to its stored
-  pre-claim bucket with the link cleared (one local commit when tracked, a
-  gitignored write otherwise) before removing the worktree/branch, so a deleted
-  project leaves no item in `doing`; a release failure refuses the delete rather
-  than orphaning the item.
-- **merge completion** — `apg project merge <name>` lands the linked item as
-  `done` with `reason: merged`: durable mode stages it into the **single squashed
-  merge commit** (never a second commit); local mode writes the completed item to
-  the main working tree after the post-rebuild guard passes, with no extra
-  commit. An unlanded merge leaves the item `doing`, and a project with no linked
-  item merges unchanged.
+  `doing`, records its pre-claim bucket — the item id IS the project name, so no
+  separate project name is stored — and makes exactly one local commit of the
+  item file on the default branch (never pushed) before the worktree is cut, so
+  the new branch inherits it; local mode writes the gitignored item with no
+  commit.
+- **release** — `apg project delete <name>` returns the item whose id equals the
+  project name to its stored pre-claim bucket — there is no link to clear — one
+  local commit when tracked (a gitignored write otherwise) before removing the
+  worktree/branch, so a deleted project leaves no item in `doing`; a release
+  failure refuses the delete rather than orphaning the item.
+- **merge completion** — `apg project merge <name>` lands the item whose id
+  equals the project name as `done` with `reason: merged`: durable mode stages it
+  into the **single squashed merge commit** (never a second commit); local mode
+  writes the completed item to the main working tree after the post-rebuild guard
+  passes, with no extra commit. An unlanded merge leaves the item `doing`, and a
+  project whose id names no `doing` item merges unchanged.
 
 **Scaffold / merge-driver.** `apg init` and `apg project start`'s self-heal both
 call `scaffold_backlog_layout`, healing the layout to the committed mode — the

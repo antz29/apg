@@ -54,6 +54,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-now-is-unbounded",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-item-id-is-the-project-identity",
+      "properties": {}
     }
   ],
   "in": []

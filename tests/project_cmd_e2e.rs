@@ -8920,7 +8920,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
     fn project_start_claim_commits_the_item_to_doing_in_one_local_commit() {
-        let (base, repo_dir, home) = durable_scratch("claim-life", "life-item", "next");
+        let (base, repo_dir, home) = durable_scratch("claim-life", "life", "next");
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
@@ -8931,7 +8931,7 @@ mod e2e {
         let repo = git2::Repository::open(&repo_dir).unwrap();
         let pre = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(
-            item_at(&repo, &pre, "life-item").state,
+            item_at(&repo, &pre, "life").state,
             apg::backlog::BacklogState::Next,
             "the fixture item starts in `next`"
         );
@@ -8939,7 +8939,7 @@ mod e2e {
         let start = warm_run(
             &repo_dir,
             &home,
-            &["project", "start", "life", "--claim", "life-item"],
+            &["project", "start", "life", "--claim", "life"],
         );
         assert!(
             start.status.success(),
@@ -8960,11 +8960,10 @@ mod e2e {
         assert_eq!(claim.parent_count(), 1);
         assert_eq!(claim.parent(0).unwrap().id(), pre.id());
 
-        // The claim commit's tree carries the item in `doing`, linked and with
-        // its pre-claim bucket recorded.
-        let claimed = item_at(&repo, &claim, "life-item");
+        // The claim commit's tree carries the item in `doing` with its
+        // pre-claim bucket recorded.
+        let claimed = item_at(&repo, &claim, "life");
         assert_eq!(claimed.state, apg::backlog::BacklogState::Doing);
-        assert_eq!(claimed.project.as_deref(), Some("life"));
         assert_eq!(
             claimed.bucket,
             Some(apg::backlog::BacklogState::Next),
@@ -8972,7 +8971,7 @@ mod e2e {
         );
         // The pre-claim commit still carries the untouched item.
         assert_eq!(
-            item_at(&repo, &pre, "life-item").state,
+            item_at(&repo, &pre, "life").state,
             apg::backlog::BacklogState::Next
         );
 
@@ -8986,7 +8985,7 @@ mod e2e {
             "the project branch is cut from the commit that carries the claim"
         );
         assert_eq!(
-            item_at(&repo, &branch_tip, "life-item").state,
+            item_at(&repo, &branch_tip, "life").state,
             apg::backlog::BacklogState::Doing
         );
 
@@ -9003,7 +9002,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
     fn project_delete_releases_the_claimed_item_to_its_prior_bucket() {
-        let (base, repo_dir, home) = durable_scratch("delete-life", "del-item", "now");
+        let (base, repo_dir, home) = durable_scratch("delete-life", "abandon", "now");
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
@@ -9014,7 +9013,7 @@ mod e2e {
         let start = warm_run(
             &repo_dir,
             &home,
-            &["project", "start", "abandon", "--claim", "del-item"],
+            &["project", "start", "abandon", "--claim", "abandon"],
         );
         assert!(
             start.status.success(),
@@ -9026,7 +9025,7 @@ mod e2e {
         let repo = git2::Repository::open(&repo_dir).unwrap();
         let claimed = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(
-            item_at(&repo, &claimed, "del-item").state,
+            item_at(&repo, &claimed, "abandon").state,
             apg::backlog::BacklogState::Doing
         );
 
@@ -9039,7 +9038,7 @@ mod e2e {
         );
 
         // The release is one local commit on the default branch whose tree
-        // restores the item to its stored bucket with the link cleared.
+        // restores the item to its stored bucket.
         let repo = git2::Repository::open(&repo_dir).unwrap();
         let released_commit = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(
@@ -9047,9 +9046,8 @@ mod e2e {
             vec![released_commit.id()],
             "delete release adds exactly one commit to the default branch"
         );
-        let released = item_at(&repo, &released_commit, "del-item");
+        let released = item_at(&repo, &released_commit, "abandon");
         assert_eq!(released.state, apg::backlog::BacklogState::Now);
-        assert_eq!(released.project, None, "the project link is cleared");
         assert_eq!(
             released.bucket, None,
             "the release bucket is consumed, not carried"
@@ -9069,7 +9067,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
     fn project_merge_lands_the_completed_item_inside_the_single_squash_commit() {
-        let (base, repo_dir, home) = durable_scratch("merge-life", "merge-item", "next");
+        let (base, repo_dir, home) = durable_scratch("merge-life", "blife", "next");
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
@@ -9080,7 +9078,7 @@ mod e2e {
         let start = warm_run(
             &repo_dir,
             &home,
-            &["project", "start", "blife", "--claim", "merge-item"],
+            &["project", "start", "blife", "--claim", "blife"],
         );
         assert!(
             start.status.success(),
@@ -9157,7 +9155,7 @@ mod e2e {
             .peel_to_commit()
             .unwrap();
         assert_eq!(
-            item_at(&repo, &branch_tip, "merge-item").state,
+            item_at(&repo, &branch_tip, "blife").state,
             apg::backlog::BacklogState::Doing
         );
         assert_eq!(
@@ -9187,14 +9185,13 @@ mod e2e {
         assert_eq!(landed.parent(0).unwrap().id(), pre_merge.id());
 
         // The merge commit's TREE carries the completed item.
-        let completed = item_at(&repo, &landed, "merge-item");
+        let completed = item_at(&repo, &landed, "blife");
         assert_eq!(completed.state, apg::backlog::BacklogState::Done);
         assert_eq!(
             completed.reason,
             Some(apg::backlog::BacklogReason::Merged),
             "the merge records `reason: merged` inside the landing commit"
         );
-        assert_eq!(completed.project, None);
         assert_eq!(completed.bucket, None);
 
         let _ = std::fs::remove_dir_all(&base);

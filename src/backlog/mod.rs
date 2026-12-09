@@ -10,7 +10,6 @@
 //! rank: 10
 //! bucket: now         (only when set — the release bucket while claimed)
 //! reason: merged      (only when set)
-//! project: my-project (only when set)
 //! ---
 //! body prose verbatim
 //! ```
@@ -127,8 +126,6 @@ pub struct BacklogItem {
     pub bucket: Option<BacklogState>,
     /// Why the item is `done`, when recorded.
     pub reason: Option<BacklogReason>,
-    /// The project that has claimed the item, when linked.
-    pub project: Option<String>,
 }
 
 impl BacklogItem {
@@ -160,7 +157,6 @@ impl BacklogItem {
         let mut rank = None;
         let mut bucket = None;
         let mut reason = None;
-        let mut project = None;
         let mut body_started = false;
         let mut body_lines = Vec::new();
 
@@ -195,7 +191,8 @@ impl BacklogItem {
                 }
                 "reason" => reason = Some(BacklogReason::parse(value)?),
                 "bucket" => bucket = Some(BacklogState::parse(value)?),
-                "project" => project = Some(value.to_string()),
+                // A legacy `project:` line is tolerated and ignored: the item id
+                // is the project identity.
                 _ => {}
             }
         }
@@ -225,12 +222,11 @@ impl BacklogItem {
             body,
             bucket,
             reason,
-            project,
         })
     }
 
     /// Renders the item to its canonical markdown: the metadata block (state,
-    /// rank, then reason and project only when set) fenced by two `---` lines,
+    /// rank, then bucket and reason only when set) fenced by two `---` lines,
     /// the body verbatim, and one trailing newline.
     pub fn render(&self) -> String {
         let mut out = String::new();
@@ -247,11 +243,6 @@ impl BacklogItem {
         if let Some(reason) = self.reason {
             out.push_str("reason: ");
             out.push_str(reason.as_str());
-            out.push('\n');
-        }
-        if let Some(project) = &self.project {
-            out.push_str("project: ");
-            out.push_str(project);
             out.push('\n');
         }
         out.push_str("---\n");
@@ -370,8 +361,8 @@ pub fn sparse_rank_between(prev: Option<i64>, next: Option<i64>) -> i64 {
 /// Any state moves to any other state — the `now` bucket included; `now` is a
 /// queue state, not a single focus slot, and is not special-cased. Only the
 /// returned item changes: its state becomes `state` and its rank is the sparse
-/// rank from [`sparse_rank_between`]; the body, reason and project link carry
-/// over unchanged, and every other item keeps its rank (so a move rewrites only
+/// rank from [`sparse_rank_between`]; the body, bucket and reason carry over
+/// unchanged, and every other item keeps its rank (so a move rewrites only
 /// the moved item's file).
 pub fn move_item(
     item: &BacklogItem,
@@ -438,13 +429,10 @@ pub enum LintFinding {
         /// The rank shared within that state.
         rank: i64,
     },
-    /// A `doing` item names no live registered project.
+    /// A `doing` item whose id names no live registered project.
     DoingWithoutLiveProject {
-        /// The offending item.
+        /// The offending item id (the project it claims to be).
         item_id: String,
-        /// The named project absent from the live set, or `None` when the item
-        /// names no project at all.
-        project: Option<String>,
     },
     /// A `done` item records no completion reason.
     DoneWithoutReason {
@@ -482,8 +470,8 @@ impl LintFinding {
 /// - **duplicate rank** — two or more items in the *same* state share a `rank`
 ///   (equal ranks in different states are normal and never a finding); each
 ///   item in the collision is reported;
-/// - **`doing` without a live registered project** — a `doing` item whose
-///   `project` is `None` or names a project absent from `live_projects`;
+/// - **`doing` without a live registered project** — a `doing` item whose id
+///   names no project in `live_projects` (the id is the project identity);
 /// - **`done` without a recorded completion reason** — a `done` item whose
 ///   `reason` is `None`.
 ///
@@ -505,17 +493,10 @@ pub fn lint(items: &[BacklogItem], live_projects: &HashSet<String>) -> Vec<LintF
                 rank: item.rank,
             });
         }
-        if item.state == BacklogState::Doing {
-            let live = item
-                .project
-                .as_deref()
-                .is_some_and(|project| live_projects.contains(project));
-            if !live {
-                findings.push(LintFinding::DoingWithoutLiveProject {
-                    item_id: item.id.clone(),
-                    project: item.project.clone(),
-                });
-            }
+        if item.state == BacklogState::Doing && !live_projects.contains(&item.id) {
+            findings.push(LintFinding::DoingWithoutLiveProject {
+                item_id: item.id.clone(),
+            });
         }
         if item.state == BacklogState::Done && item.reason.is_none() {
             findings.push(LintFinding::DoneWithoutReason {

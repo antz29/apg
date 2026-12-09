@@ -39,6 +39,11 @@
       "kind": "requires",
       "target": "requirements.requirement.tui-sidebar-shows-backlog-buckets",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-list-header-omits-the-project-column",
+      "properties": {}
     }
   ],
   "in": []

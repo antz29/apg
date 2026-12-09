@@ -75,7 +75,7 @@ export async function buildSidebarModel(input: {
   // never does. Discriminate structurally rather than scanning the whole dump — a
   // successful read whose item body quotes a failure line must not become an error.
   const listedLines = listed.split("\n")
-  if (listedLines[0]?.trimEnd() !== "id\tstate\trank\tproject\treason\tbody") {
+  if (listedLines[0]?.trimEnd() !== "id\tstate\trank\treason\tbody") {
     model.error = listed
   } else {
     for (const row of listedLines) {

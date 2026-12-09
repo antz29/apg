@@ -29,6 +29,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.spec_conflict.cmd_resolve",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.spec_conflict.UnmergedBacklogFile.render",
+      "properties": {}
     }
   ],
   "in": [

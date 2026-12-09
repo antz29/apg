@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "opencode-tui-refresh",
-  "body": "The refresh component repaints the status slots on session data events and a conservative poll, caching the last view in storage memory.",
+  "body": "The refresh component repaints the status slots on session data events and a conservative poll, caching the last view in storage memory, and recognises a successful `apg backlog list` by its exact header.",
   "properties": {},
   "out": [
     {

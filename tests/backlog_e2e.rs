@@ -44,7 +44,6 @@ fn fixture_item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
         body: format!("{id} body"),
         bucket: None,
         reason: None,
-        project: None,
     }
 }
 
@@ -102,14 +101,13 @@ fn write_items(dir: &Path, ids: &[&str]) {
     }
 }
 
-/// A backlog item carrying an optional completion reason and claimed project,
-/// for the lint fixtures. `write_backlog_item` renders it to its real file.
+/// A backlog item carrying an optional completion reason, for the lint
+/// fixtures. `write_backlog_item` renders it to its real file.
 fn lint_item(
     id: &str,
     state: BacklogState,
     rank: i64,
     reason: Option<BacklogReason>,
-    project: Option<&str>,
 ) -> BacklogItem {
     BacklogItem {
         id: id.to_string(),
@@ -118,7 +116,6 @@ fn lint_item(
         body: format!("{id} body"),
         bucket: None,
         reason,
-        project: project.map(str::to_string),
     }
 }
 
@@ -595,7 +592,6 @@ fn merge_item(body: &str) -> BacklogItem {
         body: body.to_string(),
         bucket: None,
         reason: None,
-        project: None,
     }
 }
 
@@ -636,18 +632,16 @@ mod e2e {
         assert_eq!(items[0].rank, 30);
         assert_eq!(items[0].body, "first body");
         assert_eq!(items[0].reason, None);
-        assert_eq!(items[0].project, None);
 
         assert_eq!(items[1].state, BacklogState::Now);
         assert_eq!(items[1].rank, 20);
         assert_eq!(items[1].body, "second body");
 
-        // reason and project load when present.
+        // The reason loads when present; the legacy `project:` line is ignored.
         assert_eq!(items[2].state, BacklogState::Done);
         assert_eq!(items[2].rank, 10);
         assert_eq!(items[2].body, "third body");
         assert_eq!(items[2].reason, Some(BacklogReason::Merged));
-        assert_eq!(items[2].project.as_deref(), Some("demo"));
 
         testutil::remove(&repo);
     }
@@ -877,7 +871,6 @@ mod e2e {
             body: "edited on disk".into(),
             bucket: None,
             reason: None,
-            project: None,
         };
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
@@ -1273,15 +1266,9 @@ mod e2e {
         let (repo, dir) = scratch_backlog("lint-duplicate-rank");
         // Two `next` items share rank 10; the `now` item shares that rank in a
         // different state, which is normal and never a finding.
-        write_backlog_item(
-            &dir,
-            &lint_item("dup-a", BacklogState::Next, 10, None, None),
-        );
-        write_backlog_item(
-            &dir,
-            &lint_item("dup-b", BacklogState::Next, 10, None, None),
-        );
-        write_backlog_item(&dir, &lint_item("other", BacklogState::Now, 10, None, None));
+        write_backlog_item(&dir, &lint_item("dup-a", BacklogState::Next, 10, None));
+        write_backlog_item(&dir, &lint_item("dup-b", BacklogState::Next, 10, None));
+        write_backlog_item(&dir, &lint_item("other", BacklogState::Now, 10, None));
 
         let findings = lint_from_disk(&dir, &repo.root).unwrap();
         assert_eq!(
@@ -1310,35 +1297,18 @@ mod e2e {
         let (repo, dir) = scratch_backlog("lint-doing-project");
         seed_live_projects(&repo, &["alpha"]);
 
-        // A `doing` item naming the live project is consistent; one naming an
-        // unregistered project and one naming none are both findings.
-        write_backlog_item(
-            &dir,
-            &lint_item("doing-live", BacklogState::Doing, 10, None, Some("alpha")),
-        );
-        write_backlog_item(
-            &dir,
-            &lint_item("doing-absent", BacklogState::Doing, 20, None, Some("ghost")),
-        );
-        write_backlog_item(
-            &dir,
-            &lint_item("doing-none", BacklogState::Doing, 30, None, None),
-        );
+        // A `doing` item whose id is the live project is consistent; one whose
+        // id is not registered is a finding.
+        write_backlog_item(&dir, &lint_item("alpha", BacklogState::Doing, 10, None));
+        write_backlog_item(&dir, &lint_item("ghost", BacklogState::Doing, 20, None));
 
         let findings = lint_from_disk(&dir, &repo.root).unwrap();
         assert_eq!(
             findings,
-            vec![
-                LintFinding::DoingWithoutLiveProject {
-                    item_id: "doing-absent".into(),
-                    project: Some("ghost".into()),
-                },
-                LintFinding::DoingWithoutLiveProject {
-                    item_id: "doing-none".into(),
-                    project: None,
-                },
-            ],
-            "a doing item must name the live project; absent and none are both reported"
+            vec![LintFinding::DoingWithoutLiveProject {
+                item_id: "ghost".into(),
+            }],
+            "a doing item's id must name the live project; an absent one is reported"
         );
 
         testutil::remove(&repo);
@@ -1355,13 +1325,9 @@ mod e2e {
                 BacklogState::Done,
                 10,
                 Some(BacklogReason::Merged),
-                None,
             ),
         );
-        write_backlog_item(
-            &dir,
-            &lint_item("done-bare", BacklogState::Done, 20, None, None),
-        );
+        write_backlog_item(&dir, &lint_item("done-bare", BacklogState::Done, 20, None));
 
         let findings = lint_from_disk(&dir, &repo.root).unwrap();
         assert_eq!(
@@ -1381,21 +1347,12 @@ mod e2e {
         let (repo, dir) = scratch_backlog("lint-consistent");
         seed_live_projects(&repo, &["alpha"]);
 
-        // Equal ranks live in different states; the doing item names the live
+        // Equal ranks live in different states; the doing item's id is the live
         // project; the done item records its reason — every check passes.
-        write_backlog_item(
-            &dir,
-            &lint_item("later-a", BacklogState::Later, 10, None, None),
-        );
-        write_backlog_item(
-            &dir,
-            &lint_item("next-a", BacklogState::Next, 10, None, None),
-        );
-        write_backlog_item(&dir, &lint_item("now-a", BacklogState::Now, 10, None, None));
-        write_backlog_item(
-            &dir,
-            &lint_item("doing-a", BacklogState::Doing, 10, None, Some("alpha")),
-        );
+        write_backlog_item(&dir, &lint_item("later-a", BacklogState::Later, 10, None));
+        write_backlog_item(&dir, &lint_item("next-a", BacklogState::Next, 10, None));
+        write_backlog_item(&dir, &lint_item("now-a", BacklogState::Now, 10, None));
+        write_backlog_item(&dir, &lint_item("alpha", BacklogState::Doing, 10, None));
         write_backlog_item(
             &dir,
             &lint_item(
@@ -1403,7 +1360,6 @@ mod e2e {
                 BacklogState::Done,
                 10,
                 Some(BacklogReason::Dropped),
-                None,
             ),
         );
 
@@ -1441,8 +1397,8 @@ mod e2e {
 
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("first\tnext\t1024"),
-            "list shows the item: {list}"
+            list.contains("first\tnext\t1024\t-\tFirst item"),
+            "list shows the five-column row: {list}"
         );
         assert!(list.contains("First item"), "list shows the body: {list}");
 
@@ -1539,19 +1495,12 @@ mod e2e {
                 "now",
                 "--rank",
                 "7",
-                "--project",
-                "demo",
             ],
         );
         let item = reread_item(&repo, "task");
         assert_eq!(item.body, "revised body");
         assert_eq!(item.state, BacklogState::Now);
         assert_eq!(item.rank, 7);
-        assert_eq!(item.project.as_deref(), Some("demo"));
-
-        // `--project none` clears the project link.
-        backlog_ok(&repo, &["update", "task", "--project", "none"]);
-        assert_eq!(reread_item(&repo, "task").project, None);
 
         assert!(backlog_ok(&repo, &["list"]).contains("revised body"));
         testutil::remove(&repo);
@@ -1635,6 +1584,11 @@ mod e2e {
             "a dropped item stays on the board"
         );
         let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list.lines().next().unwrap(),
+            "id\tstate\trank\treason\tbody",
+            "list prints the five-column header"
+        );
         assert!(list.contains("dropped\tdone"), "{list}");
         assert!(
             list.contains("\tdropped\t"),
@@ -1710,24 +1664,12 @@ mod e2e {
     fn lint_reports_each_inconsistency_then_a_clean_queue() {
         let (repo, dir) = scratch_backlog("cli-lint");
         // Duplicate rank within `next`: both items are findings.
-        write_backlog_item(
-            &dir,
-            &lint_item("dup-a", BacklogState::Next, 10, None, None),
-        );
-        write_backlog_item(
-            &dir,
-            &lint_item("dup-b", BacklogState::Next, 10, None, None),
-        );
-        // A doing item naming no live project.
-        write_backlog_item(
-            &dir,
-            &lint_item("doing-x", BacklogState::Doing, 20, None, Some("ghost")),
-        );
+        write_backlog_item(&dir, &lint_item("dup-a", BacklogState::Next, 10, None));
+        write_backlog_item(&dir, &lint_item("dup-b", BacklogState::Next, 10, None));
+        // A doing item whose id names no live project.
+        write_backlog_item(&dir, &lint_item("doing-x", BacklogState::Doing, 20, None));
         // A done item with no recorded completion reason.
-        write_backlog_item(
-            &dir,
-            &lint_item("done-x", BacklogState::Done, 30, None, None),
-        );
+        write_backlog_item(&dir, &lint_item("done-x", BacklogState::Done, 30, None));
 
         let out = run_backlog(&repo, &["lint"]);
         assert!(!out.status.success(), "inconsistencies exit non-zero");
@@ -1754,7 +1696,6 @@ mod e2e {
                 BacklogState::Done,
                 10,
                 Some(BacklogReason::Merged),
-                None,
             ),
         );
         let out = run_backlog(&clean, &["lint"]);
@@ -1790,7 +1731,6 @@ mod e2e {
             body: "after a pull".into(),
             bucket: None,
             reason: None,
-            project: None,
         };
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
@@ -1870,11 +1810,11 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real git/worktree/scan/merge; run via cargo test-e2e"]
     fn project_lifecycle_claims_then_merges_the_item_in_committed_trees() {
-        let repo = durable_scanned_repo("phase11-life-merge", "life-item", "next");
+        let repo = durable_scanned_repo("phase11-life-merge", "life", "next");
         let git = testutil::git2_repo(&repo);
         let pre = git.head().unwrap().peel_to_commit().unwrap();
 
-        apg_ok(&repo, &["project", "start", "life", "--claim", "life-item"]);
+        apg_ok(&repo, &["project", "start", "life", "--claim", "life"]);
 
         // Exactly one local commit on the default branch: the claim, parented
         // on the pre-claim tip.
@@ -1887,17 +1827,16 @@ mod e2e {
         assert_eq!(claim.parent_count(), 1);
         assert_eq!(claim.parent(0).unwrap().id(), pre.id());
 
-        // The claim commit's TREE carries the item in `doing`, linked and with
-        // the pre-claim bucket recorded; the pre-claim tree still has it `next`.
-        let claimed = item_at(&git, &claim, "life-item");
+        // The claim commit's TREE carries the item in `doing` with the
+        // pre-claim bucket recorded; the pre-claim tree still has it `next`.
+        let claimed = item_at(&git, &claim, "life");
         assert_eq!(claimed.state, BacklogState::Doing);
-        assert_eq!(claimed.project.as_deref(), Some("life"));
         assert_eq!(
             claimed.bucket,
             Some(BacklogState::Next),
             "the pre-claim bucket is recorded for release"
         );
-        assert_eq!(item_at(&git, &pre, "life-item").state, BacklogState::Next);
+        assert_eq!(item_at(&git, &pre, "life").state, BacklogState::Next);
 
         // The new project branch is cut from the commit that carries the claim,
         // and nothing was pushed (the scratch repo has no remote).
@@ -1909,7 +1848,7 @@ mod e2e {
             .unwrap();
         assert_eq!(branch_tip.id(), claim.id());
         assert_eq!(
-            item_at(&git, &branch_tip, "life-item").state,
+            item_at(&git, &branch_tip, "life").state,
             BacklogState::Doing
         );
         assert_eq!(
@@ -1926,7 +1865,7 @@ mod e2e {
         artifacts::write_jsonl_and_reingest(&wt_apg, &plan_path, "life", &merge_plan("life"))
             .unwrap();
         assert_eq!(
-            item_at(&git, &branch_tip, "life-item").state,
+            item_at(&git, &branch_tip, "life").state,
             BacklogState::Doing,
             "the branch still carries the item `doing`; completion is the merge's act"
         );
@@ -1946,15 +1885,14 @@ mod e2e {
         assert_eq!(landed.parent(0).unwrap().id(), pre_merge.id());
 
         // The merge commit's TREE carries the item done with `reason: merged`
-        // and no project link or release bucket.
-        let completed = item_at(&git, &landed, "life-item");
+        // and no release bucket.
+        let completed = item_at(&git, &landed, "life");
         assert_eq!(completed.state, BacklogState::Done);
         assert_eq!(
             completed.reason,
             Some(BacklogReason::Merged),
             "the merge records `reason: merged` inside the landing commit"
         );
-        assert_eq!(completed.project, None);
         assert_eq!(completed.bucket, None);
 
         testutil::remove(&repo);
@@ -1963,16 +1901,16 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
     fn project_delete_releases_the_claimed_item_in_one_committed_tree() {
-        let repo = durable_scanned_repo("phase11-life-delete", "del-item", "now");
+        let repo = durable_scanned_repo("phase11-life-delete", "abandon", "now");
         apg_ok(
             &repo,
-            &["project", "start", "abandon", "--claim", "del-item"],
+            &["project", "start", "abandon", "--claim", "abandon"],
         );
 
         let git = testutil::git2_repo(&repo);
         let claimed = git.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(
-            item_at(&git, &claimed, "del-item").state,
+            item_at(&git, &claimed, "abandon").state,
             BacklogState::Doing
         );
 
@@ -1986,9 +1924,8 @@ mod e2e {
             vec![released.id()],
             "delete release adds exactly one commit to the default branch"
         );
-        let restored = item_at(&git, &released, "del-item");
+        let restored = item_at(&git, &released, "abandon");
         assert_eq!(restored.state, BacklogState::Now);
-        assert_eq!(restored.project, None, "the project link is cleared");
         assert_eq!(
             restored.bucket, None,
             "the release bucket is consumed, not carried"
@@ -2099,7 +2036,6 @@ mod e2e {
             body: "pulled body".into(),
             bucket: None,
             reason: None,
-            project: None,
         };
         write_backlog_item(&dir, &pulled);
         let file = std::fs::OpenOptions::new()
@@ -2227,20 +2163,11 @@ mod e2e {
                 "add", "dup-b", "--body", "b", "--state", "next", "--rank", "10",
             ],
         );
-        // `doing` with no live registered project.
+        // `doing` whose id names no live registered project.
         backlog_ok(
             &repo,
             &[
-                "add",
-                "doing-x",
-                "--body",
-                "c",
-                "--state",
-                "doing",
-                "--rank",
-                "20",
-                "--project",
-                "ghost",
+                "add", "doing-x", "--body", "c", "--state", "doing", "--rank", "20",
             ],
         );
         // `done` with no recorded completion reason.

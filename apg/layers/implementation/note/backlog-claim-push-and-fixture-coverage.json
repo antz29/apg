@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "backlog-claim-push-and-fixture-coverage",
-  "body": "The durable claim makes exactly one local commit and never pushes. Two test-coverage limits: the e2e asserts \"never pushed\" as \"the scratch repo has no remote\" rather than exercising a configured-remote push guard; and the lifecycle fixtures pre-commit the two-binding `.gitattributes` so `project start`'s self-heal is a no-op (a self-heal regression surfaces as an extra commit). Upgrade the push assertion to a configured-remote guard if the claim path ever learns to push.",
+  "body": "The durable claim makes exactly one local commit and never pushes. Two test-coverage limits: the e2e asserts \"never pushed\" as \"the scratch repo has no remote\" rather than exercising a configured-remote push guard; and the lifecycle fixtures pre-commit the two-binding .gitattributes so project start's self-heal is a no-op (a self-heal regression surfaces as an extra commit). Upgrade the push assertion to a configured-remote guard if the claim path ever learns to push. Claim also does not validate that --claim <id> equals the project name: a mismatched id still moves the item to doing, but the id-based find_linked, release and merge-completion then never match that project, leaving the item orphaned in doing. Upgrade: add an id == name validation at the claim once operators need the guardrail.",
   "properties": {},
   "out": [
     {

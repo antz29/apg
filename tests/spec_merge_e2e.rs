@@ -80,7 +80,7 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// A backlog item with the fixed fixture id `demo`, no bucket/reason/project.
+/// A backlog item with the fixed fixture id `demo`, no bucket or reason.
 fn backlog_item(state: BacklogState, rank: i64, body: &str) -> BacklogItem {
     BacklogItem {
         id: "demo".to_string(),
@@ -89,7 +89,6 @@ fn backlog_item(state: BacklogState, rank: i64, body: &str) -> BacklogItem {
         body: body.to_string(),
         bucket: None,
         reason: None,
-        project: None,
     }
 }
 

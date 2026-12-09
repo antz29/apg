@@ -185,9 +185,6 @@ impl UnmergedBacklogFile {
                     if let Some(reason) = item.reason {
                         extras.push_str(&format!("; reason {}", reason.as_str()));
                     }
-                    if let Some(project) = &item.project {
-                        extras.push_str(&format!("; project {project}"));
-                    }
                     out.push_str(&format!(
                         "  {label}: state {}; rank {}{}; body {:?}\n",
                         item.state.as_str(),

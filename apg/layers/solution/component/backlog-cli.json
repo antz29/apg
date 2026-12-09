@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-cli",
-  "body": "The `apg backlog` subcommands over the item store, the ordering and the index.",
+  "body": "The `apg backlog` subcommands over the item store, the ordering and the index, whose `list` header and rows carry the item id, state, rank, reason and body columns.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,21 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.backlog_cmd.cmd_backlog",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog_cmd.backlog_list",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog_cmd.backlog_add",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog_cmd.backlog_update",
       "properties": {}
     }
   ],

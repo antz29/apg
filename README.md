@@ -802,16 +802,17 @@ to you (the project-lifecycle helpers below commit their own item change).
 
 `apg backlog <sub> …` — run from the main checkout:
 
-- `add <id> --body <text> [--state <s>] [--rank <n>] [--project <p>]` — create
+- `add <id> --body <text> [--state <s>] [--rank <n>]` — create
   one item (state defaults to `later`; appended past the bucket's last rank when
   `--rank` is omitted; a repeated id is refused).
 - `move <id> <state> [--before <id>] [--after <id>]` — re-bucket and position one
   item; with neither neighbour it is appended past the bucket's end.
 - `rm <id>` — delete one item and drop its index row.
-- `update <id> [--body <text>] [--state <s>] [--rank <n>] [--project <p>|none]` —
-  edit an item in place (`--project none` clears the project link).
-- `list` — one tab-separated row per item in queue order; `board` — the five
-  buckets, each in queue order.
+- `update <id> [--body <text>] [--state <s>] [--rank <n>]` — edit an item in
+  place.
+- `list` — one tab-separated row per item in queue order, the columns `id`,
+  `state`, `rank`, `reason` and `body`; `board` — the five buckets, each in
+  queue order.
 - `promote <id>` — advance one state (`later` → `next` → `now` → `doing` →
   `done`; an item already `done` stays `done`).
 - `complete <id> [--dropped]` — land the item in `done`; `--dropped` records
@@ -819,8 +820,8 @@ to you (the project-lifecycle helpers below commit their own item change).
 - `sync` — bring the derived index in line with the item files (rebuilding only
   when stale or damaged); `rebuild` — force a full re-derivation.
 - `lint` — report the queue's inconsistencies as errors: a duplicate rank within
-  a state, a `doing` item without a live project, a `done` item without a
-  recorded reason.
+  a state, a `doing` item whose id names no live registered project, a `done`
+  item without a recorded reason.
 
 The suite mirrors the queue with `apg_backlog` (`view: "board"` or `"list"`),
 `apg_backlog_add`, `apg_backlog_move`, `apg_backlog_update`, `apg_backlog_rm`
@@ -832,11 +833,12 @@ The project lifecycle ties into the queue. `apg project start <name> --claim
 <item-id>` claims one item into `doing` — recording its prior state as the
 release bucket — in one local commit, so the new branch is cut from the commit
 that carries the claim (a local-mode item is gitignored and written with no
-commit). `apg project delete <name>` releases the linked item back to that
-bucket and clears the link. `apg project merge <name>` lands the linked item
+commit); the item id is the project name, so no separate link is stored.
+`apg project delete <name>` returns the id's item to its pre-claim bucket.
+`apg project merge <name>` lands the item whose id equals the project name
 `done` with `reason: merged`, inside the one squashed merge commit (in local
 mode it writes the completed item to the main working tree after the merge
-succeeds).
+succeeds); a project whose id names no `doing` item merges unchanged.
 
 ## Configuration
 

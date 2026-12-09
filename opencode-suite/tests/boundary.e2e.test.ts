@@ -406,8 +406,9 @@ test.skipIf(!enabled || !binary)(
       // main checkout's queue (local mode: gitignored, so it never dirties the
       // tracked tree) and start a SECOND project through the tool with `claim` —
       // the start above, with no `claim`, already proves that unchanged path
-      // still succeeds. The forwarded `--claim` must move the item to `doing`
-      // and record the project link on the main checkout's `apg/backlog/` file.
+      // still succeeds. The forwarded `--claim` must move the item to `doing` and
+      // record its pre-claim bucket, with NO stored project link (the id is the
+      // project name).
       const claimProject = "suite-claim"
       const claimItem = "suite-claim-item"
       const addedItem = run(["backlog", "add", claimItem, "--body", "claim me", "--state", "next"])
@@ -426,7 +427,7 @@ test.skipIf(!enabled || !binary)(
 
       const claimedItem = fs.readFileSync(itemPath, "utf8")
       expect(claimedItem).toContain("state: doing")
-      expect(claimedItem).toContain(`project: ${claimProject}`)
+      expect(claimedItem).not.toContain("project:")
       expect(claimedItem).toContain("bucket: next")
     } finally {
       if (previousBinary === undefined) delete process.env.APG_BINARY

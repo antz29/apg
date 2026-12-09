@@ -18,7 +18,7 @@ fn assert_round_trip(item: BacklogItem) {
 
 /// Builds a minimal backlog item for the ordering and transition tests: the
 /// given id, state and rank, a body derived from the id, and no reason or
-/// project link.
+/// release bucket.
 fn item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
     BacklogItem {
         id: id.into(),
@@ -27,7 +27,6 @@ fn item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
         body: format!("body of {id}"),
         bucket: None,
         reason: None,
-        project: None,
     }
 }
 
@@ -67,12 +66,13 @@ mod unit {
     }
 
     #[test]
-    fn parses_optional_reason_and_project_when_present() {
+    fn parses_reason_and_ignores_a_legacy_project_line() {
+        // A pre-existing item file may still carry a `project:` line; it is
+        // tolerated and ignored — the id is the project identity.
         let content =
             "---\nstate: done\nrank: 7\nreason: merged\nproject: backlog-board\n---\ndone\n";
         let item = BacklogItem::parse(Path::new("thing.md"), content).unwrap();
         assert_eq!(item.reason, Some(BacklogReason::Merged));
-        assert_eq!(item.project.as_deref(), Some("backlog-board"));
     }
 
     #[test]
@@ -81,13 +81,11 @@ mod unit {
         let item = BacklogItem::parse(Path::new("idea.md"), content).unwrap();
         assert_eq!(item.bucket, None);
         assert_eq!(item.reason, None);
-        assert_eq!(item.project, None);
     }
 
     #[test]
     fn parses_the_optional_release_bucket() {
-        let content =
-            "---\nstate: doing\nrank: 3\nbucket: next\nproject: backlog-board\n---\nbody\n";
+        let content = "---\nstate: doing\nrank: 3\nbucket: next\n---\nbody\n";
         let item = BacklogItem::parse(Path::new("claimed.md"), content).unwrap();
         assert_eq!(item.bucket, Some(BacklogState::Next));
     }
@@ -99,7 +97,7 @@ mod unit {
     }
 
     #[test]
-    fn render_emits_the_bucket_beside_reason_and_project() {
+    fn render_emits_the_bucket() {
         let item = BacklogItem {
             id: "claimed".into(),
             state: BacklogState::Doing,
@@ -107,11 +105,10 @@ mod unit {
             body: "Claimed".into(),
             bucket: Some(BacklogState::Now),
             reason: None,
-            project: Some("some-project".into()),
         };
         assert_eq!(
             item.render(),
-            "---\nstate: doing\nrank: 4\nbucket: now\nproject: some-project\n---\nClaimed\n"
+            "---\nstate: doing\nrank: 4\nbucket: now\n---\nClaimed\n"
         );
     }
 
@@ -140,13 +137,12 @@ mod unit {
             body: "Ship it".into(),
             bucket: None,
             reason: None,
-            project: None,
         };
         assert_eq!(item.render(), "---\nstate: now\nrank: 5\n---\nShip it\n");
     }
 
     #[test]
-    fn render_includes_reason_and_project_when_set() {
+    fn render_includes_reason_when_set() {
         let item = BacklogItem {
             id: "ignored-for-render".into(),
             state: BacklogState::Done,
@@ -154,11 +150,10 @@ mod unit {
             body: "Finished".into(),
             bucket: None,
             reason: Some(BacklogReason::Dropped),
-            project: Some("some-project".into()),
         };
         assert_eq!(
             item.render(),
-            "---\nstate: done\nrank: 9\nreason: dropped\nproject: some-project\n---\nFinished\n"
+            "---\nstate: done\nrank: 9\nreason: dropped\n---\nFinished\n"
         );
     }
 
@@ -290,7 +285,6 @@ mod unit {
             body: "done".into(),
             bucket: None,
             reason: Some(BacklogReason::Merged),
-            project: None,
         };
         let dropped = complete(&already_done, Some(BacklogReason::Dropped));
         assert_eq!(dropped.state, BacklogState::Done);
@@ -348,28 +342,17 @@ mod unit {
 
     #[test]
     fn flags_doing_without_a_live_project() {
-        // A `doing` item naming no project is flagged, as is one naming an
-        // absent project; the one naming a live project is not.
-        let mut unlinked = item("unlinked", BacklogState::Doing, 1);
-        unlinked.project = None;
-        let mut stale = item("stale", BacklogState::Doing, 2);
-        stale.project = Some("gone".into());
-        let mut live = item("live", BacklogState::Doing, 3);
-        live.project = Some("backlog-board".into());
+        // A `doing` item whose id is not a live project is flagged; the one
+        // whose id names a live project is not.
+        let absent = item("gone", BacklogState::Doing, 1);
+        let live = item("backlog-board", BacklogState::Doing, 2);
 
         let live_projects: HashSet<String> = ["backlog-board".to_string()].into_iter().collect();
         assert_eq!(
-            lint(&[unlinked, stale, live], &live_projects),
-            vec![
-                LintFinding::DoingWithoutLiveProject {
-                    item_id: "stale".into(),
-                    project: Some("gone".into()),
-                },
-                LintFinding::DoingWithoutLiveProject {
-                    item_id: "unlinked".into(),
-                    project: None,
-                },
-            ]
+            lint(&[absent, live], &live_projects),
+            vec![LintFinding::DoingWithoutLiveProject {
+                item_id: "gone".into(),
+            }]
         );
     }
 
@@ -392,10 +375,9 @@ mod unit {
 
     #[test]
     fn a_consistent_queue_produces_no_findings() {
-        // Equal ranks live in different states, the doing item names a live
-        // project, and the done item records its reason: nothing to report.
-        let mut doing = item("in-flight", BacklogState::Doing, 10);
-        doing.project = Some("backlog-board".into());
+        // Equal ranks live in different states, the doing item's id names a
+        // live project, and the done item records its reason: nothing to report.
+        let doing = item("backlog-board", BacklogState::Doing, 10);
         let mut done = item("finished", BacklogState::Done, 20);
         done.reason = Some(BacklogReason::Merged);
         let items = vec![
@@ -418,8 +400,7 @@ mod unit {
         // each group.
         let mut done = item("z-done", BacklogState::Done, 1);
         done.reason = None;
-        let mut doing = item("m-doing", BacklogState::Doing, 2);
-        doing.project = None;
+        let doing = item("m-doing", BacklogState::Doing, 2);
         let items = vec![
             done,
             doing,
@@ -442,7 +423,6 @@ mod unit {
                 },
                 LintFinding::DoingWithoutLiveProject {
                     item_id: "m-doing".into(),
-                    project: None,
                 },
                 LintFinding::DoneWithoutReason {
                     item_id: "z-done".into(),
@@ -466,7 +446,6 @@ mod int {
             body: "A minimal item".into(),
             bucket: None,
             reason: None,
-            project: None,
         });
     }
 
@@ -479,12 +458,11 @@ mod int {
             body: "Completed".into(),
             bucket: None,
             reason: Some(BacklogReason::Merged),
-            project: None,
         });
     }
 
     #[test]
-    fn round_trips_an_item_with_a_project_link() {
+    fn round_trips_an_item_with_a_release_bucket() {
         assert_round_trip(BacklogItem {
             id: "round-trip".into(),
             state: BacklogState::Doing,
@@ -492,12 +470,11 @@ mod int {
             body: "Claimed by a project".into(),
             bucket: Some(BacklogState::Next),
             reason: None,
-            project: Some("backlog-board".into()),
         });
     }
 
     #[test]
-    fn round_trips_an_item_with_a_reason_and_a_project_link() {
+    fn round_trips_an_item_with_a_dropped_reason() {
         assert_round_trip(BacklogItem {
             id: "round-trip".into(),
             state: BacklogState::Done,
@@ -505,7 +482,6 @@ mod int {
             body: "Dropped after a project link".into(),
             bucket: None,
             reason: Some(BacklogReason::Dropped),
-            project: Some("some-project".into()),
         });
     }
 
@@ -518,7 +494,6 @@ mod int {
             body: "First line\nSecond line\nThird line".into(),
             bucket: None,
             reason: None,
-            project: None,
         });
     }
 
@@ -538,7 +513,6 @@ mod int {
                 body: "Body".into(),
                 bucket: None,
                 reason: None,
-                project: None,
             });
         }
     }
@@ -587,14 +561,12 @@ mod int {
             body: "Move me".into(),
             bucket: None,
             reason: None,
-            project: Some("backlog-board".into()),
         };
         let moved = move_item(&source, BacklogState::Now, Some(100), Some(200));
         assert_eq!(moved.state, BacklogState::Now);
         assert_eq!(moved.rank, 150);
         assert_eq!(moved.id, source.id);
         assert_eq!(moved.body, source.body);
-        assert_eq!(moved.project, source.project);
         assert_eq!(moved.reason, source.reason);
         // The source is untouched, so no other item is renumbered.
         assert_eq!(source.state, BacklogState::Later);

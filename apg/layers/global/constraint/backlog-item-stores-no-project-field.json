@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "backlog-item-stores-no-project-field",
+  "body": "A backlog item's file-stem id is its sole project identity: a claim, release or completion resolves the linked item by that id, and no item stores a `project:` field.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

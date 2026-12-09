@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-lint-reports-queue-inconsistencies",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-list-header-omits-the-project-column",
+      "properties": {}
     }
   ],
   "in": [

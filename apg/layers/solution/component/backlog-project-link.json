@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-project-link",
-  "body": "The item-to-project link: start, delete and merge claim, release and complete an item, with the claim's write on the default branch and, in durable mode, its single local commit.",
+  "body": "The item-to-project link identified by the item's id: start claims it into `doing` with its bucket recorded, delete releases it to that bucket, and merge completes it, on the default branch's queue history with one durable-mode commit.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,21 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.project_cmd.backlog.claim",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.project_cmd.backlog.find_linked",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.project_cmd.backlog.release",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.project_cmd.backlog.terminal_markdown",
       "properties": {}
     }
   ],

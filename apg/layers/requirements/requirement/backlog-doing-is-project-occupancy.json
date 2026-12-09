@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-doing-is-project-occupancy",
-  "body": "An item is `doing` exactly while its registered project is live: `apg project start` enters it, `apg project delete` returns it to its stored bucket, `apg project merge` completes it, and durable mode stores `doing` on the item.",
+  "body": "An item is `doing` exactly while the project named by its id is live: `apg project start` claims it storing its state and bucket, `apg project delete` returns it to that bucket, and `apg project merge` completes it.",
   "properties": {
     "feature": "backlog-board"
   },

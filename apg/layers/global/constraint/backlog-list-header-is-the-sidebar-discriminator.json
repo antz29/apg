@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "backlog-list-header-is-the-sidebar-discriminator",
+  "body": "The `apg backlog list` TSV header is the status sidebar's success discriminator, so a change to that header updates the sidebar's header pin and its boundary test in the same change-set.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

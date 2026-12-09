@@ -7,7 +7,6 @@ type ApgBacklogUpdateInput = {
   body?: string
   state?: string
   rank?: number
-  itemProject?: string
 }
 
 export default Plugin.define({
@@ -18,7 +17,7 @@ export default Plugin.define({
         name: "apg_backlog_update",
         options: { codemode: false },
         description:
-          "Edit an existing item in the main checkout's backlog queue in place (`apg backlog update <id>`). Forward only the fields to change: `body` replaces the item text, `state` re-buckets it (later/next/now/doing/done), `rank` sets its explicit ordinal, and `itemProject` sets the linked project name (pass an empty string or `none` to clear the link). An unknown id, or any other CLI refusal, is surfaced verbatim. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
+          "Edit an existing item in the main checkout's backlog queue in place (`apg backlog update <id>`). Forward only the fields to change: `body` replaces the item text, `state` re-buckets it (later/next/now/doing/done), and `rank` sets its explicit ordinal. An unknown id, or any other CLI refusal, is surfaced verbatim. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
         input: {
           type: "object",
           properties: {
@@ -30,10 +29,6 @@ export default Plugin.define({
             body: { type: "string", description: "New item body text (omit to leave the body unchanged)." },
             state: { type: "string", description: 'New bucket: "later", "next", "now", "doing", or "done" (omit to leave unchanged).' },
             rank: { type: "number", description: "New explicit rank / queue ordinal (omit to leave unchanged)." },
-            itemProject: {
-              type: "string",
-              description: "The item's linked project name; pass an empty string or `none` to clear the link (omit to leave unchanged).",
-            },
           },
           required: ["project", "id"],
           additionalProperties: false,
@@ -47,7 +42,6 @@ export default Plugin.define({
           if (input.body !== undefined) cli.push("--body", input.body)
           if (input.state !== undefined) cli.push("--state", input.state)
           if (input.rank !== undefined) cli.push("--rank", String(input.rank))
-          if (input.itemProject !== undefined) cli.push("--project", input.itemProject)
           const merged: ToolContext = {
             agent: context.agent,
             sessionID: context.sessionID,

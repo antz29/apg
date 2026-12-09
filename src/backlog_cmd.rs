@@ -137,7 +137,7 @@ fn refresh_index(queue: &Queue) -> Result<()> {
     index.rebuild(&queue.dir)
 }
 
-/// `apg backlog add <id> --body <text> [--state <s>] [--rank <n>] [--project <p>]`
+/// `apg backlog add <id> --body <text> [--state <s>] [--rank <n>]`
 /// — write one new item file; a repeated id refuses (there is no implicit
 /// upsert). Without `--rank`, the item is appended past the destination
 /// bucket's last rank.
@@ -145,7 +145,7 @@ fn backlog_add(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
         bail!(
-            "usage: apg backlog add <id> --body <text> [--state later|next|now|doing|done] [--rank <n>] [--project <p>]"
+            "usage: apg backlog add <id> --body <text> [--state later|next|now|doing|done] [--rank <n>]"
         );
     };
     validate_id(id)?;
@@ -181,7 +181,6 @@ fn backlog_add(args: &[String]) -> Result<()> {
         body,
         bucket: None,
         reason: None,
-        project: p.get("project"),
     };
     write_item(&queue.dir, &item)?;
     refresh_index(&queue)?;
@@ -277,15 +276,12 @@ fn backlog_rm(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>]
-/// [--project <p>|none]` — edit an existing item's body and metadata in place.
-/// `--project none` clears the project link.
+/// `apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>]` — edit
+/// an existing item's body and metadata in place.
 fn backlog_update(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
-        bail!(
-            "usage: apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>] [--project <p>|none]"
-        );
+        bail!("usage: apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>]");
     };
     validate_id(id)?;
     let queue = Queue::resolve()?;
@@ -300,13 +296,6 @@ fn backlog_update(args: &[String]) -> Result<()> {
         item.rank = raw
             .parse::<i64>()
             .with_context(|| format!("invalid --rank `{raw}`"))?;
-    }
-    if let Some(project) = p.get("project") {
-        item.project = if project.is_empty() || project.eq_ignore_ascii_case("none") {
-            None
-        } else {
-            Some(project)
-        };
     }
     write_item(&queue.dir, &item)?;
     refresh_index(&queue)?;
@@ -323,14 +312,13 @@ fn backlog_list(args: &[String]) -> Result<()> {
     }
     let queue = Queue::resolve()?;
     let index = open_fresh(&queue.index, &queue.dir)?;
-    println!("id\tstate\trank\tproject\treason\tbody");
+    println!("id\tstate\trank\treason\tbody");
     for item in index.list()? {
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}",
             item.id,
             item.state.as_str(),
             item.rank,
-            item.project.as_deref().unwrap_or("-"),
             item.reason.map(|reason| reason.as_str()).unwrap_or("-"),
             escape(&item.body)
         );
@@ -450,12 +438,9 @@ fn describe(finding: &LintFinding) -> String {
             "duplicate rank {rank} in `{}` (item `{item_id}`)",
             state.as_str()
         ),
-        LintFinding::DoingWithoutLiveProject { item_id, project } => match project {
-            Some(project) => {
-                format!("`{item_id}` is doing without a live project (named `{project}`)")
-            }
-            None => format!("`{item_id}` is doing without a live project (none named)"),
-        },
+        LintFinding::DoingWithoutLiveProject { item_id } => {
+            format!("`{item_id}` is doing without a live project")
+        }
         LintFinding::DoneWithoutReason { item_id } => {
             format!("`{item_id}` is done without a recorded completion reason")
         }
