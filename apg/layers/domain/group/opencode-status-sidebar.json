@@ -1,0 +1,27 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "opencode-status-sidebar",
+  "body": "The opencode status sidebar capability groups the terminal status surface, the plugin-directory install and the version pin that keep it current.",
+  "properties": {
+    "attribute": "supporting"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.opencode-plugin-version-pin",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.opencode-plugin-directory-install",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

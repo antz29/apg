@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "install-dir-e2e-skips-second-install-arm",
+  "body": "install_suite_writes_the_tui_plugin_directory skips the idempotent second-install arm because a second `apg init` refuses on the existing config before any install and a same-version `apg upgrade` is a no-op that never re-runs install_suite; add that arm once a cheap re-install CLI path exists (upgrade to assert write-if-changed leaves the file untouched).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.install_suite_writes_the_tui_plugin_directory",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

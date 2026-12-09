@@ -2170,12 +2170,14 @@ mod e2e {
         let (suite_files, agents, pruned) = install_suite(&dir).unwrap();
         // The two populations are counted separately: each fresh-install count
         // matches its own population's total (`SUITE_TOOLS.len() +
-        // SUITE_LIBS.len() + 1` suite files vs `AGENTS.len()` agents), so a
-        // mixed counter would fail one of these against the other's total.
+        // SUITE_LIBS.len() + 1` loose/lib/guide files plus
+        // `SUITE_PLUGIN_DIRS.len()` plugin-directory files vs `AGENTS.len()`
+        // agents), so a mixed counter would fail one of these against the
+        // other's total.
         assert_eq!(
             suite_files,
-            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1,
-            "a fresh install writes every suite file (plugins + libs + guide)"
+            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1 + SUITE_PLUGIN_DIRS.len(),
+            "a fresh install writes every suite file (plugins + libs + guide + plugin dirs)"
         );
         assert_eq!(
             agents,
@@ -2197,6 +2199,15 @@ mod e2e {
             "a fresh install writes the embedded researcher template byte for byte"
         );
         assert_eq!(pruned, 1, "the retired apg_spec.ts is pruned");
+        // The plugin-directory file installs under `plugins/` for real, not
+        // merely counted: the status-sidebar file lands at `plugins/apg_status/`.
+        assert!(
+            dir.join("plugins")
+                .join("apg_status")
+                .join("tui.tsx")
+                .exists(),
+            "the status-sidebar plugin file must install under plugins/apg_status/tui.tsx"
+        );
 
         for name in [
             "apg_node.ts",
@@ -2319,6 +2330,130 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A fresh `apg init` installs the status-sidebar plugin as a plugin
+    /// **directory**: the embedded `SUITE_PLUGIN_DIRS` entry lands at
+    /// `~/.config/opencode/plugins/apg_status/tui.tsx` byte for byte, so
+    /// opencode discovers the plugin directory (never a loose server-part
+    /// file). The isolated HOME pre-creates the suite dependency dir so init
+    /// never shells out to `bun install`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    fn install_suite_writes_the_tui_plugin_directory() {
+        let base = std::env::temp_dir().join(format!("apg-tui-plugin-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        // Isolated HOME with the suite dependency dir pre-created so `apg init`
+        // never shells out to `bun install`.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .output();
+        assert!(
+            out.status.success(),
+            "apg init failed in {}: {}{}",
+            repo_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let plugin_dir = home.join(".config/opencode/plugins/apg_status");
+        assert!(
+            plugin_dir.is_dir(),
+            "a fresh install must write the plugins/apg_status/ plugin directory"
+        );
+        let installed = std::fs::read(plugin_dir.join("tui.tsx"))
+            .expect("a fresh install must write plugins/apg_status/tui.tsx");
+        assert!(
+            !installed.is_empty(),
+            "the installed tui.tsx must be non-empty"
+        );
+        let embedded = SUITE_PLUGIN_DIRS
+            .iter()
+            .find(|(rel, _)| *rel == "apg_status/tui.tsx")
+            .map(|(_, content)| *content)
+            .unwrap_or_else(|| panic!("SUITE_PLUGIN_DIRS names apg_status/tui.tsx"));
+        assert_eq!(
+            installed,
+            embedded.as_bytes(),
+            "the installed tui.tsx must be the embedded plugin-directory file byte for byte"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `apg init` prunes the suite's **previous** plugin directories: a stale
+    /// `plugins/apg_<name>/` directory is removed whole (recursively), a loose
+    /// stale `plugins/apg_*.ts` file is removed, and a user-owned plugin
+    /// directory is preserved — while the current `plugins/apg_status/`
+    /// directory is installed. The isolated HOME pre-creates the suite
+    /// dependency dir so init never shells out to `bun install`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    fn prune_stale_suite_removes_stale_apg_plugin_directories() {
+        let base =
+            std::env::temp_dir().join(format!("apg-prune-plugin-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        // Isolated HOME with the suite dependency dir pre-created so `apg init`
+        // never shells out to `bun install`.
+        let plugins = home.join(".config/opencode/plugins");
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        // An apg-owned plugin directory the current suite no longer ships: it is
+        // removed whole, its nested file included.
+        std::fs::create_dir_all(plugins.join("apg_old_thing")).unwrap();
+        std::fs::write(plugins.join("apg_old_thing/whatever.ts"), "stale").unwrap();
+        // A loose stale apg tool file: removed.
+        std::fs::write(plugins.join("apg_stale.ts"), "stale").unwrap();
+        // A user-owned plugin directory: preserved with its file.
+        std::fs::create_dir_all(plugins.join("my_plugin")).unwrap();
+        std::fs::write(plugins.join("my_plugin/index.ts"), "user-owned").unwrap();
+
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .output();
+        assert!(
+            out.status.success(),
+            "apg init failed in {}: {}{}",
+            repo_dir.display(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        assert!(
+            !plugins.join("apg_old_thing").exists(),
+            "a stale apg-owned plugin directory must be removed recursively"
+        );
+        assert!(
+            !plugins.join("apg_stale.ts").exists(),
+            "a stale loose apg tool file must be removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(plugins.join("my_plugin/index.ts")).unwrap(),
+            "user-owned",
+            "a user-owned plugin directory and its file must be preserved"
+        );
+        assert!(
+            plugins.join("apg_status/tui.tsx").exists(),
+            "the current plugin directory must be installed under plugins/apg_status/tui.tsx"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// A fresh `apg init` writes `~/.config/opencode/package.json` (the suite's
     /// manifest beside the installed tools) with the binary's embedded
     /// `@opencode/plugin` pin, so the installed plugin files' import resolves.
@@ -2372,7 +2507,7 @@ mod e2e {
         let parsed: serde_json::Value =
             serde_json::from_str(&manifest).expect("the installed package.json is valid JSON");
         assert_eq!(
-            parsed["dependencies"]["@opencode/plugin"], "2.4.3",
+            parsed["dependencies"]["@opencode/plugin"], "2.4.6",
             "the fresh manifest pins the embedded @opencode/plugin version: {manifest}"
         );
 
@@ -2443,7 +2578,7 @@ mod e2e {
         let parsed: serde_json::Value =
             serde_json::from_str(&manifest).expect("the installed package.json is valid JSON");
         assert_eq!(
-            parsed["dependencies"]["@opencode/plugin"], "2.4.3",
+            parsed["dependencies"]["@opencode/plugin"], "2.4.6",
             "the refresh bumps the plugin pin to the embedded version: {manifest}"
         );
         assert_eq!(
@@ -2834,7 +2969,7 @@ mod e2e {
         let parsed: serde_json::Value =
             serde_json::from_str(&manifest).expect("the rewritten package.json is valid JSON");
         assert_eq!(
-            parsed["dependencies"]["@opencode/plugin"], "2.4.3",
+            parsed["dependencies"]["@opencode/plugin"], "2.4.6",
             "the re-run writes the embedded plugin pin: {manifest}"
         );
         assert_eq!(
@@ -2894,7 +3029,7 @@ mod e2e {
             std::fs::create_dir_all(opencode_dir.join("node_modules/@opencode/plugin")).unwrap();
             std::fs::write(
                 opencode_dir.join("package.json"),
-                r#"{"dependencies":{"@opencode/plugin":"2.4.3"}}"#,
+                r#"{"dependencies":{"@opencode/plugin":"2.4.6"}}"#,
             )
             .unwrap();
             std::fs::write(
@@ -2936,7 +3071,7 @@ mod e2e {
 
         // Equal installed version: nothing to reinstall, so init must not
         // spawn `bun` at all.
-        let current_home = seed_home("current", "2.4.3");
+        let current_home = seed_home("current", "2.4.6");
         let log = current_home.join("bun-calls.log");
         run_init(&make_repo("current-repo"), &current_home);
         assert!(
@@ -3017,7 +3152,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
     fn init_report_line_counts_suite_files_and_agents_separately() {
-        let suite_total = SUITE_TOOLS.len() + SUITE_LIBS.len() + 1;
+        let suite_total = SUITE_TOOLS.len() + SUITE_LIBS.len() + 1 + SUITE_PLUGIN_DIRS.len();
         let agent_total = AGENTS.len();
 
         let base = std::env::temp_dir().join(format!("apg-init-report-{}", std::process::id()));

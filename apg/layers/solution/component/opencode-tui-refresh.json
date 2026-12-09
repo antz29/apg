@@ -1,0 +1,31 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "opencode-tui-refresh",
+  "body": "The refresh component repaints the status slots on session data events and a conservative poll, caching the last view in storage memory.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.suite-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "ts.apg-opencode-suite.plugins.apg_status.tui.buildSidebarModel",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.opencode-suite",
+      "properties": {}
+    }
+  ]
+}

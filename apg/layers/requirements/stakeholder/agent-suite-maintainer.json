@@ -184,6 +184,26 @@
       "kind": "requires",
       "target": "requirements.requirement.upgrade-reinstalls-write-if-changed",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.suite-installs-tui-as-a-plugin-directory",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.suite-tui-is-typechecked-and-pinned",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.suite-tui-bundles-no-solid",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.suite-pin-is-opencode-plugin-2-4-6",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "suite-installs-tui-as-a-plugin-directory",
+  "body": "apg init and apg upgrade install the terminal UI as a plugin directory under the global plugins tree and prune only apg-owned directories, preserving user files.",
+  "properties": {
+    "feature": "backlog-sidebar"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-plugin-directory-install",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    }
+  ]
+}

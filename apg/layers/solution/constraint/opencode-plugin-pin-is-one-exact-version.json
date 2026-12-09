@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "opencode-plugin-pin-is-one-exact-version",
+  "body": "Every surface that reads or compares the suite's opencode plugin dependency carries the same exact version.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

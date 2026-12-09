@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "install-plugin-dirs-depends-on-suite-libs",
+  "body": "install_plugin_dirs installs the TUI part whose `../../lib/apg.ts` import resolves only because install_suite has already written SUITE_LIBS (lib/apg.ts) when it calls the writer; calling install_plugin_dirs standalone on an empty opencode dir would land an import target that is not there, so upgrade if that install seam is ever split.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.install_plugin_dirs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

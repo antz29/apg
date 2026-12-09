@@ -86,6 +86,31 @@
       "kind": "contains",
       "target": "solution.component.upgrade-suite-tool",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.opencode-tui-status-app",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.opencode-tui-refresh",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.suite-plugin-directory-install",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.suite-tui-typing",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.opencode-plugin-version-pin",
+      "properties": {}
     }
   ],
   "in": [

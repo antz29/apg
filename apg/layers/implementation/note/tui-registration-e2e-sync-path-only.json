@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "tui-registration-e2e-sync-path-only",
+  "body": "The TUI registration boundary case invokes setup with a deliberately partial mock context cast `as never`, so it validates only the synchronous slot-registration path — the slot render callbacks and live repaint are unexercised (and the case self-skips unless APG_SUITE_E2E=1, so the gate's boundary e2e is the only runtime run); add a host-side TUI harness if the render/repaint path ever needs a guard.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.tests.boundary.e2e.test.tui_registers_the_status_plugin_and_sidebar_content_claim",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

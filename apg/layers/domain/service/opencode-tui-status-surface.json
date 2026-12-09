@@ -1,0 +1,41 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "opencode-tui-status-surface",
+  "body": "The terminal status surface renders the backlog buckets and the current project's plan and feedback health in opencode's terminal sidebar.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.tui-sidebar-shows-backlog-buckets",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.tui-sidebar-refreshes-after-a-mutation",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.tui-sidebar-shows-project-plan-status",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.opencode-status-sidebar",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.opencode-tui-status-app",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.opencode-tui-refresh",
+      "properties": {}
+    }
+  ]
+}

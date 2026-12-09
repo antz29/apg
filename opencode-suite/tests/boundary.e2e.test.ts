@@ -45,6 +45,11 @@ import apgScan from "../tools/apg_scan.ts"
 import apgProject from "../tools/apg_project.ts"
 import apgUpgrade from "../tools/apg_upgrade.ts"
 import apgContext, { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
+// The apg.status TUI part: `Plugin.define` runs at module scope, so the returned
+// `{ id, setup }` is asserted directly here. The `Plugin` namespace is
+// type-only — its `Context` carries the slot-tree path type pinned below.
+import tuiStatus from "../plugins/apg_status/tui.tsx"
+import type { Plugin } from "@opencode/plugin/tui"
 
 /// A faked opencode 2.x tool-executor context — the V2 shape
 /// `{ agent, sessionID, messageID, id }` (no V1 `directory`/`worktree`) — plus
@@ -1757,7 +1762,7 @@ test.skipIf(!enabled)(
 // registration is pinned structurally: a faked plugin context records every
 // `ctx.session.hook(name, cb)` beside the tool `editor.add` capture, and the
 // fake session is never drained. Registering `experimental.idle` is the
-// e2e-visible part of the pinned `@opencode/plugin@2.4.3` surface (a hook name
+// e2e-visible part of the pinned `@opencode/plugin@2.4.6` surface (a hook name
 // the host must accept); the per-band re-admission itself — re-admitting the
 // fixed write-handover instruction at the pause threshold and each one-percent
 // band above the last admission, once per visit, until a handover exists, with
@@ -1938,4 +1943,63 @@ test.skipIf(!enabled || !binary)(
   "e2e: apg_upgrade resolves the main checkout and returns the parsed upgrade advice",
   upgrade_tool_resolves_main_and_returns_advice,
   60000,
+)
+
+// The slot-tree path type `@opencode/plugin/tui` publishes (`SlotMap` keyed by
+// absolute, dot-separated paths). `SlotPath` itself is not re-exported from the
+// package root, so it is derived from the one place the context exposes a
+// slot's target: the placement key of a `SlotClaim`. A host rename of
+// `sidebar.content`/`sidebar.footer` therefore fails `tsc` at these pins before
+// the runtime claim assertion is ever reached.
+type TuiSlotPath = Extract<Parameters<Plugin.Context["ui"]["slot"]>[0], { append: unknown }>["append"]
+const sidebarContentPath: TuiSlotPath = "sidebar.content"
+const sidebarFooterPath: TuiSlotPath = "sidebar.footer"
+
+// The apg.status TUI part is a `Plugin.define({ id: "apg.status", setup })`
+// object whose `setup(ctx)` claims sidebar slots through `ctx.ui.slot({ append:
+// "sidebar.content", render })`. There is no live opencode TUI in a test, so
+// this pins the registration structurally: a minimal mock context records every
+// claim, `setup` is invoked once, and its returned cleanup clears the polling
+// interval. The claimed paths are the ones the status view renders into.
+async function tui_registers_the_status_plugin_and_sidebar_content_claim(): Promise<void> {
+  // The default export IS the `Plugin.define` result (identity id + setup).
+  expect(tuiStatus.id).toBe("apg.status")
+  expect(typeof tuiStatus.setup).toBe("function")
+
+  type Claim = {
+    readonly append?: string
+    readonly prepend?: string
+    readonly before?: string
+    readonly after?: string
+    readonly replace?: string
+  }
+  const claims: Claim[] = []
+  const mockCtx = {
+    storage: {
+      memory: (_key: string, options: { initial: unknown }) => [options.initial, async () => {}],
+    },
+    data: {
+      session: { get: () => undefined },
+      on: () => () => {},
+    },
+    ui: {
+      slot: (claim: Claim) => {
+        claims.push(claim)
+        return () => {}
+      },
+    },
+  }
+
+  const cleanup = await tuiStatus.setup(mockCtx as never)
+  if (typeof cleanup === "function") await cleanup()
+
+  // Exactly one placement key names the target path; read whichever was used.
+  const claimedPaths = claims.map((claim) => claim.append ?? claim.prepend ?? claim.before ?? claim.after ?? claim.replace)
+  expect(claimedPaths).toContain(sidebarContentPath)
+  expect(claimedPaths).toContain(sidebarFooterPath)
+}
+
+test.skipIf(!enabled)(
+  "e2e: apg.status registers its module id, setup and sidebar.content/sidebar.footer claims",
+  tui_registers_the_status_plugin_and_sidebar_content_claim,
 )

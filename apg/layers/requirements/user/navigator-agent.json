@@ -599,6 +599,16 @@
       "kind": "requires",
       "target": "requirements.requirement.upgrade-tool-resolves-the-main-checkout",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.tui-sidebar-refreshes-after-a-mutation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.tui-sidebar-shows-project-plan-status",
+      "properties": {}
     }
   ],
   "in": []

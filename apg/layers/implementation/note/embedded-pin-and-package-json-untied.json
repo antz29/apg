@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "embedded-pin-and-package-json-untied",
+  "body": "The embedded `OPENCODE_PACKAGE_JSON` pin in src/install.rs and `opencode-suite/package.json`'s `@opencode/plugin` dependency carry the same version but share no compile-time or test tie, so every bump must update both by hand; add a shared source of truth when a third consumer appears or a bump is ever missed in review.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.ensure_plugin_installed",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

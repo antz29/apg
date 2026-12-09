@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "sidebar-bun-dollar-in-tui-worker",
+  "body": "buildSidebarModel limits: the refresh assumes `Bun.$` (via lib/apg.ts) is available in the opencode TUI worker — the research flags this as inferred, so switch the read path to `node:child_process` if the worker proves to lack Bun's shell; verify health counts every planned code node in the branch graph as unrealized work, so a database holding plans for more than one project would over-count (branch-local today); and per-phase task counts parse the phase number from the Task FQN because the plan graph has no Task→PlanPhase relation edge — replace with a real edge if one is added. No unit test covers the bucket/model path today (the boundary e2e pins only plugin registration), so add one with the tui-sidebar-shows-backlog-buckets scenario.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.plugins.apg_status.tui.buildSidebarModel",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

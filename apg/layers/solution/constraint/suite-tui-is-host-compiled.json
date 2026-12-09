@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "suite-tui-is-host-compiled",
+  "body": "The installed terminal UI ships host-compiled TypeScript JSX and adds no solid-js or opentui package to the installed opencode manifest.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

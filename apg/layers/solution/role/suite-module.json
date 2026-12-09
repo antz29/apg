@@ -82,6 +82,31 @@
       "kind": "is-role",
       "source": "solution.component.upgrade-suite-tool",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.opencode-tui-refresh",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.opencode-tui-status-app",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.suite-plugin-directory-install",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.opencode-plugin-version-pin",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.suite-tui-typing",
+      "properties": {}
     }
   ]
 }

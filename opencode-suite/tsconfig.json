@@ -5,6 +5,8 @@
     "module": "Preserve",
     "moduleResolution": "bundler",
     "moduleDetection": "force",
+    "jsx": "preserve",
+    "jsxImportSource": "@opentui/solid",
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "esModuleInterop": true,
@@ -15,6 +17,6 @@
     "noFallthroughCasesInSwitch": true,
     "noImplicitOverride": true
   },
-  "include": ["tools/**/*.ts", "lib/**/*.ts", "tests/**/*.ts"],
+  "include": ["tools/**/*.ts", "lib/**/*.ts", "tests/**/*.ts", "plugins/**/*.tsx"],
   "exclude": ["node_modules"]
 }

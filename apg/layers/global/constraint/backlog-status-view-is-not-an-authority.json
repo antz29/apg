@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "backlog-status-view-is-not-an-authority",
+  "body": "The terminal status surface is a read-only view of the backlog queue and the project plan, introducing no second queue or plan store and mutating neither.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

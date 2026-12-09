@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "suite-pin-is-opencode-plugin-2-4-6",
+  "body": "The opencode plugin pin is exactly 2.4.6 across the suite manifest, lockfile, embedded installer literal and every e2e literal, and the install gate compares it.",
+  "properties": {
+    "feature": "backlog-sidebar"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-plugin-version-pin",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    }
+  ]
+}

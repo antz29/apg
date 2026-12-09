@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "sidebar-refresh-single-flight-drops-session-switch",
+  "body": "The sidebar refresh is single-flight with a 2 s throttle, so a session switch that races an in-flight read is dropped and corrected only by the next event or the 30 s poll; queue a follow-up refresh if concurrent multi-session sidebars matter.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "opencode-suite/plugins/apg_status/tui.tsx",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

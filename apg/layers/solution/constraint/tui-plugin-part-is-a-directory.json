@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "tui-plugin-part-is-a-directory",
+  "body": "A terminal UI part installs as a plugin directory carrying its tui entry, never as a loose server-part file beside the tools.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

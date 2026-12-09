@@ -34,6 +34,11 @@
       "kind": "requires",
       "target": "requirements.requirement.project-start-tool-forwards-the-backlog-claim",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.tui-sidebar-shows-backlog-buckets",
+      "properties": {}
     }
   ],
   "in": []

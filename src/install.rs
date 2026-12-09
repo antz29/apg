@@ -212,6 +212,18 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Plugin **directory** suite files installed by `apg init` under
+/// `~/.config/opencode/plugins/`. Unlike `SUITE_TOOLS` (loose files), each entry
+/// is a path relative to `plugins/` — `apg_status/tui.tsx` lands at
+/// `plugins/apg_status/tui.tsx` — plus its embedded content. opencode compiles
+/// this JSX with its own Solid/OpenTUI instances, which is what keeps the
+/// status sidebar repainting; the file reaches the shared lib at
+/// `../../lib/apg.ts` (installed beside the plugins).
+pub const SUITE_PLUGIN_DIRS: &[(&str, &str)] = &[(
+    "apg_status/tui.tsx",
+    include_str!("../opencode-suite/plugins/apg_status/tui.tsx"),
+)];
+
 /// Shared helper module used by the suite plugins (`lib/apg.ts`), installed by
 /// `apg init` under `~/.config/opencode/lib/` beside the plugins (outside
 /// opencode's plugin discovery).
@@ -422,7 +434,7 @@ pub const MIGRATION_GUIDE: &str = "migration-guide.md";
 /// none exists, so the plugin files' `@opencode/plugin` import resolves.
 const OPENCODE_PACKAGE_JSON: &str = r#"{
   "dependencies": {
-    "@opencode/plugin": "2.4.3"
+    "@opencode/plugin": "2.4.6"
   }
 }
 "#;
@@ -452,6 +464,25 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<bool> {
             Ok(true)
         }
     }
+}
+
+/// Installs (or updates) the embedded plugin-directory files (`SUITE_PLUGIN_DIRS`)
+/// under `<opencode_dir>/plugins/`, creating each file's parent directory and
+/// writing only when missing or changed (so a re-install updates an edited file
+/// and leaves an unchanged one untouched). Returns the number of files written.
+pub(crate) fn install_plugin_dirs(opencode_dir: &Path) -> std::io::Result<usize> {
+    let plugins_dir = opencode_dir.join("plugins");
+    let mut written = 0usize;
+    for (rel, content) in SUITE_PLUGIN_DIRS {
+        let path = plugins_dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if write_if_changed(&path, content)? {
+            written += 1;
+        }
+    }
+    Ok(written)
 }
 
 /// Files in a project's local `.opencode/` that duplicate the user-level
@@ -500,19 +531,27 @@ fn is_dep_manifest(name: Option<&std::ffi::OsStr>) -> bool {
     )
 }
 
-/// Prune stale apg-managed files from the user-level install
-/// (`~/.config/opencode/`): `plugins/apg_*.ts` (the `apg_` prefix is the apg
-/// namespace) and the known distributed agent names that a newer release
-/// removed from the suite. The prune is scoped to the `~/.config/opencode/`
-/// root alone — it never reads or writes anything under `~/.opencode/`.
-/// Anything not owned by apg (a user's own plugins/agents) is preserved.
-/// `apg init` already overwrites edited suite files via `write_if_changed`, so
-/// removing the same owned set is consistent. Returns the number of files
-/// pruned.
+/// Prune stale apg-managed entries from the user-level install
+/// (`~/.config/opencode/`): `plugins/apg_*.ts` loose files and `plugins/apg_*/`
+/// directories (the `apg_` prefix is the apg namespace), plus the known
+/// distributed agent names that a newer release removed from the suite. A
+/// plugin directory is stale when `SUITE_PLUGIN_DIRS` no longer names it; it is
+/// removed whole. The prune is scoped to the `~/.config/opencode/` root alone —
+/// it never reads or writes anything under `~/.opencode/`. Anything not owned
+/// by apg (a user's own plugins, plugin directories, or agents) is preserved
+/// untouched. `apg init` already overwrites edited suite files via
+/// `write_if_changed`, so removing the same owned set is consistent. Returns
+/// the number of entries pruned (one per loose file or plugin directory).
 pub fn prune_stale_suite(opencode_dir: &Path) -> std::io::Result<usize> {
     let current_tools: std::collections::HashSet<&str> =
         SUITE_TOOLS.iter().map(|(n, _)| *n).collect();
     let current_agents: std::collections::HashSet<&str> = AGENTS.iter().map(|(n, _)| *n).collect();
+    // The top-level `plugins/` directory each shipped plugin-directory file
+    // lives under (`apg_status/tui.tsx` → `apg_status`).
+    let current_plugin_dirs: std::collections::HashSet<&str> = SUITE_PLUGIN_DIRS
+        .iter()
+        .filter_map(|(rel, _)| rel.split('/').next())
+        .collect();
     let mut pruned = 0;
 
     let plugins_dir = opencode_dir.join("plugins");
@@ -522,7 +561,15 @@ pub fn prune_stale_suite(opencode_dir: &Path) -> std::io::Result<usize> {
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name.starts_with("apg_") && name.ends_with(".ts") && !current_tools.contains(name) {
+            if p.is_dir() {
+                if name.starts_with("apg_") && !current_plugin_dirs.contains(name) {
+                    std::fs::remove_dir_all(&p)?;
+                    pruned += 1;
+                }
+            } else if name.starts_with("apg_")
+                && name.ends_with(".ts")
+                && !current_tools.contains(name)
+            {
                 std::fs::remove_file(&p)?;
                 pruned += 1;
             }
@@ -706,6 +753,9 @@ pub fn install_suite(opencode_dir: &Path) -> anyhow::Result<(usize, usize, usize
             agents += 1;
         }
     }
+    // The plugin-directory files (`plugins/apg_status/…`), counted with the
+    // loose tool/lib files in `suite_files`.
+    suite_files += install_plugin_dirs(opencode_dir)?;
     let pruned = prune_stale_suite(opencode_dir)?;
     Ok((suite_files, agents, pruned))
 }
@@ -1103,7 +1153,7 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
         println!(
             "Initialized apg/ (config.json v{} + .trans/ + .worktrees/ + .scratch/); {} suite files + {} agents already up to date in {}",
             env!("CARGO_PKG_VERSION"),
-            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1,
+            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1 + SUITE_PLUGIN_DIRS.len(),
             AGENTS.len(),
             opencode_dir.display()
         );
@@ -1112,7 +1162,7 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
             "Initialized apg/ (config.json v{} + .trans/ + .worktrees/ + .scratch/) and installed/updated {} of {} suite files + {} of {} agents in {}",
             env!("CARGO_PKG_VERSION"),
             suite_files,
-            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1,
+            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1 + SUITE_PLUGIN_DIRS.len(),
             agents,
             AGENTS.len(),
             opencode_dir.display()
@@ -1341,7 +1391,7 @@ pub(crate) fn cmd_upgrade(args: &[String]) -> anyhow::Result<()> {
     if suite_files > 0 || agents > 0 {
         println!(
             "installed/updated {suite_files} of {} suite files + {agents} of {} agents in {}",
-            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1,
+            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1 + SUITE_PLUGIN_DIRS.len(),
             AGENTS.len(),
             opencode_dir.display()
         );

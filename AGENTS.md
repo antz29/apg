@@ -561,7 +561,10 @@ lives in `~/.config/opencode/lib/apg.ts`
 Cypher literal escaping). The suite's plugin dependency is `@opencode/plugin`
 (opencode 2.x), installed with `bun install` (the suite's lockfile is
 `bun.lock`); `apg init`/`apg upgrade` write the plugin's `package.json` naming
-that dependency and run `bun install` if needed.
+that dependency and run `bun install` if needed. The status sidebar ships as a
+plugin **directory** `plugins/apg_status/` (`tui.tsx` inside it), not a loose
+file, and the same install/upgrade prunes stale `apg_`-prefixed plugin
+directories while preserving a user's own plugin directories.
 
 Every suite tool, read and mutation alike, requires a `project` argument — a
 **registered project name** — and has no `directory` or other path selector.

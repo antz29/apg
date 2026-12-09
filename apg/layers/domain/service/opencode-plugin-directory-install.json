@@ -1,0 +1,41 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "opencode-plugin-directory-install",
+  "body": "The plugin-directory install writes each apg terminal part as its own plugin directory and prunes only apg-owned directories.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.suite-installs-tui-as-a-plugin-directory",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.suite-tui-bundles-no-solid",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.suite-tui-is-typechecked-and-pinned",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.opencode-status-sidebar",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.suite-plugin-directory-install",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.suite-tui-typing",
+      "properties": {}
+    }
+  ]
+}
