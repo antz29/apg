@@ -544,6 +544,11 @@ mod e2e {
     fn project_start_needs_no_rescan_after_a_backlog_only_commit() {
         let repo = durable_backlog_repo("start-backlog-fresh");
         repo.write("apg/backlog/item-1.md", "# item one\n");
+        // `project start demo` claims the item whose id is the project name.
+        repo.write(
+            "apg/backlog/demo.md",
+            "---\nstate: next\nrank: 10\n---\ndemo body\n",
+        );
         repo.commit_all("seed backlog item");
         let sha0 = repo.head_sha();
         let apg = repo.apg_root();

@@ -1058,7 +1058,9 @@ mod e2e {
         strip_fixture_config(&repo);
         run_init(&repo, &home); // the local-mode scaffold
 
-        let ids = ["first", "second", "third"];
+        // The started projects' item ids equal the project names (`to-durable`,
+        // `to-local`), so they seed the queue too.
+        let ids = ["first", "second", "third", "to-durable", "to-local"];
         write_items(&dir, &ids);
         // Local mode: the whole directory is gitignored, so no item is tracked.
         assert!(gitignore_ignores_backlog(&repo));
@@ -1136,7 +1138,8 @@ mod e2e {
         repo.commit_all("apg init");
         let dir = repo.apg_root().join("backlog");
         std::fs::create_dir_all(&dir).unwrap();
-        let ids = ["alpha", "beta"];
+        // The started project's id (`demo`) is its item id, so seed it too.
+        let ids = ["alpha", "beta", "demo"];
         write_items(&dir, &ids);
         assert_eq!(
             tracked_backlog(&repo),
@@ -1161,12 +1164,13 @@ mod e2e {
         let wt = project_start_at(&repo.apg_root(), "demo").unwrap();
         assert!(wt.is_dir(), "project start created the worktree");
 
-        // It healed AND committed the layout: exactly one new commit carries
-        // the gitignore + whole-directory tracking change.
+        // It healed AND committed the layout, then claimed the positional item:
+        // two commits — the gitignore + whole-directory tracking heal, then the
+        // claim moving `demo` to `doing`.
         assert_eq!(
             testutil::commit_count(&repo.root),
-            before + 1,
-            "project start commits the backlog layout heal once"
+            before + 2,
+            "project start commits the backlog layout heal, then the item claim"
         );
         assert!(
             !gitignore_ignores_backlog(&repo),
@@ -1208,7 +1212,7 @@ mod e2e {
         // Durable mode is applied by `apg project start`'s self-heal (a second
         // `apg init` would refuse): it tracks the items and adds no
         // scan-exclusion rule.
-        let ids = ["first", "second", "third"];
+        let ids = ["first", "second", "third", "durable"];
         write_items(&dir, &ids);
         // A control markdown file the scan DOES claim (outside the tool-owned
         // `apg/` layout): its presence proves the scan ran, so the backlog
@@ -1970,7 +1974,7 @@ mod e2e {
         let git = testutil::git2_repo(&repo);
         let pre = git.head().unwrap().peel_to_commit().unwrap();
 
-        apg_ok(&repo, &["project", "start", "life", "--claim", "life"]);
+        apg_ok(&repo, &["project", "start", "life"]);
 
         // Exactly one local commit on the default branch: the claim, parented
         // on the pre-claim tip.
@@ -1978,7 +1982,7 @@ mod e2e {
         assert_eq!(
             commits_between(&git, claim.id(), pre.id()),
             vec![claim.id()],
-            "start --claim adds exactly one commit to the default branch"
+            "start adds exactly one commit to the default branch"
         );
         assert_eq!(claim.parent_count(), 1);
         assert_eq!(claim.parent(0).unwrap().id(), pre.id());
@@ -2058,10 +2062,7 @@ mod e2e {
     #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
     fn project_delete_releases_the_claimed_item_in_one_committed_tree() {
         let repo = durable_scanned_repo("phase11-life-delete", "abandon", "now");
-        apg_ok(
-            &repo,
-            &["project", "start", "abandon", "--claim", "abandon"],
-        );
+        apg_ok(&repo, &["project", "start", "abandon"]);
 
         let git = testutil::git2_repo(&repo);
         let claimed = git.head().unwrap().peel_to_commit().unwrap();
@@ -2106,7 +2107,9 @@ mod e2e {
 
         let dir = repo.apg_root().join("backlog");
         std::fs::create_dir_all(&dir).unwrap();
-        let ids = ["alpha", "beta", "gamma"];
+        // The started projects' ids (`to-durable`, `switch`) are their item
+        // ids, so seed them too.
+        let ids = ["alpha", "beta", "gamma", "to-durable", "switch"];
         write_items(&dir, &ids);
         repo.commit_all("local-mode items on disk");
 
@@ -2357,8 +2360,9 @@ mod e2e {
 
         // Durable mode is applied by `apg project start`'s self-heal (a second
         // `apg init` would refuse), which tracks the items; a control markdown
-        // outside apg/backlog/ proves the scan ran.
-        let ids = ["first", "second"];
+        // outside apg/backlog/ proves the scan ran. The started project's id
+        // (`scan`) is its item id, so seed it too.
+        let ids = ["first", "second", "scan"];
         write_items(&dir, &ids);
         repo.write("docs/control.md", "# control\n");
         set_durable(&repo, true);

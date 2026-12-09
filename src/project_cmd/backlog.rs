@@ -73,11 +73,20 @@ fn write_item(main_apg_root: &Path, item: &BacklogItem, msg: &str) -> Result<()>
 /// state as its release bucket and moving it to `doing`. Refuses an item already
 /// `doing` (already claimed), so a live project never claims a second time.
 /// Durable mode commits the item; local mode writes it only.
+///
+/// `apg project start <id>` calls this with the positional name, so a missing
+/// item refuses here — wrapping `load_item`'s generic read error so the refusal
+/// names the `apg/backlog/` queue and the `now` bucket the item should come
+/// from, without changing `load_item`'s message for release/complete.
 pub fn claim(main_apg_root: &Path, id: &str) -> Result<()> {
-    let mut item = load_item(main_apg_root, id)?;
+    let mut item = load_item(main_apg_root, id).with_context(|| {
+        format!(
+            "`apg project start {id}` claims backlog item `{id}` — the item id is the project name, read from the queue at `apg/backlog/{id}.md`. Fix: add it to the `now` bucket first (`apg backlog add {id} --state now`), then re-run `apg project start {id}`."
+        )
+    })?;
     if item.state == BacklogState::Doing {
         bail!(
-            "refused: backlog item `{id}` is already claimed (state doing) — release its project first."
+            "refused: backlog item `{id}` is already claimed (state doing) at `apg/backlog/{id}.md`, so `apg project start {id}` would claim it twice. If project `{id}` is live, release it (`apg project delete {id}`); if its `apg project start` never cut a worktree, restore the item from its recorded `bucket:` line (`apg backlog move {id} <bucket>`, or to the `now` bucket with `apg backlog move {id} now`), then re-run `apg project start {id}`."
         );
     }
     item.bucket = Some(item.state);

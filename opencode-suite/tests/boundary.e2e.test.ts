@@ -182,9 +182,13 @@ test.skipIf(!enabled || !binary)(
       if (scan.exitCode !== 0) {
         throw new Error(`scan failed: ${scan.stderr.toString()}`)
       }
-      const started = run(["project", "start", project])
+      const started = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
       if (started.exitCode !== 0) {
-        throw new Error(`project start failed: ${started.stderr.toString()}`)
+        throw new Error(`backlog add failed: ${started.stderr.toString()}`)
+      }
+      const startedProject = run(["project", "start", project])
+      if (startedProject.exitCode !== 0) {
+        throw new Error(`project start failed: ${startedProject.stderr.toString()}`)
       }
       // The registry stores the canonical worktree path.
       const worktree = fs.realpathSync(worktreeRaw)
@@ -346,6 +350,11 @@ test.skipIf(!enabled || !binary)(
       git(["commit", "-q", "-m", "apg init"])
       const scan = run(["scan", "."])
       if (scan.exitCode !== 0) throw new Error(`scan failed: ${scan.stderr.toString()}`)
+      // `apg project start <name>` claims the backlog item whose id is the
+      // positional name, so seed that item in `now` before the start. In local
+      // mode the queue is gitignored, so this never dirties the tracked tree.
+      const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
 
       // A faked plugin context: capture the tool added through `editor.add`.
       type AddedTool = {
@@ -401,25 +410,24 @@ test.skipIf(!enabled || !binary)(
       expect(refused).toContain("until it is claimed")
       expect(refused).toContain(`Fix: take ownership with \`apg project claim ${project}\``)
 
-      // The same `start` action forwards an optional backlog-item `claim` as
-      // `apg project start <name> --claim <item-id>`. Pre-create the item in the
-      // main checkout's queue (local mode: gitignored, so it never dirties the
-      // tracked tree) and start a SECOND project through the tool with `claim` —
-      // the start above, with no `claim`, already proves that unchanged path
-      // still succeeds. The forwarded `--claim` must move the item to `doing` and
-      // record its pre-claim bucket, with NO stored project link (the id is the
-      // project name).
+      // The same `start` action claims the positional backlog item: the
+      // project name IS the item id, so start forwards it with no `--claim`
+      // pair. Pre-create the item in the main checkout's queue (local mode:
+      // gitignored, so it never dirties the tracked tree) and start a SECOND
+      // project through the tool — the start above, with its own seeded item,
+      // already proves that path succeeds. The positional claim must move the
+      // item to `doing` and record its pre-claim bucket, with NO stored project
+      // link (the id is the project name).
       const claimProject = "suite-claim"
-      const claimItem = "suite-claim-item"
-      const addedItem = run(["backlog", "add", claimItem, "--body", "claim me", "--state", "next"])
+      const addedItem = run(["backlog", "add", claimProject, "--body", "claim me", "--state", "next"])
       if (addedItem.exitCode !== 0) {
         throw new Error(`backlog add failed: ${addedItem.stderr.toString()}`)
       }
-      const itemPath = path.join(repo, "apg", "backlog", `${claimItem}.md`)
+      const itemPath = path.join(repo, "apg", "backlog", `${claimProject}.md`)
       expect(fs.readFileSync(itemPath, "utf8")).toContain("state: next")
 
       const claimed = await added[0].execute!(
-        { project: claimProject, action: "start", claim: claimItem },
+        { project: claimProject, action: "start" },
         v2Context(repo),
       )
       expect(claimed.content).toContain(`Project \`${claimProject}\` started at`)
@@ -499,6 +507,8 @@ test.skipIf(!enabled || !binary)(
       expect(added).toHaveLength(1)
       expect(added[0].name).toBe("apg_project")
 
+      const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
       const started = await added[0].execute!({ project, action: "start" }, v2Context(repo))
       expect(started.content).toContain(`Project \`${project}\` started at`)
       const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
@@ -1271,6 +1281,8 @@ test.skipIf(!enabled || !binary)(
       // project branch, so start a project from the scanned main checkout and
       // write from its worktree — the documented flow.
       const project = "suite-invocation"
+      const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
       const startedProject = run(["project", "start", project], { APG_CALLER_SESSION: "s1" })
       if (startedProject.exitCode !== 0) {
         throw new Error(`project start failed: ${startedProject.stderr.toString()}`)
@@ -1575,6 +1587,8 @@ test.skipIf(!enabled || !binary)(
       const scan = run(["scan", "."])
       if (scan.exitCode !== 0) throw new Error(`scan failed: ${scan.stderr.toString()}`)
       // The row is owned by the session that starts the project: the navigator.
+      const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
       const started = run(["project", "start", project], { APG_CALLER_SESSION: owner })
       if (started.exitCode !== 0) {
         throw new Error(`project start failed: ${started.stderr.toString()}`)
@@ -1871,6 +1885,8 @@ async function upgrade_tool_resolves_main_and_returns_advice(): Promise<void> {
     if (scan.exitCode !== 0) throw new Error(`scan failed: ${scan.stderr.toString()}`)
     // A linked project worktree on its own branch: the main root must be derived
     // through the shared git dir, never read off the worktree itself.
+    const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+    if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
     const started = run(["project", "start", project])
     if (started.exitCode !== 0) throw new Error(`project start failed: ${started.stderr.toString()}`)
     const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))

@@ -1169,6 +1169,20 @@ fn apg_ok(dir: &Path, home: &str, args: &[&str]) -> std::process::Output {
     out
 }
 
+/// Writes the backlog item whose id is the project name into an already-inited
+/// local layout (its `apg/backlog/` entry is committed and gitignored), so
+/// `apg project start <id>` claims it without a commit that would stale main's
+/// scan.
+fn seed_start_item(dir: &Path, id: &str) {
+    let backlog = dir.join("apg").join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+}
+
 /// A scratch HOME beside (outside) `repo`, with the suite's plugin dir
 /// pre-created so `apg init` skips `bun install`.
 fn sibling_home(repo: &apg::testutil::Repo, tag: &str) -> PathBuf {
@@ -1281,6 +1295,7 @@ fn ps_label_change_splices_like_force(
     apg_ok(&repo.root, home_s, &["init", "."]);
     repo.commit_all("apg init");
     apg_ok(&repo.root, home_s, &["scan", "."]);
+    seed_start_item(&repo.root, "demo");
     apg_ok(&repo.root, home_s, &["project", "start", "demo"]);
     let wt = repo.root.join("apg/.worktrees/demo");
     // The splice success line, never a fallback's `[load] splice:` line.
@@ -3685,6 +3700,7 @@ mod e2e {
                 .contains("[load] writing parquet load files"),
             "main's cold scan must full-load"
         );
+        seed_start_item(&repo.root, "demo");
         run(&repo.root, &["project", "start", "demo"]);
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -3999,6 +4015,7 @@ mod e2e {
                 .contains("[load] writing parquet load files"),
             "main's cold scan must full-load"
         );
+        seed_start_item(&repo.root, "demo");
         run(&repo.root, &["project", "start", "demo"]);
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -4484,6 +4501,7 @@ mod e2e {
                 .contains("[load] writing parquet load files"),
             "main's cold scan must full-load"
         );
+        seed_start_item(&repo.root, "demo");
         run(&repo.root, &["project", "start", "demo"]);
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -5422,6 +5440,7 @@ mod e2e {
         scan_log(&repo.root, &home_s, &[]);
         assert_copy_edges("main full scan", &uses_rows(&repo.root, &home_s));
 
+        seed_start_item(&repo.root, "demo");
         apg_cli(&repo.root, &home_s, &["project", "start", "demo"]);
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
         assert_copy_edges("branch seed", &uses_rows(&wt, &home_s));
@@ -5556,6 +5575,7 @@ mod e2e {
         cobol_lib_copy_path(&repo.root);
         repo.commit_all("apg init");
         scan(&repo.root, &home_s, &[]);
+        seed_start_item(&repo.root, "demo");
         apg_ok(&repo.root, &home_s, &["project", "start", "demo"]);
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
 
@@ -5659,6 +5679,7 @@ mod e2e {
         apg_ok(&repo.root, &home_s, &["init", "."]);
         repo.commit_all("apg init");
         sql_scan(&repo.root, &home_s, &[]);
+        seed_start_item(&repo.root, "demo");
         apg_ok(&repo.root, &home_s, &["project", "start", "demo"]);
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
 
@@ -5736,6 +5757,7 @@ mod e2e {
             String::from_utf8_lossy(&apg_ok(dir, &rhome_s, &args).stderr).into_owned()
         };
         rscan(&rrepo.root, &[]);
+        seed_start_item(&rrepo.root, "demo");
         apg_ok(&rrepo.root, &rhome_s, &["project", "start", "demo"]);
         let rwt = rrepo.root.join("apg").join(".worktrees").join("demo");
         rscan(&rwt, &["--force"]);
@@ -5908,6 +5930,7 @@ mod e2e {
             main_log.contains("[load] writing parquet load files"),
             "main's cold scan must full-load: {main_log}"
         );
+        seed_start_item(&repo.root, "demo");
         apg_cli(&repo.root, &home_s, &["project", "start", "demo"]);
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");

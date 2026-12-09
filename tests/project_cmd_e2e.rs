@@ -1254,6 +1254,53 @@ fn warm_run(repo_dir: &Path, home: &Path, args: &[&str]) -> std::process::Output
         .output()
 }
 
+/// Seeds the backlog item whose id is the project name so `apg project start
+/// <id>` can claim it, committed on `dir`'s main checkout (so the tracked tree
+/// stays clean at entry). Local-mode start's own backlog-layout self-heal then
+/// ignores/untracks the item; a durable fixture keeps it tracked. Works on the
+/// bare repo dir the CLI fixtures use.
+fn seed_start_item_at(dir: &Path, id: &str) {
+    let backlog = dir.join(specs::LAYOUT).join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+    warm_commit_all(dir, &format!("seed backlog item {id}"));
+}
+
+/// [`seed_start_item_at`] over a fixture [`Repo`].
+fn seed_start_item(repo: &Repo, id: &str) {
+    seed_start_item_at(&repo.root, id);
+}
+
+/// Seeds the backlog item whose id is the project name for a fixture whose
+/// local backlog layout is ALREADY healed (a committed `apg/backlog/`
+/// gitignore entry + `durable: false`): the item is written untracked+ignored
+/// with no commit, so `apg project start`'s layout self-heal and claim add no
+/// commit and main's HEAD — and its fresh scan — stay put.
+fn seed_start_item_ignored(repo: &Repo, id: &str) {
+    let backlog = repo.apg_root().join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+}
+
+/// [`seed_start_item_ignored`] over a bare repo dir (the CLI fixtures).
+fn seed_start_item_ignored_at(dir: &Path, id: &str) {
+    let backlog = dir.join(specs::LAYOUT).join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+}
+
 /// The complete durable-spec merge-driver `.gitattributes` binding: both the
 /// `apg/layers/**` node files and the `apg/backlog/**` items, exactly what
 /// [`apg::install::scaffold_merge_driver`] writes. A fixture that pre-commits
@@ -1440,6 +1487,8 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn warm_cache_project_start_spawns_no_frontend_and_equals_a_full_scan() {
         let (base, repo_dir, home) = warm_scratch("warm");
+        // Start claims the positional backlog item, so seed it before the scan.
+        seed_start_item_at(&repo_dir, "foo");
 
         // Full scan on the main checkout: populates main's `.trans` (the
         // database + the frontend log) at the recorded HEAD.
@@ -1701,6 +1750,8 @@ mod e2e {
         // start seeds the branch from main's scan, so main must be scanned.
         start_scan(&repo.root).unwrap();
 
+        // Start claims the positional backlog item, so seed it.
+        seed_start_item(&repo, "foo");
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         assert_eq!(wt, repo.project_worktree_dir("foo").canonicalize().unwrap());
         assert!(wt.is_dir());
@@ -1770,6 +1821,7 @@ mod e2e {
         // unchanged, but scan on the checkout's current HEAD).
         start_scan(&repo.root).unwrap();
 
+        seed_start_item(&repo, "foo");
         let _wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let head = main_repo.head().unwrap().peel_to_commit().unwrap();
         let branch = main_repo
@@ -1923,6 +1975,45 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// `apg project start <id>` requires the backlog item whose id is the
+    /// project name: with no such item it refuses at the claim site (after the
+    /// freshness gate and layout self-heals, before the worktree cut), naming
+    /// the `apg/backlog/` queue and the `now` bucket, and creates no
+    /// branch/worktree.
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn start_requires_and_refuses_a_missing_backlog_item() {
+        let repo = Repo::new("start-missing-item");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        start_scan(&repo.root).unwrap();
+
+        // No item `foo` exists in the queue, so the claim refuses.
+        let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("apg/backlog/"), "must name the queue: {msg}");
+        assert!(msg.contains("`now`"), "must name the now bucket: {msg}");
+        assert!(msg.contains("apg project start foo"), "{msg}");
+
+        // The refusal is before the cut: no branch, no worktree.
+        assert!(!repo.project_worktree_dir("foo").exists());
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        assert!(
+            main_repo
+                .find_branch("foo", git2::BranchType::Local)
+                .is_err(),
+            "a missing backlog item must create no branch"
+        );
+        assert!(
+            main_repo.find_worktree("foo").is_err(),
+            "a missing backlog item must create no worktree"
+        );
+        testutil::remove(&repo);
+    }
+
     #[test]
     #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
     fn start_self_heals_missing_worktrees_gitignore_entry() {
@@ -1938,6 +2029,7 @@ mod e2e {
         repo.commit_all("drop worktrees ignore");
         // start seeds from main's scan, so main needs a fresh scan.
         start_scan(&repo.root).unwrap();
+        seed_start_item(&repo, "foo");
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         assert!(wt.is_dir());
         // The entries are back in the main checkout's .gitignore — committed,
@@ -1967,6 +2059,7 @@ mod e2e {
         repo2.write(".gitignore", "apg/.trans/\napg/.worktrees/\n");
         repo2.commit_all("drop scratch ignore");
         start_scan(&repo2.root).unwrap();
+        seed_start_item(&repo2, "foo");
         let before = testutil::commit_count(&repo2.root);
         let wt2 = project_start_at(&repo2.apg_root(), "foo").unwrap();
         assert!(wt2.is_dir());
@@ -2003,6 +2096,7 @@ mod e2e {
         std::fs::remove_dir_all(&main_scratch).unwrap();
         // start seeds from main's scan, so main needs a fresh scan.
         start_scan(&repo.root).unwrap();
+        seed_start_item(&repo, "foo");
         let before = testutil::commit_count(&repo.root);
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         assert!(wt.is_dir());
@@ -2038,6 +2132,7 @@ mod e2e {
         std::fs::remove_dir_all(repo2.root.join(specs::LAYOUT).join(specs::SCRATCH)).unwrap();
         repo2.commit_all("drop scratch ignore");
         start_scan(&repo2.root).unwrap();
+        seed_start_item(&repo2, "foo");
         let before2 = testutil::commit_count(&repo2.root);
         let wt2 = project_start_at(&repo2.apg_root(), "foo").unwrap();
         assert!(wt2.is_dir());
@@ -2124,6 +2219,7 @@ mod e2e {
         );
         set_layout_version(&repo, Some(&patch_shifted_version()));
         start_scan(&repo.root).unwrap();
+        seed_start_item(&repo, "foo");
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         assert!(wt.is_dir(), "same major.minor must proceed");
         testutil::remove(&repo);
@@ -2152,6 +2248,7 @@ mod e2e {
         start_scan_locked(&repo.root).unwrap();
 
         // start -> worktree + branch + branch DB (payload has only Store).
+        seed_start_item(&repo, "foo");
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
 
@@ -2370,6 +2467,7 @@ mod e2e {
         // DB. The worktree lives INSIDE main's apg/ (at
         // <main>/apg/.worktrees/round-trip), so walk-up discovery has a real
         // choice to make — the worktree's own apg/ vs main's apg/ above it.
+        seed_start_item(&repo, "round-trip");
         let wt = project_start_at(&repo.apg_root(), "round-trip").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         assert!(wt.is_dir());
@@ -2707,6 +2805,7 @@ mod e2e {
         repo.commit_all("seed code");
         start_scan_locked(&repo.root).unwrap();
 
+        seed_start_item(&repo, "strength");
         let wt = project_start_at(&repo.apg_root(), "strength").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
 
@@ -3069,6 +3168,7 @@ mod e2e {
         // fails — a planned node that the branch scan never realized — must
         // refuse before anything is merged, leaving the worktree, the branch,
         // and the main checkout untouched.
+        seed_start_item(&repo, "fail");
         let wt = project_start_at(&repo.apg_root(), "fail").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         // A transient plan carrying an unrealized planned node makes the
@@ -3146,6 +3246,7 @@ mod e2e {
         // the start above committed the `.gitattributes` self-heal on main,
         // advancing it past the recorded scan.
         start_scan_locked(&repo.root).unwrap();
+        seed_start_item(&repo, "test");
         let wt = project_start_at(&repo.apg_root(), "test").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
@@ -3309,6 +3410,7 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
         // baseline for the rollback is main's tip after start (start may commit
@@ -3516,6 +3618,7 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
         // baseline for the rollback is main's tip after start (start may commit
@@ -3738,6 +3841,10 @@ mod e2e {
         repo.write(".gitattributes", MERGE_DRIVER_ATTRIBUTES);
         apg::install::scaffold_backlog_layout(&repo.root).unwrap();
         repo.commit_all("seed code");
+        // The layout is healed above, so seed the item ignored: start commits
+        // nothing and its scan stays fresh for main's HEAD (the index this
+        // test expects to keep).
+        seed_start_item_ignored(&repo, "foo");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
         // baseline for the rollback is main's tip after start (start may commit
@@ -3963,6 +4070,7 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
         // baseline for the rollback is main's tip after start (start may commit
@@ -4197,6 +4305,7 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
         // baseline for the rollback is main's tip after start (start may commit
@@ -4461,6 +4570,7 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
         // baseline for the rollback is main's tip after start (start may commit
@@ -4708,6 +4818,10 @@ mod e2e {
         repo.write(".gitattributes", MERGE_DRIVER_ATTRIBUTES);
         apg::install::scaffold_backlog_layout(&repo.root).unwrap();
         repo.commit_all("seed code");
+        // The layout is healed above, so seed the item ignored: start commits
+        // nothing and its scan stays fresh for main's HEAD (the index this
+        // test expects to keep).
+        seed_start_item_ignored(&repo, "foo");
 
         // Main must carry a fresh scan: start seeds the branch from it. The
         // baseline for the rollback is main's tip after start (start may commit
@@ -4969,6 +5083,7 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
 
         // Main must carry a fresh scan: start seeds the branch from it.
         start_scan_locked(&repo.root).unwrap();
@@ -5429,6 +5544,7 @@ mod e2e {
         // driven by the REAL candidate binary (the frontends resolve relative
         // to the spawned binary, so the whole pipeline is genuinely exercised).
         let (base, repo_dir, home) = warm_scratch("spec-only-merge");
+        seed_start_item_at(&repo_dir, "spec-only");
         let repo_apg = repo_dir.join(specs::LAYOUT);
 
         // Main must carry a fresh scan: `project start` seeds the branch DB
@@ -5807,6 +5923,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (worktree/branch/db.lbug/git/spawned apg); run via cargo test-e2e"]
     fn project_start_and_merge_from_the_main_cli_succeed() {
         let (base, repo_dir, home) = warm_scratch("merge-cli");
+        seed_start_item_at(&repo_dir, "mini");
 
         // Main must carry a fresh scan: `project start` seeds the branch DB
         // from it, and the merge rebuild re-scans main.
@@ -6007,6 +6124,7 @@ mod e2e {
         // sources, driven by the REAL candidate binary — the same fixture the
         // CLI merge test above uses.
         let (base, repo_dir, home) = warm_scratch("sync");
+        seed_start_item_at(&repo_dir, "mini");
 
         // Main must carry a fresh scan: `project start` seeds the branch graph
         // from it.
@@ -6225,6 +6343,7 @@ mod e2e {
         // versioned `apg/` layout plus real Go sources, driven by the REAL
         // candidate binary.
         let (base, repo_dir, home) = warm_scratch("sync-current");
+        seed_start_item_at(&repo_dir, "mini");
 
         // Main must carry a fresh scan: `project start` seeds the branch graph
         // from it.
@@ -6355,6 +6474,7 @@ mod e2e {
         // The same fixture task-7/8 use: the versioned `apg/` layout plus real
         // Go sources, driven by the REAL candidate binary.
         let (base, repo_dir, home) = warm_scratch("sync-conflict");
+        seed_start_item_at(&repo_dir, "mini");
 
         // A file both sides will change on the SAME line — the genuine rebase
         // conflict. Seed it on the default before the branch is started, so its
@@ -6524,6 +6644,7 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "mini");
 
         // Main must carry a fresh scan: start seeds the branch from it.
         testutil::scan_checkout_locked(&repo.root).unwrap();
@@ -6727,6 +6848,7 @@ mod e2e {
         repo.write("src.txt", "payload\n");
         repo.write("keep.txt", "keep\n");
         repo.commit_all("seed code");
+        seed_start_item(&repo, "mini");
 
         // Main must carry a fresh scan: start seeds the branch from it.
         testutil::scan_checkout_locked(&repo.root).unwrap();
@@ -7012,6 +7134,7 @@ mod e2e {
             String::from_utf8_lossy(&scan.stderr)
         );
 
+        seed_start_item_at(&repo_dir, "agents");
         let start = warm_run(&repo_dir, &home, &["project", "start", "agents"]);
         assert!(
             start.status.success(),
@@ -7223,7 +7346,8 @@ mod e2e {
             let main_cache = repo.apg_root().join(specs::TRANS).join("cache");
             let main_contents = tree_contents(&main_cache);
 
-            let wt = project_start_at_with(&repo.apg_root(), "demo", Some(policy), None).unwrap();
+            seed_start_item(&repo, "demo");
+            let wt = project_start_at_with(&repo.apg_root(), "demo", Some(policy)).unwrap();
             let wt_cache = wt.join(specs::LAYOUT).join(specs::TRANS).join("cache");
             assert!(
                 wt_cache.is_dir(),
@@ -7265,7 +7389,8 @@ mod e2e {
         let main_cache = repo.apg_root().join(specs::TRANS).join("cache");
         assert!(main_cache.is_dir(), "the fixture must seed main's cache");
 
-        let wt = project_start_at_with(&repo.apg_root(), "demo", Some("skip"), None).unwrap();
+        seed_start_item(&repo, "demo");
+        let wt = project_start_at_with(&repo.apg_root(), "demo", Some("skip")).unwrap();
         let wt_cache = wt.join(specs::LAYOUT).join(specs::TRANS).join("cache");
         assert!(
             !wt_cache.exists(),
@@ -7439,6 +7564,9 @@ mod e2e {
         std::fs::write(repo_dir.join(".gitattributes"), MERGE_DRIVER_ATTRIBUTES).unwrap();
         apg::install::scaffold_backlog_layout(&repo_dir).unwrap();
         warm_commit_all(&repo_dir, "add merge-driver binding");
+        // The layout is healed above, so seed the item ignored: start commits
+        // nothing and the seeded scan's content key still matches the branch HEAD.
+        seed_start_item_ignored_at(&repo_dir, "demo");
 
         // (1) Cold full scan of main: records main's refs/manifest, scan record
         // and deps/signatures/overloads rows — and lands the `db.lbug` the
@@ -7613,6 +7741,7 @@ mod e2e {
         repo.commit_all("seed code");
         start_scan(&repo.root).unwrap();
 
+        seed_start_item(&repo, "owned");
         let out = testutil::ApgCommand::new(&["project", "start", "owned"])
             .cwd(&repo.root)
             .env("APG_CALLER_SESSION", "session-xyz")
@@ -7766,6 +7895,7 @@ mod e2e {
             "the planted bytes must not decode as a registry row"
         );
 
+        seed_start_item(&repo, "beta");
         let out = testutil::ApgCommand::new(&["project", "start", "beta"])
             .cwd(&repo.root)
             .output();
@@ -7844,6 +7974,7 @@ mod e2e {
             .unwrap();
         }
 
+        seed_start_item(&repo, "reg-merge");
         let wt = project_start_at(&repo.apg_root(), "reg-merge").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         layers::write_project(&wt_apg, &apg_projects_tier_nodes(), &[]).unwrap();
@@ -7900,6 +8031,7 @@ mod e2e {
         repo.commit_all("seed code");
         start_scan(&repo.root).unwrap();
 
+        seed_start_item(&repo, "doomed");
         project_start_at(&repo.apg_root(), "doomed").unwrap();
         {
             let reg = registry::Registry::open(&registry_path_of(&repo)).unwrap();
@@ -8056,6 +8188,7 @@ mod e2e {
         repo.commit_all("seed code");
         start_scan_locked(&repo.root).unwrap();
 
+        seed_start_item(&repo, "live");
         let wt = project_start_at(&repo.apg_root(), "live").unwrap();
         // A stale row no worktree backs: reconstruct must drop it.
         {
@@ -8912,7 +9045,7 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
-    // phase-9 backlog project integration: start --claim / delete release /
+    // phase-9 backlog project integration: start claim / delete release /
     // merge completion, in durable mode against scratch /tmp repos and
     // asserted from each commit's tree (never the working tree).
     // ------------------------------------------------------------------
@@ -8936,14 +9069,10 @@ mod e2e {
             "the fixture item starts in `next`"
         );
 
-        let start = warm_run(
-            &repo_dir,
-            &home,
-            &["project", "start", "life", "--claim", "life"],
-        );
+        let start = warm_run(&repo_dir, &home, &["project", "start", "life"]);
         assert!(
             start.status.success(),
-            "project start --claim: {}{}",
+            "project start: {}{}",
             String::from_utf8_lossy(&start.stdout),
             String::from_utf8_lossy(&start.stderr)
         );
@@ -8955,7 +9084,7 @@ mod e2e {
         assert_eq!(
             commits_between(&repo, claim.id(), pre.id()),
             vec![claim.id()],
-            "start --claim adds exactly one commit to the default branch"
+            "start adds exactly one commit to the default branch"
         );
         assert_eq!(claim.parent_count(), 1);
         assert_eq!(claim.parent(0).unwrap().id(), pre.id());
@@ -9010,14 +9139,10 @@ mod e2e {
             String::from_utf8_lossy(&scan.stderr)
         );
 
-        let start = warm_run(
-            &repo_dir,
-            &home,
-            &["project", "start", "abandon", "--claim", "abandon"],
-        );
+        let start = warm_run(&repo_dir, &home, &["project", "start", "abandon"]);
         assert!(
             start.status.success(),
-            "project start --claim: {}{}",
+            "project start: {}{}",
             String::from_utf8_lossy(&start.stdout),
             String::from_utf8_lossy(&start.stderr)
         );
@@ -9075,14 +9200,10 @@ mod e2e {
             String::from_utf8_lossy(&scan.stderr)
         );
 
-        let start = warm_run(
-            &repo_dir,
-            &home,
-            &["project", "start", "blife", "--claim", "blife"],
-        );
+        let start = warm_run(&repo_dir, &home, &["project", "start", "blife"]);
         assert!(
             start.status.success(),
-            "project start --claim: {}{}",
+            "project start: {}{}",
             String::from_utf8_lossy(&start.stdout),
             String::from_utf8_lossy(&start.stderr)
         );

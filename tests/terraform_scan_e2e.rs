@@ -10,6 +10,19 @@ use common::{ApgCommand, Repo, wt_commit};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+/// Writes the backlog item whose id is the project name into the already-inited
+/// local layout (gitignored + untracked) so `apg project start <id>` claims it
+/// with no extra commit.
+fn seed_start_item(dir: &Path, id: &str) {
+    let backlog = dir.join("apg").join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+}
+
 /// The language id every Terraform scan renders (`terraform`).
 const LANG: &str = "terraform";
 
@@ -480,6 +493,7 @@ impl Parity {
         p.apg(&p.repo.root, &["init", "."]);
         p.repo.commit_all("apg init");
         p.apg(&p.repo.root, &["scan", "."]);
+        seed_start_item(&p.repo.root, "demo");
         p.apg(&p.repo.root, &["project", "start", "demo"]);
         p
     }

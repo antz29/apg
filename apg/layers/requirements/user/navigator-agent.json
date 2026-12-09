@@ -609,6 +609,11 @@
       "kind": "requires",
       "target": "requirements.requirement.tui-sidebar-shows-project-plan-status",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-start-requires-a-backlog-claim",
+      "properties": {}
     }
   ],
   "in": []

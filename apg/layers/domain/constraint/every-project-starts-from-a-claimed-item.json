@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "every-project-starts-from-a-claimed-item",
+  "body": "A project context exists only for a claimed backlog item: the act that cuts a project's worktree claims the item whose id equals the project name, and no project starts without a claim the queue records.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -562,7 +562,12 @@ scan into it (`apg scan` must be current on main first — start refuses a stale
 or missing scan), and **prints the worktree path**; sessions then work in that
 worktree — the suite resolves it from the registered project name, and CLI
 invocations run with cwd inside it (walk-up discovery finds the worktree's own
-`apg/` and its branch DB). Main is never a mutation place —
+`apg/` and its branch DB). `apg project start` also requires and claims the
+backlog item whose id is the project name — the item must already exist in the
+`apg/backlog/` queue (any state except `doing`), where a missing item refuses,
+naming the queue and the `now` bucket to add it to, and an item already in
+`doing` refuses as already claimed
+(see [Backlog queue](#backlog-queue)). Main is never a mutation place —
 `apg node`/`apg edge`/`apg plan`/`apg review` refuse outside
 a project context (the default branch is never a mutation place).
 
@@ -838,11 +843,13 @@ and `apg_backlog_promote`. Each tool takes a required `project`, resolves it to
 that project's worktree and derives the main checkout root — the queue is only
 ever read and written there, never in a project worktree.
 
-The project lifecycle ties into the queue. `apg project start <name> --claim
-<item-id>` claims one item into `doing` — recording its prior state as the
-release bucket — in one local commit, so the new branch is cut from the commit
-that carries the claim (a local-mode item is gitignored and written with no
-commit); the item id is the project name, so no separate link is stored.
+The project lifecycle ties into the queue. `apg project start <id>` requires
+and claims backlog item `<id>` — the positional id is both the item id and the
+project name, so no separate link is stored. The claim moves the item to
+`doing` and records its pre-claim bucket in one local commit on the default
+branch (never pushed) before the worktree is cut, so the new branch inherits
+it (a local-mode item is gitignored and written with no commit); a missing
+item refuses, naming the `apg/backlog/` queue and the `now` bucket.
 `apg project delete <name>` returns the id's item to its pre-claim bucket.
 `apg project merge <name>` lands the item whose id equals the project name
 `done` with `reason: merged`, inside the one squashed merge commit (in local

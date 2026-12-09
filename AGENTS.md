@@ -259,12 +259,13 @@ verbs write the item file and re-derive the index but **never auto-commit** — 
 durable mode the queue is tracked, but committing queue edits is the user's act.
 The project lifecycle commits in durable mode:
 
-- **claim** — `apg project start <name> --claim <item-id>` moves the item to
-  `doing`, records its pre-claim bucket — the item id IS the project name, so no
-  separate project name is stored — and makes exactly one local commit of the
-  item file on the default branch (never pushed) before the worktree is cut, so
-  the new branch inherits it; local mode writes the gitignored item with no
-  commit.
+- **claim** — `apg project start <id>` requires and claims backlog item `<id>`:
+  the positional id IS the project name, so no separate project name is stored. It
+  moves the item to `doing`, records its pre-claim bucket, and makes exactly one
+  local commit of the item file on the default branch (never pushed) before the
+  worktree is cut, so the new branch inherits it; local mode writes the gitignored
+  item with no commit. A missing or unclaimable item refuses, naming the
+  `apg/backlog/` queue and the `now` bucket.
 - **release** — `apg project delete <name>` returns the item whose id equals the
   project name to its stored pre-claim bucket — there is no link to clear — one
   local commit when tracked (a gitignored write otherwise) before removing the
@@ -1012,6 +1013,7 @@ FQN rendering. See *The installed binary is the contract* above.
 
    ```sh
    "$BIN" scan .                             # main must have a current scan: start copies it
+   "$BIN" backlog add demo --body demo --state now  # seed the backlog item the start will claim
    "$BIN" project start demo                 # worktree + branch + branch DB copied from main's scan
    cd apg/.worktrees/demo
    "$BIN" node add requirements requirement demo-req --body "…"

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "project-start-tool-forwards-the-backlog-claim",
-  "body": "The `apg_project` suite tool's `start` action accepts a backlog item id and passes `--claim` to the binary, so a suite-driven project start claims its item exactly as the CLI does.",
+  "body": "The `apg_project` suite tool's `start` action takes the backlog item id as the project name and passes it as the positional `apg project start` argument, so a suite-driven start claims that item exactly as the CLI does.",
   "properties": {
     "feature": "backlog-board"
   },

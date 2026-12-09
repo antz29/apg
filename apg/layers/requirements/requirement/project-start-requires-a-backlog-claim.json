@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-start-requires-a-backlog-claim",
+  "body": "`apg project start <id>` takes the item id as its positional name and sole claim selector, claims that item as it cuts the worktree, and refuses a missing or unclaimable item naming the queue and the `now` bucket.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-project-integration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    }
+  ]
+}

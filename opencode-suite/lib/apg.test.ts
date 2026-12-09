@@ -1019,29 +1019,27 @@ test("apg_project exposes the claim action for an ownerless registered project",
   expect(action?.description ?? "").toContain('"claim"')
 })
 
-// `apg project start` forwards an optional backlog-item claim as the trailing
-// `--claim <item-id>` pair; without a claim the argv is the positional name
-// alone. The pure helper is pinned here so no subprocess runs.
-test("startArgv appends the optional --claim <item-id> pair", () => {
+// `apg project start` forwards the positional project name alone: the name is
+// BOTH the project name and the backlog item id it claims, so there is no
+// separate claim pair. The pure helper is pinned here so no subprocess runs.
+test("startArgv forwards the positional project name alone", () => {
   expect(startArgv("demo")).toEqual(["project", "start", "demo"])
-  expect(startArgv("demo", "item-1")).toEqual(["project", "start", "demo", "--claim", "item-1"])
 })
 
-// The `apg_project` description and schema name the optional `claim` input, the
-// required registered `project` (never a `directory` selector), the start-time
-// `--claim <item-id>`, and the distinct `claim` ownership action.
-test("apg_project declares the optional claim input and the start/claim wording", async () => {
+// The `apg_project` schema exposes no `claim` input (start claims the positional
+// item), while the description keeps the required registered `project` (never a
+// `directory` selector), the start-time positional claim, and the distinct
+// `claim <project>` ownership action.
+test("apg_project declares no claim input and the positional start/claim wording", async () => {
   const tool = await registeredTool(apgProject)
   const props = tool.input?.properties ?? {}
-  expect(props.claim?.type).toBe("string")
-  expect(props.claim?.description ?? "").toContain("--claim <item-id>")
+  expect(props.claim).toBeUndefined()
   expect(props.directory).toBeUndefined()
-  expect(tool.input?.required ?? []).not.toContain("claim")
 
   const description = tool.description ?? ""
   expect(description).toContain("required registered `project` name")
   expect(description).toContain("no `directory`")
-  expect(description).toContain("--claim <item-id>")
+  expect(description).toContain("backlog item id")
   expect(description).toContain("claim <project>")
 })
 

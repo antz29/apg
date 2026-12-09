@@ -12,22 +12,19 @@ use crate::version_gate;
 use super::cache_copy::{materialise, resolve_policy};
 use super::{require_apg_root, validate_project_name, worktree_hosting};
 
-/// `apg project start <name>` — the one-command project context creation.
+/// `apg project start <name>` — the one-command project context creation. The
+/// positional name is BOTH the project name and the backlog item id it claims.
 pub(crate) fn project_start(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(name) = p.positional.first() else {
-        anyhow::bail!("usage: apg project start <name> [--claim <item-id>]");
+        anyhow::bail!("usage: apg project start <name>");
     };
     let cache_copy = p.get("cache-copy");
     if cache_copy.is_none() && p.has("cache-copy") {
         anyhow::bail!("usage: `--cache-copy` needs a value (auto, clone, copy or skip)");
     }
-    let claim = p.get("claim");
-    if claim.is_none() && p.has("claim") {
-        anyhow::bail!("usage: `--claim` needs a value (a backlog item id)");
-    }
     let apg_root = require_apg_root()?;
-    let path = project_start_at_with(&apg_root, name, cache_copy.as_deref(), claim.as_deref())?;
+    let path = project_start_at_with(&apg_root, name, cache_copy.as_deref())?;
     println!("Project `{name}` started at {}", path.display());
     Ok(())
 }
@@ -49,13 +46,18 @@ pub(crate) type ScanFn = dyn Fn(&Path) -> anyhow::Result<()>;
 /// toolchain cache is materialised separately, by [`project_start_at_with`]
 /// under its resolved policy.
 pub fn project_start_at(apg_root: &Path, name: &str) -> anyhow::Result<PathBuf> {
-    project_start_at_with(apg_root, name, None, None)
+    project_start_at_with(apg_root, name, None)
 }
 
 /// [`project_start_at`] with the `--cache-copy` CLI value (the highest-priority
 /// cache-copy policy source). Takes the spec lock before the freshness gate and
 /// holds it through the `.trans` seed copy and the cache materialisation, so a
 /// running scan is waited out rather than mis-read as stale.
+///
+/// Claims the backlog item whose id is the positional `name` — the name is BOTH
+/// the project name and the item id — after the freshness gate and the layout
+/// self-heals, and before the worktree is created, so the new branch is cut from
+/// the commit that carries the claim.
 ///
 /// The freshness gate has three outcomes, from **one** snapshot: `Fresh`
 /// proceeds; `Contended` — a main-database read failure, refused naming the
@@ -72,7 +74,6 @@ pub fn project_start_at_with(
     apg_root: &Path,
     name: &str,
     cache_copy: Option<&str>,
-    claim: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     // Identity first: non-git dirs refuse here (R2: suggest apg init).
     let identity = git::repo_identity(apg_root)?;
@@ -270,16 +271,15 @@ pub fn project_start_at_with(
         )?;
     }
 
-    // Claim the backlog item the project was started for (the `--claim`
-    // selector): after the freshness gate and the layout self-heals, and before
-    // the worktree is created, so the new branch is cut from the commit that
-    // carries the claim. In durable mode the claim makes exactly one local
-    // commit on the default branch (never pushed); in local mode the item is
-    // gitignored and is written with no commit. Start without `--claim` is
-    // unchanged.
-    if let Some(id) = claim {
-        super::backlog::claim(&identity.main_root.join(specs::LAYOUT), id)?;
-    }
+    // Claim the backlog item whose id is the project name (the positional name
+    // is BOTH the project name and the item id): after the freshness gate and
+    // the layout self-heals, and before the worktree is created, so the new
+    // branch is cut from the commit that carries the claim. In durable mode the
+    // claim makes exactly one local commit on the default branch (never
+    // pushed); in local mode the item is gitignored and is written with no
+    // commit. A missing or already-claimed item refuses, naming the
+    // `apg/backlog/` queue and the `now` bucket.
+    super::backlog::claim(&identity.main_root.join(specs::LAYOUT), name)?;
 
     // Create branch + worktree (git2 only; the worktree's own HEAD is set to
     // the new branch and the branch tree is checked out into it). libgit2's

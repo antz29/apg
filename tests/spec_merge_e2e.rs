@@ -247,6 +247,34 @@ fn conflicted_nodes_repo(
     (repo, paths)
 }
 
+/// Seeds the backlog item whose id is the project name as a COMMITTED tracked
+/// file (a `Repo::new` local fixture with no `apg init`): start's backlog-layout
+/// self-heal then untracks/ignores it, so the claim adds no commit beyond the
+/// existing heal.
+fn seed_start_item_tracked(repo: &Repo, id: &str) {
+    let backlog = repo.apg_root().join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+    repo.commit_all(&format!("seed backlog item {id}"));
+}
+
+/// Seeds the backlog item whose id is the project name into an already-inited
+/// local layout (gitignored + untracked), so `apg project start <id>` claims it
+/// with no extra commit.
+fn seed_start_item_ignored(repo: &Repo, id: &str) {
+    let backlog = repo.apg_root().join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+}
+
 /// e2e tier -- real I/O: every test here writes node files under a scratch
 /// `/tmp` git repo and spawns the built `apg` binary. Each is `#[ignore]`d, so
 /// a plain `cargo test` never runs one; the only entry point is the named guard
@@ -755,6 +783,7 @@ mod e2e {
 
         repo.commit_all("register the merge drivers");
         scan_checkout(&repo.root).unwrap();
+        seed_start_item_ignored(&repo, "demo");
         let out = ApgCommand::new(&["project", "start", "demo"])
             .cwd(&repo.root)
             .output();
@@ -1682,6 +1711,7 @@ mod e2e {
             "the fixture must start with no .gitattributes"
         );
         scan_checkout(&repo.root).unwrap();
+        seed_start_item_tracked(&repo, "demo");
         let out = ApgCommand::new(&["project", "start", "demo"])
             .cwd(&repo.root)
             .output();
@@ -1824,6 +1854,7 @@ mod e2e {
         // no duplicate line, no config rewrite.
         repo.commit_all("register the merge driver");
         scan_checkout(&repo.root).unwrap();
+        seed_start_item_ignored(&repo, "demo");
         let out = ApgCommand::new(&["project", "start", "demo"])
             .cwd(&repo.root)
             .output();
@@ -1875,6 +1906,7 @@ mod e2e {
         // Main must carry a current scan for start to seed the branch (a
         // hermetic in-process scan — no frontend spawns).
         scan_checkout(&repo.root).unwrap();
+        seed_start_item_tracked(&repo, "demo");
         let before = repo.head_sha();
 
         let out = ApgCommand::new(&["project", "start", "demo"])

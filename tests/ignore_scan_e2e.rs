@@ -109,8 +109,21 @@ fn assert_ok(out: &std::process::Output, what: &str) {
     );
 }
 
-/// Runs `query` against `dir`'s `apg/.trans/db.lbug` (read-only, fixture-sized)
-/// and returns every row's cells as strings.
+/// Seeds the backlog item whose id is the project name as a committed tracked
+/// file (the `ignore` fixture has no `apg init`): start's backlog-layout
+/// self-heal then untracks/ignores it, so the claim adds no extra commit.
+fn seed_start_item(repo: &Repo, id: &str) {
+    let backlog = repo.apg_root().join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+    repo.commit_all(&format!("seed backlog item {id}"));
+}
+
+/// Runs `query` against `dir`'s `apg/.trans/db.lbug` (read-only, fixture-sized)/// and returns every row's cells as strings.
 fn query_rows(dir: &Path, query: &str) -> Vec<Vec<String>> {
     let db_path = dir.join("apg/.trans/db.lbug");
     let db = lbug::Database::new(&db_path, fixture_db_config().read_only(true))
@@ -497,6 +510,7 @@ mod e2e {
         let root = &repo.root;
         assert_ok(&scan(root, &[]), "main scan");
 
+        seed_start_item(&repo, "demo");
         let start = ApgCommand::new(&["project", "start", "demo"])
             .cwd(root)
             .output();

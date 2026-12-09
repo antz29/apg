@@ -127,6 +127,20 @@ fn scratch_commit_all(dir: &Path, msg: &str) {
         .unwrap();
 }
 
+/// Writes the backlog item whose id is the project name into an already-healed
+/// local layout (its `apg/backlog/` gitignore entry is committed, after a real
+/// `apg init`): the item is untracked+ignored, so `apg project start <id>` can
+/// claim it without a commit that would stale the main scan.
+fn seed_start_item(dir: &Path, id: &str) {
+    let backlog = dir.join(specs::LAYOUT).join("backlog");
+    std::fs::create_dir_all(&backlog).unwrap();
+    std::fs::write(
+        backlog.join(format!("{id}.md")),
+        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+    )
+    .unwrap();
+}
+
 /// A scratch git repo (from [`scratch_repo_init`]) whose **committed** main
 /// checkout carries the versioned `apg/config.json` + the apg `.gitignore`
 /// entries, and which hosts a linked worktree `proj` at
@@ -7611,6 +7625,7 @@ mod e2e {
 
         // `apg project start <name>` from the main checkout: worktree + branch +
         // branch DB (seeded by copying main's scan).
+        seed_start_item(&repo_dir_s, "accept");
         run_in(&repo_dir_s, &["project", "start", "accept"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("accept");
         assert!(
@@ -12083,6 +12098,7 @@ mod e2e {
         scratch_commit_all(&repo_dir, "apg init");
         // The main scan records the fact store and seeds the Agent roster.
         run(&repo_dir, &["scan", "."]);
+        seed_start_item(&repo_dir, "demo");
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -12957,6 +12973,7 @@ mod e2e {
         run(&repo_dir, &["init", "."]);
         scratch_commit_all(&repo_dir, "apg init");
         run(&repo_dir, &["scan", "."]);
+        seed_start_item(&repo_dir, "demo");
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -13269,6 +13286,7 @@ mod e2e {
         run(&repo_dir, &["init", "."]);
         scratch_commit_all(&repo_dir, "apg init");
         run(&repo_dir, &["scan", "."]);
+        seed_start_item(&repo_dir, "demo");
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -13501,6 +13519,7 @@ mod e2e {
         scratch_commit_all(&repo_dir, "apg init");
         // `project start` seeds the branch DB from main's scan.
         run(&repo_dir, &["scan", "."]);
+        seed_start_item(&repo_dir, "demo");
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -13787,6 +13806,7 @@ mod e2e {
         run(&repo_dir, &["init", "."]);
         scratch_commit_all(&repo_dir, "apg init");
         run(&repo_dir, &["scan", "."]);
+        seed_start_item(&repo_dir, "demo");
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -14178,6 +14198,7 @@ mod e2e {
             main_scan.contains("[load] writing parquet load files"),
             "main's cold scan must full-load: {main_scan}"
         );
+        seed_start_item(&repo_dir, "demo");
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
@@ -15477,6 +15498,7 @@ mod e2e {
         // runs in a worktree on its branch. `project start` seeds the branch's
         // `.trans` scan AND its fact-store rows, so the rescan below is a real
         // whole-tree delta against the recorded baseline.
+        seed_start_item(&repo_dir, "prune");
         let start = winb_run(&repo_dir, &home, &["project", "start", "prune"]);
         assert!(
             start.status.success(),
@@ -15674,6 +15696,7 @@ mod e2e {
         // A project context: `apg review add` is project-bound, and `project
         // start` seeds the worktree's fact-store rows, so the worktree carries
         // the recorded manifest and signature map the forced scan diffs.
+        seed_start_item(&repo_dir, "forced-prune");
         let start = winb_run(&repo_dir, &home, &["project", "start", "forced-prune"]);
         assert!(
             start.status.success(),
@@ -15864,6 +15887,7 @@ mod e2e {
             "cold scan: {}",
             String::from_utf8_lossy(&cold.stderr)
         );
+        seed_start_item(&repo_dir, "review-list");
         let start = winb_run(&repo_dir, &home, &["project", "start", "review-list"]);
         assert!(
             start.status.success(),
@@ -16080,6 +16104,7 @@ mod e2e {
         // A project context, so `apg review add` (a project-bound mutation)
         // runs in a worktree on its branch and the rescan runs against the
         // branch graph `project start` seeds.
+        seed_start_item(&repo_dir, "rename");
         let start = winb_run(&repo_dir, &home, &["project", "start", "rename"]);
         assert!(
             start.status.success(),
