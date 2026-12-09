@@ -14,7 +14,6 @@ use apg::testutil::{self, ApgCommand, Repo};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Output;
-use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Shared e2e helpers (file scope, outside the tier, as the layout requires):
@@ -871,10 +870,10 @@ mod e2e {
             std::fs::metadata(&path).unwrap().modified().unwrap()
         };
 
-        // Edit one item's file directly: different state and body, with a
-        // modification time strictly newer than the index so it is
-        // unambiguously stale. `set_modified` pins the order independent of the
-        // filesystem's timestamp resolution.
+        // Edit one item's file directly: different state and body, in the same
+        // filesystem tick as the index. `set_modified` pins the item's mtime to
+        // exactly the index's, so an mtime comparison sees "not newer" and
+        // serves the stale row; only the content key can see the edit.
         let edited = BacklogItem {
             id: "now-a".into(),
             state: BacklogState::Doing,
@@ -888,11 +887,11 @@ mod e2e {
             .write(true)
             .open(dir.join("now-a.md"))
             .unwrap();
-        file.set_modified(index_mtime + Duration::from_secs(1))
-            .unwrap();
+        file.set_modified(index_mtime).unwrap();
         drop(file);
 
-        // No manual rebuild: `open_fresh` notices the stale index and rebuilds.
+        // No manual rebuild: `open_fresh` notices the changed content key and
+        // rebuilds.
         let index = open_fresh(&path, &dir).unwrap();
         let listed = index.list().unwrap();
         assert_eq!(
@@ -930,6 +929,24 @@ mod e2e {
             index.list().unwrap(),
             before,
             "rebuilding from the item files reproduces the same board"
+        );
+        drop(index);
+
+        // An out-of-band deletion of a non-newest item advances no modification
+        // time, but it changes the content key, so the very next read
+        // re-derives the index and drops the row with no `rebuild` verb.
+        std::fs::remove_file(dir.join("later-a.md")).unwrap();
+        let index = open_fresh(&path, &dir).unwrap();
+        let after_delete = index.list().unwrap();
+        assert_eq!(
+            after_delete,
+            item_file_board(&dir),
+            "the very next read is the item-file board after the deletion"
+        );
+        assert_eq!(after_delete.len(), before.len() - 1);
+        assert!(
+            after_delete.iter().all(|item| item.id != "later-a"),
+            "the deleted non-newest item's row is gone: {after_delete:?}"
         );
 
         drop(index);
@@ -1803,6 +1820,20 @@ mod e2e {
             "rebuild drops the deleted row: {list}"
         );
 
+        // A read-triggered rebuild reflects a deletion too. Add a third item
+        // out of band and let a `list` index it, then delete it: the very next
+        // `list` re-derives the index with no `rebuild`/`sync` in between.
+        write_backlog_item(&dir, &fixture_item("c", BacklogState::Next, 20));
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(list.contains("c\tnext"), "the added item is served: {list}");
+        std::fs::remove_file(dir.join("c.md")).unwrap();
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(list.contains("a\tnext"));
+        assert!(
+            !list.contains("c\tnext"),
+            "a read-triggered rebuild drops the deleted row: {list}"
+        );
+
         testutil::remove(&repo);
     }
 
@@ -1868,9 +1899,13 @@ mod e2e {
         // Materialise a current index.
         let _ = backlog_ok(&repo, &["list"]);
 
-        // Edit the item file directly (a `git pull` or hand edit), with an mtime
-        // strictly newer than the index so it is unambiguously stale.
+        // Edit the item file directly (a `git checkout` or a copy restoring
+        // the mtime), preserving the item's original mtime. The index is newer
+        // than it, so an mtime comparison sees nothing; only the content key
+        // can see the edit.
         let dir = repo.apg_root().join("backlog");
+        let item_path = dir.join("pulled.md");
+        let original_mtime = std::fs::metadata(&item_path).unwrap().modified().unwrap();
         let edited = BacklogItem {
             id: "pulled".into(),
             state: BacklogState::Now,
@@ -1882,10 +1917,9 @@ mod e2e {
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
             .write(true)
-            .open(dir.join("pulled.md"))
+            .open(&item_path)
             .unwrap();
-        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(1))
-            .unwrap();
+        file.set_modified(original_mtime).unwrap();
         drop(file);
 
         // No rebuild verb: `list` rebuilds the stale index itself.
@@ -1974,7 +2008,32 @@ mod e2e {
         let git = testutil::git2_repo(&repo);
         let pre = git.head().unwrap().peel_to_commit().unwrap();
 
+        // Materialise the derived index at the pre-claim state: every read
+        // after a lifecycle write must re-derive it, never serve this row.
+        let pre_claim = backlog_ok(&repo, &["list"]);
+        assert!(
+            pre_claim.contains("life\tnext\t"),
+            "the fixture item seeds as `next`: {pre_claim}"
+        );
+
         apg_ok(&repo, &["project", "start", "life"]);
+
+        // The claim is visible on the very next list/board read, with no
+        // `apg backlog rebuild`/`sync` in between.
+        let claimed_list = backlog_ok(&repo, &["list"]);
+        assert!(
+            claimed_list.contains("life\tdoing\t"),
+            "the claim reaches the very next list read: {claimed_list}"
+        );
+        assert!(
+            !claimed_list.contains("life\tnext\t"),
+            "the claimed item no longer reads as `next`: {claimed_list}"
+        );
+        let claimed_board = backlog_ok(&repo, &["board"]);
+        assert!(
+            claimed_board.contains("doing\n  life\t"),
+            "the claimed item sits in the board's doing bucket on the next read: {claimed_board}"
+        );
 
         // Exactly one local commit on the default branch: the claim, parented
         // on the pre-claim tip.
@@ -2031,7 +2090,37 @@ mod e2e {
         );
 
         let pre_merge = git.head().unwrap().peel_to_commit().unwrap();
+
+        // The index still reads the claimed item `doing`: the next read after
+        // the merge must see the completion.
+        let pre_merge_list = backlog_ok(&repo, &["list"]);
+        assert!(
+            pre_merge_list.contains("life\tdoing\t"),
+            "the item still reads `doing` before the merge: {pre_merge_list}"
+        );
+
         apg_ok(&repo, &["project", "merge", "life"]);
+
+        // The completion is visible on the very next list/board read, with no
+        // `apg backlog rebuild`/`sync` in between.
+        let merged_list = backlog_ok(&repo, &["list"]);
+        let merged_row = merged_list
+            .lines()
+            .find(|row| row.starts_with("life\t"))
+            .unwrap_or_else(|| panic!("the completed item is absent from the list: {merged_list}"));
+        assert!(
+            merged_row.starts_with("life\tdone\t"),
+            "the completion reaches the very next list read: {merged_list}"
+        );
+        assert!(
+            merged_row.contains("\tmerged\t"),
+            "the completion records `reason: merged` on the next read: {merged_row}"
+        );
+        let merged_board = backlog_ok(&repo, &["board"]);
+        assert!(
+            merged_board.contains("done\n  life\t"),
+            "the completed item sits in the board's done bucket on the next read: {merged_board}"
+        );
 
         // One squashed landing commit: single parent = the pre-merge tip, so
         // the completion sits inside it — never a second commit.
@@ -2062,7 +2151,22 @@ mod e2e {
     #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
     fn project_delete_releases_the_claimed_item_in_one_committed_tree() {
         let repo = durable_scanned_repo("phase11-life-delete", "abandon", "now");
+
+        // Materialise the derived index at the pre-claim state.
+        let pre_claim = backlog_ok(&repo, &["list"]);
+        assert!(
+            pre_claim.contains("abandon\tnow\t"),
+            "the fixture item seeds as `now`: {pre_claim}"
+        );
+
         apg_ok(&repo, &["project", "start", "abandon"]);
+
+        // The claim lands on the very next read.
+        let claimed_list = backlog_ok(&repo, &["list"]);
+        assert!(
+            claimed_list.contains("abandon\tdoing\t"),
+            "the claim reaches the very next list read: {claimed_list}"
+        );
 
         let git = testutil::git2_repo(&repo);
         let claimed = git.head().unwrap().peel_to_commit().unwrap();
@@ -2072,6 +2176,23 @@ mod e2e {
         );
 
         apg_ok(&repo, &["project", "delete", "abandon"]);
+
+        // The release is visible on the very next list/board read, with no
+        // `apg backlog rebuild`/`sync` in between.
+        let released_list = backlog_ok(&repo, &["list"]);
+        assert!(
+            released_list.contains("abandon\tnow\t"),
+            "the release reaches the very next list read: {released_list}"
+        );
+        assert!(
+            !released_list.contains("abandon\tdoing\t"),
+            "the released item no longer reads as `doing`: {released_list}"
+        );
+        let released_board = backlog_ok(&repo, &["board"]);
+        assert!(
+            released_board.contains("now\n  abandon\t"),
+            "the released item sits in the board's now bucket on the next read: {released_board}"
+        );
 
         // The release is one local commit whose tree restores the item to its
         // stored bucket with the link clear.
@@ -2185,9 +2306,14 @@ mod e2e {
         // Materialise a current index first.
         let _ = backlog_ok(&repo, &["list"]);
 
-        // A `git pull` drops a brand-new item file into the main checkout's
-        // apg/backlog/, after the index was built.
+        // A `git pull` copies the item file with its original (older) mtime, so
+        // nothing advances the newest item mtime; only the content key sees the
+        // new item.
         let dir = repo.apg_root().join("backlog");
+        let source_mtime = std::fs::metadata(dir.join("seeded.md"))
+            .unwrap()
+            .modified()
+            .unwrap();
         let pulled = BacklogItem {
             id: "pulled".into(),
             state: BacklogState::Now,
@@ -2201,8 +2327,7 @@ mod e2e {
             .write(true)
             .open(dir.join("pulled.md"))
             .unwrap();
-        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(1))
-            .unwrap();
+        file.set_modified(source_mtime).unwrap();
         drop(file);
 
         // No `rebuild`/`sync` verb: the next read re-derives the stale index.

@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use redb::{
@@ -557,13 +557,21 @@ const READ_OPEN_ATTEMPTS: u32 = 5;
 /// The pause between read-open attempts.
 const READ_OPEN_RETRY_DELAY: Duration = Duration::from_millis(20);
 
-/// The one table: item id -> the item's rendered markdown bytes.
+/// The item table: item id -> the item's rendered markdown bytes.
 ///
 /// The value is `item.render()`: [`BacklogItem::render`] is [`BacklogItem::parse`]'s
 /// exact inverse, so a later read reconstructs the item with
 /// [`BacklogItem::parse`] against a synthetic `<id>.md` path (the id is the
 /// file stem). One encoding serves every read and write of the index.
 const ITEMS: TableDefinition<&str, &[u8]> = TableDefinition::new("items");
+
+/// The metadata table: one row recording the content key the item rows were
+/// built from, so a read can tell whether the item files have moved on without
+/// trusting the index file's own modification time.
+const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+
+/// The [`META`] row key holding the content key of the last rebuild.
+const CONTENT_KEY: &str = "content-key";
 
 /// The backlog index path under a repository root:
 /// `<root>/apg/.trans/backlog.db`.
@@ -585,38 +593,42 @@ fn open_is_transient(err: &DatabaseError) -> bool {
     }
 }
 
-/// Whether an index last written at `index_mtime` predates the newest item
-/// file (`newest_item_mtime`), so serving it would show stale content.
+/// Whether an index whose last rebuild recorded the content key `stored` is
+/// stale against the item files' current content key `computed`.
 ///
-/// Pure: it compares two timestamps and does no I/O. A missing index while item
-/// files exist is stale; no item files means there is nothing newer to follow,
-/// so it is not stale.
-fn index_is_stale(index_mtime: Option<SystemTime>, newest_item_mtime: Option<SystemTime>) -> bool {
-    match newest_item_mtime {
-        None => false,
-        Some(newest) => match index_mtime {
-            None => true,
-            Some(index) => newest > index,
-        },
-    }
+/// Pure: it compares two keys and does no I/O. A missing stored key (a fresh
+/// index, or one from before the key existed) is stale; an equal key means the
+/// queue is unchanged and the index may be served.
+fn index_is_stale(stored: Option<&[u8]>, computed: &[u8]) -> bool {
+    stored != Some(computed)
 }
 
-/// The newest modification time among the `*.md` item files directly inside
-/// `dir`, or `None` when there are none (or the directory is missing).
-fn newest_item_mtime(dir: &Path) -> Result<Option<SystemTime>> {
-    let mut newest: Option<SystemTime> = None;
-    for entry in item_files(dir)? {
+/// The content key of the `*.md` item files directly inside `dir`: a blake3
+/// digest folded over each item's id and raw bytes in sorted-by-id order.
+///
+/// The key changes whenever an item is added, removed or edited — even in the
+/// same filesystem tick or with a preserved modification time, which a
+/// timestamp comparison cannot see. An empty (or missing) directory folds to
+/// the digest of no input, so an empty queue has a stable key. The name is
+/// historical: this once returned the newest modification time.
+fn newest_item_mtime(dir: &Path) -> Result<[u8; 32]> {
+    let mut entries = item_files(dir)?;
+    entries.sort_by_key(|entry| entry.file_name());
+    let mut hasher = blake3::Hasher::new();
+    for entry in entries {
         let path = entry.path();
-        let modified = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
+        let id = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        let bytes = std::fs::read(&path)
             .with_context(|| format!("reading the backlog item `{}`", path.display()))?;
-        newest = Some(match newest {
-            Some(current) if current >= modified => current,
-            _ => modified,
-        });
+        hasher.update(id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(&bytes);
+        hasher.update(b"\0");
     }
-    Ok(newest)
+    Ok(*hasher.finalize().as_bytes())
 }
 
 /// Removes a damaged derived index so it can be recreated. A missing file is
@@ -720,15 +732,36 @@ impl BacklogIndex {
         &self.path
     }
 
-    /// Whether the index predates the newest item file in `dir`, so serving it
-    /// would show stale content. The item files stay the source of truth; a
-    /// stale index is rebuilt with [`rebuild`](Self::rebuild) rather than
-    /// served.
+    /// Whether the index's recorded content key is absent or differs from the
+    /// item files' current key in `dir`, so serving it would show stale
+    /// content. The item files stay the source of truth; a stale index is
+    /// rebuilt with [`rebuild`](Self::rebuild) rather than served.
     pub fn is_stale(&self, dir: &Path) -> Result<bool> {
-        let index_mtime = std::fs::metadata(&self.path)
-            .ok()
-            .and_then(|meta| meta.modified().ok());
-        Ok(index_is_stale(index_mtime, newest_item_mtime(dir)?))
+        Ok(index_is_stale(
+            self.stored_key()?.as_deref(),
+            &newest_item_mtime(dir)?,
+        ))
+    }
+
+    /// The content key recorded by the last rebuild, or `None` when the index
+    /// has never been rebuilt (a fresh store, or one from before the key
+    /// existed).
+    fn stored_key(&self) -> Result<Option<Vec<u8>>> {
+        let txn = self
+            .db
+            .begin_read()
+            .with_context(|| format!("reading the backlog index `{}`", self.path.display()))?;
+        let table = match txn.open_table(META) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+            Err(err) => {
+                return Err(anyhow::Error::from(err)).with_context(|| {
+                    format!("opening the backlog index `{}`", self.path.display())
+                });
+            }
+        };
+        let stored = table.get(CONTENT_KEY)?.map(|value| value.value().to_vec());
+        Ok(stored)
     }
 
     /// Every indexed item, ordered by the queue position [`ordered`] defines:
@@ -789,13 +822,14 @@ impl BacklogIndex {
     }
 
     /// Replaces every index row from the `*.md` item files in the backlog
-    /// directory `dir`, in one write transaction. The item files are the
-    /// source of truth: each row is rebuilt from its file's [`BacklogItem`],
-    /// and every row whose key is no longer present (an item deleted since the
-    /// last rebuild) is removed, so the index mirrors the files exactly. A
-    /// read-only open refuses the write.
+    /// directory `dir`, in one write transaction, and records their content key
+    /// in the metadata table. The item files are the source of truth: each row
+    /// is rebuilt from its file's [`BacklogItem`], every row whose key is no
+    /// longer present (an item deleted since the last rebuild) is removed, so
+    /// the index mirrors the files exactly. A read-only open refuses the write.
     pub fn rebuild(&self, dir: &Path) -> Result<()> {
         let items = load_dir(dir)?;
+        let key = newest_item_mtime(dir)?;
         let txn = self
             .db
             .begin_write()
@@ -814,14 +848,18 @@ impl BacklogIndex {
                 table.insert(item.id.as_str(), item.render().as_bytes())?;
             }
         }
+        {
+            let mut meta = txn.open_table(META)?;
+            meta.insert(CONTENT_KEY, key.as_slice())?;
+        }
         txn.commit().context("committing the backlog index")?;
         Ok(())
     }
 }
 
 /// Opens the backlog index at `path` fresh for serving: create it if missing,
-/// rebuild it from the item files in `dir` when it predates them, and never
-/// serve a stale or empty index for a non-empty backlog.
+/// rebuild it from the item files in `dir` when its recorded content key is
+/// absent or differs, and never serve a stale index.
 ///
 /// The index is derived and disposable. A damaged or unopenable store is
 /// discarded and rebuilt from the item files rather than refusing, so a corrupt
@@ -846,13 +884,13 @@ pub fn open_fresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
 }
 
 /// Opens (or creates) the index and refreshes it from the item files: rebuild
-/// when it is stale, and when it disagrees with the backlog about emptiness (a
-/// freshly created index over a non-empty backlog, or rows left behind by
-/// deleted files).
+/// only when the recorded content key is absent or differs from the files'
+/// current key. A fresh index has no key, so the first read builds it; an
+/// unchanged queue is served from the index with no rebuild, and an empty queue
+/// folds to its own stable key so it too reads as current.
 fn open_and_refresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
     let index = BacklogIndex::open(path)?;
-    let stale = index.is_stale(dir)?;
-    if stale || index.list()?.is_empty() != load_dir(dir)?.is_empty() {
+    if index.is_stale(dir)? {
         index.rebuild(dir)?;
     }
     Ok(index)

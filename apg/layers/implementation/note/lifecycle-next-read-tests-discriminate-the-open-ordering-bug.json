@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "lifecycle-next-read-tests-discriminate-the-open-ordering-bug",
+  "body": "`project_lifecycle_claims_then_merges_the_item_in_committed_trees` and its sibling `project_delete_releases_the_claimed_item_in_one_committed_tree` materialise the backlog index before the mutation (asserting the pre-claim row), then read the very next `apg backlog list`/`board` with no intervening rebuild, so they falsify the self-defeating read-open probe: under the pre-content-key rule the read's own read-write open bumped the index file's mtime past the item write time, `newest > index` was false, and the stale pre-mutation row (`next`/`doing`) was served. Before these extensions the two lifecycle tests read no board at all — they asserted only the git commit trees — so the open-ordering bug went unexercised on the lifecycle path rather than masked. Limit: these are open-ordering discriminators, not mtime-tie discriminators — the same-tick and preserved-mtime falsifiers are `a_direct_item_edit_is_served_by_the_next_read` and `a_pulled_item_is_served_by_list_and_board_without_a_rebuild`, which pin or restore an item mtime so that no timestamp can reveal the change. Upgrade — pin each lifecycle-written item's modification time to the index's before the read — only if a lifecycle path itself must be proven against a tie.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.e2e.project_lifecycle_claims_then_merges_the_item_in_committed_trees",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

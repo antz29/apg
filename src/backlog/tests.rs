@@ -301,17 +301,20 @@ mod unit {
     }
 
     #[test]
-    fn index_is_stale_follows_the_item_timestamps() {
-        let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
-        // No item files: there is nothing newer to follow, so never stale.
-        assert!(!index_is_stale(Some(at(100)), None));
-        assert!(!index_is_stale(None, None));
-        // Item files with a missing index: the index cannot be trusted.
-        assert!(index_is_stale(None, Some(at(100))));
-        // Only a strictly newer item invalidates the index.
-        assert!(index_is_stale(Some(at(100)), Some(at(101))));
-        assert!(!index_is_stale(Some(at(100)), Some(at(100))));
-        assert!(!index_is_stale(Some(at(100)), Some(at(99))));
+    fn index_is_stale_follows_the_item_contents() {
+        let key = |byte: u8| [byte; 32];
+        // No recorded key (a fresh index, or one from before the key existed):
+        // it cannot be trusted.
+        assert!(index_is_stale(None, &key(7)));
+        // An unchanged queue is current, so the index is served, not rebuilt.
+        assert!(!index_is_stale(Some(&key(7)), &key(7)));
+        // Any content change (an edit, a deletion, a pull) is stale — including
+        // one the file's modification time cannot show.
+        assert!(index_is_stale(Some(&key(7)), &key(8)));
+        // An empty queue folds to its own stable key and reads as current.
+        assert!(!index_is_stale(Some(&key(0)), &key(0)));
+        assert!(index_is_stale(Some(&key(0)), &key(7)));
+        assert!(index_is_stale(None, &key(0)));
     }
 
     #[test]
