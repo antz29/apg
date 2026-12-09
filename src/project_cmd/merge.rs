@@ -186,20 +186,51 @@ pub fn project_merge_at(
     // branch graph.
     merge_strength_check(&wt_apg, name)?;
 
-    // Backlog completion: resolve the `doing` item linked to this project
-    // before landing, so a refusal (an unreadable item, or more than one link)
-    // happens before the default branch is touched. Durable mode stages the
-    // rendered terminal markdown into the squashed merge commit below; local
-    // mode writes it to the main working tree after the post-rebuild guard
-    // succeeds, with no extra commit. A project with no linked item is
-    // unchanged.
+    // Backlog completion: a live project owns the backlog item whose id is its
+    // name, in `doing` (`apg project start` claims it and refuses to cut a
+    // worktree without one), so resolve that item before landing. A present
+    // `doing` item becomes the completion; a missing item — or one moved out of
+    // `doing` — is a refusal here, after the verify gate and merge-strength
+    // validation (their failures report first) and before the default branch is
+    // touched. Durable mode stages the rendered terminal markdown into the
+    // squashed merge commit below; local mode writes it to the main working tree
+    // after the post-rebuild guard succeeds, with no extra commit.
     let linked = super::backlog::find_linked(main_apg_root, name)?;
     let completion = match &linked {
         Some(id) => Some((
             id.clone(),
             super::backlog::terminal_markdown(main_apg_root, id)?,
         )),
-        None => None,
+        None => {
+            let path = super::backlog::item_path(main_apg_root, name);
+            match std::fs::read_to_string(&path) {
+                // Present in another state: `doing` is claim-only (it records
+                // the live project), so the fix is to abandon and re-claim.
+                Ok(content) => {
+                    let item =
+                        crate::backlog::BacklogItem::parse(&path, &content).with_context(|| {
+                            format!("parsing the backlog item `{}`", path.display())
+                        })?;
+                    anyhow::bail!(
+                        "refused: project `{name}` has no linked backlog item in state doing — `apg/backlog/{name}.md` holds item `{name}` in state `{state}`, and only a `doing` item is claimed by a live project (`doing` is claim-only). Fix: abandon and re-claim the project — `apg project delete {name}` (returns the item to its bucket) then `apg project start {name}` (re-claims it).",
+                        state = item.state.as_str()
+                    );
+                }
+                // Absent: the project's claim (and the item it lives on) has
+                // been lost, so restore the item first, then release the
+                // project (which still holds the name `apg project start`
+                // refuses) and re-claim.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => anyhow::bail!(
+                    "refused: project `{name}` has no linked backlog item — `apg/backlog/{name}.md` is missing, and every live project holds the item whose id is its name in state doing (its claim). Fix: restore item `{name}` to the queue (`apg backlog add {name} --state now`), then release the project with `apg project delete {name}` and re-claim it with `apg project start {name}`."
+                ),
+                // Unreadable for another reason: a named failure, never one of
+                // the two item-fault shapes.
+                Err(err) => {
+                    return Err(anyhow::Error::new(err)
+                        .context(format!("reading the backlog item `{}`", path.display())));
+                }
+            }
+        }
     };
     let completion_tracked = completion.as_ref().is_some_and(|(id, _)| {
         !git::path_is_ignored(

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "merge-refusal-durable-test-asserts-after-sync",
+  "body": "The durable-mode fixture exercises the merge refusal only through the sync/rebase path: committing the item's `now` state on the default branch leaves the project branch behind, so `project merge` syncs (rebase → re-scan → re-verify) before the guard runs, and the guard's assertions hold on the synced branch. The guard itself never reads the item before sync, so the refusal is still the thing observed; upgrade — add a durable fixture that mutates the item inside the worktree instead of on the default branch — only if a future change makes the merge read the item before sync.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.e2e.merge_refuses_a_moved_or_missing_linked_item_in_durable_mode",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

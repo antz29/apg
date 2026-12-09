@@ -614,6 +614,11 @@
       "kind": "requires",
       "target": "requirements.requirement.project-start-requires-a-backlog-claim",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.merge-refuses-without-a-linked-doing-item",
+      "properties": {}
     }
   ],
   "in": []

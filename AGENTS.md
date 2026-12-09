@@ -276,7 +276,13 @@ The project lifecycle commits in durable mode:
   into the **single squashed merge commit** (never a second commit); local mode
   writes the completed item to the main working tree after the post-rebuild guard
   passes, with no extra commit. An unlanded merge leaves the item `doing`, and a
-  project whose id names no `doing` item merges unchanged.
+  merge whose linked item is not `doing` — missing, or in another state — refuses
+  before the default branch is touched, naming the project, `apg/backlog/<name>.md`,
+  that state or the absence, and the fix: restore a missing item to the queue with
+  `apg backlog add <name> --state now`, release the project with
+  `apg project delete <name>`, then re-claim it with `apg project start <name>` —
+  both shapes need the release step, because a surviving worktree and registry row
+  make `apg project start` refuse.
 
 **Scaffold / merge-driver.** `apg init` and `apg project start`'s self-heal both
 call `scaffold_backlog_layout`, healing the layout to the committed mode — the

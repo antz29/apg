@@ -854,7 +854,13 @@ item refuses, naming the `apg/backlog/` queue and the `now` bucket.
 `apg project merge <name>` lands the item whose id equals the project name
 `done` with `reason: merged`, inside the one squashed merge commit (in local
 mode it writes the completed item to the main working tree after the merge
-succeeds); a project whose id names no `doing` item merges unchanged.
+succeeds). A merge whose linked item is not `doing` — missing, or in another
+state — refuses before the default branch is touched, naming the project,
+`apg/backlog/<name>.md`, that state or the absence, and the fix: restore a
+missing item to the queue with `apg backlog add <name> --state now`, release the
+project with `apg project delete <name>`, then re-claim it with `apg project
+start <name>` — both shapes need the release step, because a surviving worktree
+and registry row make `apg project start` refuse.
 
 ## Configuration
 

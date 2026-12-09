@@ -9317,4 +9317,344 @@ mod e2e {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    // ------------------------------------------------------------------
+    // phase-01 tasks 2/3 (e2e): a project's linked backlog item is its claim,
+    // so `apg project merge` refuses a project whose item is no longer `doing`
+    // — moved, or absent — at the same site, after the verify gate and
+    // merge-strength validation (their failures keep precedence) and before the
+    // default branch is touched. A present `doing` item still completes.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_refuses_a_moved_or_missing_linked_item_in_local_mode() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-item-guard-local");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // Advance the branch past main's default tip with a real committed
+        // change: local start claims with no commit and cuts the branch at
+        // main's HEAD, and the plan store is gitignored, so the layers write is
+        // what keeps the landing off "nothing to merge".
+        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
+        // A task `modifies` the claimed real code (derived coverage) and the
+        // phase `Satisfies` the added requirement; `gap` adds an unrealized
+        // planned node so verify fails while every other check is clean.
+        let plan = |gap: bool| -> Vec<Record> {
+            let mut r = vec![
+                Record::Plan {
+                    fqn: "foo/plan".into(),
+                    title: "Foo plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the item guard".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "foo/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".into(),
+                    title: "touch go.fixture.mod.Store".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Store".into(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ];
+            if gap {
+                r.push(Record::StructCreate {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Widget".into(),
+                });
+                r.push(Record::PlannedNode {
+                    fqn: "go.fixture.mod.Widget".into(),
+                    kind: "struct".into(),
+                    name: "Widget".into(),
+                    parent: "go.fixture.mod".into(),
+                });
+            }
+            r
+        };
+
+        let item_path = repo.apg_root().join("backlog").join("foo.md");
+        let item_markdown = |state: &str, bucket: Option<&str>| match bucket {
+            Some(b) => format!("---\nstate: {state}\nrank: 10\nbucket: {b}\n---\nfoo body\n"),
+            None => format!("---\nstate: {state}\nrank: 10\n---\nfoo body\n"),
+        };
+        assert_ne!(
+            git2::Repository::open(&wt)
+                .unwrap()
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id()
+                .to_string(),
+            repo.head_sha(),
+            "the layers write must put the branch ahead of main before any merge"
+        );
+        let main_tip = repo.head_sha();
+        let assert_untouched = |tip: &str| {
+            assert_eq!(
+                repo.head_sha(),
+                tip,
+                "a refused merge must not move the default branch"
+            );
+            assert!(repo.is_clean(), "the main checkout must stay clean");
+            assert_project_present(&repo, "foo");
+            assert!(
+                wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+                "the branch DB must remain for the retry"
+            );
+        };
+
+        // (a) Precedence: the item is not `doing` AND the plan does not verify,
+        // so verify's refusal reports first — the item guard never preempts it.
+        std::fs::write(&item_path, item_markdown("now", Some("now"))).unwrap();
+        write_plan(&wt_apg, &plan_path, "foo", &plan(true)).unwrap();
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("not realized"),
+            "verify's refusal must report first: {msg}"
+        );
+        assert!(
+            !msg.contains("apg/backlog/foo.md"),
+            "the item guard must not preempt verify: {msg}"
+        );
+        assert_untouched(&main_tip);
+
+        // (b) Restore a verify-passing plan; the item is still `now`, so the
+        // guard refuses, names the state and both re-claim commands, and
+        // nothing lands.
+        write_plan(&wt_apg, &plan_path, "foo", &plan(false)).unwrap();
+        plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("project `foo`"), "{msg}");
+        assert!(msg.contains("apg/backlog/foo.md"), "{msg}");
+        assert!(msg.contains("state `now`"), "{msg}");
+        assert!(msg.contains("apg project delete foo"), "{msg}");
+        assert!(msg.contains("apg project start foo"), "{msg}");
+        assert_untouched(&main_tip);
+
+        // (c) Absent item: the refusal names the absence and the restore-first
+        // fix (restore, release, re-claim), and nothing lands.
+        std::fs::remove_file(&item_path).unwrap();
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("project `foo`"), "{msg}");
+        assert!(msg.contains("apg/backlog/foo.md"), "{msg}");
+        assert!(msg.contains("is missing"), "{msg}");
+        assert!(msg.contains("apg project delete foo"), "{msg}");
+        assert!(msg.contains("apg project start foo"), "{msg}");
+        assert_untouched(&main_tip);
+
+        // (d) Restored to `doing`, the merge completes: one squashed landing
+        // commit, the item `done`/`reason: merged` in the main working tree
+        // (local mode adds no commit for it), and the project self-cleans.
+        std::fs::write(&item_path, item_markdown("doing", Some("now"))).unwrap();
+        project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let landed = main_repo.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            landed.id().to_string(),
+            main_tip,
+            "the passing merge advances the default branch one commit"
+        );
+        assert_eq!(
+            landed.parent_count(),
+            1,
+            "the squashed landing has exactly one parent"
+        );
+        assert_eq!(
+            landed.parent(0).unwrap().id().to_string(),
+            main_tip,
+            "its single parent is the pre-merge tip"
+        );
+        let completed = apg::backlog::BacklogItem::parse(
+            &item_path,
+            &std::fs::read_to_string(&item_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(completed.state, apg::backlog::BacklogState::Done);
+        assert_eq!(completed.reason, Some(apg::backlog::BacklogReason::Merged));
+        assert_eq!(completed.bucket, None);
+        assert!(
+            repo.is_clean(),
+            "the completed local item stays gitignored, leaving main clean"
+        );
+        assert_project_gone(&repo, "foo");
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_refuses_a_moved_or_missing_linked_item_in_durable_mode() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-item-guard-durable");
+        // Durable mode: the queue is tracked, so the claim and the release
+        // below are commits on the default branch.
+        repo.write(
+            "apg/config.json",
+            &format!(
+                "{{\n  \"default\": \"src\",\n  \"types\": [],\n  \"version\": \"{}\",\n  \"durable\": true,\n  \"ignore\": [\"apg/backlog/**\"]\n}}\n",
+                env!("CARGO_PKG_VERSION")
+            ),
+        );
+        repo.write(".gitattributes", MERGE_DRIVER_ATTRIBUTES);
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("durable fixture");
+        seed_start_item(&repo, "foo");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
+        write_plan(
+            &wt_apg,
+            &plan_path,
+            "foo",
+            &[
+                Record::Plan {
+                    fqn: "foo/plan".into(),
+                    title: "Foo plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the item guard".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "foo/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".into(),
+                    title: "touch go.fixture.mod.Store".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Store".into(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        // The plan verifies, so neither refusal below can be the verify gate's.
+        plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
+
+        let item_path = repo.apg_root().join("backlog").join("foo.md");
+        let assert_untouched = |tip: &str| {
+            assert_eq!(
+                repo.head_sha(),
+                tip,
+                "a refused merge must not move the default branch"
+            );
+            assert!(repo.is_clean(), "the main checkout must stay clean");
+            assert_project_present(&repo, "foo");
+            let reg = registry::Registry::open(&registry_path_of(&repo)).unwrap();
+            assert!(
+                reg.get("foo").unwrap().is_some(),
+                "the project's registry row must survive the refusal"
+            );
+            assert!(
+                wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+                "the branch DB must remain for the retry"
+            );
+        };
+
+        // (a) A released claim whose worktree survives: the tracked item is
+        // committed back to `now` on the default branch while the project row
+        // and worktree remain, so the merge refuses and nothing lands.
+        std::fs::write(&item_path, "---\nstate: now\nrank: 10\n---\nfoo body\n").unwrap();
+        git::commit_file(&repo.apg_root(), &item_path, "release claim back to now").unwrap();
+        let main_tip = repo.head_sha();
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("project `foo`"), "{msg}");
+        assert!(msg.contains("apg/backlog/foo.md"), "{msg}");
+        assert!(msg.contains("state `now`"), "{msg}");
+        assert!(msg.contains("apg project delete foo"), "{msg}");
+        assert!(msg.contains("apg project start foo"), "{msg}");
+        assert_untouched(&main_tip);
+
+        // (b) An orphan row: the tracked item is deleted and committed, so the
+        // project's claim names no item at all; the refusal names the absence
+        // and the restore-first fix (restore, release, re-claim), and nothing
+        // lands.
+        std::fs::remove_file(&item_path).unwrap();
+        git::commit_files(
+            &repo.apg_root(),
+            &[],
+            &[item_path.as_path()],
+            "orphan the project's claim",
+        )
+        .unwrap();
+        let main_tip = repo.head_sha();
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("project `foo`"), "{msg}");
+        assert!(msg.contains("apg/backlog/foo.md"), "{msg}");
+        assert!(msg.contains("is missing"), "{msg}");
+        assert!(msg.contains("apg project delete foo"), "{msg}");
+        assert!(msg.contains("apg project start foo"), "{msg}");
+        assert_untouched(&main_tip);
+        testutil::remove(&repo);
+    }
 }
