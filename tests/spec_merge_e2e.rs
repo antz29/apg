@@ -660,9 +660,11 @@ mod e2e {
         );
     }
 
-    /// `apg init` and `apg project start` bind `apg/backlog/**` to the same
-    /// durable merge driver, additively and idempotently beside the existing
-    /// `apg/layers/**` line and unrelated `.gitattributes` lines.
+    /// `apg init` binds `apg/backlog/**` to the same durable merge driver,
+    /// additively beside the existing `apg/layers/**` line and unrelated
+    /// `.gitattributes` lines. A second `apg init` is refused (it is fresh-only)
+    /// naming `apg upgrade` and writes nothing; a later `apg project start`
+    /// still shares the additively registered bindings without duplicating them.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
     fn backlog_merge_driver_binding_is_additive_and_idempotent() {
@@ -675,6 +677,9 @@ mod e2e {
             |repo: &Repo| std::fs::read_to_string(repo.root.join(".gitattributes")).unwrap();
 
         let repo = Repo::new("backlog-merge-driver-attrs");
+        // `apg init` is fresh-only: drop the fixture's committed config so the
+        // first init takes the fresh path it owns.
+        std::fs::remove_file(repo.apg_root().join("config.json")).unwrap();
         std::fs::write(
             repo.root.join(".gitattributes"),
             format!("{ATTRIBUTE_A}\n{ATTRIBUTE_B}\n"),
@@ -716,17 +721,37 @@ mod e2e {
             );
         }
 
+        // A second `apg init` is refused before any write — init is fresh-only
+        // and names the version-advancing `apg upgrade` (the config is already
+        // present). The binding count and every other line stay untouched.
+        let config_before = std::fs::read(repo.apg_root().join("config.json")).unwrap();
         let out = init();
         assert!(
-            out.status.success(),
-            "second apg init failed: {}{}",
-            stdout(&out),
-            stderr(&out)
+            !out.status.success(),
+            "a second apg init must refuse the existing layout: {}",
+            stdout(&out)
+        );
+        let second_err = stderr(&out);
+        assert!(
+            second_err.contains("apg upgrade"),
+            "the refusal must name `apg upgrade`: {second_err}"
         );
         assert_eq!(
             attrs(&repo),
             first,
-            "a second apg init must not duplicate a binding or touch another line"
+            "a refused apg init must not duplicate a binding or touch another line"
+        );
+        for binding in [LAYERS_BINDING, BACKLOG_BINDING] {
+            assert_eq!(
+                attrs(&repo).lines().filter(|l| l.trim() == binding).count(),
+                1,
+                "a refused apg init must leave exactly one `{binding}` line"
+            );
+        }
+        assert_eq!(
+            std::fs::read(repo.apg_root().join("config.json")).unwrap(),
+            config_before,
+            "a refused apg init must not rewrite the config"
         );
 
         repo.commit_all("register the merge drivers");
@@ -1592,6 +1617,9 @@ mod e2e {
         // `apg init` on a repo whose `.gitattributes` already carries an
         // unrelated line and whose config carries an unrelated merge driver.
         let repo = Repo::new("merge-driver-init");
+        // `apg init` is fresh-only: drop the fixture's committed config so the
+        // fresh path is taken.
+        std::fs::remove_file(repo.apg_root().join("config.json")).unwrap();
         std::fs::write(
             repo.root.join(".gitattributes"),
             format!("{UNRELATED_ATTRIBUTE}\n"),
@@ -1674,10 +1702,12 @@ mod e2e {
         remove(&repo);
     }
 
-    /// Registration is idempotent and additive: a second `apg init` and a
-    /// subsequent `apg project start` append no duplicate `.gitattributes`
-    /// binding, leave every other line intact, and never overwrite an existing
-    /// `merge.apg-durable-node.driver` — the user's own command survives.
+    /// Registration is additive on the fresh target: a second `apg init` is
+    /// refused (it is fresh-only) naming `apg upgrade` and writes nothing,
+    /// while a subsequent `apg project start` appends no duplicate
+    /// `.gitattributes` binding, leaves every other line intact, and never
+    /// overwrites an existing `merge.apg-durable-node.driver` — the user's own
+    /// command survives.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch /tmp git repo + spawned apg); run via cargo test-e2e"]
     fn merge_driver_registration_is_idempotent_and_additive() {
@@ -1699,6 +1729,9 @@ mod e2e {
         // A repo whose `.gitattributes` carries two unrelated lines and whose
         // config already carries a *user-chosen* driver command.
         let repo = Repo::new("merge-driver-idempotent");
+        // `apg init` is fresh-only: drop the fixture's committed config so the
+        // first init takes the fresh path it owns.
+        std::fs::remove_file(repo.apg_root().join("config.json")).unwrap();
         std::fs::write(
             repo.root.join(".gitattributes"),
             format!("{ATTRIBUTE_A}\n{ATTRIBUTE_B}\n"),
@@ -1756,21 +1789,36 @@ mod e2e {
             "an existing merge.<driver>.driver command must never be overwritten"
         );
 
-        // Second registration run: no duplicate binding, nothing reordered, and
-        // the config value is still untouched.
+        // A second `apg init` is refused before any write — init is fresh-only
+        // and names the version-advancing `apg upgrade`. Nothing is duplicated,
+        // reordered or overwritten.
+        let config_before = std::fs::read(repo.apg_root().join("config.json")).unwrap();
         let out = init();
         assert!(
-            out.status.success(),
-            "second apg init failed: {}{}",
-            stdout(&out),
-            stderr(&out)
+            !out.status.success(),
+            "a second apg init must refuse the existing layout: {}",
+            stdout(&out)
+        );
+        let second_err = stderr(&out);
+        assert!(
+            second_err.contains("apg upgrade"),
+            "the refusal must name `apg upgrade`: {second_err}"
         );
         assert_eq!(
             attrs(&repo),
             after_first,
-            "a second apg init must not append a duplicate binding or touch another line"
+            "a refused apg init must not append a duplicate binding or touch another line"
         );
-        assert_eq!(driver(&repo), CUSTOM_COMMAND);
+        assert_eq!(
+            driver(&repo),
+            CUSTOM_COMMAND,
+            "a refused apg init must not overwrite the driver command"
+        );
+        assert_eq!(
+            std::fs::read(repo.apg_root().join("config.json")).unwrap(),
+            config_before,
+            "a refused apg init must not rewrite the config"
+        );
 
         // `apg project start` shares the same additive registration path: on a
         // clean main checkout whose binding is already present it is a no-op —

@@ -99,9 +99,12 @@ fn parse_major_minor(version: &str) -> Option<(u64, u64)> {
 }
 
 /// The R10 block text (the gate never warns): names the layout version vs
-/// the binary, says which direction the mismatch runs, gives the upgrade act
-/// (`apg init`, or a binary upgrade when the layout is newer), and points at
-/// the suite doc. `retry` is the blocked operation's re-run line — e.g.
+/// the binary, says which direction the mismatch runs, gives the truthful
+/// repair for the variant — `apg upgrade` for an older layout, a newer
+/// matching binary for a newer layout, and removing or renaming
+/// `apg/config.json` (preserving `cache`/`ignore`) so a fresh `apg init`
+/// heals it, for the unversioned/malformed cases — and points at the suite
+/// doc. `retry` is the blocked operation's re-run line — e.g.
 /// "re-run `apg scan`" or "re-run `apg project start <name>`".
 pub fn block_message(
     block: &VersionBlock,
@@ -112,11 +115,11 @@ pub fn block_message(
     let doc = format!(" See the upgrade guide at {UPGRADE_DOC}.");
     match block {
         VersionBlock::Unversioned => format!(
-            "refused: {} declares no layout version — its binary-managed `version` field is missing (a pre-versioning layout, or one never created by `apg init`), and apg {binary_version} does not touch unversioned layouts. Fix: run `apg init` (writes the version; your `cache`/`ignore` config is preserved), then {retry}.{doc}",
+            "refused: {} declares no layout version — its binary-managed `version` field is missing (a pre-versioning layout, or one never created by `apg init`), and apg {binary_version} does not touch unversioned layouts. Fix: preserve your `cache`/`ignore` content, remove or rename this `apg/config.json` so the target is fresh, then run `apg init` (a partial `apg/` heals: it writes the current version and scaffolds the layout), then {retry}.{doc}",
             path.display()
         ),
         VersionBlock::Malformed { raw } => format!(
-            "refused: {} declares layout version `{raw}`, which is not a valid version — apg {binary_version} cannot tell which layout format it is. Fix: run `apg init` (rewrites the binary-managed `version` field; your `cache`/`ignore` config is preserved), then {retry}.{doc}",
+            "refused: {} declares layout version `{raw}`, which is not a valid version — apg {binary_version} cannot tell which layout format it is. Fix: preserve your `cache`/`ignore` content, remove or rename this `apg/config.json` so the target is fresh, then run `apg init` (a partial `apg/` heals: it writes the current version and scaffolds the layout), then {retry}.{doc}",
             path.display()
         ),
         VersionBlock::Mismatch {
@@ -128,12 +131,12 @@ pub fn block_message(
                 .expect("the binary version (CARGO_PKG_VERSION) is always X.Y.Z");
             if (*layout_major, *layout_minor) > (bin_major, bin_minor) {
                 format!(
-                    "refused: {} declares layout version {layout_version}, but this apg is {binary_version} — the layout's major.minor ({layout_major}.{layout_minor}) does not match the binary's ({bin_major}.{bin_minor}); the layout was written by a NEWER apg that this binary does not understand. Fix: upgrade apg to a version matching the layout's major.minor (e.g. `brew upgrade apg` or the install script), then re-run `apg init`, then {retry}.{doc}",
+                    "refused: {} declares layout version {layout_version}, but this apg is {binary_version} — the layout's major.minor ({layout_major}.{layout_minor}) does not match the binary's ({bin_major}.{bin_minor}); the layout was written by a NEWER apg that this binary does not understand. Fix: upgrade apg to a version matching the layout's major.minor ({layout_major}.{layout_minor}) — install a newer apg, e.g. `brew upgrade apg` or the install script — then {retry}.{doc}",
                     path.display()
                 )
             } else {
                 format!(
-                    "refused: {} declares layout version {layout_version}, but this apg is {binary_version} — the layout's major.minor ({layout_major}.{layout_minor}) does not match the binary's ({bin_major}.{bin_minor}); the layout predates this apg line. Fix: upgrade the layout by re-running `apg init` (idempotent: writes the current version; your `cache`/`ignore` config is preserved), then {retry}.{doc}",
+                    "refused: {} declares layout version {layout_version}, but this apg is {binary_version} — the layout's major.minor ({layout_major}.{layout_minor}) does not match the binary's ({bin_major}.{bin_minor}); the layout predates this apg line. Fix: run `apg upgrade` to advance the layout to this apg's version (writes the current version; your `cache`/`ignore` config is preserved), then {retry}.{doc}",
                     path.display()
                 )
             }

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "strip-fixture-config-direct-head-commit",
+  "body": "The helper makes its own single HEAD commit (index.remove_path, write_tree, commit) instead of routing through the production git::commit_files; upgrade only if fixture semantics ever need a different commit shape. It has no direct test — any exercise is real filesystem/git I/O, hence e2e tier under tests/**, and the fixture migrations in tests/*_e2e.rs are its first runtime consumers.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.testutil.Repo.strip_fixture_config",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

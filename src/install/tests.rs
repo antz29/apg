@@ -140,6 +140,59 @@ Patch only.
         assert!(guide.contains("No migration required"), "{guide}");
     }
 
+    /// The version decision `apg upgrade` makes over two parseable versions: an
+    /// older layout advances, an equal one no-ops, a newer one is refused — and
+    /// the comparison is full semver, so a patch bump alone advances.
+    #[test]
+    fn upgrade_version_action_advances_older_noops_same_and_refuses_newer() {
+        assert_eq!(
+            upgrade_version_action("0.36.1", "0.36.2"),
+            Some(UpgradeAction::Advance),
+            "an older layout version advances"
+        );
+        assert_eq!(
+            upgrade_version_action("0.36.2", "0.36.2"),
+            Some(UpgradeAction::NoOp),
+            "the same version is a no-op"
+        );
+        assert_eq!(
+            upgrade_version_action("0.36.3", "0.36.2"),
+            Some(UpgradeAction::RefuseNewer),
+            "a newer layout version is refused"
+        );
+        assert_eq!(
+            upgrade_version_action("0.36.0", "0.36.1"),
+            Some(UpgradeAction::Advance),
+            "an older patch alone advances"
+        );
+    }
+
+    /// The follow-up advice `apg upgrade` prints after a version crossing —
+    /// every crossing needs agent-builder, the migration-agent only when at
+    /// least one `### Migration` section was sliced, and a same-version no-op
+    /// yields no advice at all.
+    #[test]
+    fn upgrade_advice_requires_agent_builder_on_a_crossing_and_migration_agent_only_when_sliced() {
+        assert_eq!(
+            upgrade_advice(true, 0),
+            vec!["advice: agent-builder"],
+            "a crossing with no migration section advises only agent-builder"
+        );
+        assert_eq!(
+            upgrade_advice(true, 2),
+            vec!["advice: agent-builder", "advice: migration-agent"],
+            "a crossing with migration work advises both"
+        );
+        assert!(
+            upgrade_advice(false, 0).is_empty(),
+            "a same-version no-op advises nothing"
+        );
+        assert!(
+            upgrade_advice(false, 3).is_empty(),
+            "no crossing means no advice even when sections were sliced"
+        );
+    }
+
     fn permission_value<'a>(name: &str, rule: &[&'a str], index: usize, key: &str) -> &'a str {
         rule[index]
             .strip_prefix(key)
@@ -216,7 +269,7 @@ Patch only.
         // a corpus-wide drift fails this aggregate bound.
         const CAPS: [(&str, usize); 10] = [
             ("agent-builder.md", 473),
-            ("codebase-navigator.md", 478),
+            ("codebase-navigator.md", 490),
             ("implementation-phase-reviewer.md", 272),
             ("spec-writer.md", 167),
             ("plan-writer.md", 193),
@@ -226,7 +279,7 @@ Patch only.
             ("researcher.md", 56),
             ("conflict-resolver.md", 90),
         ];
-        const CORPUS_CAP: usize = 2_070;
+        const CORPUS_CAP: usize = 2_082;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).

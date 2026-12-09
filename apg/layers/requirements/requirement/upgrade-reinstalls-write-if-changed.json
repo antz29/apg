@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "upgrade-reinstalls-write-if-changed",
+  "body": "`apg upgrade` re-installs the suite and agents write-if-changed and re-runs `bun install` only when the installed plugin version is absent or differs from the binary's embedded pin.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    }
+  ]
+}

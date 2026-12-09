@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "suite-tools-have-no-full-enumeration-assertion",
+  "body": "No test enumerates the full installed suite-tool name list (they pin individual names or count via SUITE_TOOLS.len()), so adding apg_upgrade needed no enumeration update; add an explicit full-list assertion only if the install surface must be pinned exhaustively.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.tests.unit.every_suite_tool_lib_import_is_a_shipped_lib",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

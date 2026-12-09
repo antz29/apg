@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "advice-e2e-probes-embedded-changelog",
+  "body": "The migration-slicing fixture probes the binary-embedded CHANGELOG (install::CHANGELOG) for its two boundary versions rather than writing a scratch repo changelog, so a changelog edit or version bump re-picks valid boundaries. A regression fails loudly (an expect) if the embedded history ever loses all Migration sections or the current minor is 0; switch to a hard-coded fixture only if that happens.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.upgrade_advises_agent_builder_on_a_crossing_and_migration_agent_only_when_sliced",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

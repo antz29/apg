@@ -1,0 +1,66 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "layout-upgrade",
+  "body": "The capability that advances an existing install to the binary version by rewriting the version, slicing the migration guide, healing bindings and backlog, re-installing the suite, committing the healed layout, and advising follow-up agents.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-advances-the-layout-version",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-refuses-a-config-it-cannot-read",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-refuses-a-downgrade-and-noops-a-same-version",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-commits-its-healed-layout-on-main",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-advises-follow-up-agents",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-reinstalls-write-if-changed",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-tool-resolves-the-main-checkout",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-is-the-documented-release-follow-up",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.opencode-integration",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.upgrade-suite-tool",
+      "properties": {}
+    }
+  ]
+}

@@ -63,6 +63,7 @@ pub use warm::*;
 // are reached by `src/main.rs`'s dispatch and by sibling modules as
 // `crate::<name>`, never by an integration crate).
 pub(crate) use install::cmd_init;
+pub(crate) use install::cmd_upgrade;
 pub(crate) use pipeline::run_pipeline;
 pub(crate) use query::cmd_query;
 pub(crate) use scan::cmd_scan;
@@ -86,6 +87,12 @@ USAGE:
                               + the upgrade guide in ~/.config/opencode/, and warn
                               loudly about project .opencode/ files that duplicate
                               the installed suite (never deletes)
+  apg upgrade [dir]           Advance an existing apg/ layout to this binary's
+                              version: rewrite apg/config.json's version, slice
+                              new Migration notes into apg/migration-guide.md,
+                              re-install the opencode suite + agents, heal the
+                              backlog layout and refresh the main registry row,
+                              then make one commit on the default branch
   apg scan [dir] [options]    Scan a project with every installed frontend
                                over the whole base tree; writes
                                apg/.trans/db.lbug
@@ -200,6 +207,7 @@ pub fn main() {
     }
     let status = match raw[1].as_str() {
         "init" => cmd_init(&raw[2..]),
+        "upgrade" => cmd_upgrade(&raw[2..]),
         "query" => cmd_query(&raw[2..]),
         "scan" => cmd_scan(&raw[2..]),
         "backlog" => backlog_cmd::cmd_backlog(&raw[2..]),

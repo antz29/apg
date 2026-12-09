@@ -327,8 +327,12 @@ vocabulary — **the parent can never depend on its future child**:
 
 The project builds a single `apg` binary (package `apg`):
 
-- `apg init [dir]` — create `apg/` (committed `config.json` carrying the
-  binary-managed `version` field + gitignored `apg/.trans/`, `apg/.worktrees/`
+- `apg init [dir]` — set up a **fresh** target only: an existing
+  `apg/config.json` (parseable or not) is refused before any write, naming
+  `apg upgrade` as the layout-advancing command, while an `apg/` directory
+  without a config is a partial layout it heals. On the fresh path it creates
+  `apg/` (committed `config.json` carrying the binary-managed `version` field,
+  written last + gitignored `apg/.trans/`, `apg/.worktrees/`
   and `apg/.scratch/`), scaffold the repo `.gitignore` for `apg/.trans/`,
   `apg/.worktrees/` and `apg/.scratch/` (added if missing, other lines
   untouched), and install/update the opencode apg tool suite files into
@@ -357,6 +361,25 @@ The project builds a single `apg` binary (package `apg`):
   them — it never deletes anything. `apg init` is a main-checkout operation: it
   refuses a target inside a linked worktree, naming the main checkout to run it
   from.
+- `apg upgrade [dir]` — advance an **existing** layout to this binary's
+  version. It reads the binary-managed `version` from `apg/config.json` and
+  refuses a missing, malformed or version-less config (naming the file) and a
+  layout written by a newer binary (naming both versions); a same-version
+  layout is a no-op. A dirty main checkout or a linked-worktree target is
+  refused before any write. An older layout is healed in order — the
+  `### Migration` sections sliced from `CHANGELOG.md` into
+  `apg/migration-guide.md`, the opencode suite and distributed agents
+  re-installed write-if-changed, the `@opencode/plugin` pin merged (`bun
+  install` only when the installed pin differs), the backlog layout and
+  `.gitignore`/`.gitattributes` bindings healed, and the built-in `main`
+  registry row refreshed — with the new `version` written **last**, so a failed
+  upgrade re-runs from the old version. The binary stages the healed layout and
+  makes exactly **one** commit on the default branch itself. A version crossing
+  also prints stable machine-readable follow-up advice on stdout —
+  `advice: agent-builder` always, plus `advice: migration-agent` only when at
+  least one `### Migration` section was sliced — and dispatches nothing: the
+  navigator reads the advice and dispatches the named agents (a same-version
+  no-op prints no advice). Like `apg init`, it is a main-checkout operation.
 - `apg scan [dir] [--no-progress] [--force]`
   — run the pipeline over the whole scan root; produces `apg/.trans/db.lbug`
   (derived from the durable `apg/layers/**` node files and the scanned code)
@@ -510,14 +533,17 @@ The project builds a single `apg` binary (package `apg`):
   ordinary `apg node`/`apg edge` mutations still refuse.
 - `apg --version`, `apg --help`.
 
-`apg init` also installs the **apg opencode tool suite** into the user-level
-`~/.config/opencode/` (single-sourced from this repo's `opencode-suite/`, embedded in
+`apg init` (on a fresh target) and `apg upgrade` install/refresh the **apg
+opencode tool suite** into the user-level `~/.config/opencode/` (single-sourced
+from this repo's `opencode-suite/`, embedded in
 `src/install.rs` via `include_str!`): `apg_scan`, `apg_query`, plus curated
 abstractions over common lookups — `apg_find_symbol`, `apg_modules`,
 `apg_module_files`, `apg_module_structs`, `apg_file_units`, `apg_file_path`,
 `apg_methods`, `apg_struct`, `apg_callers`, `apg_callees`, `apg_uses`,
 `apg_unresolved`, `apg_hunk` — and the project/spec/plan/review suite:
-`apg_project` (start/verify/sync/merge/claim), `apg_node` / `apg_edge` (durable
+`apg_project` (start/verify/sync/merge/claim), `apg_upgrade` (advance an
+existing layout to this binary's version from the main checkout, returning the
+machine-readable follow-up advice), `apg_node` / `apg_edge` (durable
 node-file add/update/rm mutations), `apg_spec_lint` (deterministic durable-spec
 lint), `apg_plan_add`
 (the plan add/update/rm
@@ -534,8 +560,8 @@ lives in `~/.config/opencode/lib/apg.ts`
 (project resolution, `apg query`/`apg project`/`apg node`/`apg edge`/`apg plan`/`apg review` subprocess,
 Cypher literal escaping). The suite's plugin dependency is `@opencode/plugin`
 (opencode 2.x), installed with `bun install` (the suite's lockfile is
-`bun.lock`); `apg init` writes the plugin's `package.json` naming that
-dependency and runs `bun install` if needed.
+`bun.lock`); `apg init`/`apg upgrade` write the plugin's `package.json` naming
+that dependency and run `bun install` if needed.
 
 Every suite tool, read and mutation alike, requires a `project` argument — a
 **registered project name** — and has no `directory` or other path selector.
@@ -544,15 +570,16 @@ The shared plumbing resolves the name through the binary's
 working directory (the filesystem tools resolve their paths against it),
 leaving the caller's cwd unchanged; an unregistered name is
 refused, naming the registry and the registered projects. `apg_project`'s
-`start`, `merge` and `sync` are the one exception to that resolve step: all
+`start`, `merge` and `sync` are one exception to that resolve step: all
 three are main-checkout operations and run from the main root the caller's load
-location resolves. The curated lookup tools resolve a stored repo-relative
-identity (`File.fqn`, a symbol's `path`) to an absolute path under the resolved
-worktree
-at the tool boundary — the raw `apg_query` returns the stored form unchanged —
-and the lookup tools that filter by code type take an optional `codeType`
-(default: all code); exact-FQN tools hint when a lookup comes up empty
-(overloads carry `(params)` suffixes).
+location resolves. `apg_upgrade` is also a main-checkout operation: it resolves
+the project as usual, then runs `apg upgrade` from the main checkout that
+worktree belongs to rather than from the worktree. The curated lookup tools
+resolve a stored repo-relative identity (`File.fqn`, a symbol's `path`) to an
+absolute path under the resolved worktree at the tool boundary — the raw
+`apg_query` returns the stored form unchanged — and the lookup tools that filter
+by code type take an optional `codeType` (default: all code); exact-FQN tools
+hint when a lookup comes up empty (overloads carry `(params)` suffixes).
 
 The suite targets opencode **2.x** and installs at the opencode 2.x global
 config root `~/.config/opencode/`; `apg init` neither reads nor writes the V1
@@ -580,8 +607,8 @@ In the repo itself, run it via `cargo run -- scan <dir>` or
 The **project registry** (`<main>/apg/.trans/projects.db`) is the main
 checkout's binary-owned, local, disposable index mapping a project name → its
 worktree, branch, owning session and creation time. `apg init` registers the
-built-in `main` row (a re-init refreshes it in place, clearing the owner and
-keeping its original creation time); `apg project start` records the new
+built-in `main` row once, and `apg upgrade` refreshes it in place (clearing the
+owner and keeping its original creation time); `apg project start` records the new
 project's row with the caller's `APG_CALLER_SESSION` as owner and refuses a
 name that already has a row, naming the registered worktree (repair stale rows
 with `apg project reconstruct`); `merge` and `delete` remove the row once they
@@ -973,7 +1000,9 @@ FQN rendering. See *The installed binary is the contract* above.
 
    The new `apg/config.json` carries the binary's version; the version gate
    (`apg scan` / `apg project start`) **blocks unless layout and binary share
-   major.minor**, so re-run `apg init` after a version bump.
+   major.minor**, so after a version bump install the release and run
+   `apg upgrade` on the scratch checkout (it advances the layout and advises
+   `agent-builder`; a second `apg init` errors naming `apg upgrade`).
 
 4. **Exercise the lifecycle** — the scratch repo is a real project:
 
@@ -1075,10 +1104,14 @@ Forward release (the `scripts/release.sh <version>` helper automates steps 4–5
    (accepted)** section listing the tracker's `Accepted` items and their
    reasons, and no release is cut while an `Open` item is unaccounted for. Add
    a `### Migration` subsection only when the release changes the durable-spec
-   model (`apg init` slices those sections into `apg/migration-guide.md`).
-   Once the new binary is installed, re-run `apg init` so the repo's own
-   `apg/config.json` layout `version` shares its major.minor (the version gate
-   blocks otherwise).
+   model (`apg upgrade` slices those sections into `apg/migration-guide.md`).
+   Once the new binary is installed, run `apg upgrade` on the main checkout: it
+   advances the repo's own `apg/config.json` layout `version` so it shares the
+   binary's major.minor (the version gate blocks otherwise), re-installs the
+   suite + agents, and prints its follow-up advice (`agent-builder` on any
+   version crossing, `migration-agent` too when a `### Migration` section was
+   sliced) — then restart opencode and dispatch `agent-builder` (and
+   `migration-agent` when advised).
 3. **Commit the release content** (the version bump + whatever ships in it).
    This commit is the **release HEAD**.
 4. **Repoint every formula (the base `scanner` plus each per-language formula)** (`Formula/scanner.rb`, `apg-go`, `apg-java`,
@@ -1409,11 +1442,14 @@ asserted by the binary.
   artifacts refreshed out-of-band with the **installed (released)** binary —
   never as a task in a feature change-set, and never by pointing a candidate
   build at the apg repo. **The regenerate-after-RELEASE follow-up** is: cut the
-  release → install the released binary → re-run `apg init` (writes the current
-  version + suite into `~/.config/opencode/`) → **restart opencode** (to load
-  the new/updated suite and agents) → dispatch `agent-builder` **on the main
+  release → install the released binary → run `apg upgrade` on the main
+  checkout (advances the layout version, re-installs the suite + agents into
+  `~/.config/opencode/`, and advises `agent-builder`, plus `migration-agent`
+  when migrations were sliced) → **restart opencode** (to load the new/updated
+  suite and agents) → dispatch `agent-builder` **on the main
   checkout** to regenerate the
-  repo's own `.opencode/agents/**`. Regeneration follows a **release**, never an
+  repo's own `.opencode/agents/**` (and `migration-agent` when advised).
+  Regeneration follows a **release**, never an
   `apg project merge`. A change-set that changes the agent-builder template
   edits `opencode-suite/agents/**` (product source, embedded via `include_str!`);
   it does not regenerate the repo's own agents.

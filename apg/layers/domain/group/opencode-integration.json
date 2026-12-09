@@ -32,6 +32,16 @@
       "kind": "contains",
       "target": "domain.service.opencode-integration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.layout-version-gate",
+      "properties": {}
     }
   ],
   "in": []

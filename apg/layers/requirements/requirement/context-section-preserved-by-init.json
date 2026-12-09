@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "context-section-preserved-by-init",
-  "body": "The `context` section survives `apg init`'s version rewrite intact.",
+  "body": "The `context` section survives the layout version rewrite of `apg init` and `apg upgrade` intact.",
   "properties": {
     "feature": "context-budget"
   },

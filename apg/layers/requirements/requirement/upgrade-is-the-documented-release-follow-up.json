@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "upgrade-is-the-documented-release-follow-up",
+  "body": "The documented post-release follow-up runs `apg upgrade` on the main checkout, restarts opencode, then dispatches `agent-builder` to regenerate the repository's own agents.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    }
+  ]
+}

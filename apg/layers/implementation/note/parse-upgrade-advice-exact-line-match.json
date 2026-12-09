@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parse-upgrade-advice-exact-line-match",
+  "body": "parseUpgradeAdvice matches exact trimmed `advice: agent-builder` / `advice: migration-agent` lines, so a future, differently-worded advice line is silently dropped; upgrade to tolerant prefix matching if the CLI's advice vocabulary grows.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.tools.apg_upgrade.parseUpgradeAdvice",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

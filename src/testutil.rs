@@ -88,6 +88,38 @@ impl Repo {
         r
     }
 
+    /// Removes the committed `apg/config.json` [`Repo::new`] seeds and commits
+    /// **only** that removal, leaving a config-less partial `apg/` — the fresh
+    /// target the fresh-only `apg init` heals (it refuses a config-bearing
+    /// layout, naming `apg upgrade`). The deletion is staged through the index
+    /// directly, never `commit_all`, so untracked working-tree content stays
+    /// uncommitted. A repo whose config is already absent is left untouched.
+    pub fn strip_fixture_config(&self) {
+        let rel = Path::new(specs::LAYOUT).join("config.json");
+        let abs = self.root.join(&rel);
+        if !abs.exists() {
+            return;
+        }
+        std::fs::remove_file(&abs).unwrap();
+        let repo = git2_repo(self);
+        let mut index = repo.index().unwrap();
+        index.remove_path(&rel).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = repo.signature().unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "strip fixture apg/config.json",
+            &tree,
+            &[&head],
+        )
+        .unwrap();
+    }
+
     /// The main checkout's `apg/` layout root (`<root>/apg`, created if
     /// missing — callers build their fixture layout under it).
     pub fn apg_root(&self) -> PathBuf {

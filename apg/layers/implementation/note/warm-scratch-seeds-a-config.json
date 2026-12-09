@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "warm-scratch-seeds-a-config",
+  "body": "This fixture helper (and apg::testutil::Repo::new) still seeds a committed apg/config.json, so every e2e test that runs apg init must delete it first to reach the fresh path (spec_merge_e2e and project_cmd_e2e each remove it per test, which repeats). Upgrade the two fixtures to a config-less seed, or hoist the removal into a helper, when a test needs the config-bearing path or a shared ready-made layout.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.warm_scratch",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

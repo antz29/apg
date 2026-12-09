@@ -2093,7 +2093,7 @@ mod e2e {
         let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("predates"), "{msg}");
-        assert!(msg.contains("apg init"), "{msg}");
+        assert!(msg.contains("apg upgrade"), "{msg}");
         assert!(msg.contains("apg-upgrade.md"), "{msg}");
         assert!(!repo.project_worktree_dir("foo").exists());
         testutil::remove(&repo);
@@ -2108,7 +2108,7 @@ mod e2e {
         let msg = format!("{err:#}");
         assert!(msg.contains("NEWER apg"), "{msg}");
         assert!(msg.contains("upgrade apg"), "{msg}");
-        assert!(msg.contains("apg init"), "{msg}");
+        assert!(msg.contains("matching the layout's major.minor"), "{msg}");
         assert!(msg.contains("apg-upgrade.md"), "{msg}");
         assert!(!repo.project_worktree_dir("foo").exists());
         testutil::remove(&repo);
@@ -7508,8 +7508,10 @@ mod e2e {
     // ------------------------------------------------------------------
 
     /// `apg init` writes exactly one `main` row — the canonical main root, the
-    /// checkout's branch, no owner and a creation time — and a second init keeps
-    /// that one row with its original creation time.
+    /// checkout's branch, no owner and a creation time. A second init on the
+    /// config-bearing layout is refused before any write (init is fresh-only),
+    /// naming `apg upgrade`; removing `apg/config.json` and re-running init
+    /// heals the partial layout and keeps that one row's original creation time.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/registry); run via cargo test-e2e"]
     fn registry_init_registers_one_main_row() {
@@ -7520,6 +7522,10 @@ mod e2e {
             "a fresh checkout carries no registry: {}",
             reg_path.display()
         );
+        let cfg_path = repo_dir.join(specs::LAYOUT).join("config.json");
+        // `apg init` is fresh-only: drop the fixture's committed config so the
+        // first init takes the fresh path it owns.
+        std::fs::remove_file(&cfg_path).unwrap();
 
         let first = warm_run(&repo_dir, &home, &["init", "."]);
         assert!(
@@ -7545,16 +7551,46 @@ mod e2e {
             main.created_at
         };
 
-        // A second init keeps the one `main` row and its original creation time.
+        // A second init is refused before any write: the layout already exists,
+        // so init names the version-advancing `apg upgrade` and touches neither
+        // the registry nor the config.
+        let reg_before = std::fs::read(&reg_path).unwrap();
+        let cfg_before = std::fs::read(&cfg_path).unwrap();
         let second = warm_run(&repo_dir, &home, &["init", "."]);
         assert!(
-            second.status.success(),
-            "second init: {}",
-            String::from_utf8_lossy(&second.stderr)
+            !second.status.success(),
+            "a second init must refuse the existing layout: {}",
+            String::from_utf8_lossy(&second.stdout)
+        );
+        let second_err = String::from_utf8_lossy(&second.stderr);
+        assert!(
+            second_err.contains("apg upgrade"),
+            "the refusal must name `apg upgrade`: {second_err}"
+        );
+        assert_eq!(
+            std::fs::read(&reg_path).unwrap(),
+            reg_before,
+            "a refused init must not write the registry"
+        );
+        assert_eq!(
+            std::fs::read(&cfg_path).unwrap(),
+            cfg_before,
+            "a refused init must not rewrite the config"
+        );
+
+        // Removing the config makes the target fresh again: a re-init heals the
+        // partial layout and still holds exactly one `main` row with its
+        // original creation time.
+        std::fs::remove_file(&cfg_path).unwrap();
+        let healed = warm_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            healed.status.success(),
+            "re-init after removing the config: {}",
+            String::from_utf8_lossy(&healed.stderr)
         );
         let reg = registry::Registry::open(&reg_path).unwrap();
         let rows = reg.entries().unwrap();
-        assert_eq!(rows.len(), 1, "init stays at one `main` row: {rows:?}");
+        assert_eq!(rows.len(), 1, "re-init stays at one `main` row: {rows:?}");
         assert_eq!(rows[0].name, "main");
         assert_eq!(
             rows[0].created_at, created_at,

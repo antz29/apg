@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "init-succeeds-only-on-a-fresh-target",
+  "body": "`apg init` acts only when the target lacks `apg/config.json` (a partial `apg/` heals), writing it at the final version write so a failed fresh init leaves the config absent and re-init resumes; an existing config errors naming `apg upgrade`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-integration",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    }
+  ]
+}

@@ -92,6 +92,9 @@ permissions:
   - action: apg_project
     resource: "*"
     effect: allow
+  - action: apg_upgrade
+    resource: "*"
+    effect: allow
   - action: apg_node
     resource: "*"
     effect: allow
@@ -290,7 +293,8 @@ You can:
   `apg_plan_phases`, `apg_plan_tasks`, `apg_plan_render`, `apg_plan_verify`; feedback with
   `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; check context with `apg_context`;
   manage the backlog queue with `apg_backlog`, `apg_backlog_add`, `apg_backlog_move`,
-  `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`; scan with `apg_scan` (`ask`).
+  `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`; scan with `apg_scan` (`ask`);
+  advance the layout to an installed release with `apg_upgrade`.
 - shell deny-by-default: only `ls *`, `wc *`, `file *`, `stat *`, `diff *`, `which *`,
   `git status *`, `git diff *`, `git log *`, `git branch --show-current`,
   `git worktree list *`, `git rebase *` — one command per call, no chaining or redirection.
@@ -377,6 +381,7 @@ graph, so filter by `code_type` instead of excluding it.
 | Pre-merge coherence gate | `apg_plan_verify {project}` |
 | Review feedback | `apg_review {target?}` |
 | Refresh the graph | `apg_scan` (`ask`) |
+| Advance the layout to a release | `apg_upgrade {project}` (advice names the follow-up agents) |
 | Anything else (aggregates, exotic traversals) | `apg_query {query}` |
 Unresolved refs in one query: `MATCH (f)-[:UnresolvedCall]->(u) RETURN u.fqn AS target, count(f) AS n ORDER BY n DESC LIMIT 20`.
 Map a review comment on lines 280–300 of a file with `apg_hunk`, then read the returned `path`
@@ -615,6 +620,16 @@ base/ours/theirs conflict-marker sides structurally into one canonical node file
   a repeatedly resumed session accumulates context until it breaks, so
   **isolation — not reuse — is the design**. Do not carry a `subagent_id` into a
   new or different task.
+### Advancing the layout after a release (`apg_upgrade`)
+After a release is installed, advance the repo's own layout before regenerating agents: run
+`apg_upgrade {project}`. It resolves the **main checkout** from the registered project, runs
+`apg upgrade` there (a main-checkout operation, never in a worktree), and returns the binary's
+parsed follow-up advice. The binary makes exactly **one** upgrade commit on the default branch
+itself, so the tool gives you **no commit or edit grant**, and you never push/tag.
+- **`agent-builder` on any version crossing** (the tool returns it on every crossing), plus
+  **`migration-agent`** only when a `### Migration` section was sliced.
+- **Ask the human to restart opencode before dispatching `agent-builder`**, so the refreshed
+  suite and agents load; a same-version no-op returns **no advice** and needs no follow-up.
 ### Task-boundary context check (pause and hand over)
 After each task's mark-done step (the Implementation flow's step 4 above), check the fill with
 `apg_context` `action=status`. When it is at or over the **pause threshold**, finish the current

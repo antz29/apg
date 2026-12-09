@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "agent-template-body-budget-is-tight",
+  "body": "The agent-template body-budget caps are intentionally tight (cap ≈ current body: codebase-navigator.md sits exactly at 490 lines and the corpus exactly at 2,082 after the apg_upgrade grant and instructions), so any further template growth fails the cap and must re-pin both CAPS and CORPUS_CAP in src/install/tests.rs rather than silently consuming the prior slack.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.tests.unit.shipped_agent_templates_carry_the_skeleton_and_body_budget",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

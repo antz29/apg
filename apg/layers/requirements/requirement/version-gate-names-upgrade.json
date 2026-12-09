@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "version-gate-names-upgrade",
+  "body": "The layout version gate's refusal names `apg upgrade` as the way to advance an older layout, and names a newer binary as the fix when the layout is newer.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.layout-version-gate",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    }
+  ]
+}

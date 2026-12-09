@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "upgrade-commit-is-a-binary-act",
+  "body": "An `apg upgrade` commit on the default branch is the binary's own act: the command stages and commits the healed layout it wrote, after proving the checkout clean, just as the conflict-scoped resolution verbs and the backlog claim commit write on that branch. No agent — the navigator included — holds or needs a git or shell write grant for it, and it never runs from `project merge` or `project sync`.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

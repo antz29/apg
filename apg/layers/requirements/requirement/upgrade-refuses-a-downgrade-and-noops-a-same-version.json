@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "upgrade-refuses-a-downgrade-and-noops-a-same-version",
+  "body": "`apg upgrade` reports a no-op advising nothing when the layout version equals the binary's, and refuses a layout newer than the binary naming both versions.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    }
+  ]
+}

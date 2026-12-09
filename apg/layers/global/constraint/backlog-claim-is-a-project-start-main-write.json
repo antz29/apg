@@ -2,7 +2,7 @@
   "layer": "global",
   "type": "constraint",
   "name": "backlog-claim-is-a-project-start-main-write",
-  "body": "Beside scratch and conflict, agent backlog-tool writes at the main checkout's `apg/backlog/**` queue root are the only other main-checkout write; a backlog claim is the `apg project start` write that writes the item, in durable mode commits it, and enters `doing`.",
+  "body": "Main-checkout write carve-outs are markdown scratch, conflict-scoped verbs, the backlog claim, and the `apg upgrade` commit; a backlog claim is the `apg project start` write: it writes the item, commits it in durable mode, and enters `doing`.",
   "properties": {},
   "out": [],
   "in": []

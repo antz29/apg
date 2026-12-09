@@ -43,6 +43,7 @@ import {
 import apgQuery from "../tools/apg_query.ts"
 import apgScan from "../tools/apg_scan.ts"
 import apgProject from "../tools/apg_project.ts"
+import apgUpgrade from "../tools/apg_upgrade.ts"
 import apgContext, { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
 
 /// A faked opencode 2.x tool-executor context — the V2 shape
@@ -1815,4 +1816,126 @@ test.skipIf(!enabled)(
     }
   },
   15000,
+)
+
+// `apg_upgrade` is a MAIN-CHECKOUT operation: it resolves the registered
+// project's worktree, derives the MAIN checkout root that worktree shares its
+// git dir with (`mainCheckoutRoot`), and runs `apg upgrade` THERE — never in the
+// project worktree, which the binary refuses as a linked-worktree target. This
+// case stages an OLDER layout on the main checkout of a scratch repo that also
+// has a linked project worktree, then dispatches the real tool: the crossing's
+// advice is parsed into the follow-up agents, and the binary's one upgrade
+// commit lands on the MAIN checkout's branch while the project worktree's ref
+// stays put. Real I/O (scratch /tmp git repo, a real scan, a project worktree +
+// registry, a real `apg upgrade`), so opt-in suite e2e against a candidate
+// binary (`global.constraint.no-real-project-test`).
+async function upgrade_tool_resolves_main_and_returns_advice(): Promise<void> {
+  const bin = binary as string
+  const previousBinary = process.env.APG_BINARY
+  const previousHome = process.env.HOME
+  process.env.APG_BINARY = bin
+
+  const repo = scratchRepo()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-upgrade-home-"))
+  // Keep the upgrade hermetic: a pre-created plugin dir with no manifest means
+  // `ensure_plugin_installed` sees a present, version-unknown tree and never
+  // shells out to `bun install`; a scratch HOME keeps every write off the real
+  // `~/.config/opencode` (`global.constraint.no-real-project-test`).
+  fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+    recursive: true,
+  })
+  process.env.HOME = home
+  const env = { ...process.env, HOME: home, APG_CALLER_SESSION: "s1" }
+  const project = "suite-upgrade"
+  try {
+    const run = (args: string[], cwd: string = repo) =>
+      Bun.spawnSync({ cmd: [bin, ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+    const git = (cwd: string, args: string[]) => {
+      const out = Bun.spawnSync({ cmd: ["git", ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+      if (out.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${out.stderr.toString()}`)
+      return out.stdout.toString().trim()
+    }
+
+    expect(run(["init", "."]).exitCode).toBe(0)
+    // Commit the scaffold so the recorded scan matches the checkout state and
+    // `project start`'s clean-default gate passes.
+    git(repo, ["add", "-A"])
+    git(repo, ["commit", "-q", "-m", "apg init"])
+    const scan = run(["scan", "."])
+    if (scan.exitCode !== 0) throw new Error(`scan failed: ${scan.stderr.toString()}`)
+    // A linked project worktree on its own branch: the main root must be derived
+    // through the shared git dir, never read off the worktree itself.
+    const started = run(["project", "start", project])
+    if (started.exitCode !== 0) throw new Error(`project start failed: ${started.stderr.toString()}`)
+    const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
+    const worktreeHead = git(worktree, ["rev-parse", "HEAD"])
+
+    // An OLDER layout on the main checkout: rewrite the version init wrote and
+    // commit, so the upgrade is a genuine crossing starting from a clean tree.
+    // (The worktree keeps the current-version config on its own branch.)
+    const configPath = path.join(repo, "apg", "config.json")
+    const initial = JSON.parse(fs.readFileSync(configPath, "utf8")) as { version: string }
+    const older = "0.0.1"
+    expect(initial.version).not.toBe(older)
+    fs.writeFileSync(configPath, JSON.stringify({ ...initial, version: older }, null, 2) + "\n")
+    git(repo, ["add", "-A"])
+    git(repo, ["commit", "-q", "-m", `layout at an older version (${older})`])
+    const mainHeadBefore = git(repo, ["rev-parse", "HEAD"])
+
+    // The tool's frame: from the RESOLVED WORKTREE it derives the MAIN root.
+    const bound: ToolContext = { ...v2Context(repo), projectName: project, worktree }
+    expect((await mainCheckoutRoot(bound))?.root).toBe(fs.realpathSync(repo))
+    expect((await mainCheckoutRoot(bound))?.project).toBe(project)
+
+    // Dispatch the real tool: `execute` resolves the project to the worktree,
+    // derives the main root, and runs `apg upgrade` there.
+    type AddedTool = {
+      name?: string
+      execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+    }
+    const added: AddedTool[] = []
+    const editor = { add: (tool: AddedTool) => added.push(tool) }
+    await apgUpgrade.setup({
+      location: { directory: repo },
+      permission: { assert: async () => {} },
+      tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
+    } as never)
+    expect(added).toHaveLength(1)
+    expect(added[0].name).toBe("apg_upgrade")
+
+    const result = await added[0].execute!({ project }, v2Context(repo))
+
+    // The tool returned the PARSED advice, not the raw human summary: on a
+    // crossing `agent-builder` is always advised, and the migration-agent only
+    // when a `### Migration` section was sliced (so never asserted alone).
+    expect(result.content).toContain("apg upgrade advises:")
+    expect(result.content).toContain("agent-builder")
+    expect(result.content).not.toContain("Upgraded apg/ from")
+    expect(result.content).not.toContain("refused")
+    expect(result.content).not.toContain("failed (exit")
+
+    // MAIN-ROOT RESOLUTION: the upgrade's one commit landed on the MAIN checkout
+    // (a linked-worktree target would have been refused instead), advancing its
+    // config version, while the project worktree's ref did not move.
+    expect(git(repo, ["rev-parse", "HEAD"])).not.toBe(mainHeadBefore)
+    expect(git(repo, ["show", "-s", "--format=%s", "HEAD"])).toContain(
+      "apg upgrade: advance the layout to v",
+    )
+    const advanced = JSON.parse(fs.readFileSync(configPath, "utf8")) as { version: string }
+    expect(advanced.version).toBe(initial.version)
+    expect(git(worktree, ["rev-parse", "HEAD"])).toBe(worktreeHead)
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled || !binary)(
+  "e2e: apg_upgrade resolves the main checkout and returns the parsed upgrade advice",
+  upgrade_tool_resolves_main_and_returns_advice,
+  60000,
 )

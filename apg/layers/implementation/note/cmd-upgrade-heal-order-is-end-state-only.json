@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "cmd-upgrade-heal-order-is-end-state-only",
+  "body": "The heal order runs gitignore, merge-driver then backlog (cmd_init's order) rather than the plan prose's backlog-first order; the three scaffolds are idempotent and order-independent, so tests must not assert a sequence, only the end state. The version write is the last mutation, after the registry row, suite install, plugin pin and all three scaffolds. The landing commit stages config/migration-guide/.gitignore/.gitattributes (plus the backlog tracking switch the scaffold already indexed) and commits on the checked-out HEAD without asserting it is the default branch; an untracked dirty directory is named as the directory, not files within it; and a non-git layout refuses through the dirty guard rather than a dedicated message. The machine-readable advice is two stable `advice: `-prefixed lines appended last on stdout (agent-builder on any advance; migration-agent only when at least one Migration section was sliced), so a consumer must select the prefixed lines rather than assume position; a same-version no-op prints none.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.cmd_upgrade",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

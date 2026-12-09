@@ -302,6 +302,16 @@
       "kind": "is-role",
       "source": "solution.component.merge-driver-registration",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.layout-version-gate",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.layout-upgrade",
+      "properties": {}
     }
   ]
 }

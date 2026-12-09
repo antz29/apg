@@ -1276,6 +1276,8 @@ fn ps_label_change_splices_like_force(
         repo.write(rel, text);
     }
     repo.commit_all("ps fixture");
+    // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+    repo.strip_fixture_config();
     apg_ok(&repo.root, home_s, &["init", "."]);
     repo.commit_all("apg init");
     apg_ok(&repo.root, home_s, &["scan", "."]);
@@ -3672,6 +3674,8 @@ mod e2e {
             out
         };
 
+        // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+        repo.strip_fixture_config();
         run(&repo.root, &["init", "."]);
         repo.commit_all("apg init");
         // Main's full scan: the branch DB is seeded from it on `project start`.
@@ -3969,6 +3973,9 @@ mod e2e {
             "---\nname: implementer\n---\nTest implementer.\n",
         );
         repo.commit_all("init source");
+
+        // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+        repo.strip_fixture_config();
 
         let run = |dir: &Path, args: &[&str]| -> std::process::Output {
             let out = ApgCommand::new(args).cwd(dir).env("HOME", &home_s).output();
@@ -4451,6 +4458,9 @@ mod e2e {
             "---\nname: implementer\n---\nTest implementer.\n",
         );
         repo.commit_all("init source");
+
+        // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+        repo.strip_fixture_config();
 
         let run = |dir: &Path, args: &[&str]| -> std::process::Output {
             let out = ApgCommand::new(args).cwd(dir).env("HOME", &home_s).output();
@@ -5401,6 +5411,8 @@ mod e2e {
         repo.write("lib/STMTS.cpy", "           DISPLAY 'S'.\n");
         repo.commit_all("init source");
 
+        // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+        repo.strip_fixture_config();
         apg_cli(&repo.root, &home_s, &["init", "."]);
         // `project start` branches off a clean default, so the copybook
         // search is committed with the scaffold.
@@ -5536,6 +5548,8 @@ mod e2e {
         repo.write("B.cob", PROG_B);
         repo.write("lib/STMTS.cpy", "           DISPLAY 'S'.\n");
         repo.commit_all("init source");
+        // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+        repo.strip_fixture_config();
         apg_ok(&repo.root, &home_s, &["init", "."]);
         // `project start` branches off a clean default, so the copybook
         // search is committed with the scaffold.
@@ -5640,6 +5654,8 @@ mod e2e {
         );
         repo.write("Db/Other.sql", "CREATE TABLE dbo.Other (Id INT)\nGO\n");
         repo.commit_all("init source");
+        // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+        repo.strip_fixture_config();
         apg_ok(&repo.root, &home_s, &["init", "."]);
         repo.commit_all("apg init");
         sql_scan(&repo.root, &home_s, &[]);
@@ -5710,6 +5726,8 @@ mod e2e {
         let lib = "pub struct Item;\n\npub fn make() -> Item {\n    Item\n}\n";
         rrepo.write("src/lib.rs", lib);
         rrepo.commit_all("init source");
+        // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+        rrepo.strip_fixture_config();
         apg_ok(&rrepo.root, &rhome_s, &["init", "."]);
         rrepo.commit_all("apg init");
         let rscan = |dir: &Path, extra: &[&str]| -> String {
@@ -5881,6 +5899,8 @@ mod e2e {
         );
         repo.commit_all("init source");
 
+        // Fresh-only `apg init` refuses the `Repo::new`-seeded config; strip it first.
+        repo.strip_fixture_config();
         apg_cli(&repo.root, &home_s, &["init", "."]);
         repo.commit_all("apg init");
         let main_log = scan_log(&repo.root, &home_s, &[]);

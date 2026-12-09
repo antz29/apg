@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "upgrade-advance-test-derived-old-version",
+  "body": "The test derives an \"older\" layout version from the binary's own (patch-1, else minor-1, else major-1) rather than a real released version, so it does not pin the migration-guide slicing range against a genuine prior release. It also asserts full working-tree cleanliness after upgrade, so a future heal that writes a tracked path the upgrade commit does not stage correctly turns the test red; widen the staged set then.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.upgrade_advances_an_older_layout_and_commits_the_healed_tree",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

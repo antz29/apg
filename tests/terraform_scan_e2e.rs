@@ -476,6 +476,7 @@ impl Parity {
         repo.commit_all("tf fixture");
         let wt = repo.root.join("apg").join(".worktrees").join("demo");
         let p = Parity { repo, home, wt };
+        p.repo.strip_fixture_config();
         p.apg(&p.repo.root, &["init", "."]);
         p.repo.commit_all("apg init");
         p.apg(&p.repo.root, &["scan", "."]);

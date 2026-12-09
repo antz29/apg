@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "upgrade-refuses-a-config-it-cannot-read",
+  "body": "`apg upgrade` refuses a target whose `apg/config.json` is absent or whose version is malformed, naming the file, because it cannot establish the version to advance from.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    }
+  ]
+}

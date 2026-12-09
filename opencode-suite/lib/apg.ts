@@ -129,14 +129,18 @@ export async function resolveProjectWorktree(context: ToolContext, projectName: 
  * `location.project.directory`, then `location.project.canonical` when present,
  * then `process.cwd()` — the only context source read.
  *
- * Resolution is canonical-first and path-first: the caller's directory is made
- * absolute and symlink-resolved, then the documented
+ * Resolution is canonical-first: the caller's directory is made absolute and
+ * symlink-resolved, then git's own layout decides. `git rev-parse
+ * --git-common-dir` names the SHARED git dir — `<main>/.git` for the main
+ * checkout itself and for every linked worktree alike (a worktree's own
+ * `--git-dir` is the `<main>/.git/worktrees/<project>` inside it) — so its
+ * parent is the main root, whether the start is the main checkout or a
+ * project worktree. `--git-dir` names the start's own git dir: it differs from
+ * the common dir in a linked worktree (its name is `<project>`) and equals it
+ * in the main checkout (`project: null`). Outside git, the documented
  * `<main>/apg/.worktrees/<project>` layout (`apg project start`'s worktree
- * home) decodes straight to `<main>` + `<project>`. When no such layout is
- * present — the main checkout, or a worktree at another path — git's own layout
- * decides: a linked worktree's git dir is `<main>/.git/worktrees/<project>`
- * (whose grandparent is the main root), the main checkout's is `<main>/.git`.
- * Returns `null` when nothing resolves (no git repository).
+ * home) decodes straight to `<main>` + `<project>`. Returns `null` when
+ * nothing resolves (no git repository and no documented layout).
  *
  * Real I/O (fs + git), so it is covered by the opt-in suite e2e, never the
  * side-effect-free int tier. It is the default frame-root resolver of
@@ -167,25 +171,32 @@ export async function mainCheckoutRoot(
       // A non-existent path keeps its lexical form; git below fails closed.
     }
 
-    // The documented layout: `<main>/apg/.worktrees/<project>` — the worktree
-    // root is the segment right after `.worktrees`.
+    // git's shared common dir is `<main>/.git` for the main checkout and for
+    // every linked worktree (`<main>/.git/worktrees/<project>`) alike, so its
+    // parent is the main root. `--git-dir` names the start's own git dir,
+    // which differs from the common dir only in a linked worktree.
+    const out = await Bun.$`git rev-parse --git-dir --git-common-dir`.cwd(dir).quiet().nothrow()
+    if (out.exitCode === 0) {
+      const [gitDirRaw, commonDirRaw] = out.stdout.toString().trim().split("\n")
+      if (gitDirRaw && commonDirRaw) {
+        const gitDir = path.resolve(dir, gitDirRaw)
+        const commonDir = path.resolve(dir, commonDirRaw)
+        return {
+          root: path.dirname(commonDir),
+          project: gitDir === commonDir ? null : path.basename(gitDir),
+        }
+      }
+    }
+
+    // Outside git, fall back to the documented layout:
+    // `<main>/apg/.worktrees/<project>` — the worktree root is the segment
+    // right after `.worktrees`.
     const segs = dir.split(path.sep)
     for (let i = 0; i + 2 < segs.length; i++) {
       if (segs[i] === "apg" && segs[i + 1] === ".worktrees" && segs[i + 2]) {
         return { root: segs.slice(0, i).join(path.sep) || path.sep, project: segs[i + 2] }
       }
     }
-
-    // Otherwise fall back to git: a linked worktree's git dir is
-    // `<main>/.git/worktrees/<project>`; the main checkout's is `<main>/.git`.
-    const out = await Bun.$`git rev-parse --git-dir`.cwd(dir).quiet().nothrow()
-    if (out.exitCode !== 0) continue
-    const gitDirRaw = out.stdout.toString().trim()
-    if (!gitDirRaw) continue
-    const gitDir = path.resolve(dir, gitDirRaw)
-    const linked = /^(.*)[/\\]worktrees[/\\]([^/\\]+)$/.exec(gitDir)
-    if (linked) return { root: path.dirname(linked[1]), project: linked[2] }
-    return { root: path.dirname(gitDir), project: null }
   }
   return null
 }

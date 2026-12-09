@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "init-advances-the-layout-version-last",
-  "body": "The layout version names only a version whose built-in `main` registry row and suite install completed, so an init that fails partway leaves the previous version and a re-run resumes the upgrade.",
+  "body": "The layout version names only a version whose built-in `main` registry row and suite install completed, so a failed upgrade of an existing layout leaves the previous version and a re-run resumes.",
   "properties": {
     "feature": "init-upgrade"
   },

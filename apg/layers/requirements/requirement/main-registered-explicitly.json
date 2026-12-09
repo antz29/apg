@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "main-registered-explicitly",
-  "body": "`apg init` registers the built-in `main` project resolving to the main checkout, whose reads are allowed and whose mutations the default-branch guard refuses, and every tool reaches main through that named project.",
+  "body": "`apg init` and `apg upgrade` register the built-in `main` project resolving to the main checkout, whose reads are allowed and whose mutations the default-branch guard refuses, and every tool reaches main through that named project.",
   "properties": {
     "feature": "project-registry"
   },

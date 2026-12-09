@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "init-install-report",
-  "body": "The apg init act over `src/install.rs`: it scaffolds the layout, advances the version only after the main registry row and suite install land, heals an unreadable main row, and reports suite and agent counts.",
+  "body": "The apg init and upgrade act over `src/install.rs`: it scaffolds the layout, advances the version only after the main registry row and suite install land, heals an unreadable main row, and reports suite and agent counts.",
   "properties": {},
   "out": [
     {

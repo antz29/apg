@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "failed-init-test-name-describes-old-contract",
+  "body": "Under the fresh-only apg init this test now asserts the failed init leaves apg/config.json absent (not a layout version unchanged), so its name describes the pre-split contract. The rename is a function rename outside the task's file-modify edge; retitle when a task owns the rename.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.init_failing_before_its_registry_row_leaves_the_layout_version_unchanged",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

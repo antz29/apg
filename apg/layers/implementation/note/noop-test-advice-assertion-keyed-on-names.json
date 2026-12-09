@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "noop-test-advice-assertion-keyed-on-names",
+  "body": "The same-version no-op test asserts the absence of advice by the literal agent names agent-builder and migration-agent rather than by the `advice: ` line prefix the payload now emits. Key the no-op assertion on the prefix when the test is next edited; the payload shape and the emit-last position are otherwise pinned by cmd_upgrade's note and the advice unit test.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.upgrade_noops_a_same_version_and_refuses_a_newer_layout_naming_both",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

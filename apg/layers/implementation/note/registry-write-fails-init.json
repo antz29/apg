@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "registry-write-fails-init",
-  "body": "`apg init` aborts with the registry path named when the project registry cannot be opened, and treats an undecodable row as absent so a fresh row is written and init proceeds; a failure inside a write transaction surfaces the store's own error, unnamed by the path.",
+  "body": "`apg init` aborts with the registry path named when the project registry cannot be opened, and treats an undecodable row as absent so a fresh row is written and init proceeds; a failure inside a write transaction surfaces the store's own error, unnamed by the path. The fresh config is written to `apg/config.json.tmp` and renamed, so a failed rename leaves a stray temp file under the ignored layout that is never read. A failure after the final version write (the three scaffolds that follow it) leaves a versioned config a re-init now refuses; recovery is `apg project start`'s self-heal, which re-applies the .gitignore, merge-driver and backlog scaffolds, not a same-version `apg upgrade` no-op.",
   "properties": {},
   "out": [
     {

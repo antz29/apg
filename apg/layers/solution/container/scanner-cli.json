@@ -301,6 +301,16 @@
       "kind": "contains",
       "target": "solution.component.merge-driver-registration",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.layout-version-gate",
+      "properties": {}
     }
   ],
   "in": [

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "init-merges-the-plugin-dependency",
-  "body": "apg init merges the plugin dependency in an existing package manifest to the binary's embedded version, preserving every other dependency, re-installing when the installed plugin version differs, and warning on a failed install.",
+  "body": "`apg init` and `apg upgrade` merge the plugin dependency in an existing package manifest to the binary's embedded version, preserving every other entry, re-installing when the installed version differs, and warning on a failed install.",
   "properties": {
     "feature": "opencode-2x-support"
   },

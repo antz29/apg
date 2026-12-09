@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "init-registry-recovery-covered-end-to-end",
-  "body": "An end-to-end scenario on a scratch repository proves the registry fallout fix: init completes over an undecodable `main` row, and an init failing before its registry row leaves the layout version unchanged.",
+  "body": "An end-to-end scenario on a scratch repository proves the registry fallout fix: init completes over an undecodable `main` row, and a failed fresh init leaves `apg/config.json` absent so a repaired re-init resumes.",
   "properties": {
     "feature": "init-upgrade"
   },

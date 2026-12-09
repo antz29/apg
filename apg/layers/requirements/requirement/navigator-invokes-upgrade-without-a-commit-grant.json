@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-invokes-upgrade-without-a-commit-grant",
+  "body": "The navigator's instructions invoke `apg_upgrade` and its frontmatter grants it, while the template's grant set holds the upgrade tool alone and leaves commit authority inside the binary.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    }
+  ]
+}

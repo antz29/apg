@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "user",
   "name": "apg-upgrader",
-  "body": "A person who upgrades an existing apg installation by re-running apg init on a repository that already carries local agents, and who relies on an explicit instruction to remove a duplicated local agent copy.",
+  "body": "A person who upgrades an existing apg installation by running `apg upgrade` on a repository that already carries local agents, and who relies on an explicit instruction to remove a duplicated local agent copy.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,46 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.init-registry-recovery-covered-end-to-end",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.init-succeeds-only-on-a-fresh-target",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.upgrade-refuses-a-config-it-cannot-read",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.upgrade-advances-the-layout-version",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.upgrade-commits-its-healed-layout-on-main",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.upgrade-refuses-a-downgrade-and-noops-a-same-version",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.upgrade-advises-follow-up-agents",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.version-gate-names-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.upgrade-is-the-documented-release-follow-up",
       "properties": {}
     }
   ],

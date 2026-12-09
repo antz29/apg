@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "config-refusal-test-no-fix-on-invalid-json",
+  "body": "The invalid-JSON refusal arm emits no Fix: line (the absent-config and version arms do), so the test asserts the shared invariants uniformly (non-zero, names apg/config.json, writes nothing, the arm-specific reason) rather than a per-arm Fix: count. Tighten when the invalid-JSON message gains a Fix: line.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.upgrade_refuses_an_absent_or_malformed_config_naming_the_file",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

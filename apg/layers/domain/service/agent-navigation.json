@@ -79,6 +79,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.stage-order-runs-without-a-skip",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-invokes-upgrade-without-a-commit-grant",
+      "properties": {}
     }
   ],
   "in": [

@@ -77,6 +77,11 @@
       "kind": "is-role",
       "source": "solution.component.conflict-resolver-prompt",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.upgrade-suite-tool",
+      "properties": {}
     }
   ]
 }

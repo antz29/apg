@@ -2419,6 +2419,10 @@ mod e2e {
             "package c\n\nimport \"scratch/b\"\n\n// Bar calls Foo.\nfunc Bar() int { return b.Foo() }\n",
         );
         repo.commit_all("source");
+        // `Repo::new` seeds `apg/config.json`; the fresh-only `apg init` refuses
+        // a config-bearing layout, so strip it to a config-less partial `apg/`
+        // and let the fresh init heal it.
+        repo.strip_fixture_config();
         let run = |args: &[&str]| {
             ApgCommand::new(args)
                 .cwd(&repo.root)

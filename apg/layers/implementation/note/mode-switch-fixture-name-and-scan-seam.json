@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "mode-switch-fixture-name-and-scan-seam",
+  "body": "With init fresh-only this fixture routes both mode switches through apg project start's self-heal but keeps its old name; renaming it is a function rename outside the task's file-modify edge, so retitle when a task owns the rename. It uses the hermetic in-process scan_checkout only to satisfy project start's fresh-main precondition (and a real apg scan where the scan-exclusion intent needs one), so it does not spawn frontends except where the test's own intent requires.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.e2e.mode_switch_via_init_and_start_keeps_every_item_wholly_tracked",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

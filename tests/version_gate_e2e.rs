@@ -152,7 +152,8 @@ mod e2e {
         let msg = format!("{err:#}");
         for needle in [
             "no layout version",
-            "apg init",
+            "remove or rename this `apg/config.json`",
+            "then run `apg init`",
             "re-run `apg scan`",
             UPGRADE_DOC,
         ] {
@@ -165,7 +166,10 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (apg/config.json on disk); run via cargo test-e2e"]
     fn gate_blocks_mismatch_in_both_directions() {
         let root = tmp_apg_root("mismatch");
-        for (layout, needle) in [("0.9.0", "predates"), ("1.0.0", "NEWER apg")] {
+        for (layout, needle, fix) in [
+            ("0.9.0", "predates", "run `apg upgrade`"),
+            ("1.0.0", "NEWER apg", "upgrade apg to a version matching"),
+        ] {
             write_config(
                 &root,
                 &format!("{{ \"default\": \"src\", \"version\": \"{layout}\" }}\n"),
@@ -174,7 +178,7 @@ mod e2e {
             let msg = format!("{err:#}");
             assert!(msg.contains(layout), "{msg}");
             assert!(msg.contains(needle), "{layout}: {msg}");
-            assert!(msg.contains("apg init"), "{msg}");
+            assert!(msg.contains(fix), "{layout}: {msg}");
             assert!(msg.contains(UPGRADE_DOC), "{msg}");
         }
         let _ = std::fs::remove_dir_all(&root);

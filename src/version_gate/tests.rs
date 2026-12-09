@@ -86,7 +86,7 @@ mod unit {
     #[test]
     fn block_messages_carry_direction_fix_and_doc_pointer() {
         let path = Path::new("/repo/apg/config.json");
-        // Older layout: upgrade the layout via init.
+        // Older layout: advance the layout via `apg upgrade`.
         let older = block_message(
             &VersionBlock::Mismatch {
                 layout_version: "0.9.7".into(),
@@ -102,13 +102,14 @@ mod unit {
             BIN,
             "0.9",
             "0.10",
-            "apg init",
+            "predates",
+            "apg upgrade",
             "re-run `apg scan`",
             UPGRADE_DOC,
         ] {
             assert!(older.contains(needle), "older block text: {older}");
         }
-        // Newer layout: upgrade the binary, then init.
+        // Newer layout: upgrade the binary to a newer matching major.minor.
         let newer = block_message(
             &VersionBlock::Mismatch {
                 layout_version: "1.0.0".into(),
@@ -123,15 +124,18 @@ mod unit {
             "1.0.0",
             "NEWER apg",
             "upgrade apg",
-            "apg init",
+            "matching the layout's major.minor (1.0)",
             "re-run `apg project start foo`",
+            UPGRADE_DOC,
         ] {
             assert!(newer.contains(needle), "newer block text: {newer}");
         }
-        // Unversioned: init guidance.
+        // Unversioned: the truthful repair — remove/rename the config, then init.
         let unversioned = block_message(&VersionBlock::Unversioned, BIN, path, "re-run `apg scan`");
         for needle in [
             "no layout version",
+            "apg/config.json",
+            "remove or rename",
             "apg init",
             "re-run `apg scan`",
             UPGRADE_DOC,
@@ -139,6 +143,28 @@ mod unit {
             assert!(
                 unversioned.contains(needle),
                 "unversioned block text: {unversioned}"
+            );
+        }
+        // Malformed: the same truthful repair, naming the invalid version.
+        let malformed = block_message(
+            &VersionBlock::Malformed {
+                raw: "0.10-beta".into(),
+            },
+            BIN,
+            path,
+            "re-run `apg scan`",
+        );
+        for needle in [
+            "not a valid version",
+            "apg/config.json",
+            "remove or rename",
+            "apg init",
+            "re-run `apg scan`",
+            UPGRADE_DOC,
+        ] {
+            assert!(
+                malformed.contains(needle),
+                "malformed block text: {malformed}"
             );
         }
     }

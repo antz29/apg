@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "constraint",
   "name": "navigator-agent-builder-surface-coherence",
-  "body": "The navigator prompt references the agent-builder's own definition as the authoritative enumeration of that write surface, states only what the navigator needs operationally, and covers all three carve-out paths.",
+  "body": "The navigator prompt cites the agent-builder's own definition as the authoritative enumeration of that write surface, states only what the navigator needs operationally, and covers every main-write carve-out path the navigator's grants carry.",
   "properties": {},
   "out": [],
   "in": []

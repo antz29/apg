@@ -11,6 +11,7 @@ use std::process::Command;
 
 use anyhow::Context;
 
+use crate::git::StatusSource;
 use crate::{git, registry, specs, version_gate};
 
 /// The opencode tool suite that `apg init` installs into `~/.config/opencode/`.
@@ -93,6 +94,11 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
     (
         "apg_project.ts",
         include_str!("../opencode-suite/tools/apg_project.ts"),
+    ),
+    // Layout upgrade (the main-checkout version-advancing counterpart to init).
+    (
+        "apg_upgrade.ts",
+        include_str!("../opencode-suite/tools/apg_upgrade.ts"),
     ),
     // Plan/review suite.
     (
@@ -225,17 +231,20 @@ pub const SUITE_LIBS: &[(&str, &str)] = &[
 
 pub const APG_UPGRADE_DOC: &str = r#"# apg layout upgrades — the `apg/config.json` version field
 
-This guide is installed by `apg init` at `~/.config/opencode/lib/apg-upgrade.md`;
-the version gate's block text points here.
+This guide is installed by `apg init` on a fresh layout and refreshed by
+`apg upgrade` on an existing one, at
+`~/.config/opencode/lib/apg-upgrade.md`; the version gate's block text points
+here.
 
 ## What the `version` field is
 
 `apg/config.json` (the committed layout config at the repo root) carries a
 **binary-managed `version` field** — for example `"version": "0.10.4"`. It
 records which apg binary last initialized or upgraded the layout. It is not a
-user setting: `apg init` owns it. The rest of the file (the `cache` and
-`ignore` sections) is yours; code-type classification is built-in-only and
-needs no config — never hand-edit the `version` field.
+user setting: `apg init` writes it on a fresh layout and `apg upgrade` rewrites
+it on an existing one. The rest of the file (the `cache` and `ignore`
+sections) is yours; code-type classification is built-in-only and needs no
+config — never hand-edit the `version` field.
 
 ## What checks it
 
@@ -250,54 +259,81 @@ running binary's **major.minor** (patch versions never matter):
 | older major.minor (`0.9.x`, `0.8.x`, …) | **block** — upgrade the layout |
 | newer major.minor (`0.11.x`, `1.x`, …) | **block** — upgrade the binary |
 
-`apg init` is the upgrade act: it re-runs idempotently, writes the current
-version, and scaffolds the layout. `apg init` is also the layout entry point —
-a repo never created by `apg init` has no versioned layout at all.
+`apg init` is the fresh-layout entry point; `apg upgrade` is the upgrade act.
+A repo never created by `apg init` has no versioned layout at all, and a layout
+whose version trails the binary is advanced by `apg upgrade`.
+
+## Two commands: `apg init` vs `apg upgrade`
+
+- **`apg init`** creates a **fresh** layout only. It refuses an existing
+  `apg/config.json` (naming `apg upgrade` as the layout-advancing command) and
+  heals a partial `apg/` directory that has no config yet.
+- **`apg upgrade`** advances an **existing** layout to this binary's version. It
+  rewrites `apg/config.json`'s `version` **last**, slices the `### Migration`
+  sections of `CHANGELOG.md` into `apg/migration-guide.md`, heals the backlog
+  layout and the `.gitignore`/`.gitattributes` bindings, re-installs the
+  opencode suite and distributed agents write-if-changed, refreshes the built-in
+  `main` registry row, and makes exactly **one** commit of the healed layout on
+  the main checkout. A version crossing also prints stable machine-readable
+  follow-up advice: `advice: agent-builder` always, plus
+  `advice: migration-agent` only when at least one `### Migration` section was
+  sliced. Both commands are main-checkout operations and refuse a linked
+  worktree; `apg upgrade` additionally refuses a dirty checkout or a layout
+  newer than the binary.
 
 ## Upgrade steps
 
-1. Re-run **`apg init`** from the repo root. It is idempotent: writes the
-   current binary version into `apg/config.json` (every other field — `cache`
-   and `ignore` — is preserved), scaffolds `apg/.worktrees/` + the
-   `.gitignore` entries (`apg/.trans/`, `apg/.worktrees/`), and
-   installs/updates the opencode apg suite (tools, agents, this guide).
+1. Re-run **`apg upgrade`** from the repo root. It is idempotent (a
+   same-version layout is a no-op) and preserves every other `apg/config.json`
+   field (`cache`, `ignore`); it writes the current binary version, heals the
+   layout, re-installs/updates the opencode apg suite (tools, agents, this
+   guide), and commits the healed layout itself.
 2. Re-run the blocked command: `apg scan`, or `apg project start <name>`.
 3. **Layout newer than the binary** (the block text says so): upgrade apg
    first — `brew upgrade apg` (or the matching frontend formulae), the
-   `install.sh` installer, or a newer release — then `apg init`, then re-run
+   `install.sh` installer, or a newer release — then `apg upgrade`, then re-run
    the blocked command.
-4. **The reviewer became a distributed agent.** When upgrading to the release
+4. **Release follow-up, in order**: install the release → run `apg upgrade` on
+   the main checkout (it advances the layout and prints its advice lines) →
+   restart opencode (to load the updated suite and agents) → dispatch
+   `agent-builder` (and `migration-agent` too when it was advised).
+5. **The reviewer became a distributed agent.** When upgrading to the release
    that first distributes `implementation-phase-reviewer.md` (0.18.0), a repo
    that already carries its own repo-local
-   `.opencode/agents/implementation-phase-reviewer.md` will see `apg init`'s
-   duplicate-install warning. That warning is correct — `apg init` never
+   `.opencode/agents/implementation-phase-reviewer.md` will see `apg upgrade`'s
+   duplicate-install warning. That warning is correct — `apg upgrade` never
    deletes anything — so **manually remove** the local
    `.opencode/agents/implementation-phase-reviewer.md` (the installed copy in
-   `~/.config/opencode/agents/` now shadows it), then re-run `apg init`.
+   `~/.config/opencode/agents/` now shadows it), then re-run `apg upgrade`.
 
 ## Common issues
 
-- **"declares no layout version"** — the layout predates layout versioning,
-  or was created without `apg init` (an old `apg scan` created only
-  `apg/.trans/`). Fix: `apg init` writes the field.
+- **"declares no layout version"** — the layout predates layout versioning, or
+  was created without `apg init` (an old `apg scan` created only
+  `apg/.trans/`), so `apg upgrade` has no version to advance from. Fix: remove
+  or rename `apg/config.json` (preserving its `cache` and `ignore` sections),
+  then run `apg init` to recreate the config at the current version.
 - **"not a valid version"** — the field was hand-edited into something
-  unparseable. Fix: `apg init` rewrites it.
+  unparseable. Fix: remove or rename `apg/config.json` (preserving its `cache`
+  and `ignore` sections), then run `apg init` to rewrite the field.
 - **"config.json does not exist"** — no versioned layout here yet. Fix:
-  `apg init` (the layout entry point), then re-run.
+  `apg init` (the fresh-layout entry point), then re-run; on a partial `apg/`
+  directory it heals the layout.
 - **Worktree scaffolding missing** — `apg init` scaffolds `apg/.worktrees/`
-  and its `.gitignore` entry; `apg project start` also self-heals both when
-  absent, so this resolves itself on the next start.
-- **`apg init` warns that `.opencode/agents/implementation-phase-reviewer.md`
+  and its `.gitignore` entry on a fresh layout and `apg upgrade` heals both on
+  an existing one; `apg project start` also self-heals both when absent, so
+  this resolves itself on the next start.
+- **`apg upgrade` warns that `.opencode/agents/implementation-phase-reviewer.md`
   duplicates the installed suite** — expected when upgrading to the release
   that first distributes the reviewer (0.18.0): the local file is a leftover
-  repo-local copy that now shadows the installed one. `apg init` never deletes
-  anything, so **manually remove** the local
-  `.opencode/agents/implementation-phase-reviewer.md` and re-run `apg init`.
+  repo-local copy that now shadows the installed one. `apg upgrade` never
+  deletes anything, so **manually remove** the local
+  `.opencode/agents/implementation-phase-reviewer.md` and re-run `apg upgrade`.
 - **`apg/config.json` looks reformatted** — the JSON file is rewritten when the
   version changes; every other field's *content* is preserved (only
   whitespace/field order may normalize). Code-type classification is
   built-in-only, so there are no code_type rules to carry. Never re-add the
-  version by hand afterwards — re-run `apg init`.
+  version by hand afterwards — re-run `apg upgrade`.
 "#;
 
 /// The `codebase-navigator.md` agent file that `apg init` installs into
@@ -583,8 +619,9 @@ fn missing_suite_lib_imports<'a>(
 /// ten distributed agents into `agents/`, and `package.json` at the root —
 /// each written only when missing or changed — then prunes stale apg-owned
 /// files. Returns `(suite files written/updated, agents written/updated, files
-/// pruned)` — the two populations counted separately. `cmd_init` calls it
-/// against `~/.config/opencode/`; tests call it against a temp dir. The
+/// pruned)` — the two populations counted separately. `cmd_init` (a fresh
+/// layout) and `cmd_upgrade` (an existing one) call it against
+/// `~/.config/opencode/`; tests call it against a temp dir. The
 /// package.json scaffold is written only when absent; an existing one is merged
 /// so its `@opencode/plugin` pin becomes this binary's embedded version (every
 /// other key and dependency preserved), and is left untouched with a warning
@@ -659,7 +696,7 @@ pub fn install_suite(opencode_dir: &Path) -> anyhow::Result<(usize, usize, usize
         Ok(true) => suite_files += 1,
         Ok(false) => {}
         Err(e) => eprintln!(
-            "warning: could not install the upgrade guide into {} ({e}); the version-gate block text points at ~/.config/opencode/lib/apg-upgrade.md — re-run `apg init` once the location is writable",
+            "warning: could not install the upgrade guide into {} ({e}); the version-gate block text points at ~/.config/opencode/lib/apg-upgrade.md — once the location is writable, re-run `apg upgrade` on an existing layout (or `apg init` on a fresh config-less target) to install it",
             upgrade_doc_path.display()
         ),
     }
@@ -747,6 +784,17 @@ pub fn render_migration_guide(
     old_version: Option<&str>,
     new_version: &str,
 ) -> String {
+    render_migration_guide_with_count(changelog, old_version, new_version).0
+}
+
+/// [`render_migration_guide`] plus the number of `### Migration` sections it
+/// sliced, so `write_migration_guide` can report whether there is migration
+/// work (and `apg upgrade` can advise the migration-agent only then).
+fn render_migration_guide_with_count(
+    changelog: &str,
+    old_version: Option<&str>,
+    new_version: &str,
+) -> (String, usize) {
     let new = parse_semver(new_version).unwrap_or((u64::MAX, u64::MAX, u64::MAX));
     // A malformed old version is treated as the floor: the guide errs toward
     // listing the migration rather than silently skipping it.
@@ -771,7 +819,7 @@ pub fn render_migration_guide(
             "No migration required: this layout records no prior version (a fresh \
              `apg init` at apg {new_version}), so there is nothing to migrate.\n"
         ));
-        return out;
+        return (out, 0);
     };
     if selected.is_empty() {
         out.push_str(&format!(
@@ -779,77 +827,80 @@ pub fn render_migration_guide(
              in the range ({from}, {new_version}] — no durable-spec change lands \
              between the layout version and apg {new_version}.\n"
         ));
-        return out;
+        return (out, 0);
     }
     out.push_str(&format!(
         "The layout was at apg {from}; this binary is apg {new_version}. Run the \
          **migration-agent** to work the tasks below, then re-run `apg scan`.\n\n\
          ## Migration: {from} → {new_version}\n"
     ));
+    let count = selected.len();
     for entry in selected {
         out.push_str(&format!(
             "\n### v{}\n\n{}\n",
             entry.version_text, entry.migration
         ));
     }
-    out
+    (out, count)
 }
 
 /// Writes the guide [`render_migration_guide`] describes into
 /// `apg/migration-guide.md`, best-effort — an unwritable `apg/` warns rather
-/// than failing init (mirrors the upgrade-guide install). `old_version` is the
-/// layout version captured **before** [`version_gate::ensure_config_version`]
-/// rewrote it; `None` on a fresh init. Idempotent: an unchanged body leaves the
-/// file alone.
-fn write_migration_guide(apg_dir: &Path, old_version: Option<&str>) {
-    let body = render_migration_guide(CHANGELOG, old_version, env!("CARGO_PKG_VERSION"));
+/// than failing the run (mirrors the upgrade-guide install). `old_version` is the
+/// layout version captured **before** the version was advanced; `None` on a
+/// fresh init. Idempotent: an unchanged body leaves the file alone. Returns the
+/// number of `### Migration` sections sliced (0 when there is nothing to
+/// migrate), which `apg upgrade` uses to decide whether to advise the
+/// migration-agent.
+fn write_migration_guide(apg_dir: &Path, old_version: Option<&str>) -> usize {
+    let (body, sliced) =
+        render_migration_guide_with_count(CHANGELOG, old_version, env!("CARGO_PKG_VERSION"));
     let path = apg_dir.join(MIGRATION_GUIDE);
+    // The retry command matches the target's state: a fresh init created the
+    // layout, an upgrade advanced one that already exists.
+    let retry = if old_version.is_some() {
+        "apg upgrade"
+    } else {
+        "apg init"
+    };
     if let Err(e) = write_if_changed(&path, &body) {
         eprintln!(
-            "warning: could not write {} ({e}); re-run `apg init` once the location is writable",
+            "warning: could not write {} ({e}); re-run `{retry}` once the location is writable",
             path.display()
         );
     }
+    sliced
 }
 
-/// `apg init [dir]`: create the committed `apg/` layout (config.json carrying
-/// the binary-managed layout `version` + `.trans/` + the project-worktrees
-/// dir + the gitignored `.scratch/` research dir + the changelog-sliced
-/// `migration-guide.md`), install (or update) the
-/// opencode apg tool suite + the ten
-/// distributed agents + the upgrade guide into `~/.config/opencode/`, scaffold the
-/// repo `.gitignore` for the apg layout entries (`apg/.trans/`,
-/// `apg/.worktrees/`, `apg/.scratch/`) and the `.gitattributes` merge-driver
-/// binding for `apg/layers/**` (with the repo-local driver command), and warn
-/// loudly about any project-local
-/// `.opencode/` files that duplicate the installed suite (never deletes
-/// anything).
-/// Project-specific implementer/reviewer agents are installed into the
-/// project `.opencode/` by the agent-builder, not by init; that template
-/// delivers the coordinator-mediated writer/reviewer grant shape — writers
-/// hold the read-only `apg_review` channel and return a claim, and the
-/// coordinator performs the shallow claim-vs-change check and then actions the
-/// item — so a scaffolded reviewer never inherits writer-action wording. Init
-/// is the layout's versioning/upgrade act (R9/R10): it re-runs idempotently
-/// and writes the binary version into `apg/config.json` (every other field —
-/// `cache` and `ignore` — is preserved; classification is built-in-only)
-/// only after the built-in `main` registry row and the suite install have
-/// landed — `apg scan` and `apg project start` refuse to touch a layout
-/// whose version is missing or does not share the binary's major.minor.
-pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
-    let dir = if args.is_empty() {
-        std::env::current_dir()?
-    } else {
-        PathBuf::from(&args[0])
-    };
-    let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+/// Writes a fresh `apg/config.json` carrying the binary-managed `version` — the
+/// last mutation of a fresh `apg init`. Written through a temp file and a rename
+/// so no intermediate version-less config is ever visible: a failure before
+/// this write leaves no config at all, and a re-run resumes from the partial
+/// layout.
+fn write_fresh_config(apg_dir: &Path, version: &str) -> anyhow::Result<()> {
+    let mut value = serde_json::Map::new();
+    value.insert(
+        version_gate::VERSION_FIELD.to_string(),
+        serde_json::Value::String(version.to_string()),
+    );
+    let mut out = serde_json::to_string_pretty(&serde_json::Value::Object(value))?;
+    out.push('\n');
+    let path = apg_dir.join("config.json");
+    let tmp = apg_dir.join("config.json.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
 
-    // `apg init` is a main-checkout operation: it scaffolds the committed
-    // `apg/` layout and the repo `.gitignore`, which belong to the main
-    // checkout whose tree every linked worktree shares. Discovered tolerantly
-    // FROM THE TARGET DIR (not cwd): a target outside any git repository is the
-    // pre-git bootstrap init must keep serving, so a discovery error proceeds.
-    if let Ok(repo) = git2::Repository::discover(&dir) {
+/// Refuses a target inside a linked worktree: the committed `apg/` layout, the
+/// repo `.gitignore` and the layout version belong to the main checkout whose
+/// tree every linked worktree shares, so the layout-advancing commands surface
+/// (`apg init` / `apg upgrade`) are main-checkout operations. `command` names
+/// the refused verb in the message. Git is discovered tolerantly FROM THE
+/// TARGET DIR (not cwd): a target outside any git repository is the pre-git
+/// bootstrap init must keep serving, so a discovery error proceeds.
+fn refuse_linked_worktree(dir: &Path, command: &str) -> anyhow::Result<()> {
+    if let Ok(repo) = git2::Repository::discover(dir) {
         // A linked worktree's gitdir is `<main>/.git/worktrees/<name>`; the
         // main checkout's own gitdir is `<main>/.git` (the `git::repo_identity`
         // derivation).
@@ -866,9 +917,9 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
             let worktree = repo
                 .workdir()
                 .map(|w| w.canonicalize().unwrap_or_else(|_| w.to_path_buf()))
-                .unwrap_or_else(|| dir.clone());
+                .unwrap_or_else(|| dir.to_path_buf());
             anyhow::bail!(
-                "refused: `apg init` is a main-checkout operation — the target {} is inside the linked worktree {} (main checkout: {}). Fix: run `apg init` from the main checkout {}.",
+                "refused: `{command}` is a main-checkout operation — the target {} is inside the linked worktree {} (main checkout: {}). Fix: run `{command}` from the main checkout {}.",
                 dir.display(),
                 worktree.display(),
                 main_root.display(),
@@ -876,57 +927,41 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
             );
         }
     }
+    Ok(())
+}
 
-    let apg_dir = dir.join(specs::LAYOUT);
-    std::fs::create_dir_all(apg_dir.join(specs::TRANS))?;
-    // The project-worktrees dir (gitignored; `project start` nests each
-    // project's worktree under it). Scaffolded even before git exists — the
-    // dir itself is what libgit2's worktree add needs as a parent.
-    std::fs::create_dir_all(apg_dir.join(git::WORKTREES))?;
-    // The scratch dir (gitignored; the researcher agent writes its markdown
-    // research results here, nothing else). Scaffolded by init so the write
-    // grant has a parent the moment a project exists, and so a worktree copy
-    // of the layout carries it.
-    std::fs::create_dir_all(apg_dir.join(specs::SCRATCH))?;
-    let cfg_path = apg_dir.join("config.json");
-    if !cfg_path.exists() {
-        std::fs::write(&cfg_path, DEFAULT_CONFIG_JSON)?;
-    }
-    // Capture the PREVIOUS version first: it is the "from" bound of the
-    // migration guide below. The binary-managed version field itself (R9) is
-    // written LAST, once the `main` registry row and the suite install have
-    // landed — writing it early would make a retry see a current version, skip
-    // the guide slice, and never finish the upgrade.
-    let old_version = version_gate::config_version(&apg_dir);
-    // The changelog-sliced migration guide (best-effort): the migration-agent
-    // reads it from the repo's apg/ dir and works the tasks for the delta. It
-    // is written ONLY when the layout version actually advances — a same-version
-    // re-init is a no-op and must not clobber a still-pending guide. It is also
-    // written BEFORE the version write below, so a failed guide write leaves the
-    // layout on its old version and re-running `apg init` re-slices the same
-    // (old, new] range.
-    if old_version.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
-        write_migration_guide(&apg_dir, old_version.as_deref());
-    }
+/// The repo-relative dirty paths of the checkout containing `dir` — tracked
+/// changes plus untracked non-ignored content, exactly the probe
+/// [`git::checkout_clean`] folds to a boolean — for the refusal message. Empty
+/// when the checkout is clean or cannot be read.
+fn dirty_checkout_paths(dir: &Path) -> Vec<String> {
+    let Ok(repo) = git2::Repository::discover(dir) else {
+        return Vec::new();
+    };
+    git::RepoStatusSource::untracked_only(&repo)
+        .capture()
+        .map(|collection| collection.entries.into_iter().map(|e| e.path).collect())
+        .unwrap_or_default()
+}
 
-    // Register the built-in `main` row in the main checkout's project registry
-    // (`<main>/apg/.trans/projects.db`) on every init. Git is discovered
-    // tolerantly from the target: outside a repository (the pre-git bootstrap)
-    // the target itself is the main root and the row carries no branch. A
-    // re-init refreshes the worktree and branch, clears the owner, and keeps the
-    // original creation time — `main` is one row however often init runs.
-    let identity = git::repo_identity(&apg_dir).ok();
+/// Registers (or refreshes) the built-in `main` row in the main checkout's
+/// project registry (`<main>/apg/.trans/projects.db`). Git is discovered
+/// tolerantly from `apg_dir`: outside a repository (the pre-git bootstrap) the
+/// target itself is the main root and the row carries no branch. A re-run
+/// refreshes the worktree and branch, clears the owner, and keeps the original
+/// creation time — `main` stays one row however often it runs. A `main` row
+/// this binary cannot decode (written by another binary version) is treated as
+/// absent and a fresh row upserted, so the index is healed instead of aborting.
+fn refresh_main_registry(dir: &Path, apg_dir: &Path) -> anyhow::Result<()> {
+    let identity = git::repo_identity(apg_dir).ok();
     let main_root = identity
         .as_ref()
         .map(|id| id.main_root.clone())
-        .unwrap_or_else(|| dir.clone());
+        .unwrap_or_else(|| dir.to_path_buf());
     let branch = identity.and_then(|id| id.branch);
     let path = registry::registry_path(&main_root);
     let reg = registry::Registry::open(&path)
         .with_context(|| format!("opening the project registry at {}", path.display()))?;
-    // The write-side lookup: a `main` row this binary cannot decode (written by
-    // another binary version) is treated as absent and a fresh row upserted, so
-    // init heals the index instead of aborting on it.
     let mut entry = match reg.get_or_absent("main")? {
         Some(existing) => existing,
         None => registry::RegistryEntry::new("main", &main_root),
@@ -935,25 +970,17 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     entry.branch = branch;
     entry.owner = None;
     reg.put(&entry)?;
+    Ok(())
+}
 
-    let opencode_dir = user_opencode_dir()?;
-    let (suite_files, agents, pruned) = install_suite(&opencode_dir)?;
-
-    // The binary-managed version field (R9) is the LAST mutation of the upgrade
-    // act: it names only a version whose built-in `main` registry row and suite
-    // install both landed. A registry or suite-install failure above returns
-    // before this line, so the previous version stays in place and re-running
-    // `apg init` resumes the upgrade instead of short-circuiting on a version
-    // that claims work it never did.
-    version_gate::ensure_config_version(&apg_dir, env!("CARGO_PKG_VERSION"))?;
-
-    // Re-run `bun install` only when the installed `@opencode/plugin` directory
-    // is absent, or its version is known and differs from the pin this binary
-    // embeds (the same `OPENCODE_PACKAGE_JSON` `merge_plugin_pin` merges). A
-    // present directory whose version is unknown — a bare `node_modules` stub
-    // or an unreadable manifest — needs no network work: a re-init whose tree
-    // already matches the pin skips the install, and an unknown version cannot
-    // justify one.
+/// Runs `bun install` in `opencode_dir` only when the installed
+/// `@opencode/plugin` directory is absent, or its version is known and differs
+/// from the pin this binary embeds (the same `OPENCODE_PACKAGE_JSON`
+/// `merge_plugin_pin` merges). A present directory whose version is unknown — a
+/// bare `node_modules` stub or an unreadable manifest — needs no network work:
+/// an install whose tree already matches the pin skips the step, and an unknown
+/// version cannot justify one.
+fn ensure_plugin_installed(opencode_dir: &Path) {
     let plugin_dir = opencode_dir
         .join("node_modules")
         .join("@opencode")
@@ -973,7 +1000,7 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     if !plugin_dir.is_dir() || stale {
         let status = Command::new("bun")
             .arg("install")
-            .current_dir(&opencode_dir)
+            .current_dir(opencode_dir)
             .status();
         match status {
             Ok(s) if s.success() => {}
@@ -983,6 +1010,94 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
             ),
         }
     }
+}
+
+/// `apg init [dir]`: set up a **fresh** target's committed `apg/` layout
+/// (config.json carrying the binary-managed layout `version` + `.trans/` + the
+/// project-worktrees dir + the gitignored `.scratch/` research dir + the
+/// changelog-sliced `migration-guide.md`), install the
+/// opencode apg tool suite + the ten
+/// distributed agents + the upgrade guide into `~/.config/opencode/`, scaffold the
+/// repo `.gitignore` for the apg layout entries (`apg/.trans/`,
+/// `apg/.worktrees/`, `apg/.scratch/`) and the `.gitattributes` merge-driver
+/// binding for `apg/layers/**` (with the repo-local driver command), and warn
+/// loudly about any project-local
+/// `.opencode/` files that duplicate the installed suite (never deletes
+/// anything).
+/// Project-specific implementer/reviewer agents are installed into the
+/// project `.opencode/` by the agent-builder, not by init; that template
+/// delivers the coordinator-mediated writer/reviewer grant shape — writers
+/// hold the read-only `apg_review` channel and return a claim, and the
+/// coordinator performs the shallow claim-vs-change check and then actions the
+/// item — so a scaffolded reviewer never inherits writer-action wording.
+///
+/// Init acts only on a fresh target: an existing `apg/config.json` (parseable or
+/// not) is refused **before any write**, naming `apg upgrade` as the
+/// layout-advancing command; an `apg/` directory without a config is a partial
+/// layout it heals. On the fresh path the config — with its binary-managed
+/// version — is the LAST mutation, written only after the built-in `main`
+/// registry row and the suite install have landed, so a failed init leaves no
+/// config and re-running it resumes. `apg scan` and `apg project start` refuse
+/// a layout whose version is missing or does not share the binary's major.minor.
+pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
+    let dir = if args.is_empty() {
+        std::env::current_dir()?
+    } else {
+        PathBuf::from(&args[0])
+    };
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+
+    // `apg init` is a main-checkout operation: it scaffolds the committed
+    // `apg/` layout and the repo `.gitignore`, which belong to the main
+    // checkout whose tree every linked worktree shares.
+    refuse_linked_worktree(&dir, "apg init")?;
+
+    let apg_dir = dir.join(specs::LAYOUT);
+    let cfg_path = apg_dir.join("config.json");
+    // Fresh-only: an existing `apg/config.json` (parseable or not) means the
+    // layout is already set up — the version-advancing act is `apg upgrade`.
+    // Refuse before any write, so a config-bearing target is never reshaped.
+    if cfg_path.exists() {
+        anyhow::bail!(
+            "refused: {} already exists — `apg init` only sets up a fresh target; the layout is already set up. Fix: run `apg upgrade` to advance it.",
+            cfg_path.display()
+        );
+    }
+    std::fs::create_dir_all(apg_dir.join(specs::TRANS))?;
+    // The project-worktrees dir (gitignored; `project start` nests each
+    // project's worktree under it). Scaffolded even before git exists — the
+    // dir itself is what libgit2's worktree add needs as a parent.
+    std::fs::create_dir_all(apg_dir.join(git::WORKTREES))?;
+    // The scratch dir (gitignored; the researcher agent writes its markdown
+    // research results here, nothing else). Scaffolded by init so the write
+    // grant has a parent the moment a project exists, and so a worktree copy
+    // of the layout carries it.
+    std::fs::create_dir_all(apg_dir.join(specs::SCRATCH))?;
+    // The changelog-sliced migration guide (best-effort): the migration-agent
+    // reads it from the repo's apg/ dir and works the tasks for the delta. A
+    // fresh init records no prior version (the refusal above guarantees there is
+    // no `apg/config.json`), so the guide says there is nothing to migrate. It
+    // is written BEFORE the version write below, so a failed guide write leaves
+    // no config and re-running `apg init` resumes.
+    write_migration_guide(&apg_dir, None);
+
+    // Register the built-in `main` row in the main checkout's project registry
+    // (`<main>/apg/.trans/projects.db`) on every init.
+    refresh_main_registry(&dir, &apg_dir)?;
+
+    let opencode_dir = user_opencode_dir()?;
+    let (suite_files, agents, pruned) = install_suite(&opencode_dir)?;
+
+    // The binary-managed version field (R9) is the LAST mutation of the fresh
+    // init: it names only a layout whose built-in `main` registry row and suite
+    // install both landed. Written in one atomic replace, so a registry or
+    // suite-install failure above leaves no `apg/config.json` at all and
+    // re-running `apg init` resumes instead of refusing a half-versioned layout.
+    write_fresh_config(&apg_dir, env!("CARGO_PKG_VERSION"))?;
+
+    // Re-run `bun install` only when the installed plugin pin is absent or
+    // differs from this binary's.
+    ensure_plugin_installed(&opencode_dir);
 
     if suite_files == 0 && agents == 0 {
         println!(
@@ -1036,6 +1151,212 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
             "   The project .opencode should hold only project-specific agents (installed by \
              agent-builder); these shadow the installed versions. Remove them if unintended."
         );
+    }
+    Ok(())
+}
+
+/// The `apg upgrade` version decision over two parseable versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpgradeAction {
+    /// The layout records an older version: heal it and write this binary's.
+    Advance,
+    /// The layout already records this binary's version: nothing to do.
+    NoOp,
+    /// The layout was written by a newer binary: refuse the downgrade.
+    RefuseNewer,
+}
+
+/// Compares the layout's declared version with the running binary's: an older
+/// layout advances, an equal one is a no-op, and a newer one is refused.
+/// `None` when either version is not `X.Y[.Z]` (the caller refuses the layout).
+fn upgrade_version_action(layout_version: &str, binary_version: &str) -> Option<UpgradeAction> {
+    let layout = parse_semver(layout_version)?;
+    let binary = parse_semver(binary_version)?;
+    Some(match layout.cmp(&binary) {
+        std::cmp::Ordering::Less => UpgradeAction::Advance,
+        std::cmp::Ordering::Equal => UpgradeAction::NoOp,
+        std::cmp::Ordering::Greater => UpgradeAction::RefuseNewer,
+    })
+}
+
+/// The stable machine-readable follow-up advice a version crossing prints:
+/// `advice: agent-builder` always (a crossing needs the agents regenerated),
+/// plus `advice: migration-agent` only when at least one `### Migration`
+/// section was sliced into `apg/migration-guide.md`. A same-version no-op
+/// yields no advice.
+fn upgrade_advice(crossed: bool, migration_sections: usize) -> Vec<&'static str> {
+    if !crossed {
+        return Vec::new();
+    }
+    let mut lines = vec!["advice: agent-builder"];
+    if migration_sections > 0 {
+        lines.push("advice: migration-agent");
+    }
+    lines
+}
+
+/// `apg upgrade [dir]`: advance an **existing** layout to this binary's version.
+/// It reads the layout's binary-managed `version` from `apg/config.json` and
+/// refuses a missing, unreadable, or version-less/malformed config (naming the
+/// file); a same-version layout is a no-op (nothing is healed and no follow-up
+/// is advised); a layout written by a newer binary is refused naming both
+/// versions. An older layout is healed in order — the `### Migration` sections
+/// sliced into `apg/migration-guide.md`, the opencode suite + distributed
+/// agents re-installed write-if-changed, the `@opencode/plugin` pin merged and
+/// `bun install` run only when the installed pin is absent or differs, the
+/// backlog layout and `.gitignore`/`.gitattributes` bindings healed, and the
+/// built-in `main` registry row refreshed — with the new `version` written
+/// **last**, so a failed upgrade re-runs from the old version.
+///
+/// A dirty main checkout is refused before the first mutation (a same-version
+/// no-op needs no clean tree), and after healing the binary stages the healed
+/// layout and makes exactly **one** commit on the default branch itself (`the
+/// binary's own act`, no agent git grant). A failed commit is surfaced naming
+/// the healed-but-uncommitted state.
+///
+/// A successful version crossing prints stable machine-readable follow-up
+/// advice on stdout beside the human-readable summary: `advice: agent-builder`
+/// (a crossing always needs the agents regenerated) and `advice:
+/// migration-agent` only when at least one `### Migration` section was sliced
+/// into `apg/migration-guide.md` for the traversed range. The same-version
+/// no-op returns before healing and prints no advice; nothing is dispatched —
+/// the navigator reads the advice and dispatches the named agents.
+pub(crate) fn cmd_upgrade(args: &[String]) -> anyhow::Result<()> {
+    let dir = if args.is_empty() {
+        std::env::current_dir()?
+    } else {
+        PathBuf::from(&args[0])
+    };
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+
+    // `apg upgrade` is a main-checkout operation, like `apg init`: the layout
+    // it advances is the main checkout's committed `apg/` tree.
+    refuse_linked_worktree(&dir, "apg upgrade")?;
+
+    let apg_dir = dir.join(specs::LAYOUT);
+    let cfg_path = apg_dir.join("config.json");
+    let text = std::fs::read_to_string(&cfg_path).map_err(|e| {
+        anyhow::anyhow!(
+            "refused: cannot read {} ({e}) — `apg upgrade` advances an existing layout; there is nothing to advance. Fix: run `apg init` to create a fresh apg/ layout.",
+            cfg_path.display()
+        )
+    })?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        anyhow::anyhow!(
+            "refused: {} is not valid JSON ({e}) — `apg upgrade` needs the layout's binary-managed `version` field to know which version to advance from.",
+            cfg_path.display()
+        )
+    })?;
+    let layout_version = value
+        .get(version_gate::VERSION_FIELD)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "refused: {} declares no layout version — its binary-managed `version` field is missing, so `apg upgrade` cannot tell which version to advance from. Fix: restore the field (or remove {} and run `apg init` for a fresh layout).",
+                cfg_path.display(),
+                cfg_path.display()
+            )
+        })?
+        .to_string();
+    let binary_version = env!("CARGO_PKG_VERSION");
+    let action = upgrade_version_action(&layout_version, binary_version).ok_or_else(|| {
+        anyhow::anyhow!(
+            "refused: {} declares layout version `{layout_version}`, which is not a valid version — `apg upgrade` cannot tell which version to advance from. Fix: correct the `version` field (or remove {} and run `apg init` for a fresh layout).",
+            cfg_path.display(),
+            cfg_path.display()
+        )
+    })?;
+    match action {
+        UpgradeAction::NoOp => {
+            println!("apg/ is already at v{binary_version} — nothing to upgrade.");
+            return Ok(());
+        }
+        UpgradeAction::RefuseNewer => anyhow::bail!(
+            "refused: {} declares layout version {layout_version}, but this apg is {binary_version} — the layout was written by a NEWER apg and `apg upgrade` never downgrades it. Fix: upgrade apg to a version matching or exceeding {layout_version}, then re-run `apg upgrade`.",
+            cfg_path.display()
+        ),
+        UpgradeAction::Advance => {}
+    }
+
+    // Dirty-main guard: an advance heals and then commits the main checkout's
+    // layout, so it must start from a clean tree — a dirty target would fold
+    // the user's uncommitted work into the binary's commit. Checked after the
+    // version-action decision (a same-version no-op needs no clean tree) and
+    // before the first heal mutation, so a refusal writes nothing.
+    if !git::checkout_clean(&dir) {
+        let dirty = dirty_checkout_paths(&dir);
+        let list = if dirty.is_empty() {
+            "the checkout could not be read".to_string()
+        } else {
+            dirty.join(", ")
+        };
+        anyhow::bail!(
+            "refused: the main checkout at {} is dirty — `apg upgrade` heals and commits the layout on the default branch, so it must start from a clean tree. Dirty paths: {list}. Fix: commit or stash the changes (`git status`), then re-run `apg upgrade`.",
+            dir.display()
+        );
+    }
+
+    // Heal in order, version last. The migration guide is written from the OLD
+    // version before it is advanced (best-effort, like init); the number of
+    // `### Migration` sections it sliced decides whether the migration-agent
+    // advice line is emitted below.
+    let migration_sections = write_migration_guide(&apg_dir, Some(&layout_version));
+    let opencode_dir = user_opencode_dir()?;
+    let (suite_files, agents, pruned) = install_suite(&opencode_dir)?;
+    ensure_plugin_installed(&opencode_dir);
+    scaffold_gitignore(&dir)?;
+    scaffold_merge_driver(&dir)?;
+    scaffold_backlog_layout(&dir)?;
+    refresh_main_registry(&dir, &apg_dir)?;
+    // The binary-managed version is the LAST mutation: it names only a layout
+    // whose migration guide, suite install, scaffolds, registry row, and plugin
+    // install have all landed, so a failed upgrade re-runs from the old version.
+    version_gate::ensure_config_version(&apg_dir, binary_version)?;
+
+    // The binary's own one-commit landing of the healed layout: stage the
+    // config (version), the migration guide, and the `.gitignore`/
+    // `.gitattributes` bindings; the backlog-tracking switch is already staged
+    // by `scaffold_backlog_layout`, so the one commit carries it too. Committed
+    // on the main checkout's HEAD (the default branch — `apg upgrade` refuses a
+    // linked worktree). A commit failure is surfaced: the layout is healed but
+    // uncommitted.
+    let healed = [
+        apg_dir.join("config.json"),
+        apg_dir.join(MIGRATION_GUIDE),
+        dir.join(".gitignore"),
+        dir.join(".gitattributes"),
+    ];
+    let writes: Vec<&Path> = healed.iter().map(PathBuf::as_path).collect();
+    let msg = format!("apg upgrade: advance the layout to v{binary_version}");
+    git::commit_files(&dir, &writes, &[], &msg).with_context(|| {
+        format!(
+            "the layout at {} was healed to v{binary_version} but could not be committed — commit the healed layout manually (`git add -A && git commit`) or reset it and re-run `apg upgrade`.",
+            dir.display()
+        )
+    })?;
+
+    println!(
+        "Upgraded apg/ from v{layout_version} to v{binary_version} and healed the layout (migration guide, suite + agents, backlog, gitignore/gitattributes, registry)."
+    );
+    if suite_files > 0 || agents > 0 {
+        println!(
+            "installed/updated {suite_files} of {} suite files + {agents} of {} agents in {}",
+            SUITE_TOOLS.len() + SUITE_LIBS.len() + 1,
+            AGENTS.len(),
+            opencode_dir.display()
+        );
+    }
+    if pruned > 0 {
+        println!(
+            "pruned {pruned} stale apg suite file(s) from {} (removed from the suite in a newer release)",
+            opencode_dir.display()
+        );
+    }
+    // Stable machine-readable follow-up advice: every version crossing needs
+    // agent-builder; the migration-agent only when the range carried migration
+    // work. Nothing is dispatched — the navigator acts on these lines.
+    for line in upgrade_advice(true, migration_sections) {
+        println!("{line}");
     }
     Ok(())
 }

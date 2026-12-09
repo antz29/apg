@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "ts-unit-test-named-function-for-planned-fqn",
+  "body": "The apg_upgrade unit test wraps its body in a named `parses_upgrade_advice_into_the_follow_up_agents` function so the declared create-FQN matches a modelled function node (a bare test() callback is not modelled by the TS frontend); adopt an arrow-function-const convention if the scanner ever renders test callbacks.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.tests.apg_upgrade.test.parses_upgrade_advice_into_the_follow_up_agents",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

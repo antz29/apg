@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "boundary-e2e-advice-pins-agent-builder-only",
+  "body": "The boundary e2e asserts only agent-builder (contract-guaranteed on any crossing) and deliberately not migration-agent, whose presence depends on the binary-embedded CHANGELOG carrying a Migration section in (0.0.1, binary]; pin both only if the changelog guarantee is wanted. The case runs in the gate's boundary e2e against the built candidate.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.tests.boundary.e2e.test.upgrade_tool_resolves_main_and_returns_advice",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

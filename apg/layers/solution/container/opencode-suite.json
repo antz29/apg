@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "container",
   "name": "opencode-suite",
-  "body": "The opencode suite distribution: the apg tools and shared plumbing, embedded into the binary and installed by apg init, forming the consumer boundary that resolves stored repo-relative identities against the registered project's worktree.",
+  "body": "The opencode suite distribution: the apg tools and shared plumbing, embedded into the binary and installed by apg init and apg upgrade, forming the consumer boundary that resolves stored identities against the project's worktree.",
   "properties": {
     "kind": "app"
   },
@@ -80,6 +80,11 @@
     {
       "kind": "contains",
       "target": "solution.component.conflict-resolver-prompt",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.upgrade-suite-tool",
       "properties": {}
     }
   ],

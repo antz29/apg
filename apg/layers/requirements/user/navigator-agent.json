@@ -589,6 +589,16 @@
       "kind": "requires",
       "target": "requirements.requirement.process-position-is-inspectable",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-invokes-upgrade-without-a-commit-grant",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.upgrade-tool-resolves-the-main-checkout",
+      "properties": {}
     }
   ],
   "in": []

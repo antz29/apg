@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "main-checkout-root-assumes-common-dir-parent",
+  "body": "mainCheckoutRoot derives the main checkout as the parent of git's common dir (git first; the `<main>/apg/.worktrees/<project>` path decode is only the non-git fallback), so a `git init --separate-git-dir` main checkout would resolve the git dir's parent instead; upgrade if such a layout must be supported. The suite boundary e2e now exercises the linked-worktree arm against the built candidate.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.lib.apg.mainCheckoutRoot",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

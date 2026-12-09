@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "upgrade-commits-its-healed-layout-on-main",
+  "body": "`apg upgrade` commits everything it heals on the default branch as one commit, refusing a dirty main (a tracked change or an untracked non-ignored file) before any write and a linked-worktree target.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    }
+  ]
+}

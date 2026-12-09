@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "stakeholder",
   "name": "agent-suite-maintainer",
-  "body": "A person or agent who owns the distribution boundary of the apg opencode agent suite: the agents apg init installs globally and the agents each repository generates for itself.",
+  "body": "A person or agent who owns the distribution boundary of the apg opencode agent suite: the agents apg init and apg upgrade install globally and the agents each repository generates for itself.",
   "properties": {},
   "out": [
     {
@@ -178,6 +178,11 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.prompt-corpus-repo-generic",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.upgrade-reinstalls-write-if-changed",
       "properties": {}
     }
   ],

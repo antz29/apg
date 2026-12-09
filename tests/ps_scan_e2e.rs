@@ -98,6 +98,7 @@ impl Drop for Parity {
 impl Parity {
     fn new(tag: &str, files: &[(&str, &str)]) -> Parity {
         let p = Parity::scratch(tag, files);
+        p.repo.strip_fixture_config();
         p.apg(&p.repo.root, &["init", "."]);
         p.repo.commit_all("apg init");
         p.apg(&p.repo.root, &["scan", "."]);
@@ -436,15 +437,10 @@ mod e2e {
             ],
         );
         let root = &p.repo.root;
+        p.repo.strip_fixture_config();
         p.apg(root, &["init", "."]);
         let gitignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
         std::fs::write(root.join(".gitignore"), format!("{gitignore}/apg/\n")).unwrap();
-        let git = common::git2_repo(&p.repo);
-        let mut index = git.index().unwrap();
-        index
-            .remove_path(Path::new("apg/config.json"))
-            .expect("untrack apg/config.json");
-        index.write().unwrap();
         p.repo.commit_all("ignore apg/");
         assert!(p.repo.is_clean(), "the fixture tree must be clean");
         let scan = |extra: &[&str]| {

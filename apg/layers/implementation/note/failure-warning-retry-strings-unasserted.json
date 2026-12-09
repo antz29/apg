@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "failure-warning-retry-strings-unasserted",
+  "body": "The failure-warning retry strings in install_suite and write_migration_guide are not asserted by any test (only the embedded guide's needles are pinned), so a future wording drift in either warning would pass the suite. Add warning-string pins when those retry messages next change. install_suite names both retry states without branching because it receives only the opencode dir, not the repo layout state.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.install.install_suite",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

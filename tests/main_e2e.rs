@@ -2713,9 +2713,10 @@ mod e2e {
     /// merge has content to write, but the file's `0o444` mode makes the write
     /// fail with `EACCES` — init warns (naming the manifest and the write
     /// failure) instead of aborting, and leaves the user's file untouched.
-    /// Restoring the write permission and re-running init lands the embedded
-    /// pin. The stub `bun` on the child PATH keeps both runs off the network;
-    /// a root run (which writes through `0o444`) skips this arm cleanly.
+    /// Restoring the write permission and running init on a FRESH target (the
+    /// same isolated HOME) lands the embedded pin. The stub `bun` on the child
+    /// PATH keeps both runs off the network; a root run (which writes through
+    /// `0o444`) skips this arm cleanly.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
     #[cfg(unix)]
@@ -2807,16 +2808,25 @@ mod e2e {
             "the warning must name the unwritable manifest: {stderr}"
         );
 
-        // Restore the permission and re-run init: the merge now lands the pin.
+        // Restore the permission and run init on a fresh target (the same
+        // isolated HOME): the merge now lands the pin.
         std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let fresh_repo = base.join("fresh-repo");
+        scratch_repo_init(&fresh_repo);
+        std::fs::write(
+            fresh_repo.join("main.go"),
+            "package main\n\nfunc main() {}\n",
+        )
+        .unwrap();
+        scratch_commit_all(&fresh_repo, "init source");
         let out = testutil::ApgCommand::new(&["init", "."])
-            .cwd(&repo_dir)
+            .cwd(&fresh_repo)
             .env("HOME", home.to_str().unwrap())
             .env("PATH", &path)
             .output();
         assert!(
             out.status.success(),
-            "the re-run after restoring the permission must succeed: {}{}",
+            "the fresh-target run after restoring the permission must succeed: {}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -2849,10 +2859,15 @@ mod e2e {
 
         let base = std::env::temp_dir().join(format!("apg-init-bun-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let repo_dir = base.join("repo");
-        scratch_repo_init(&repo_dir);
-        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
-        scratch_commit_all(&repo_dir, "init source");
+        // Each arm runs init against a FRESH target: `apg init` is fresh-only,
+        // so the two arms never share a repo.
+        let make_repo = |tag: &str| {
+            let repo_dir = base.join(tag);
+            scratch_repo_init(&repo_dir);
+            std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+            scratch_commit_all(&repo_dir, "init source");
+            repo_dir
+        };
 
         // A stub `bun` ahead of the real PATH: it records each invocation in
         // the (per-run, isolated) HOME instead of touching the network.
@@ -2889,9 +2904,9 @@ mod e2e {
             .unwrap();
             home
         };
-        let run_init = |home: &Path| {
+        let run_init = |repo_dir: &Path, home: &Path| {
             let out = testutil::ApgCommand::new(&["init", "."])
-                .cwd(&repo_dir)
+                .cwd(repo_dir)
                 .env("HOME", home.to_str().unwrap())
                 .env("PATH", &path)
                 .output();
@@ -2907,7 +2922,7 @@ mod e2e {
         // Differing installed version: init must re-run `bun install`.
         let stale_home = seed_home("stale", "2.0.29");
         let log = stale_home.join("bun-calls.log");
-        run_init(&stale_home);
+        run_init(&make_repo("stale-repo"), &stale_home);
         let calls = std::fs::read_to_string(&log).unwrap_or_else(|e| {
             panic!(
                 "a differing installed plugin version must re-run `bun install` ({e}); log {}",
@@ -2923,7 +2938,7 @@ mod e2e {
         // spawn `bun` at all.
         let current_home = seed_home("current", "2.4.3");
         let log = current_home.join("bun-calls.log");
-        run_init(&current_home);
+        run_init(&make_repo("current-repo"), &current_home);
         assert!(
             !log.exists(),
             "a matching installed plugin version needs no `bun install`; calls: {}",
@@ -2997,8 +3012,8 @@ mod e2e {
     /// folded into one counter, so a fresh `apg init` never prints a folded
     /// `installed/updated 47 of 40 suite files + 7 agents` line. A fresh
     /// install writes every file, so each count equals its own population's
-    /// total; a re-run against the same isolated HOME writes nothing and
-    /// reports both populations already up to date.
+    /// total; a second init over the fresh layout errors naming `apg upgrade`
+    /// and writes nothing.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
     fn init_report_line_counts_suite_files_and_agents_separately() {
@@ -3050,13 +3065,28 @@ mod e2e {
             "the suite-file count must not fold in the agents; got:\n{fresh}"
         );
 
-        // Re-run against the SAME isolated HOME: everything is already current.
-        let rerun = run_init();
-        let expected_rerun =
-            format!("{suite_total} suite files + {agent_total} agents already up to date");
+        // A second init over the fresh layout refuses naming `apg upgrade` and
+        // writes nothing: the config stays byte-identical.
+        let config = repo_dir.join(specs::LAYOUT).join("config.json");
+        let config_before = std::fs::read(&config).unwrap();
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .output();
         assert!(
-            rerun.contains(&expected_rerun),
-            "a re-run must report both populations already up to date (`{expected_rerun}`); got:\n{rerun}"
+            !out.status.success(),
+            "a second `apg init` over the fresh layout must refuse; stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("apg upgrade"),
+            "the refusal names `apg upgrade` as the layout-advancing command; got:\n{stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            config_before,
+            "the refused second init leaves apg/config.json byte-identical"
         );
 
         let _ = std::fs::remove_dir_all(&base);
@@ -3064,10 +3094,11 @@ mod e2e {
 
     /// `apg init` writes the changelog-sliced migration guide into the committed
     /// `apg/` dir (the migration-agent's input): a fresh init (no prior layout
-    /// version) gets the "no migration required" note, and an upgrade from an
-    /// older layout version gets the delta — the guide equals the pure slice for
-    /// the same range, and the version write captured the old version first so
-    /// `config.json` ends on the binary's version.
+    /// version) gets the "no migration required" note and writes the binary
+    /// version into `config.json`. The older-layout upgrade slice is `apg
+    /// upgrade`'s act (covered by its own e2e), so here a second init over the
+    /// fresh layout refuses naming `apg upgrade` and leaves the guide and config
+    /// byte-identical.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
     fn init_writes_the_changelog_sliced_migration_guide() {
@@ -3114,40 +3145,34 @@ mod e2e {
             "init writes the binary version into config.json"
         );
 
-        // Simulate an upgrade: a layout written by an older apg. Re-running init
-        // slices the changelog for the delta (0.0.0, binary version].
-        std::fs::write(
-            apg_dir.join("config.json"),
-            "{\n  \"default\": \"src\",\n  \"types\": [],\n  \"version\": \"0.0.0\"\n}\n",
-        )
-        .unwrap();
-        run_init();
-        let upgraded = std::fs::read_to_string(&guide_path).unwrap();
-        assert_eq!(
-            upgraded,
-            render_migration_guide(CHANGELOG, Some("0.0.0"), version),
-            "the guide is the changelog slice for (0.0.0, {version}]"
-        );
+        // A second init over the fresh layout refuses naming `apg upgrade` and
+        // writes nothing: the guide and config stay byte-identical.
+        let guide_before = std::fs::read(&guide_path).unwrap();
+        let config = apg_dir.join("config.json");
+        let config_before = std::fs::read(&config).unwrap();
+        let out = testutil::ApgCommand::new(&["init", "."])
+            .cwd(&repo_dir)
+            .env("HOME", home.to_str().unwrap())
+            .output();
         assert!(
-            upgraded.contains("0.0.0"),
-            "the guide names the from-version: {upgraded}"
+            !out.status.success(),
+            "a second `apg init` over the fresh layout must refuse; stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
         );
-        // The guide reflects the layout's starting version (it differs from the
-        // fresh-init note) — that is what makes it a migration guide.
-        assert_ne!(upgraded, fresh, "the guide reflects the starting version");
-        assert_eq!(
-            apg::version_gate::config_version(&apg_dir).as_deref(),
-            Some(version),
-            "the version write captured the old version first, then moved on"
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("apg upgrade"),
+            "the refusal names `apg upgrade` as the layout-advancing command; got:\n{stderr}"
         );
-
-        // Idempotent: a same-version re-run is a no-op — it must NOT clobber the
-        // still-pending guide written by the upgrade above.
-        run_init();
         assert_eq!(
-            std::fs::read_to_string(&guide_path).unwrap(),
-            upgraded,
-            "a same-version re-init leaves the pending migration guide untouched"
+            std::fs::read(&guide_path).unwrap(),
+            guide_before,
+            "the refused second init leaves the migration guide byte-identical"
+        );
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            config_before,
+            "the refused second init leaves apg/config.json byte-identical"
         );
 
         let _ = std::fs::remove_dir_all(&base);
@@ -3319,11 +3344,11 @@ mod e2e {
     }
 
     /// The guard admits every target it must not refuse: (c) the main checkout
-    /// initialises (version write + gitignore scaffold) and an immediate re-run
-    /// is byte-identical and reports both populations up to date; (d) a plain
-    /// directory outside any git repository still initialises (the pre-git
-    /// bootstrap); (e) a directory nested under the main checkout is not
-    /// mistaken for a linked worktree.
+    /// initialises (version write + gitignore scaffold) and a second init
+    /// refuses naming `apg upgrade` and writes nothing; (d) a plain directory
+    /// outside any git repository still initialises (the pre-git bootstrap);
+    /// (e) a directory nested under the main checkout is not mistaken for a
+    /// linked worktree.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/non-git dir/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
     fn init_admits_the_main_checkout_a_non_git_dir_and_a_main_subdirectory() {
@@ -3370,30 +3395,29 @@ mod e2e {
         let guide_before = std::fs::read(apg_dir.join(MIGRATION_GUIDE)).unwrap();
         let out = run(&repo_dir);
         assert!(
-            out.status.success(),
-            "the immediate re-run exits 0: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
+            !out.status.success(),
+            "a second `apg init` over the existing config must refuse; stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
         );
-        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stdout.contains("suite files +") && stdout.contains("agents already up to date"),
-            "the re-run reports both populations already up to date; got:\n{stdout}"
+            stderr.contains("apg upgrade"),
+            "the refusal names `apg upgrade` as the layout-advancing command; got:\n{stderr}"
         );
         assert_eq!(
             std::fs::read(apg_dir.join("config.json")).unwrap(),
             config_before,
-            "the re-run leaves apg/config.json byte-identical"
+            "the refused second init leaves apg/config.json byte-identical"
         );
         assert_eq!(
             std::fs::read(apg_dir.join(MIGRATION_GUIDE)).unwrap(),
             guide_before,
-            "the re-run leaves the rest of apg/ byte-identical"
+            "the refused second init leaves the rest of apg/ byte-identical"
         );
         assert_eq!(
             std::fs::read_to_string(repo_dir.join(".gitignore")).unwrap(),
             gitignore,
-            "the re-run leaves .gitignore byte-identical"
+            "the refused second init leaves .gitignore byte-identical"
         );
 
         // (d) A plain non-git directory still initialises (pre-git bootstrap).
@@ -3432,15 +3456,14 @@ mod e2e {
     }
 
     /// The duplicate-install warning assertion: a project `.opencode/` file
-    /// shadowing an installed suite file is named on its own indented stderr
-    /// line beside
-    /// the installed suite dir, and init still exits 0 and deletes nothing.
+    /// shadowing an installed suite file is planted before the single fresh
+    /// init, so the init that installs the suite names it on its own indented
+    /// stderr line beside the installed suite dir, exits 0 and deletes nothing.
     ///
     /// Deliberately NOT re-asserted here — the retained harnesses own those
     /// claims: `init_report_line_counts_suite_files_and_agents_separately`
-    /// pins the per-population report counts, the never-folded regression and
-    /// the idempotent re-run, and
-    /// `init_writes_the_changelog_sliced_migration_guide` pins the
+    /// pins the per-population report counts and the never-folded regression,
+    /// and `init_writes_the_changelog_sliced_migration_guide` pins the
     /// `config.json` version write.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
@@ -3460,13 +3483,10 @@ mod e2e {
                 .env("HOME", home.to_str().unwrap())
                 .output()
         };
-        assert!(
-            run().status.success(),
-            "the first init (which installs the suite) exits 0"
-        );
 
-        // A project-local copy of an installed suite plugin: the shadow init
-        // warns about and never deletes.
+        // A project-local copy of an installed suite plugin, planted BEFORE the
+        // single fresh init: the init that installs the suite warns about the
+        // shadow and never deletes it.
         let shadow = repo_dir.join(".opencode/plugins/apg_query.ts");
         std::fs::create_dir_all(shadow.parent().unwrap()).unwrap();
         std::fs::write(&shadow, "shadow\n").unwrap();
@@ -3504,11 +3524,11 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// An `apg init` over a registry whose stored `main` row cannot be decoded
-    /// completes: the write-side lookup treats the row as absent, upserts a
-    /// fresh one, and the run reaches its suite install. The plant is the
-    /// realistic one — a row another binary version wrote — written straight
-    /// into the redb store as non-postcard bytes.
+    /// A fresh `apg init` over a registry whose stored `main` row cannot be
+    /// decoded completes: the write-side lookup treats the row as absent,
+    /// upserts a fresh one, and the run reaches its suite install. The plant is
+    /// the realistic one — a row another binary version wrote — written into
+    /// the redb store as non-postcard bytes BEFORE the single fresh init.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/redb store/fs writes); run via cargo test-e2e"]
     fn init_heals_an_undecodable_main_registry_row_and_completes_the_suite_install() {
@@ -3530,18 +3550,15 @@ mod e2e {
                 .output()
         };
 
-        let out = run_init();
-        assert!(
-            out.status.success(),
-            "the first init exits 0: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
         let main_root = repo_dir.canonicalize().unwrap();
         let reg_path = registry::registry_path(&main_root);
 
-        // Plant the undecodable row: bytes that are not a postcard-encoded
-        // `RegistryEntry`, as another binary version would have left them.
+        // Create the store as another binary version would have, then plant —
+        // BEFORE the single fresh init — an undecodable row: bytes that are not
+        // a postcard-encoded `RegistryEntry`.
+        {
+            let _ = registry::Registry::open(&reg_path).unwrap();
+        }
         {
             let db = redb::Database::open(&reg_path).unwrap();
             let txn = db.begin_write().unwrap();
@@ -3609,11 +3626,12 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// An `apg init` that fails before its `main` registry row — the store is
-    /// present but unopenable — fails, and leaves the layout version
-    /// byte-identical to the version it started from: the version write is the
-    /// last mutation of the upgrade act, so a re-run resumes the upgrade
-    /// instead of short-circuiting on a version that claims work it never did.
+    /// A fresh `apg init` that fails before its `main` registry row — the store
+    /// is present but unopenable — fails, and leaves NO `apg/config.json`: on a
+    /// partial `apg/` with no config the version write is the last mutation, so
+    /// the failure happens after the early writes but before the config lands
+    /// and a re-run resumes instead of short-circuiting on a version that claims
+    /// work it never did.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
     fn init_failing_before_its_registry_row_leaves_the_layout_version_unchanged() {
@@ -3629,17 +3647,10 @@ mod e2e {
         std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
         scratch_commit_all(&repo_dir, "init source");
 
-        // A layout written by an older apg, whose project registry cannot be
+        // A partial `apg/` with no config, whose project registry cannot be
         // opened at all (bytes that are not a redb database).
         let apg_dir = repo_dir.join(specs::LAYOUT);
         std::fs::create_dir_all(apg_dir.join(specs::TRANS)).unwrap();
-        let config = apg_dir.join("config.json");
-        std::fs::write(
-            &config,
-            "{\n  \"default\": \"src\",\n  \"types\": [],\n  \"version\": \"0.0.0\"\n}\n",
-        )
-        .unwrap();
-        let config_before = std::fs::read(&config).unwrap();
         let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
         std::fs::write(&reg_path, vec![0xA5u8; 4096]).unwrap();
 
@@ -3659,17 +3670,1061 @@ mod e2e {
             reg_path.display()
         );
 
-        // The version names only a completed upgrade: the failure before the
-        // registry row leaves the previous version and its exact bytes.
+        // The config names only a completed fresh init: the failure before the
+        // registry row leaves it absent, after the early writes landed.
+        assert!(
+            !apg_dir.join("config.json").exists(),
+            "the failed fresh init leaves no apg/config.json"
+        );
+        assert!(
+            apg_dir.join(MIGRATION_GUIDE).exists(),
+            "the failure hit after the early writes (the migration guide landed)"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `apg init` is fresh-only: a fresh target initialises and writes the
+    /// versioned `apg/config.json`; a second init over that config refuses
+    /// naming `apg upgrade` and writes nothing (the whole tree is
+    /// byte-identical); a partial `apg/` without a config heals; and a failed
+    /// fresh init — failing after the early writes but before the final version
+    /// write — leaves no `apg/config.json`, so repairing the failure and
+    /// re-running init resumes and succeeds.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repos/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    fn init_refuses_an_existing_config_naming_upgrade() {
+        let base = std::env::temp_dir().join(format!("apg-init-fresh-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        // Isolated HOME with the suite dependency dir pre-created so `apg init`
+        // never shells out to `bun install`.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+
+        // A fresh git repo with one committed source file and no `apg/` layout.
+        let make_repo = |name: &str| {
+            let repo_dir = base.join(name);
+            scratch_repo_init(&repo_dir);
+            std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+            scratch_commit_all(&repo_dir, "init source");
+            repo_dir
+        };
+        let run_init = |repo_dir: &Path| {
+            testutil::ApgCommand::new(&["init", "."])
+                .cwd(repo_dir)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+        // Snapshot every path under `root` except `.git` — dirs as `None`, files
+        // as their bytes — so a refused init can be proven to write nothing.
+        fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+            fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.file_name().is_some_and(|n| n == ".git") {
+                        continue;
+                    }
+                    let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                    if path.is_dir() {
+                        out.insert(rel, None);
+                        walk(&path, root, out);
+                    } else {
+                        out.insert(rel, Some(std::fs::read(&path).unwrap()));
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        }
+
+        // (1) A fresh init succeeds and writes the versioned config.
+        let fresh = make_repo("fresh");
+        let out = run_init(&fresh);
+        assert!(
+            out.status.success(),
+            "a fresh `apg init` must succeed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert_eq!(
-            std::fs::read(&config).unwrap(),
-            config_before,
-            "the failed init leaves apg/config.json byte-identical"
+            apg::version_gate::config_version(&fresh.join(specs::LAYOUT)).as_deref(),
+            Some(version),
+            "the fresh init writes the binary version into apg/config.json"
+        );
+
+        // (2) A second init over the existing config refuses naming `apg
+        // upgrade`, before any write — the entire tree is byte-identical.
+        let before = snapshot(&fresh);
+        let out = run_init(&fresh);
+        assert!(
+            !out.status.success(),
+            "a second `apg init` over an existing config must refuse; stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .starts_with("apg: refused: "),
+            "the first stderr line opens `apg: refused: `; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("apg upgrade"),
+            "the refusal names `apg upgrade` as the layout-advancing command; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("already exists"),
+            "the refusal names the existing config; got:\n{stderr}"
+        );
+        assert_eq!(
+            snapshot(&fresh),
+            before,
+            "the refused second init writes nothing (the tree stays byte-identical)"
+        );
+
+        // (3) A partial `apg/` with no config heals: init succeeds and writes
+        // the config.
+        let partial = make_repo("partial");
+        std::fs::create_dir_all(partial.join(specs::LAYOUT).join(specs::TRANS)).unwrap();
+        let out = run_init(&partial);
+        assert!(
+            out.status.success(),
+            "an init over a partial `apg/` with no config heals: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            apg::version_gate::config_version(&partial.join(specs::LAYOUT)).as_deref(),
+            Some(version),
+            "the healed init writes the versioned config"
+        );
+
+        // (4) A fresh init failing after the early writes but before the final
+        // version write leaves no config; repairing the failure and re-running
+        // init resumes and succeeds. The seam is an unopenable registry (the
+        // same one `init_failing_before_its_registry_row_...` uses): `cmd_init`
+        // writes the migration guide first, then fails opening the registry —
+        // before the config (version) write.
+        let failed = make_repo("failed");
+        let failed_apg_dir = failed.join(specs::LAYOUT);
+        std::fs::create_dir_all(failed_apg_dir.join(specs::TRANS)).unwrap();
+        let reg_path = registry::registry_path(&failed.canonicalize().unwrap());
+        std::fs::write(&reg_path, vec![0xA5u8; 4096]).unwrap();
+        let out = run_init(&failed);
+        assert!(
+            !out.status.success(),
+            "an init over an unopenable registry must fail; stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            !failed_apg_dir.join("config.json").exists(),
+            "a failure before the final version write leaves no apg/config.json"
+        );
+        assert!(
+            failed_apg_dir.join(MIGRATION_GUIDE).exists(),
+            "the failure hit after the early writes (the migration guide landed)"
+        );
+        // Repair the seam and re-run: the resumed init succeeds and writes the
+        // config.
+        std::fs::remove_file(&reg_path).unwrap();
+        let out = run_init(&failed);
+        assert!(
+            out.status.success(),
+            "re-init after repairing the failure resumes and succeeds: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            apg::version_gate::config_version(&failed_apg_dir).as_deref(),
+            Some(version),
+            "the resumed init writes the versioned config"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `apg upgrade` advances an **older** layout: a fresh `apg init` at this
+    /// binary's version, the layout version rewritten to a strictly older one
+    /// and committed so the pre-upgrade tree is clean and provably old, then
+    /// `apg upgrade` heals the layout to the binary version and lands the
+    /// healed tree as **exactly one** commit on the default branch — HEAD one
+    /// ahead of the pre-upgrade tip, the message naming the upgrade, and the
+    /// tree carrying the healed `apg/config.json`, `apg/migration-guide.md`,
+    /// `.gitignore` and `.gitattributes`. The working tree is clean afterwards.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/git); run via cargo test-e2e"]
+    fn upgrade_advances_an_older_layout_and_commits_the_healed_tree() {
+        let version = env!("CARGO_PKG_VERSION");
+        // A strictly older, parseable version below the binary's: one patch
+        // down, or one minor down when already at patch 0 (0.36.0 → 0.35.0),
+        // so the full-semver comparison sees `Advance`.
+        let older = {
+            let mut parts = version.split('.').map(|p| p.parse::<u64>().unwrap());
+            let major = parts.next().unwrap();
+            let minor = parts.next().unwrap();
+            let patch = parts.next().unwrap_or(0);
+            if patch > 0 {
+                format!("{major}.{minor}.{}", patch - 1)
+            } else if minor > 0 {
+                format!("{major}.{}.0", minor - 1)
+            } else {
+                format!("{}.0.0", major - 1)
+            }
+        };
+
+        let base = std::env::temp_dir().join(format!("apg-upgrade-advance-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        // Isolated HOME with the suite dependency dir pre-created so neither the
+        // init nor the upgrade shells out to `bun install`.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let run = |args: &[&str]| {
+            let out = testutil::ApgCommand::new(args)
+                .cwd(&repo_dir)
+                .env("HOME", home.to_str().unwrap())
+                .output();
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+
+        // A fresh init at the binary version, then the layout version rewritten
+        // to an older one and committed: a clean pre-upgrade tree provably
+        // older than the binary.
+        let (ok, stdout, stderr) = run(&["init", "."]);
+        assert!(ok, "a fresh `apg init` must succeed: {stdout}{stderr}");
+        let apg_dir = repo_dir.join(specs::LAYOUT);
+        assert_eq!(
+            apg::version_gate::config_version(&apg_dir).as_deref(),
+            Some(version),
+            "the fresh init writes the binary version"
+        );
+        apg::version_gate::ensure_config_version(&apg_dir, &older).unwrap();
+        assert_eq!(
+            apg::version_gate::config_version(&apg_dir).as_deref(),
+            Some(older.as_str()),
+            "the fixture layout is now provably older"
+        );
+        scratch_commit_all(&repo_dir, &format!("scaffold apg/ at older v{older}"));
+        let pre = git2::Repository::open(&repo_dir)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+
+        // `apg upgrade` advances the older layout to the binary version.
+        let (ok, stdout, stderr) = run(&["upgrade", "."]);
+        assert!(
+            ok,
+            "`apg upgrade` must advance the older layout: {stdout}{stderr}"
+        );
+        assert!(
+            stdout.contains("Upgraded apg/") && stdout.contains(version),
+            "the upgrade names the advance it made; got:\n{stdout}"
         );
         assert_eq!(
             apg::version_gate::config_version(&apg_dir).as_deref(),
-            Some("0.0.0"),
-            "the layout version stays on the previous version"
+            Some(version),
+            "the upgrade writes the binary version into apg/config.json"
+        );
+
+        // The healed tree: the config, migration guide, `.gitignore` and
+        // `.gitattributes` are present, with the merge-driver binding and the
+        // apg .gitignore entries healed.
+        let healed = [
+            "apg/config.json",
+            "apg/migration-guide.md",
+            ".gitignore",
+            ".gitattributes",
+        ];
+        for rel in healed {
+            assert!(
+                repo_dir.join(rel).exists(),
+                "the upgraded layout carries {rel}"
+            );
+        }
+        let gitattributes = std::fs::read_to_string(repo_dir.join(".gitattributes")).unwrap();
+        assert!(
+            gitattributes.contains("apg/layers/** merge=apg-durable-node"),
+            "the upgrade heals the durable-spec merge-driver binding; got:\n{gitattributes}"
+        );
+        assert!(
+            std::fs::read_to_string(repo_dir.join(".gitignore"))
+                .unwrap()
+                .contains("apg/.trans/"),
+            "the upgrade heals the apg .gitignore entries"
+        );
+
+        // Exactly one commit landed on the default branch: HEAD is one ahead of
+        // the pre-upgrade tip, its message names the upgrade, and its tree
+        // carries every healed path.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(head.id(), pre, "the upgrade added a commit");
+        assert_eq!(head.parent_count(), 1, "the upgrade commit has one parent");
+        assert_eq!(
+            head.parent(0).unwrap().id(),
+            pre,
+            "HEAD is exactly one ahead of the pre-upgrade tip"
+        );
+        let message = head.message().unwrap_or_default();
+        assert!(
+            message.contains("apg upgrade"),
+            "the upgrade commit message names the upgrade; got:\n{message}"
+        );
+        // Walk the HEAD tree to prove each healed path is committed as a blob.
+        let mut tree_paths: BTreeSet<String> = BTreeSet::new();
+        let tree = head.tree().unwrap();
+        tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+            if entry.kind() == Some(git2::ObjectType::Blob) {
+                tree_paths.insert(format!("{root}{}", entry.name().unwrap_or_default()));
+            }
+            0
+        })
+        .unwrap();
+        for rel in healed {
+            assert!(
+                tree_paths.contains(rel),
+                "the upgrade commit's tree carries {rel}; committed paths: {tree_paths:?}"
+            );
+        }
+
+        // The working tree is clean: the one commit captured every heal.
+        assert!(
+            apg::git::checkout_clean(&repo_dir),
+            "the working tree is clean after the upgrade commits the healed layout"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `apg upgrade` refuses **before any write** on both guard paths. A dirty
+    /// main checkout — a tracked modification plus an untracked non-ignored
+    /// file — is refused naming every dirty path, and the whole tree stays
+    /// byte-identical with HEAD unchanged. A target inside a linked worktree is
+    /// refused naming the main checkout, and that worktree's older layout is
+    /// left byte-identical (no migration guide, no version advance).
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/linked worktree/isolated HOME/spawned apg/git/fs writes); run via cargo test-e2e"]
+    fn upgrade_refuses_a_dirty_main_and_a_linked_worktree_before_any_write() {
+        let version = env!("CARGO_PKG_VERSION");
+        // A strictly older, parseable version below the binary's: one patch
+        // down, or one minor down when already at patch 0 (0.36.0 → 0.35.0),
+        // so the full-semver comparison sees `Advance`.
+        let older = {
+            let mut parts = version.split('.').map(|p| p.parse::<u64>().unwrap());
+            let major = parts.next().unwrap();
+            let minor = parts.next().unwrap();
+            let patch = parts.next().unwrap_or(0);
+            if patch > 0 {
+                format!("{major}.{minor}.{}", patch - 1)
+            } else if minor > 0 {
+                format!("{major}.{}.0", minor - 1)
+            } else {
+                format!("{}.0.0", major - 1)
+            }
+        };
+
+        // Every path under `root` except `.git` — dirs as `None`, files as
+        // their bytes — so a refusal can be proven to write nothing.
+        fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+            fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.file_name().is_some_and(|n| n == ".git") {
+                        continue;
+                    }
+                    let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                    if path.is_dir() {
+                        out.insert(rel, None);
+                        walk(&path, root, out);
+                    } else {
+                        out.insert(rel, Some(std::fs::read(&path).unwrap()));
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        }
+
+        // (1) A dirty main checkout: a fresh init, the layout version rewritten
+        // to an older one and committed (a clean, provably-old tree), then a
+        // tracked modification and an untracked non-ignored file.
+        let base = std::env::temp_dir().join(format!("apg-upgrade-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let run = |cwd: &Path, args: &[&str]| {
+            let out = testutil::ApgCommand::new(args)
+                .cwd(cwd)
+                .env("HOME", home.to_str().unwrap())
+                .output();
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+
+        let (ok, stdout, stderr) = run(&repo_dir, &["init", "."]);
+        assert!(ok, "a fresh `apg init` must succeed: {stdout}{stderr}");
+        let apg_dir = repo_dir.join(specs::LAYOUT);
+        apg::version_gate::ensure_config_version(&apg_dir, &older).unwrap();
+        scratch_commit_all(&repo_dir, &format!("scaffold apg/ at older v{older}"));
+        let head_before = git2::Repository::open(&repo_dir)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+
+        std::fs::write(
+            repo_dir.join("main.go"),
+            "package main\n\nfunc main() {}\n\n// dirty\n",
+        )
+        .unwrap();
+        std::fs::write(repo_dir.join("notes.txt"), "uncommitted notes\n").unwrap();
+        let before = snapshot(&repo_dir);
+
+        let (ok, stdout, stderr) = run(&repo_dir, &["upgrade", "."]);
+        assert!(
+            !ok,
+            "`apg upgrade` over a dirty main must refuse; stdout:\n{stdout}"
+        );
+        assert!(
+            stderr
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .starts_with("apg: refused: "),
+            "the first stderr line opens `apg: refused: `; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("dirty"),
+            "the refusal names the dirty checkout; got:\n{stderr}"
+        );
+        for path in ["main.go", "notes.txt"] {
+            assert!(
+                stderr.contains(path),
+                "the refusal names the dirty path {path}; got:\n{stderr}"
+            );
+        }
+        assert_eq!(
+            stderr.matches("Fix:").count(),
+            1,
+            "exactly one Fix: line; got:\n{stderr}"
+        );
+        assert_eq!(
+            snapshot(&repo_dir),
+            before,
+            "the refused upgrade writes nothing (the tree stays byte-identical)"
+        );
+        assert_eq!(
+            apg::version_gate::config_version(&apg_dir).as_deref(),
+            Some(older.as_str()),
+            "the refused upgrade leaves the layout at its older version"
+        );
+        assert_eq!(
+            git2::Repository::open(&repo_dir)
+                .unwrap()
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id(),
+            head_before,
+            "the refused upgrade commits nothing"
+        );
+
+        // (2) A linked worktree whose own layout is older: `apg upgrade` inside
+        // it refuses naming the main checkout and writes nothing there.
+        let (wt_base, main_checkout, wt_home, worktree) = init_worktree_scratch("upgrade-guard");
+        let main_checkout = main_checkout.canonicalize().unwrap();
+        let worktree = worktree.canonicalize().unwrap();
+        let wt_apg = worktree.join(specs::LAYOUT);
+        apg::version_gate::ensure_config_version(&wt_apg, &older).unwrap();
+        let config = wt_apg.join("config.json");
+        let config_before = std::fs::read(&config).unwrap();
+        let wt_before = snapshot(&worktree);
+
+        let out = testutil::ApgCommand::new(&["upgrade", "."])
+            .cwd(&worktree)
+            .env("HOME", wt_home.to_str().unwrap())
+            .output();
+        assert!(
+            !out.status.success(),
+            "`apg upgrade` inside a linked worktree must refuse; stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .starts_with("apg: refused: "),
+            "the first stderr line opens `apg: refused: `; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("`apg upgrade` is a main-checkout operation"),
+            "the refusal names the main-checkout rule; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&worktree.display().to_string()),
+            "the refusal names the target/worktree {}; got:\n{stderr}",
+            worktree.display()
+        );
+        assert!(
+            stderr.contains(&main_checkout.display().to_string()),
+            "the refusal names the main checkout {}; got:\n{stderr}",
+            main_checkout.display()
+        );
+        assert_eq!(
+            stderr.matches("Fix:").count(),
+            1,
+            "exactly one Fix: line; got:\n{stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            config_before,
+            "the worktree apg/config.json is byte-identical (the older version is not advanced)"
+        );
+        assert_eq!(
+            apg::version_gate::config_version(&wt_apg).as_deref(),
+            Some(older.as_str()),
+            "the linked-worktree layout stays at its older version"
+        );
+        assert!(
+            !wt_apg.join(MIGRATION_GUIDE).exists(),
+            "the refusal precedes the migration-guide write"
+        );
+        assert_eq!(
+            snapshot(&worktree),
+            wt_before,
+            "the refused upgrade writes nothing in the linked worktree"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&wt_base);
+    }
+
+    /// `apg upgrade` is a strict version gate: a layout already at this
+    /// binary's version is a **clean no-op** (exit 0, "nothing to upgrade", no
+    /// new commit, byte-identical tree, and no follow-up advice), while a
+    /// layout written by a *newer* apg is **refused** naming the file and both
+    /// the layout version and the binary version, writing nothing.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/git/fs writes); run via cargo test-e2e"]
+    fn upgrade_noops_a_same_version_and_refuses_a_newer_layout_naming_both() {
+        let version = env!("CARGO_PKG_VERSION");
+        // A strictly newer, parseable version above the binary's: one patch up,
+        // so the full-semver comparison sees `RefuseNewer`.
+        let newer = {
+            let mut parts = version.split('.').map(|p| p.parse::<u64>().unwrap());
+            let major = parts.next().unwrap();
+            let minor = parts.next().unwrap();
+            let patch = parts.next().unwrap_or(0);
+            format!("{major}.{minor}.{}", patch + 1)
+        };
+
+        // Every path under `root` except `.git` — dirs as `None`, files as
+        // their bytes — so a refused upgrade can be proven to write nothing.
+        fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+            fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.file_name().is_some_and(|n| n == ".git") {
+                        continue;
+                    }
+                    let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                    if path.is_dir() {
+                        out.insert(rel, None);
+                        walk(&path, root, out);
+                    } else {
+                        out.insert(rel, Some(std::fs::read(&path).unwrap()));
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        }
+
+        let base = std::env::temp_dir().join(format!("apg-upgrade-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let run = |args: &[&str]| {
+            let out = testutil::ApgCommand::new(args)
+                .cwd(&repo_dir)
+                .env("HOME", home.to_str().unwrap())
+                .output();
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+
+        // (1) A fresh init at the binary version, committed to a clean tree: a
+        // same-version `apg upgrade` is a clean no-op.
+        let (ok, stdout, stderr) = run(&["init", "."]);
+        assert!(ok, "a fresh `apg init` must succeed: {stdout}{stderr}");
+        let apg_dir = repo_dir.join(specs::LAYOUT);
+        assert_eq!(
+            apg::version_gate::config_version(&apg_dir).as_deref(),
+            Some(version),
+            "the fresh init writes the binary version"
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+        let head_before = git2::Repository::open(&repo_dir)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+        let before = snapshot(&repo_dir);
+
+        let (ok, stdout, stderr) = run(&["upgrade", "."]);
+        assert!(
+            ok,
+            "`apg upgrade` over a same-version layout must succeed: {stdout}{stderr}"
+        );
+        assert!(
+            stdout.contains("nothing to upgrade"),
+            "the no-op says there is nothing to upgrade; got:\n{stdout}"
+        );
+        // The same-version no-op advises nothing: no follow-up agent line.
+        for needle in ["agent-builder", "migration-agent"] {
+            assert!(
+                !stdout.contains(needle),
+                "a same-version no-op must not advise {needle}; got:\n{stdout}"
+            );
+        }
+        assert_eq!(
+            snapshot(&repo_dir),
+            before,
+            "the same-version no-op writes nothing (the tree stays byte-identical)"
+        );
+        assert_eq!(
+            git2::Repository::open(&repo_dir)
+                .unwrap()
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id(),
+            head_before,
+            "the same-version no-op commits nothing"
+        );
+
+        // (2) The layout version rewritten to a strictly newer one and
+        // committed: `apg upgrade` refuses the downgrade naming both versions
+        // and writes nothing.
+        apg::version_gate::ensure_config_version(&apg_dir, &newer).unwrap();
+        assert_eq!(
+            apg::version_gate::config_version(&apg_dir).as_deref(),
+            Some(newer.as_str()),
+            "the fixture layout is now provably newer"
+        );
+        scratch_commit_all(&repo_dir, &format!("scaffold apg/ at newer v{newer}"));
+        let head_before = git2::Repository::open(&repo_dir)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+        let config = apg_dir.join("config.json");
+        let config_before = std::fs::read(&config).unwrap();
+        let before = snapshot(&repo_dir);
+
+        let (ok, stdout, stderr) = run(&["upgrade", "."]);
+        assert!(
+            !ok,
+            "`apg upgrade` over a newer layout must refuse; stdout:\n{stdout}"
+        );
+        assert!(
+            stderr
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .starts_with("apg: refused: "),
+            "the first stderr line opens `apg: refused: `; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("NEWER apg"),
+            "the refusal names the newer-apg downgrade; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&newer),
+            "the refusal names the layout version {newer}; got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(version),
+            "the refusal names the binary version {version}; got:\n{stderr}"
+        );
+        assert_eq!(
+            stderr.matches("Fix:").count(),
+            1,
+            "exactly one Fix: line; got:\n{stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&config).unwrap(),
+            config_before,
+            "the refused upgrade leaves apg/config.json byte-identical"
+        );
+        assert_eq!(
+            snapshot(&repo_dir),
+            before,
+            "the refused upgrade writes nothing (the tree stays byte-identical)"
+        );
+        assert_eq!(
+            git2::Repository::open(&repo_dir)
+                .unwrap()
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id(),
+            head_before,
+            "the refused upgrade commits nothing"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `apg upgrade` needs an existing layout's binary-managed `version` to know
+    /// which version to advance from, so an absent `apg/config.json` — a repo
+    /// with no `apg/` at all, or an `apg/` without a config — an invalid-JSON
+    /// config, and a config whose `version` is missing, non-string, or an
+    /// unparseable string are each **refused** naming `apg/config.json`,
+    /// non-zero, and writing nothing (the whole tree stays byte-identical).
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repos/isolated HOME/spawned apg/fs writes); run via cargo test-e2e"]
+    fn upgrade_refuses_an_absent_or_malformed_config_naming_the_file() {
+        let base = std::env::temp_dir().join(format!("apg-upgrade-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        // Isolated HOME with the suite dependency dir pre-created so no phase
+        // ever shells out to `bun install` (the config refusal precedes install).
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+
+        // Every path under `root` except `.git` — dirs as `None`, files as
+        // their bytes — so a refused upgrade can be proven to write nothing.
+        fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+            fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.file_name().is_some_and(|n| n == ".git") {
+                        continue;
+                    }
+                    let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                    if path.is_dir() {
+                        out.insert(rel, None);
+                        walk(&path, root, out);
+                    } else {
+                        out.insert(rel, Some(std::fs::read(&path).unwrap()));
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        }
+
+        // A fresh committed repo with one source file and no `apg/` layout.
+        let make_repo = |name: &str| {
+            let repo_dir = base.join(name);
+            scratch_repo_init(&repo_dir);
+            std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+            scratch_commit_all(&repo_dir, "init source");
+            repo_dir
+        };
+        // Refuse this repo naming `apg/config.json`, non-zero, writing nothing;
+        // `reason` proves the intended refusal arm fired.
+        let assert_refused = |repo_dir: &Path, what: &str, reason: &str| {
+            let before = snapshot(repo_dir);
+            let out = testutil::ApgCommand::new(&["upgrade", "."])
+                .cwd(repo_dir)
+                .env("HOME", home.to_str().unwrap())
+                .output();
+            assert!(
+                !out.status.success(),
+                "`apg upgrade` over {what} must refuse; stdout:\n{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .starts_with("apg: refused: "),
+                "the first stderr line opens `apg: refused: `; got:\n{stderr}"
+            );
+            assert!(
+                stderr.contains("apg/config.json"),
+                "the refusal names apg/config.json; got:\n{stderr}"
+            );
+            assert!(
+                stderr.contains(reason),
+                "the refusal names its reason ({reason}); got:\n{stderr}"
+            );
+            assert_eq!(
+                snapshot(repo_dir),
+                before,
+                "the refused upgrade writes nothing ({what}; the tree stays byte-identical)"
+            );
+        };
+
+        // (1) No `apg/` at all.
+        let none = make_repo("none");
+        assert_refused(&none, "a repo with no apg/", "cannot read");
+
+        // (2) An `apg/` directory present but without a config.json.
+        let no_config = make_repo("no-config");
+        std::fs::create_dir_all(no_config.join(specs::LAYOUT)).unwrap();
+        assert_refused(&no_config, "an apg/ without a config", "cannot read");
+
+        // (3) A malformed (invalid-JSON) config.
+        let invalid_json = make_repo("invalid-json");
+        std::fs::create_dir_all(invalid_json.join(specs::LAYOUT)).unwrap();
+        std::fs::write(
+            invalid_json.join(specs::LAYOUT).join("config.json"),
+            "{ this is not json",
+        )
+        .unwrap();
+        assert_refused(&invalid_json, "an invalid-JSON config", "is not valid JSON");
+
+        // (4) A JSON config whose `version` is absent.
+        let no_version = make_repo("no-version");
+        std::fs::create_dir_all(no_version.join(specs::LAYOUT)).unwrap();
+        std::fs::write(
+            no_version.join(specs::LAYOUT).join("config.json"),
+            "{\"durable\": false}\n",
+        )
+        .unwrap();
+        assert_refused(
+            &no_version,
+            "a config with no version field",
+            "declares no layout version",
+        );
+
+        // (5) A JSON config whose `version` is not a string.
+        let non_string = make_repo("non-string");
+        std::fs::create_dir_all(non_string.join(specs::LAYOUT)).unwrap();
+        std::fs::write(
+            non_string.join(specs::LAYOUT).join("config.json"),
+            "{\"version\": 42}\n",
+        )
+        .unwrap();
+        assert_refused(
+            &non_string,
+            "a config with a non-string version",
+            "declares no layout version",
+        );
+
+        // (6) A JSON config whose `version` is a string but not a version.
+        let unparseable = make_repo("unparseable");
+        std::fs::create_dir_all(unparseable.join(specs::LAYOUT)).unwrap();
+        std::fs::write(
+            unparseable.join(specs::LAYOUT).join("config.json"),
+            "{\"version\": \"not-a-version\"}\n",
+        )
+        .unwrap();
+        assert_refused(
+            &unparseable,
+            "a config with an unparseable version",
+            "not a valid version",
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// `apg upgrade` emits stable machine-readable follow-up advice on stdout
+    /// beside its human summary: every version crossing advises `agent-builder`
+    /// (the distributed agents must be regenerated), and `migration-agent` only
+    /// when the traversed `(old layout version, binary version]` range actually
+    /// sliced at least one `### Migration` section into `apg/migration-guide.md`.
+    /// A same-version re-run is a no-op and emits no advice line at all.
+    ///
+    /// The guide is sliced from the **binary-embedded** CHANGELOG, so the two
+    /// crossing phases probe it for two strictly-older boundary layouts — one
+    /// whose range is migration-free, one whose range carries a migration
+    /// section — rather than hard-coding a version that a changelog edit could
+    /// invalidate. The spawned binary is the real `apg`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/git/fs writes); run via cargo test-e2e"]
+    fn upgrade_advises_agent_builder_on_a_crossing_and_migration_agent_only_when_sliced() {
+        let version = env!("CARGO_PKG_VERSION");
+        // Two strictly-older boundary layouts from the embedded changelog: one
+        // whose `(old, binary]` range carries no `### Migration` section, one
+        // whose range carries at least one.
+        let (migration_free, with_migration) = {
+            let (major, minor) = {
+                let mut parts = version.split('.').map(|p| p.parse::<u64>().unwrap());
+                (parts.next().unwrap(), parts.next().unwrap())
+            };
+            let mut no_mig: Option<String> = None;
+            let mut with_mig: Option<String> = None;
+            for m in (0..minor).rev() {
+                let old = format!("{major}.{m}.0");
+                let guide = apg::install::render_migration_guide(
+                    apg::install::CHANGELOG,
+                    Some(old.as_str()),
+                    version,
+                );
+                if guide.contains("No migration required") {
+                    no_mig.get_or_insert(old);
+                } else {
+                    with_mig.get_or_insert(old);
+                }
+                if no_mig.is_some() && with_mig.is_some() {
+                    break;
+                }
+            }
+            (
+                no_mig.expect("the embedded changelog has a migration-free older range"),
+                with_mig.expect("the embedded changelog has a range carrying a Migration section"),
+            )
+        };
+
+        let base = std::env::temp_dir().join(format!("apg-upgrade-advice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        // Isolated HOME with the suite dependency dir pre-created so neither the
+        // init nor either upgrade shells out to `bun install`.
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let run = |args: &[&str]| {
+            let out = testutil::ApgCommand::new(args)
+                .cwd(&repo_dir)
+                .env("HOME", home.to_str().unwrap())
+                .output();
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            )
+        };
+        // Only the unambiguous machine-readable advice lines, in order.
+        let advice = |stdout: &str| -> Vec<String> {
+            stdout
+                .lines()
+                .filter_map(|l| l.strip_prefix("advice: ").map(str::to_string))
+                .collect()
+        };
+        let apg_dir = repo_dir.join(specs::LAYOUT);
+
+        // A fresh init at the binary version, then a rewrite to the
+        // migration-free older boundary and a commit: a clean, provably-old tree.
+        let (ok, stdout, stderr) = run(&["init", "."]);
+        assert!(ok, "a fresh `apg init` must succeed: {stdout}{stderr}");
+        apg::version_gate::ensure_config_version(&apg_dir, &migration_free).unwrap();
+        scratch_commit_all(
+            &repo_dir,
+            &format!("layout at migration-free v{migration_free}"),
+        );
+
+        // Phase 1: the crossing's range carries no Migration section, so only
+        // the agent-builder is advised and the guide records no migration work.
+        let (ok, stdout, stderr) = run(&["upgrade", "."]);
+        assert!(
+            ok,
+            "`apg upgrade` must advance the migration-free older layout: {stdout}{stderr}"
+        );
+        assert_eq!(
+            advice(&stdout),
+            vec!["agent-builder".to_string()],
+            "a migration-free crossing advises the agent-builder alone; got:\n{stdout}"
+        );
+        let guide = std::fs::read_to_string(apg_dir.join(MIGRATION_GUIDE)).unwrap();
+        assert!(
+            guide.contains("No migration required"),
+            "the migration-free range writes a no-migration guide; got:\n{guide}"
+        );
+        assert!(
+            !guide.contains("## Migration:"),
+            "no migration section is sliced into the guide; got:\n{guide}"
+        );
+
+        // Phase 2: rewrite to the older boundary whose range carries a Migration
+        // section and commit, then cross again.
+        apg::version_gate::ensure_config_version(&apg_dir, &with_migration).unwrap();
+        scratch_commit_all(
+            &repo_dir,
+            &format!("layout at migration-carrying v{with_migration}"),
+        );
+        let (ok, stdout, stderr) = run(&["upgrade", "."]);
+        assert!(
+            ok,
+            "`apg upgrade` must advance the migration-carrying older layout: {stdout}{stderr}"
+        );
+        assert_eq!(
+            advice(&stdout),
+            vec!["agent-builder".to_string(), "migration-agent".to_string()],
+            "a crossing that slices a Migration section advises the migration-agent too; got:\n{stdout}"
+        );
+        let guide = std::fs::read_to_string(apg_dir.join(MIGRATION_GUIDE)).unwrap();
+        assert!(
+            guide.contains("## Migration:"),
+            "the sliced section lands in apg/migration-guide.md; got:\n{guide}"
+        );
+        assert!(
+            !guide.contains("No migration required"),
+            "the guide lists migration work, not a no-migration note; got:\n{guide}"
+        );
+
+        // A same-version re-run is a clean no-op and emits no advice lines.
+        let (ok, stdout, stderr) = run(&["upgrade", "."]);
+        assert!(
+            ok,
+            "a same-version `apg upgrade` is a clean no-op: {stdout}{stderr}"
+        );
+        assert!(
+            stdout.contains("nothing to upgrade"),
+            "the no-op says there is nothing to upgrade; got:\n{stdout}"
+        );
+        assert!(
+            advice(&stdout).is_empty(),
+            "a same-version no-op emits no advice lines; got:\n{stdout}"
         );
 
         let _ = std::fs::remove_dir_all(&base);

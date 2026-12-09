@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fresh-init-refusal-test-seam-limits",
+  "body": "The test injects a fresh-init failure only at the single unopenable-registry seam (after the early writes, before the version write); a suite-install failure at the other early step is not separately simulated — widen the fixture when cmd_init's step order or failure surfaces change. Its \"writes nothing\" check compares the working tree excluding .git, so git-index or .git side effects are not byte-compared; the refusal precedes every write, which makes that sufficient.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.init_refuses_an_existing_config_naming_upgrade",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

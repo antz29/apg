@@ -168,9 +168,18 @@ fn config_json(repo: &Repo) -> serde_json::Value {
     serde_json::from_str(&text).unwrap()
 }
 
+/// Strips the fixture `Repo::new` scaffold's `apg/config.json` and commits the
+/// removal, leaving a config-less partial `apg/` — the fresh target the
+/// fresh-only `apg init` sets up (it heals the partial layout rather than
+/// refusing an existing config).
+fn strip_fixture_config(repo: &Repo) {
+    std::fs::remove_file(repo.root.join("apg/config.json")).unwrap();
+    repo.commit_all("strip the fixture layout config for a fresh init");
+}
+
 /// Rewrites `apg/config.json`'s `durable` flag in place, preserving every other
-/// field. `apg init` applies the mode; this only stages the user's committed
-/// choice (no commit — `apg init` never commits the layout).
+/// field. `apg project start`'s self-heal applies the mode; this only stages the
+/// user's committed choice (start commits the healed layout itself).
 fn set_durable(repo: &Repo, durable: bool) {
     let path = repo.root.join("apg/config.json");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -963,6 +972,7 @@ mod e2e {
     fn init_scaffolds_the_committed_backlog_config_idempotently() {
         let repo = Repo::new("init-backlog");
         let home = init_home("init-backlog");
+        strip_fixture_config(&repo);
         run_init(&repo, &home);
 
         // The committed config carries the additive `durable: false` (local)
@@ -992,19 +1002,44 @@ mod e2e {
             "local mode keeps the apg/backlog/ .gitignore entry"
         );
 
-        // A second init is a byte-identical no-op.
+        // A second init refuses before any write: the layout is already set up,
+        // and `apg upgrade` is the version-advancing command. Every scaffold
+        // file stays byte-identical.
         let cfg_bytes = std::fs::read(repo.root.join("apg/config.json")).unwrap();
         let gi_bytes = std::fs::read(repo.root.join(".gitignore")).unwrap();
-        run_init(&repo, &home);
+        let attrs_bytes = std::fs::read(repo.root.join(".gitattributes")).unwrap();
+        let out = ApgCommand::new(&["init", "."])
+            .cwd(&repo.root)
+            .env("HOME", home.to_str().unwrap())
+            .output();
+        assert!(
+            !out.status.success(),
+            "a second `apg init` over an existing config must refuse; stdout:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("apg upgrade"),
+            "the refusal names `apg upgrade` as the layout-advancing command: {stderr}"
+        );
+        assert!(
+            stderr.contains("already exists"),
+            "the refusal names the existing config: {stderr}"
+        );
         assert_eq!(
             std::fs::read(repo.root.join("apg/config.json")).unwrap(),
             cfg_bytes,
-            "a re-init leaves apg/config.json byte-identical"
+            "a refused re-init leaves apg/config.json byte-identical"
         );
         assert_eq!(
             std::fs::read(repo.root.join(".gitignore")).unwrap(),
             gi_bytes,
-            "a re-init leaves .gitignore byte-identical"
+            "a refused re-init leaves .gitignore byte-identical"
+        );
+        assert_eq!(
+            std::fs::read(repo.root.join(".gitattributes")).unwrap(),
+            attrs_bytes,
+            "a refused re-init leaves .gitattributes byte-identical"
         );
 
         testutil::remove(&repo);
@@ -1016,6 +1051,7 @@ mod e2e {
     fn local_and_durable_switches_keep_every_item_wholly_tracked() {
         let (repo, dir) = scratch_backlog("backlog-switch");
         let home = init_home("backlog-switch");
+        strip_fixture_config(&repo);
         run_init(&repo, &home); // the local-mode scaffold
 
         let ids = ["first", "second", "third"];
@@ -1028,9 +1064,12 @@ mod e2e {
             "local mode tracks no backlog item"
         );
 
-        // local -> durable: flip the committed flag, then let init apply it.
+        // local -> durable: flip the committed flag, then let `apg project
+        // start`'s self-heal apply it (a second `apg init` would refuse).
         set_durable(&repo, true);
-        run_init(&repo, &home);
+        repo.commit_all("request durable backlog mode");
+        testutil::scan_checkout(&repo.root).unwrap();
+        project_start_at(&repo.apg_root(), "to-durable").unwrap();
         assert_eq!(config_json(&repo)["durable"].as_bool(), Some(true));
         assert!(
             !gitignore_ignores_backlog(&repo),
@@ -1048,9 +1087,12 @@ mod e2e {
             );
         }
 
-        // durable -> local: flip back, the whole directory drops out together.
+        // durable -> local: flip back, the whole directory drops out together
+        // through `apg project start`'s self-heal.
         set_durable(&repo, false);
-        run_init(&repo, &home);
+        repo.commit_all("request local backlog mode");
+        testutil::scan_checkout(&repo.root).unwrap();
+        project_start_at(&repo.apg_root(), "to-local").unwrap();
         assert_eq!(config_json(&repo)["durable"].as_bool(), Some(false));
         assert!(
             gitignore_ignores_backlog(&repo),
@@ -1076,6 +1118,7 @@ mod e2e {
     #[ignore = "e2e tier: real git worktree + in-process scan; run via cargo test-e2e"]
     fn project_start_heals_and_commits_the_backlog_layout() {
         let repo = Repo::new("start-backlog-heal");
+        strip_fixture_config(&repo);
         repo.write(
             "code/seed.scan.jsonl",
             &testutil::code_payload("fixture.mod", "/abs/store.go", &["Store"]),
@@ -1155,10 +1198,12 @@ mod e2e {
     fn durable_mode_keeps_backlog_markdown_out_of_the_scan() {
         let (repo, dir) = scratch_backlog("durable-ignore-scan");
         let home = init_home("durable-ignore-scan");
+        strip_fixture_config(&repo);
         run_init(&repo, &home); // the local-mode scaffold
 
-        // Durable mode: the scaffold writes the additive `durable: true` and
-        // tracks the items; it adds no scan-exclusion rule.
+        // Durable mode is applied by `apg project start`'s self-heal (a second
+        // `apg init` would refuse): it tracks the items and adds no
+        // scan-exclusion rule.
         let ids = ["first", "second", "third"];
         write_items(&dir, &ids);
         // A control markdown file the scan DOES claim (outside the tool-owned
@@ -1166,8 +1211,9 @@ mod e2e {
         // absence is the top-level `apg/` layout prune, not a no-op scan.
         repo.write("docs/control.md", "# control\n");
         set_durable(&repo, true);
-        run_init(&repo, &home);
-        repo.commit_all("durable backlog fixture");
+        repo.commit_all("switch to durable backlog mode");
+        testutil::scan_checkout(&repo.root).unwrap();
+        project_start_at(&repo.apg_root(), "durable").unwrap();
 
         // Durable mode: every item is tracked (its absence cannot be the
         // gitignore) and the whole-directory gitignore line is gone.
@@ -1962,6 +2008,7 @@ mod e2e {
         repo.write("docs/a.md", "# a\n");
         repo.commit_all("docs");
         let home = init_home("phase11-mode-switch");
+        strip_fixture_config(&repo);
         run_init(&repo, &home); // the local-mode scaffold
 
         let dir = repo.apg_root().join("backlog");
@@ -1978,9 +2025,12 @@ mod e2e {
             "local mode tracks no backlog item"
         );
 
-        // local -> durable through `apg init`'s self-heal.
+        // local -> durable through `apg project start`'s self-heal. The mode
+        // choice is committed first so the main checkout is clean for start.
         set_durable(&repo, true);
-        run_init(&repo, &home);
+        repo.commit_all("request durable backlog mode");
+        apg_ok(&repo, &["scan", "."]);
+        apg_ok(&repo, &["project", "start", "to-durable"]);
         assert_eq!(config_json(&repo)["durable"].as_bool(), Some(true));
         assert!(
             !gitignore_ignores_backlog(&repo),
@@ -1991,7 +2041,6 @@ mod e2e {
             expected_backlog_paths(&ids),
             "durable mode tracks every item, none half-tracked"
         );
-        repo.commit_all("durable backlog mode");
 
         // durable -> local through `apg project start`'s self-heal. The mode
         // choice is committed first so the main checkout is clean for start.
@@ -2224,16 +2273,19 @@ mod e2e {
     fn durable_scan_is_unaffected_and_emits_no_backlog_file_nodes() {
         let (repo, dir) = scratch_backlog("phase11-scan");
         let home = init_home("phase11-scan");
+        strip_fixture_config(&repo);
         run_init(&repo, &home); // the local-mode scaffold
 
-        // Durable mode tracks the items; a control markdown outside
-        // apg/backlog/ proves the scan ran.
+        // Durable mode is applied by `apg project start`'s self-heal (a second
+        // `apg init` would refuse), which tracks the items; a control markdown
+        // outside apg/backlog/ proves the scan ran.
         let ids = ["first", "second"];
         write_items(&dir, &ids);
         repo.write("docs/control.md", "# control\n");
         set_durable(&repo, true);
-        run_init(&repo, &home);
-        repo.commit_all("durable backlog fixture");
+        repo.commit_all("switch to durable backlog mode");
+        testutil::scan_checkout(&repo.root).unwrap();
+        project_start_at(&repo.apg_root(), "scan").unwrap();
         assert_eq!(
             tracked_backlog(&repo),
             expected_backlog_paths(&ids),

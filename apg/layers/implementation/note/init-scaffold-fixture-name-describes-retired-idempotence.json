@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "init-scaffold-fixture-name-describes-retired-idempotence",
+  "body": "The fixture keeps its retired \"idempotently\" name after task-4 made its body assert the second-init refusal (it no longer proves idempotence). Renaming it is a function rename outside the task's file-modify edge; retitle when a task owns the rename.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.e2e.init_scaffolds_the_committed_backlog_config_idempotently",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

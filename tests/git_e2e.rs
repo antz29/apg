@@ -2312,6 +2312,10 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/db.lbug); run via cargo test-e2e"]
     fn scan_keeps_tracked_and_unignored_drops_ignored_files() {
         let repo = fixture_repo("scan-ignore-verdict");
+        // `Repo::new` seeds a committed `apg/config.json`; the fresh-only
+        // `apg init` refuses a config-bearing layout, so strip it first and
+        // leave the config-less partial `apg/` the fresh path heals.
+        repo.strip_fixture_config();
         // Isolated HOME with the suite dependency dir pre-created so `apg init`
         // never shells out to `bun install` and never touches the developer's
         // real `~/.config/opencode`.

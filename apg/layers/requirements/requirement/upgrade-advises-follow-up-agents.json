@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "upgrade-advises-follow-up-agents",
+  "body": "`apg upgrade` reports machine-readably that `agent-builder` is required on any version crossing and `migration-agent` exactly when at least one migration section is sliced, and it advises the navigator, which performs every dispatch.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.layout-upgrade",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    }
+  ]
+}

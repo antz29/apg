@@ -47,9 +47,10 @@ Scanner (per language / structural) → Rust ingestor → apg/.trans/db.lbug
 - **Everything is included** — tests, generated, and vendored code are scanned;
   filter by `code_type` (`src`, `test`, `generated`, `external`, and the
   structural `config`/`docs`) in queries.
-- **`apg init`** installs an opencode tool suite (find symbols, list methods,
-  trace callers/callees, map diff hunks, …), so you can query the graph from
-  chat without writing Cypher.
+- **`apg init`** (a fresh target only) and **`apg upgrade`** (an existing
+  layout) install an opencode tool suite (find symbols, list methods, trace
+  callers/callees, map diff hunks, …), so you can query the graph from chat
+  without writing Cypher.
 - **`apg query`** is self-contained — it uses the `lbug` crate directly, no
   separate LadybugDB shell needed.
 - **Brew-installable** via the tap `antz29/apg`, plus a `curl | sh` installer
@@ -133,7 +134,7 @@ ceiling.
 | Bicep (`apg-bicep`) | stable Rust `1.100.0` + crates.io (`serde`, `serde_json`); no C compiler | none (self-contained binary, never shells out, no .NET runtime, no network) | no engine pin (hand-written parser); ceiling = the construct set its parser implements (the Bicep declarations plus `.bicepparam` `using`, `using none`, `extends` and param assignment) |
 | Structural (`structfrontend`, in base `scanner`) | stable Rust + crates.io | none (self-contained binary, never shells out) | `serde` / `serde_json` / `unicode-normalization` 0.1 (no language-version ceiling) |
 | Agent definitions (`agentfrontend`) | stable Rust + crates.io | none (self-contained binary reading `.opencode/agents/`, never shells out) | `serde` / `serde_json` 1 (no language-version ceiling) |
-| opencode chat plugin (`apg init`) | `bun install` (`@opencode/plugin`) | opencode 2.x (tool plugins into `~/.config/opencode/plugins/`) | `@opencode/plugin` (opencode 2.x plugin API) |
+| opencode chat plugin (`apg init` / `apg upgrade`) | `bun install` (`@opencode/plugin`) | opencode 2.x (tool plugins into `~/.config/opencode/plugins/`) | `@opencode/plugin` (opencode 2.x plugin API) |
 
 ## Install (Homebrew)
 
@@ -231,9 +232,9 @@ apg scan    # scans the project, writes apg/.trans/db.lbug
 apg query "MATCH (m:Module) RETURN m.fqn LIMIT 10"
 ```
 
-### 1. `apg init [dir]`
+### 1. `apg init [dir]` / `apg upgrade [dir]`
 
-Sets up the project:
+On a fresh target, `apg init`:
 
 - creates `apg/` with a default `config.json` (a binary-managed `version`
   field) and the gitignored `apg/.trans/`,
@@ -259,13 +260,34 @@ Sets up the project:
   - `researcher` — investigates one research question read-only and returns a markdown result in `apg/.scratch/`.
   - `conflict-resolver` — resolves a git merge conflict in the durable spec node files under `apg/layers/**`, structurally merging base/ours/theirs into one canonical node file, then validating.
 
-`apg init` is a **main-checkout operation**: run it from the repo's main
-checkout, never inside a project worktree (`apg/.worktrees/<name>`) — it
-refuses there and names the main checkout.
+`apg init` is **fresh-only**: it acts only when the target has no
+`apg/config.json`. An existing config — parseable or not — is refused before any
+write, naming `apg upgrade`; an `apg/` directory without a config is a partial
+layout it heals.
 
-The suite installs the first time and is then kept in sync (files are
-re-written only when their contents change), so running `apg init` again after
-upgrading `apg` updates the tools and agents where required.
+`apg upgrade [dir]` is the **version-advancing** counterpart, run from the main
+checkout after installing a newer `apg`: it advances an existing layout by
+slicing the applicable `### Migration` sections from `CHANGELOG.md` into
+`apg/migration-guide.md`, re-installing the tool suite and agents
+(write-if-changed), merging the `@opencode/plugin` pin (`bun install` only when
+the installed pin differs), healing the backlog layout and
+`.gitignore`/`.gitattributes` bindings, and refreshing the built-in `main`
+registry row — with the new `version` written last — then makes exactly one
+commit on the default branch itself. It refuses a missing, malformed or
+version-less config (naming the file), a layout written by a newer binary
+(naming both versions), a dirty main checkout and a linked worktree; a
+same-version layout is a no-op. A version crossing prints stable follow-up
+advice — `advice: agent-builder` always, plus `advice: migration-agent` when a
+`### Migration` section was sliced — and dispatches nothing.
+
+`apg init` and `apg upgrade` are **main-checkout operations**: run them from the
+repo's main checkout, never inside a project worktree (`apg/.worktrees/<name>`)
+— they refuse there and name the main checkout.
+
+The suite installs with `apg init` and is kept in sync by `apg upgrade` (files
+are re-written only when their contents change), so running `apg upgrade` after
+installing a newer `apg` updates the tools and agents where required; a second
+`apg init` on a config-bearing target errors naming `apg upgrade`.
 
 Installing to `~/.config/opencode/` makes the tools and agents available to every
 project's opencode session (not just this one). Project-specific implementer and
@@ -276,12 +298,15 @@ them — it never deletes anything. The `agent-builder` may also generate an
 optional per-repo `release-agent` — a hidden subagent the `codebase-navigator`
 dispatches only after explicit user consent, and the only agent granted
 push/tag (as `ask`). The plugin and agents are auto-discovered by opencode.
-**Restart opencode** after running `apg init` so the tools and agents are
-available in chat.
+**Restart opencode** after `apg init` or `apg upgrade` so the tools and agents
+are available in chat. The post-release follow-up is: install the release, run
+`apg upgrade` on the main checkout, restart opencode, then dispatch
+`agent-builder` (plus `migration-agent` when `apg upgrade` advises it) so the
+repo's own agents are regenerated.
 
 The suite targets opencode **2.x** and installs at the opencode 2.x global
-config root `~/.config/opencode/`; `apg init` neither reads nor writes the V1
-user-level root. Each apg release line supports exactly one opencode major:
+config root `~/.config/opencode/`; `apg init` and `apg upgrade` neither read nor
+write the V1 user-level root. Each apg release line supports exactly one opencode major:
 **apg 0.21.x** pairs with opencode **v1** only, and **apg 0.22.x and later** pairs with
 opencode **v2** only — the `~/.config/opencode/` layout and the
 `@opencode/plugin` dependency belong to the opencode-v2 line (0.22.x and later).
@@ -393,7 +418,8 @@ installed binary may link an older engine):
 
 ## Querying from opencode
 
-`apg init` installs the **apg tool suite** as an opencode **2.x** plugin (into
+`apg init` (on a fresh target) and `apg upgrade` install the **apg tool suite**
+as an opencode **2.x** plugin (into
 `~/.config/opencode/plugins/`). In an opencode session, ask the
 agent to explore the graph directly — it will pick the right tool:
 
@@ -589,9 +615,10 @@ The main checkout also keeps a **project registry** at
 `<main>/apg/.trans/projects.db` — a binary-owned, local, disposable index
 (outside version control) mapping a project name to its worktree path, branch,
 owning session and creation time; one worktree belongs to at most one name.
-`apg init` registers the built-in `main` row (a re-init refreshes it in place —
-one row, the original creation time preserved), and `apg project start <name>`
-records the new project's row with the calling `APG_CALLER_SESSION` as owner
+`apg init` registers the built-in `main` row once, and `apg upgrade` refreshes
+it in place (one row, the original creation time preserved); `apg project
+start <name>` records the new project's row with the calling
+`APG_CALLER_SESSION` as owner
 (none for a raw CLI call); a name that already has a row is refused, naming the
 worktree it resolves to. `apg project merge <name>` and `apg project delete
 <name>` remove the row on their success paths (an absent row is a no-op). `apg
@@ -650,7 +677,8 @@ rule — that is the `apg plan verify` gate.
 
 `apg spec` also carries git's durable-spec merge tooling.
 `apg spec merge-driver <base> <ours> <theirs>` is the three-way merge driver
-that `apg init` (and `apg project start`'s self-heal) binds `apg/layers/**` to
+that `apg init` and `apg upgrade` (and `apg project start`'s self-heal) bind
+`apg/layers/**` to
 in `.gitattributes`, registering the command `apg spec merge-driver %O %A %B`
 repo-locally; git invokes it per conflicted node file, it merges base/ours/
 theirs, validates the result with the same per-node and per-out-edge validators
@@ -762,8 +790,9 @@ are branch-local files. A repo opts into **durable** mode with the committed
 { "durable": true }
 ```
 
-Durable item files are tracked; `apg init` and `apg project start`'s self-heal
-keep the flag, the `.gitignore` entry and the tracked set matched to the mode.
+Durable item files are tracked; `apg init`, `apg upgrade` and
+`apg project start`'s self-heal keep the flag, the `.gitignore` entry and the
+tracked set matched to the mode.
 In both modes item markdown is never graphed: the tool-owned top-level `apg/`
 layout is pruned config-independently by the ingestor (`under_apg_layout`) and
 the structural warm pass (`tool_owned_layout`), and the scaffold adds no scan
@@ -1073,7 +1102,7 @@ src/terraformlib/    Terraform scanner (hcl-edit; separate Cargo project)
 src/biceplib/        Bicep scanner (hand-written parser; separate Cargo project)
 src/structlib/       bundled structural scanner — Markdown + shell/YAML/JSON/TOML/XML (incl. MSBuild .csproj/.vbproj/.vcxproj/.sqlproj/.props/.targets, .config/.resx)/sln/Dockerfile/Makefile/INI + residual misc (standalone non-workspace Rust crate; absorbs the retired src/mdlib)
 src/agentlib/        bundled agent-definition frontend — `.opencode/agents/*.md` → Agent nodes (standalone non-workspace Rust crate)
-opencode-suite/      install template for `apg init` (plugins/, lib/, agents/; embedded in src/main.rs)
+opencode-suite/      install template for `apg init`/`apg upgrade` (plugins/, lib/, agents/; embedded in src/main.rs)
 install.sh           curl | sh installer for Linux (prebuilt release tarballs)
 Formula/scanner.rb     apg binary (ingestor + query CLI) + bundled structural and agent-definition frontends
 Formula/apg-go.rb      Go scanner frontend
