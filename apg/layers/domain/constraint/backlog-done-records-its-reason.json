@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "backlog-done-records-its-reason",
+  "body": "A backlog item enters `done` only with a recorded reason, `merged` or `dropped`, so every queue verb refuses a reason-less done and a reason-less terminal item exists only as a hand-edited queue.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -1405,6 +1405,23 @@ mod e2e {
             "a refused add writes no item file"
         );
 
+        // `done` requires a recorded reason, which an added item cannot carry:
+        // `add --state done` refuses and writes nothing.
+        let out = run_backlog(
+            &repo,
+            &["add", "done-only", "--body", "x", "--state", "done"],
+        );
+        assert!(!out.status.success(), "add --state done refuses");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg backlog complete done-only") && err.contains("--merged|--dropped"),
+            "the refusal names the reason-recording path: {err}"
+        );
+        assert!(
+            !backlog_item_path(&repo, "done-only").exists(),
+            "a refused add writes no item file"
+        );
+
         backlog_ok(
             &repo,
             &["add", "first", "--body", "First item", "--state", "next"],
@@ -1451,6 +1468,11 @@ mod e2e {
         write_backlog_item(&dir, &fixture_item("a", BacklogState::Later, 10));
         write_backlog_item(&dir, &fixture_item("b", BacklogState::Now, 100));
         write_backlog_item(&dir, &fixture_item("c", BacklogState::Now, 300));
+        // A reason-bearing item: moving it to `done` is allowed.
+        write_backlog_item(
+            &dir,
+            &lint_item("e", BacklogState::Next, 10, Some(BacklogReason::Merged)),
+        );
         // Materialise a current index before the move.
         let _ = backlog_ok(&repo, &["list"]);
 
@@ -1485,6 +1507,26 @@ mod e2e {
             "the refusal names the claim: {err}"
         );
         assert_eq!(reread_item(&repo, "a").state, BacklogState::Now);
+
+        // `done` requires a recorded reason: a reason-less item refuses the move
+        // and stays put.
+        let out = run_backlog(&repo, &["move", "a", "done"]);
+        assert!(
+            !out.status.success(),
+            "move a done refuses without a recorded reason"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg backlog complete a") && err.contains("--merged|--dropped"),
+            "the refusal names the reason-recording path: {err}"
+        );
+        assert_eq!(reread_item(&repo, "a").state, BacklogState::Now);
+
+        // An item that already records a reason still moves to `done`.
+        backlog_ok(&repo, &["move", "e", "done"]);
+        let moved = reread_item(&repo, "e");
+        assert_eq!(moved.state, BacklogState::Done);
+        assert_eq!(moved.reason, Some(BacklogReason::Merged));
 
         testutil::remove(&repo);
     }
@@ -1551,6 +1593,19 @@ mod e2e {
         assert_eq!(item.state, BacklogState::Now);
         assert_eq!(item.body, "revised body");
 
+        // `done` requires a recorded reason: `update --state done` refuses and
+        // leaves the item untouched.
+        let out = run_backlog(&repo, &["update", "task", "--state", "done"]);
+        assert!(!out.status.success(), "update --state done refuses");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg backlog complete task") && err.contains("--merged|--dropped"),
+            "the refusal names the reason-recording path: {err}"
+        );
+        let item = reread_item(&repo, "task");
+        assert_eq!(item.state, BacklogState::Now);
+        assert_eq!(item.body, "revised body");
+
         assert!(backlog_ok(&repo, &["list"]).contains("revised body"));
         testutil::remove(&repo);
     }
@@ -1558,7 +1613,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn promote_advances_one_state() {
-        let repo = Repo::new("cli-promote");
+        let (repo, dir) = scratch_backlog("cli-promote");
         backlog_ok(
             &repo,
             &["add", "p", "--body", "promote me", "--state", "later"],
@@ -1576,6 +1631,31 @@ mod e2e {
             "the refusal names the claim: {err}"
         );
         assert_eq!(reread_item(&repo, "p").state, BacklogState::Now);
+
+        // The doing → done crossing also requires a recorded reason: a
+        // hand-edited reason-less doing item refuses to promote.
+        write_doing_item(&dir, "q", 10);
+        let out = run_backlog(&repo, &["promote", "q"]);
+        assert!(
+            !out.status.success(),
+            "the doing → done crossing refuses without a reason"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg backlog complete q") && err.contains("--merged|--dropped"),
+            "the refusal names the reason-recording path: {err}"
+        );
+        assert_eq!(reread_item(&repo, "q").state, BacklogState::Doing);
+
+        // A hand-edited item that already records a reason still promotes into
+        // `done`.
+        write_backlog_item(
+            &dir,
+            &lint_item("r", BacklogState::Doing, 20, Some(BacklogReason::Merged)),
+        );
+        backlog_ok(&repo, &["promote", "r"]);
+        assert_eq!(reread_item(&repo, "r").state, BacklogState::Done);
+
         testutil::remove(&repo);
     }
 
@@ -1585,18 +1665,41 @@ mod e2e {
         let (repo, dir) = scratch_backlog("cli-complete");
         // A hand-edited `doing` item: the claim is the only CLI path into it.
         write_doing_item(&dir, "done-me", 10);
-        backlog_ok(&repo, &["complete", "done-me"]);
+
+        // `complete` requires exactly one reason flag: a bare completion refuses
+        // before any write, so the item stays `doing`.
+        let out = run_backlog(&repo, &["complete", "done-me"]);
+        assert!(!out.status.success(), "a bare complete refuses");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("--merged|--dropped"),
+            "the refusal names the required flags: {err}"
+        );
+        assert_eq!(reread_item(&repo, "done-me").state, BacklogState::Doing);
+
+        // Both flags refuse too — exactly one reason is required.
+        let out = run_backlog(&repo, &["complete", "done-me", "--merged", "--dropped"]);
+        assert!(!out.status.success(), "both reason flags refuse");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("--merged|--dropped"),
+            "the both-flag refusal names the flags"
+        );
+
+        // `--merged` records the reason and lands it in `done`.
+        backlog_ok(&repo, &["complete", "done-me", "--merged"]);
         let item = reread_item(&repo, "done-me");
         assert_eq!(item.state, BacklogState::Done);
-        assert_eq!(item.reason, None, "a bare completion records no reason");
-
-        // The unrecorded completion is exactly what the lint flags.
-        let out = run_backlog(&repo, &["lint"]);
-        assert!(
-            !out.status.success(),
-            "an unrecorded done item is a lint finding"
+        assert_eq!(
+            item.reason,
+            Some(BacklogReason::Merged),
+            "--merged records `reason: merged`"
         );
-        assert!(String::from_utf8_lossy(&out.stderr).contains("done-me"));
+
+        // A recorded completion is not a lint finding.
+        assert!(
+            backlog_ok(&repo, &["lint"]).contains("no inconsistencies"),
+            "a done item with a recorded reason lints clean"
+        );
 
         testutil::remove(&repo);
     }
@@ -1611,8 +1714,9 @@ mod e2e {
                 "add", "dropped", "--body", "abandon", "--state", "next", "--rank", "10",
             ],
         );
-        // A hand-edited `doing` item: the claim is the only CLI path into it.
-        write_doing_item(&dir, "bare", 20);
+        // A hand-edited `done` item with no recorded reason: the only way a
+        // reason-less terminal item now exists (the CLI refuses to write one).
+        write_item(&dir, "bare", "---\nstate: done\nrank: 20\n---\nbare body\n");
 
         // `--dropped` records the abandonment reason and leaves the item in
         // `done` on the board (the file stays; the board includes `done`).
@@ -1645,18 +1749,12 @@ mod e2e {
             "the dropped item sits in the done bucket: {board}"
         );
 
-        // A bare `complete` records no reason: the lint's unrecorded-completion
-        // check still flags it, while the explicitly dropped item is clean.
-        backlog_ok(&repo, &["complete", "bare"]);
-        assert_eq!(
-            reread_item(&repo, "bare").reason,
-            None,
-            "a bare completion records no reason"
-        );
+        // A hand-edited done item with no recorded reason is a lint finding,
+        // while the explicitly dropped item is clean.
         let out = run_backlog(&repo, &["lint"]);
         assert!(
             !out.status.success(),
-            "the bare completion is still an unrecorded-completion finding"
+            "the hand-edited reason-less done item is an unrecorded-completion finding"
         );
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -1828,7 +1926,7 @@ mod e2e {
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("backlog item `dup` already exists"), "{err}");
 
-        for verb in ["rm", "promote", "complete"] {
+        for verb in ["rm", "promote"] {
             let out = run_backlog(&repo, &[verb, "missing"]);
             assert!(
                 !out.status.success(),
@@ -1840,6 +1938,19 @@ mod e2e {
                 "`{verb}` names the unknown id: {err}"
             );
         }
+
+        // `complete` requires a reason flag before it loads the item, so its
+        // unknown-id refusal is exercised with `--merged`.
+        let out = run_backlog(&repo, &["complete", "missing", "--merged"]);
+        assert!(
+            !out.status.success(),
+            "`complete` on an unknown id is refused"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("backlog item `missing` not found"),
+            "`complete` names the unknown id: {err}"
+        );
 
         testutil::remove(&repo);
     }
@@ -2211,12 +2322,12 @@ mod e2e {
         // `doing` whose id names no live registered project (hand-edited: the
         // claim is the only CLI path into `doing`).
         write_doing_item(&dir, "doing-x", 20);
-        // `done` with no recorded completion reason.
-        backlog_ok(
-            &repo,
-            &[
-                "add", "done-x", "--body", "d", "--state", "done", "--rank", "30",
-            ],
+        // `done` with no recorded completion reason (hand-edited: the CLI
+        // refuses to write a reason-less terminal item).
+        write_item(
+            &dir,
+            "done-x",
+            "---\nstate: done\nrank: 30\n---\ndone-x body\n",
         );
 
         let out = run_backlog(&repo, &["lint"]);

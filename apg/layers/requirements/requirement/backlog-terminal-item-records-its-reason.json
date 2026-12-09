@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-terminal-item-records-its-reason",
-  "body": "A terminal item records `reason: merged` or `reason: dropped`, a project merge writes `merged`, an explicit `apg backlog complete --dropped` writes `dropped`, and a dropped item stays on the board.",
+  "body": "A terminal item records `reason: merged` or `reason: dropped`; a project merge writes `merged`, `apg backlog complete --merged|--dropped` writes the chosen reason, and a dropped item stays on the board.",
   "properties": {
     "feature": "backlog-board"
   },
@@ -16,6 +16,11 @@
     {
       "kind": "driven-by",
       "source": "domain.service.backlog-project-integration",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
       "properties": {}
     }
   ]

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "backlog-promote-to-done-reason",
-  "body": "`promote` walks `later → next → now → doing → done` and changes only the state, so promoting a `doing` item straight to `done` leaves it terminal with `reason: None` — which the backlog lint flags as an unrecorded completion until the item is completed with a `merged` or `dropped` reason. A bare promotion deliberately invents no reason; upgrade — route `doing → done` through `complete` with a reason, or have the CLI set the reason — if a promoted terminal item must never be left unreasoned.",
+  "body": "`rust.apg.backlog.promote` (the pure transition) walks `later → next → now → doing → done` and changes only the state, so if called directly on a `doing` item it leaves the terminal item with `reason: None`. The CLI `apg backlog promote` (`backlog_promote`) REFUSES that `doing → done` crossing when the item records no reason, naming `apg backlog complete <id> --merged|--dropped`, so no CLI path leaves a promoted terminal item unreasoned; the `DoneWithoutReason` lint stays a hand-edited-queue repair diagnostic. The pure helper stays general for callers that supply a reason.",
   "properties": {},
   "out": [
     {

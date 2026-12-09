@@ -29,6 +29,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-doing-is-a-claim-only-destination",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-cli-done-path-records-a-reason",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-done-transition-requires-a-reason",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-terminal-item-records-its-reason",
+      "properties": {}
     }
   ],
   "in": [

@@ -815,13 +815,22 @@ to you (the project-lifecycle helpers below commit their own item change).
   queue order.
 - `promote <id>` — advance one state (`later` → `next` → `now` → `doing` →
   `done`; an item already `done` stays `done`).
-- `complete <id> [--dropped]` — land the item in `done`; `--dropped` records
-  `reason: dropped`, while a bare completion records no reason.
+- `complete <id> --merged|--dropped` — land the item in `done` with a required
+  reason: `--merged` records `reason: merged`, `--dropped` records
+  `reason: dropped`; a bare or both-flag completion refuses.
 - `sync` — bring the derived index in line with the item files (rebuilding only
   when stale or damaged); `rebuild` — force a full re-derivation.
 - `lint` — report the queue's inconsistencies as errors: a duplicate rank within
   a state, a `doing` item whose id names no live registered project, a `done`
   item without a recorded reason.
+
+No queue verb writes `doing` directly — `add --state doing`, `move … doing`, an
+`update --state doing` and a `promote` across `now → doing` all refuse, because
+an item enters `doing` only through `apg project start <id>` (its claim). Every
+other route into `done` follows the same requirement — `add --state done`, a
+`move` or `update` to `done` on an item that records no reason, and a `promote`
+across `doing → done` all refuse — so a `done` item without a recorded reason is
+reachable only by hand-editing its file, which `lint` reports.
 
 The suite mirrors the queue with `apg_backlog` (`view: "board"` or `"list"`),
 `apg_backlog_add`, `apg_backlog_move`, `apg_backlog_update`, `apg_backlog_rm`

@@ -91,13 +91,25 @@ fn parse_state(word: &str) -> Result<BacklogState> {
         })
 }
 
-/// The refusal for the claim-only `doing` destination: only `apg project start
-/// <id>` moves an item into `doing`, so no queue verb can leave a `doing` item
-/// without a live project behind it.
-fn doing_requires_claim(id: &str) -> anyhow::Error {
-    anyhow!(
-        "refused: `doing` is a claim-only destination — run `apg project start {id}` to claim item `{id}` (an item's id is its project name) and move it into `doing`."
-    )
+/// The refusal for a destination a queue verb may not write directly: only `apg
+/// project start <id>` moves an item into `doing`, and only a recorded reason
+/// (through `apg backlog complete <id> --merged|--dropped`) lands one in `done`.
+/// Returns `None` when the destination is allowed, so each verb keeps its own
+/// control flow.
+fn doing_requires_claim(
+    id: &str,
+    state: BacklogState,
+    reason: Option<BacklogReason>,
+) -> Option<anyhow::Error> {
+    match state {
+        BacklogState::Doing => Some(anyhow!(
+            "refused: `doing` is a claim-only destination — run `apg project start {id}` to claim item `{id}` (an item's id is its project name) and move it into `doing`."
+        )),
+        BacklogState::Done if reason.is_none() => Some(anyhow!(
+            "refused: `done` requires a recorded reason — run `apg backlog complete {id} --merged|--dropped` to land item `{id}` in `done`."
+        )),
+        _ => None,
+    }
 }
 
 /// Refuses an id that is not a single, traversal-free file stem: the id is the
@@ -166,8 +178,8 @@ fn backlog_add(args: &[String]) -> Result<()> {
         Some(word) => parse_state(&word)?,
         None => BacklogState::Later,
     };
-    if state == BacklogState::Doing {
-        return Err(doing_requires_claim(id));
+    if let Some(err) = doing_requires_claim(id, state, None) {
+        return Err(err);
     }
     let body = p
         .get("body")
@@ -215,9 +227,6 @@ fn backlog_move(args: &[String]) -> Result<()> {
     };
     validate_id(id)?;
     let state = parse_state(state_word)?;
-    if state == BacklogState::Doing {
-        return Err(doing_requires_claim(id));
-    }
     let queue = Queue::resolve()?;
     let items = load_dir(&queue.dir)?;
     let item = items
@@ -225,6 +234,9 @@ fn backlog_move(args: &[String]) -> Result<()> {
         .find(|item| item.id.as_str() == id.as_str())
         .cloned()
         .ok_or_else(|| anyhow!("backlog item `{id}` not found"))?;
+    if let Some(err) = doing_requires_claim(id, state, item.reason) {
+        return Err(err);
+    }
     // The destination bucket in queue order, excluding the item being moved.
     let dest: Vec<&BacklogItem> = ordered(&items)
         .into_iter()
@@ -306,8 +318,8 @@ fn backlog_update(args: &[String]) -> Result<()> {
     }
     if let Some(word) = p.get("state") {
         let state = parse_state(&word)?;
-        if state == BacklogState::Doing {
-            return Err(doing_requires_claim(id));
+        if let Some(err) = doing_requires_claim(id, state, item.reason) {
+            return Err(err);
         }
         item.state = state;
     }
@@ -371,10 +383,12 @@ fn backlog_promote(args: &[String]) -> Result<()> {
     validate_id(id)?;
     let queue = Queue::resolve()?;
     let item = load_item(&queue.dir, id)?;
-    if item.state == BacklogState::Now {
-        return Err(doing_requires_claim(id));
-    }
     let promoted = promote(&item);
+    if promoted.state != item.state
+        && let Some(err) = doing_requires_claim(id, promoted.state, item.reason)
+    {
+        return Err(err);
+    }
     write_item(&queue.dir, &promoted)?;
     refresh_index(&queue)?;
     println!(
@@ -384,20 +398,27 @@ fn backlog_promote(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `apg backlog complete <id> [--dropped]` — land the item in `done`. A bare
-/// completion records no reason (the lint's unrecorded-completion check then
-/// flags it); `--dropped` records `reason: dropped`, so an explicit abandonment
-/// stays distinguishable from an unrecorded one.
+/// `apg backlog complete <id> --merged|--dropped` — land the item in `done`,
+/// recording exactly one reason: `--merged` records `reason: merged`,
+/// `--dropped` records `reason: dropped`. A bare, both-flag, or unknown
+/// completion refuses before any file is written, so a reason-less terminal
+/// item is reachable only by a hand-edited queue (which the lint flags).
 fn backlog_complete(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
-        bail!("usage: apg backlog complete <id> [--dropped]");
+        bail!("usage: apg backlog complete <id> --merged|--dropped");
+    };
+    let reason = match (p.has("merged"), p.has("dropped")) {
+        (true, false) => BacklogReason::Merged,
+        (false, true) => BacklogReason::Dropped,
+        _ => bail!(
+            "usage: apg backlog complete <id> --merged|--dropped (exactly one completion reason is required)"
+        ),
     };
     validate_id(id)?;
     let queue = Queue::resolve()?;
     let item = load_item(&queue.dir, id)?;
-    let reason = p.has("dropped").then_some(BacklogReason::Dropped);
-    let done = complete(&item, reason);
+    let done = complete(&item, Some(reason));
     write_item(&queue.dir, &done)?;
     refresh_index(&queue)?;
     println!("Completed backlog item `{id}`");
