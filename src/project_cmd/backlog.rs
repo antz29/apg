@@ -5,10 +5,12 @@
 //! the queue is tracked (durable mode), leaving a gitignored (local-mode) item
 //! as a branch-local edit with no commit.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::backlog::types::BacklogType;
 use crate::backlog::{
     BacklogItem, BacklogReason, BacklogState, complete, load_dir, unfinished_depends_on,
 };
@@ -85,7 +87,7 @@ fn write_item(main_apg_root: &Path, item: &BacklogItem, msg: &str) -> Result<()>
 pub fn claim(main_apg_root: &Path, id: &str) -> Result<()> {
     let mut item = load_item(main_apg_root, id).with_context(|| {
         format!(
-            "`apg project start {id}` claims backlog item `{id}` — the item id is the project name, read from the queue at `apg/backlog/{id}.md`. Fix: add it to the `now` bucket first (`apg backlog add {id} --state now`), then re-run `apg project start {id}`."
+            "`apg project start {id}` claims backlog item `{id}` — the item id is the project name, read from the queue at `apg/backlog/{id}.md`. Fix: add it to the `now` bucket first (`apg backlog add {id} --kind <stem> --state now`), then re-run `apg project start {id}`."
         )
     })?;
     if item.state == BacklogState::Doing {
@@ -118,6 +120,42 @@ pub fn find_linked(main_apg_root: &Path, project: &str) -> Result<Option<String>
         .into_iter()
         .find(|item| item.state == BacklogState::Doing && item.id == project)
         .map(|item| item.id))
+}
+
+/// The merge gate: refuses a project whose linked `doing` item may not land by
+/// `apg project merge`. The item's `kind` must name a definition in `types`
+/// whose `merge` is `true`; an absent kind, a kind with no definition, and a
+/// `merge: false` definition (a spike) are each refused with the project, item,
+/// kind and fix. Reads nothing from `apg/types/` — the definition set is the
+/// caller's, built from the main checkout — so this stays a resolve-and-check.
+/// `project_merge_at` refuses a missing or other-state linked item before
+/// calling this, so the `None` arm is unreachable in the merge path and returns
+/// `Ok` rather than duplicating that refusal.
+pub fn merging_kind(
+    main_apg_root: &Path,
+    project: &str,
+    types: &HashMap<String, BacklogType>,
+) -> Result<()> {
+    let Some(id) = find_linked(main_apg_root, project)? else {
+        return Ok(());
+    };
+    let item = load_item(main_apg_root, &id)?;
+    let Some(kind) = item.kind.as_deref() else {
+        bail!(
+            "refused: backlog item `{id}` (project `{project}`) names no kind — `apg/backlog/{id}.md` has no `kind:` line, and every item must name a type definition before `apg project merge {project}` can land it. Fix: set one (`apg backlog update {id} --kind <stem>`), then re-run `apg project merge {project}`."
+        );
+    };
+    let Some(definition) = types.get(kind) else {
+        bail!(
+            "refused: backlog item `{id}` (project `{project}`) names kind `{kind}`, which has no definition in the main checkout's `apg/types/` directory (no `{kind}.md`). Fix: add `apg/types/{kind}.md` (front-matter `merge: true` or `merge: false`), or change the item's kind (`apg backlog update {id} --kind <stem>`), then re-run `apg project merge {project}`."
+        );
+    };
+    if !definition.merge {
+        bail!(
+            "refused: backlog item `{id}` (project `{project}`) is kind `{kind}`, whose definition (`apg/types/{kind}.md`) is `merge: false` — an item of that kind reaches `done` through `apg backlog complete {id}` alone and never `apg project merge {project}`. Fix: complete it (`apg backlog complete {id} --dropped`), or change its kind to a merging one (`apg backlog update {id} --kind <stem>`)."
+        );
+    }
+    Ok(())
 }
 
 /// Releases the item whose id is the project name back to its stored release

@@ -1260,11 +1260,15 @@ fn warm_run(repo_dir: &Path, home: &Path, args: &[&str]) -> std::process::Output
 /// ignores/untracks the item; a durable fixture keeps it tracked. Works on the
 /// bare repo dir the CLI fixtures use.
 fn seed_start_item_at(dir: &Path, id: &str) {
+    // The item's `kind: feature` must resolve against a definition committed on
+    // main, so the merge kind gate accepts it; seed the defaults into this same
+    // commit so main stays clean.
+    apg::backlog::types::seed_default_types(dir).unwrap();
     let backlog = dir.join(specs::LAYOUT).join("backlog");
     std::fs::create_dir_all(&backlog).unwrap();
     std::fs::write(
         backlog.join(format!("{id}.md")),
-        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+        format!("---\nstate: now\nrank: 10\nkind: feature\n---\n{id} body\n"),
     )
     .unwrap();
     warm_commit_all(dir, &format!("seed backlog item {id}"));
@@ -1277,26 +1281,36 @@ fn seed_start_item(repo: &Repo, id: &str) {
 
 /// Seeds the backlog item whose id is the project name for a fixture whose
 /// local backlog layout is ALREADY healed (a committed `apg/backlog/`
-/// gitignore entry + `durable: false`): the item is written untracked+ignored
-/// with no commit, so `apg project start`'s layout self-heal and claim add no
-/// commit and main's HEAD — and its fresh scan — stay put.
+/// gitignore entry + `durable: false`): the `kind: feature` type definitions
+/// are committed on main first, then the item is written untracked+ignored with
+/// no commit of its own, so `apg project start`'s layout self-heal and claim add
+/// no commit and main's HEAD — and its fresh scan — stay put.
 fn seed_start_item_ignored(repo: &Repo, id: &str) {
+    // The `kind: feature` definition is committed on main first (so it is
+    // clean and the branch inherits it), then the item is written untracked:
+    // only the item stays uncommitted.
+    apg::backlog::types::seed_default_types(&repo.root).unwrap();
+    warm_commit_all(&repo.root, "seed backlog types");
     let backlog = repo.apg_root().join("backlog");
     std::fs::create_dir_all(&backlog).unwrap();
     std::fs::write(
         backlog.join(format!("{id}.md")),
-        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+        format!("---\nstate: now\nrank: 10\nkind: feature\n---\n{id} body\n"),
     )
     .unwrap();
 }
 
 /// [`seed_start_item_ignored`] over a bare repo dir (the CLI fixtures).
 fn seed_start_item_ignored_at(dir: &Path, id: &str) {
+    // Definition committed first, item untracked (see
+    // [`seed_start_item_ignored`]).
+    apg::backlog::types::seed_default_types(dir).unwrap();
+    warm_commit_all(dir, "seed backlog types");
     let backlog = dir.join(specs::LAYOUT).join("backlog");
     std::fs::create_dir_all(&backlog).unwrap();
     std::fs::write(
         backlog.join(format!("{id}.md")),
-        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+        format!("---\nstate: now\nrank: 10\nkind: feature\n---\n{id} body\n"),
     )
     .unwrap();
 }
@@ -1328,11 +1342,14 @@ fn durable_scratch(tag: &str, item: &str, state: &str) -> (PathBuf, PathBuf, Pat
         ),
     )
     .unwrap();
+    // The tracked item's `kind: feature` resolves against the default
+    // definitions committed in this same fixture commit.
+    apg::backlog::types::seed_default_types(&repo_dir).unwrap();
     let backlog = repo_dir.join(specs::LAYOUT).join("backlog");
     std::fs::create_dir_all(&backlog).unwrap();
     std::fs::write(
         backlog.join(format!("{item}.md")),
-        format!("---\nstate: {state}\nrank: 10\n---\n{item} body\n"),
+        format!("---\nstate: {state}\nrank: 10\nkind: feature\n---\n{item} body\n"),
     )
     .unwrap();
     warm_commit_all(&repo_dir, "durable backlog fixture");
@@ -1748,10 +1765,10 @@ mod e2e {
         );
         repo.commit_all("seed code");
         // start seeds the branch from main's scan, so main must be scanned.
+        seed_start_item(&repo, "foo");
         start_scan(&repo.root).unwrap();
 
         // Start claims the positional backlog item, so seed it.
-        seed_start_item(&repo, "foo");
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         assert_eq!(wt, repo.project_worktree_dir("foo").canonicalize().unwrap());
         assert!(wt.is_dir());
@@ -1819,9 +1836,9 @@ mod e2e {
         main_repo.set_head("refs/heads/trunk").unwrap();
         // start copies main's scan, so scan after the rename (the sha is
         // unchanged, but scan on the checkout's current HEAD).
+        seed_start_item(&repo, "foo");
         start_scan(&repo.root).unwrap();
 
-        seed_start_item(&repo, "foo");
         let _wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let head = main_repo.head().unwrap().peel_to_commit().unwrap();
         let branch = main_repo
@@ -2028,8 +2045,8 @@ mod e2e {
         repo.write(".gitignore", "apg/.trans/\n");
         repo.commit_all("drop worktrees ignore");
         // start seeds from main's scan, so main needs a fresh scan.
-        start_scan(&repo.root).unwrap();
         seed_start_item(&repo, "foo");
+        start_scan(&repo.root).unwrap();
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         assert!(wt.is_dir());
         // The entries are back in the main checkout's .gitignore — committed,
@@ -2058,8 +2075,8 @@ mod e2e {
         );
         repo2.write(".gitignore", "apg/.trans/\napg/.worktrees/\n");
         repo2.commit_all("drop scratch ignore");
-        start_scan(&repo2.root).unwrap();
         seed_start_item(&repo2, "foo");
+        start_scan(&repo2.root).unwrap();
         let before = testutil::commit_count(&repo2.root);
         let wt2 = project_start_at(&repo2.apg_root(), "foo").unwrap();
         assert!(wt2.is_dir());
@@ -2095,8 +2112,8 @@ mod e2e {
         let main_scratch = repo.root.join(specs::LAYOUT).join(specs::SCRATCH);
         std::fs::remove_dir_all(&main_scratch).unwrap();
         // start seeds from main's scan, so main needs a fresh scan.
-        start_scan(&repo.root).unwrap();
         seed_start_item(&repo, "foo");
+        start_scan(&repo.root).unwrap();
         let before = testutil::commit_count(&repo.root);
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         assert!(wt.is_dir());
@@ -2131,8 +2148,8 @@ mod e2e {
         repo2.write(".gitignore", "apg/.trans/\napg/.worktrees/\n");
         std::fs::remove_dir_all(repo2.root.join(specs::LAYOUT).join(specs::SCRATCH)).unwrap();
         repo2.commit_all("drop scratch ignore");
-        start_scan(&repo2.root).unwrap();
         seed_start_item(&repo2, "foo");
+        start_scan(&repo2.root).unwrap();
         let before2 = testutil::commit_count(&repo2.root);
         let wt2 = project_start_at(&repo2.apg_root(), "foo").unwrap();
         assert!(wt2.is_dir());
@@ -2218,8 +2235,8 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         set_layout_version(&repo, Some(&patch_shifted_version()));
-        start_scan(&repo.root).unwrap();
         seed_start_item(&repo, "foo");
+        start_scan(&repo.root).unwrap();
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         assert!(wt.is_dir(), "same major.minor must proceed");
         testutil::remove(&repo);
@@ -2245,10 +2262,10 @@ mod e2e {
         repo.commit_all("seed code");
 
         // Main must carry a fresh scan: start seeds the branch from it.
+        seed_start_item(&repo, "foo");
         start_scan_locked(&repo.root).unwrap();
 
         // start -> worktree + branch + branch DB (payload has only Store).
-        seed_start_item(&repo, "foo");
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
 
@@ -2454,6 +2471,7 @@ mod e2e {
         // A main-checkout scan first: the "untouched" assertions compare
         // against a real main DB (its database rows must not move during
         // in-worktree operation).
+        seed_start_item(&repo, "round-trip");
         start_scan_locked(&repo.root).unwrap();
         let main_apg = repo.apg_root();
         let main_db = artifacts::ArtifactDb::open(&main_apg).unwrap();
@@ -2467,7 +2485,6 @@ mod e2e {
         // DB. The worktree lives INSIDE main's apg/ (at
         // <main>/apg/.worktrees/round-trip), so walk-up discovery has a real
         // choice to make — the worktree's own apg/ vs main's apg/ above it.
-        seed_start_item(&repo, "round-trip");
         let wt = project_start_at(&repo.apg_root(), "round-trip").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         assert!(wt.is_dir());
@@ -3207,9 +3224,9 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "strength");
         start_scan_locked(&repo.root).unwrap();
 
-        seed_start_item(&repo, "strength");
         let wt = project_start_at(&repo.apg_root(), "strength").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
 
@@ -3520,13 +3537,13 @@ mod e2e {
         // Main must carry a fresh scan: each start seeds from it. The first
         // start's merge-driver self-heal commits `.gitattributes` on main, so
         // main is re-scanned between the two starts.
+        seed_start_item(&repo, "fail");
         start_scan_locked(&repo.root).unwrap();
 
         // Refusal path first (AC-b): a merge of a project whose verify gate
         // fails — a planned node that the branch scan never realized — must
         // refuse before anything is merged, leaving the worktree, the branch,
         // and the main checkout untouched.
-        seed_start_item(&repo, "fail");
         let wt = project_start_at(&repo.apg_root(), "fail").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         // A transient plan carrying an unrealized planned node makes the
@@ -3603,8 +3620,8 @@ mod e2e {
         // rebuilds main, and then cleans up after itself. Re-scan main first:
         // the start above committed the `.gitattributes` self-heal on main,
         // advancing it past the recorded scan.
-        start_scan_locked(&repo.root).unwrap();
         seed_start_item(&repo, "test");
+        start_scan_locked(&repo.root).unwrap();
         let wt = project_start_at(&repo.apg_root(), "test").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
@@ -7485,6 +7502,7 @@ mod e2e {
 
         // Main must carry a fresh scan: `project start` seeds the branch DB
         // from it, and the merge rebuild re-scans main.
+        seed_start_item_at(&repo_dir, "agents");
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
             scan.status.success(),
@@ -7492,7 +7510,6 @@ mod e2e {
             String::from_utf8_lossy(&scan.stderr)
         );
 
-        seed_start_item_at(&repo_dir, "agents");
         let start = warm_run(&repo_dir, &home, &["project", "start", "agents"]);
         assert!(
             start.status.success(),
@@ -7694,6 +7711,7 @@ mod e2e {
                 &testutil::code_payload(MOD, FILE, &["Store"]),
             );
             repo.commit_all("seed code");
+            seed_start_item(&repo, "demo");
             start_scan(&repo.root).unwrap();
             seed_main_cache(&repo.apg_root());
             assert!(
@@ -7704,7 +7722,6 @@ mod e2e {
             let main_cache = repo.apg_root().join(specs::TRANS).join("cache");
             let main_contents = tree_contents(&main_cache);
 
-            seed_start_item(&repo, "demo");
             let wt = project_start_at_with(&repo.apg_root(), "demo", Some(policy)).unwrap();
             let wt_cache = wt.join(specs::LAYOUT).join(specs::TRANS).join("cache");
             assert!(
@@ -7742,12 +7759,12 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "demo");
         start_scan(&repo.root).unwrap();
         seed_main_cache(&repo.apg_root());
         let main_cache = repo.apg_root().join(specs::TRANS).join("cache");
         assert!(main_cache.is_dir(), "the fixture must seed main's cache");
 
-        seed_start_item(&repo, "demo");
         let wt = project_start_at_with(&repo.apg_root(), "demo", Some("skip")).unwrap();
         let wt_cache = wt.join(specs::LAYOUT).join(specs::TRANS).join("cache");
         assert!(
@@ -8097,9 +8114,9 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "owned");
         start_scan(&repo.root).unwrap();
 
-        seed_start_item(&repo, "owned");
         let out = testutil::ApgCommand::new(&["project", "start", "owned"])
             .cwd(&repo.root)
             .env("APG_CALLER_SESSION", "session-xyz")
@@ -8227,6 +8244,7 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "beta");
         start_scan(&repo.root).unwrap();
 
         let reg_path = registry_path_of(&repo);
@@ -8253,7 +8271,6 @@ mod e2e {
             "the planted bytes must not decode as a registry row"
         );
 
-        seed_start_item(&repo, "beta");
         let out = testutil::ApgCommand::new(&["project", "start", "beta"])
             .cwd(&repo.root)
             .output();
@@ -8320,6 +8337,7 @@ mod e2e {
             ),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "reg-merge");
         start_scan_locked(&repo.root).unwrap();
 
         // The built-in `main` row must survive the project's removal.
@@ -8332,7 +8350,6 @@ mod e2e {
             .unwrap();
         }
 
-        seed_start_item(&repo, "reg-merge");
         let wt = project_start_at(&repo.apg_root(), "reg-merge").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         layers::write_project(&wt_apg, &apg_projects_tier_nodes(), &[]).unwrap();
@@ -8387,9 +8404,9 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "doomed");
         start_scan(&repo.root).unwrap();
 
-        seed_start_item(&repo, "doomed");
         project_start_at(&repo.apg_root(), "doomed").unwrap();
         {
             let reg = registry::Registry::open(&registry_path_of(&repo)).unwrap();
@@ -8544,9 +8561,9 @@ mod e2e {
             &testutil::code_payload(MOD, FILE, &["Store"]),
         );
         repo.commit_all("seed code");
+        seed_start_item(&repo, "live");
         start_scan_locked(&repo.root).unwrap();
 
-        seed_start_item(&repo, "live");
         let wt = project_start_at(&repo.apg_root(), "live").unwrap();
         // A stale row no worktree backs: reconstruct must drop it.
         {
@@ -9769,8 +9786,12 @@ mod e2e {
 
         let item_path = repo.apg_root().join("backlog").join("foo.md");
         let item_markdown = |state: &str, bucket: Option<&str>| match bucket {
-            Some(b) => format!("---\nstate: {state}\nrank: 10\nbucket: {b}\n---\nfoo body\n"),
-            None => format!("---\nstate: {state}\nrank: 10\n---\nfoo body\n"),
+            Some(b) => {
+                format!(
+                    "---\nstate: {state}\nrank: 10\nkind: feature\nbucket: {b}\n---\nfoo body\n"
+                )
+            }
+            None => format!("---\nstate: {state}\nrank: 10\nkind: feature\n---\nfoo body\n"),
         };
         assert_ne!(
             git2::Repository::open(&wt)
@@ -10013,6 +10034,275 @@ mod e2e {
         assert!(msg.contains("apg project delete foo"), "{msg}");
         assert!(msg.contains("apg project start foo"), "{msg}");
         assert_untouched(&main_tip);
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // phase-06 tasks 4/5 (e2e): the kind gate refuses a `merge: false` kind
+    // (a spike) and a kind with no `apg/types/` definition before the default
+    // branch is touched, and a spike reaches `done` through `apg backlog
+    // complete` alone — never through a merge landing.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_refuses_a_spike_and_an_undefined_kind() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-kind-gate-spike");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // A merge-strength-valid spec plus a verify-passing plan (no planned
+        // node, no feedback): verify and merge-strength pass, so the kind gate
+        // is the refusal each case below actually reaches.
+        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
+        write_plan(
+            &wt_apg,
+            &plan_path,
+            "foo",
+            &[
+                Record::Plan {
+                    fqn: "foo/plan".into(),
+                    title: "Foo plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the kind gate".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "foo/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".into(),
+                    title: "touch go.fixture.mod.Store".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Store".into(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
+
+        // The item stays `doing` so the linked-item guard cannot preempt the
+        // kind gate; local mode's claim self-heal makes it gitignored, so each
+        // kind rewrite below never dirties main.
+        let item_path = repo.apg_root().join("backlog").join("foo.md");
+        let item_markdown = |kind: &str| {
+            format!("---\nstate: doing\nrank: 10\nkind: {kind}\nbucket: now\n---\nfoo body\n")
+        };
+        let main_tip = repo.head_sha();
+        let assert_untouched = |tip: &str| {
+            assert_eq!(
+                repo.head_sha(),
+                tip,
+                "a refused merge must not move the default branch"
+            );
+            assert!(repo.is_clean(), "the main checkout must stay clean");
+            assert_project_present(&repo, "foo");
+            assert!(
+                wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+                "the branch DB must remain for the retry"
+            );
+        };
+
+        // (a) A spike is `merge: false`: refused before the default branch is
+        // touched, naming the project, item and kind with the complete/update
+        // fix.
+        std::fs::write(&item_path, item_markdown("spike")).unwrap();
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("project `foo`"), "{msg}");
+        assert!(msg.contains("backlog item `foo`"), "{msg}");
+        assert!(msg.contains("kind `spike`"), "{msg}");
+        assert!(msg.contains("merge: false"), "{msg}");
+        assert!(msg.contains("apg backlog complete foo"), "{msg}");
+        assert!(msg.contains("apg backlog update foo"), "{msg}");
+        assert_untouched(&main_tip);
+
+        // (b) A kind with no `apg/types/<kind>.md` definition is likewise
+        // refused before main is touched, naming the stem and the fix.
+        std::fs::write(&item_path, item_markdown("ghost")).unwrap();
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("project `foo`"), "{msg}");
+        assert!(msg.contains("backlog item `foo`"), "{msg}");
+        assert!(msg.contains("kind `ghost`"), "{msg}");
+        assert!(msg.contains("apg/types/"), "{msg}");
+        assert!(msg.contains("apg backlog update foo"), "{msg}");
+        assert_untouched(&main_tip);
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild/CLI); run via cargo test-e2e"]
+    fn a_spike_reaches_done_through_complete_alone() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-kind-gate-complete");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // Verify and merge-strength pass, so the merge is refused by the kind
+        // gate (step 1) and then by the no-longer-`doing` item (step 4) — never
+        // by those earlier gates.
+        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
+        write_plan(
+            &wt_apg,
+            &plan_path,
+            "foo",
+            &[
+                Record::Plan {
+                    fqn: "foo/plan".into(),
+                    title: "Foo plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the spike completion".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "foo/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".into(),
+                    title: "touch go.fixture.mod.Store".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Store".into(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
+
+        let item_path = repo.apg_root().join("backlog").join("foo.md");
+        let main_tip = repo.head_sha();
+        let assert_untouched = |tip: &str| {
+            assert_eq!(
+                repo.head_sha(),
+                tip,
+                "a refused merge must not move the default branch"
+            );
+            assert!(repo.is_clean(), "the main checkout must stay clean");
+            assert_project_present(&repo, "foo");
+            assert!(
+                wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+                "the branch DB must remain for the retry"
+            );
+        };
+
+        // (1) The claimed item is a spike (`merge: false`), so the merge
+        // refuses before the default branch is touched.
+        std::fs::write(
+            &item_path,
+            "---\nstate: doing\nrank: 10\nkind: spike\nbucket: now\n---\nfoo body\n",
+        )
+        .unwrap();
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("kind `spike`"), "{msg}");
+        assert!(msg.contains("merge: false"), "{msg}");
+        assert!(msg.contains("apg backlog complete foo"), "{msg}");
+        assert_untouched(&main_tip);
+
+        // (2) The spike reaches `done` through the CLI's complete verb alone.
+        // The item is gitignored (local mode), so this writes it with no commit
+        // and leaves main clean.
+        let complete = testutil::ApgCommand::new(&["backlog", "complete", "foo", "--dropped"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            complete.status.success(),
+            "backlog complete: {}{}",
+            String::from_utf8_lossy(&complete.stdout),
+            String::from_utf8_lossy(&complete.stderr)
+        );
+
+        // (3) The item lands in `done` with its reason recorded.
+        let completed = apg::backlog::BacklogItem::parse(
+            &item_path,
+            &std::fs::read_to_string(&item_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(completed.state, apg::backlog::BacklogState::Done);
+        assert_eq!(completed.reason, Some(apg::backlog::BacklogReason::Dropped));
+        assert!(
+            repo.is_clean(),
+            "the completed local item stays gitignored, leaving main clean"
+        );
+
+        // (4) The merge still never lands it: the item is no longer `doing`,
+        // and the spike path has already reached `done` through complete alone.
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("no linked backlog item in state doing"),
+            "{msg}"
+        );
+        assert_untouched(&main_tip);
+
         testutil::remove(&repo);
     }
 }

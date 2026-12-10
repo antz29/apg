@@ -54,7 +54,11 @@ pub(crate) fn project_merge(args: &[String]) -> anyhow::Result<()> {
 /// rebuilt code universe (a no-op planned set), so a rebuild that omitted a
 /// claimed code FQN cannot land a spec-violating index, and the rebuilt graph is
 /// then guarded ([`post_rebuild_guard`]): it must be fresh for the merged HEAD
-/// and must still carry every `Language` root the branch graph carried. After
+/// and must still carry every `Language` root the branch graph carried. The
+/// kind gate refuses a linked backlog item whose kind is absent, names no
+/// `apg/types/` definition, or resolves to a `merge: false` definition (a spike
+/// reaches `done` through `apg backlog complete` alone) before the default
+/// branch is touched. After
 /// the verify gate → merge-strength validation → merge → rebuild + post-rebuild
 /// validation succeed, the
 /// merged project cleans up after itself: its worktree is removed, its branch
@@ -221,7 +225,7 @@ pub fn project_merge_at(
                 // project (which still holds the name `apg project start`
                 // refuses) and re-claim.
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => anyhow::bail!(
-                    "refused: project `{name}` has no linked backlog item — `apg/backlog/{name}.md` is missing, and every live project holds the item whose id is its name in state doing (its claim). Fix: restore item `{name}` to the queue (`apg backlog add {name} --state now`), then release the project with `apg project delete {name}` and re-claim it with `apg project start {name}`."
+                    "refused: project `{name}` has no linked backlog item — `apg/backlog/{name}.md` is missing, and every live project holds the item whose id is its name in state doing (its claim). Fix: restore item `{name}` to the queue (`apg backlog add {name} --kind <stem> --state now`), then release the project with `apg project delete {name}` and re-claim it with `apg project start {name}`."
                 ),
                 // Unreadable for another reason: a named failure, never one of
                 // the two item-fault shapes.
@@ -232,6 +236,21 @@ pub fn project_merge_at(
             }
         }
     };
+    // Kind gate: the linked `doing` item's kind must resolve to a main-checkout
+    // `apg/types/<kind>.md` definition whose `merge` is `true`. An absent or
+    // undefined kind, or a `merge: false` kind (a spike), is refused here — after
+    // the verify gate and merge-strength validation, before the default branch is
+    // touched. The definition set is built from the main checkout's `apg/types/`
+    // (a malformed definition's parse error propagates rather than being
+    // skipped), so the gate fails closed.
+    let type_root = &identity.main_root;
+    let types_dir = crate::backlog::types::type_dir(type_root);
+    let mut defined = std::collections::HashMap::new();
+    for stem in crate::backlog::types::load_types(&types_dir)? {
+        let definition = crate::backlog::types::load_type(type_root, &stem)?;
+        defined.insert(stem, definition);
+    }
+    super::backlog::merging_kind(main_apg_root, name, &defined)?;
     let completion_tracked = completion.as_ref().is_some_and(|(id, _)| {
         !git::path_is_ignored(
             &identity.main_root,

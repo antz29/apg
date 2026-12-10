@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-merge-refuses-a-non-merging-kind",
+  "body": "`apg project merge` refuses a project whose linked item's kind carries `merge: false` or names no type definition, so such an item reaches `done` through `apg backlog complete` alone.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-project-integration",
+      "properties": {}
+    }
+  ]
+}

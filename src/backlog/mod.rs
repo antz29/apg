@@ -128,6 +128,9 @@ pub struct BacklogItem {
     pub reason: Option<BacklogReason>,
     /// The ids of the items this one waits on, in file order.
     pub depends_on: Vec<String>,
+    /// The type definition stem (`apg/types/<kind>.md`) naming the item's kind.
+    /// `None` for a legacy item with no `kind:` line.
+    pub kind: Option<String>,
 }
 
 impl BacklogItem {
@@ -159,6 +162,7 @@ impl BacklogItem {
         let mut rank = None;
         let mut bucket = None;
         let mut reason = None;
+        let mut kind = None;
         let mut depends_on = Vec::new();
         let mut body_started = false;
         let mut body_lines = Vec::new();
@@ -193,6 +197,7 @@ impl BacklogItem {
                     })?)
                 }
                 "reason" => reason = Some(BacklogReason::parse(value)?),
+                "kind" => kind = Some(value.to_string()),
                 "bucket" => bucket = Some(BacklogState::parse(value)?),
                 "depends-on" => depends_on = parse_depends_on(path, value)?,
                 // A legacy `project:` line is tolerated and ignored: the item id
@@ -227,13 +232,14 @@ impl BacklogItem {
             bucket,
             reason,
             depends_on,
+            kind,
         })
     }
 
     /// Renders the item to its canonical markdown: the metadata block (state,
-    /// rank, then bucket and reason only when set, then `depends-on` only when
-    /// the list is non-empty) fenced by two `---` lines, the body verbatim, and
-    /// one trailing newline.
+    /// rank, then `kind` when set, then bucket and reason only when set, then
+    /// `depends-on` only when the list is non-empty) fenced by two `---` lines,
+    /// the body verbatim, and one trailing newline.
     pub fn render(&self) -> String {
         let mut out = String::new();
         out.push_str("---\n");
@@ -241,6 +247,11 @@ impl BacklogItem {
         out.push_str(self.state.as_str());
         out.push('\n');
         out.push_str(&format!("rank: {}\n", self.rank));
+        if let Some(kind) = &self.kind {
+            out.push_str("kind: ");
+            out.push_str(kind);
+            out.push('\n');
+        }
         if let Some(bucket) = self.bucket {
             out.push_str("bucket: ");
             out.push_str(bucket.as_str());
@@ -604,6 +615,13 @@ pub enum LintFinding {
         /// The named dependency id the queue does not carry.
         missing: String,
     },
+    /// An item's `kind` is absent, or names no definition under `apg/types/`.
+    UnknownKind {
+        /// The offending item.
+        item_id: String,
+        /// The kind stem the item names, or `None` when it has no `kind:` line.
+        kind: Option<String>,
+    },
 }
 
 impl LintFinding {
@@ -617,6 +635,7 @@ impl LintFinding {
             LintFinding::DependsOnSelfEdge { .. } => 3,
             LintFinding::DependsOnCycle { .. } => 4,
             LintFinding::DependsOnDangling { .. } => 5,
+            LintFinding::UnknownKind { .. } => 6,
         }
     }
 
@@ -628,13 +647,15 @@ impl LintFinding {
             | LintFinding::DoneWithoutReason { item_id }
             | LintFinding::DependsOnSelfEdge { item_id }
             | LintFinding::DependsOnCycle { item_id, .. }
-            | LintFinding::DependsOnDangling { item_id, .. } => item_id,
+            | LintFinding::DependsOnDangling { item_id, .. }
+            | LintFinding::UnknownKind { item_id, .. } => item_id,
         }
     }
 }
 
-/// Scans `items` against the live registered project names `live_projects` and
-/// returns every inconsistency, ordered by finding kind then item id.
+/// Scans `items` against the live registered project names `live_projects`,
+/// the defined backlog kind stems `defined_kinds`, and returns every
+/// inconsistency, ordered by finding kind then item id.
 ///
 /// The checks are:
 ///
@@ -649,11 +670,18 @@ impl LintFinding {
 ///   this finding, never the one-element cycle [`dependency_cycle`] also sees;
 /// - **`depends-on` cycle** — [`dependency_cycle`] finds a path back to the
 ///   item over the rest of the queue, reported verbatim;
-/// - **dangling `depends-on` id** — an id no item in `items` carries.
+/// - **dangling `depends-on` id** — an id no item in `items` carries;
+/// - **absent or undefined kind** — an item whose `kind` is `None`, or names a
+///   stem not in `defined_kinds` (the stems defined under `apg/types/`).
 ///
-/// Purely in-memory: the caller supplies the item set and the live project
-/// names, and nothing here reads a file, registry or database.
-pub fn lint(items: &[BacklogItem], live_projects: &HashSet<String>) -> Vec<LintFinding> {
+/// Purely in-memory: the caller supplies the item set, the live project names
+/// and the defined kind set, and nothing here reads a file, registry or
+/// database.
+pub fn lint(
+    items: &[BacklogItem],
+    live_projects: &HashSet<String>,
+    defined_kinds: &HashSet<String>,
+) -> Vec<LintFinding> {
     let mut findings = Vec::new();
     for (i, item) in items.iter().enumerate() {
         // A rank collision only counts within one state; the same rank in two
@@ -677,6 +705,18 @@ pub fn lint(items: &[BacklogItem], live_projects: &HashSet<String>) -> Vec<LintF
         if item.state == BacklogState::Done && item.reason.is_none() {
             findings.push(LintFinding::DoneWithoutReason {
                 item_id: item.id.clone(),
+            });
+        }
+        // An absent kind or a stem with no `apg/types/` definition is itself an
+        // inconsistency: the item names a type the queue cannot resolve.
+        let kind_defined = item
+            .kind
+            .as_ref()
+            .is_some_and(|kind| defined_kinds.contains(kind));
+        if !kind_defined {
+            findings.push(LintFinding::UnknownKind {
+                item_id: item.id.clone(),
+                kind: item.kind.clone(),
             });
         }
         // A self-edge is the precise finding, so an item naming itself reports
@@ -714,16 +754,20 @@ pub fn lint(items: &[BacklogItem], live_projects: &HashSet<String>) -> Vec<LintF
 ///
 /// Loads every item from the backlog directory `backlog_dir` via [`load_dir`],
 /// reads the live project names from the main checkout's read-only project
-/// registry (`<main_root>/apg/.trans/projects.db`), and returns [`lint`]'s
-/// findings in their stable order.
+/// registry (`<main_root>/apg/.trans/projects.db`), and reads the defined kind
+/// stems from `type_dir(main_root)` via [`types::load_types`], then returns
+/// [`lint`]'s findings in their stable order.
 ///
 /// A missing registry file means a repository with no live projects — the live
 /// set is empty rather than an error, so a `doing` item is reported against no
-/// live project. Any other registry read failure is surfaced.
+/// live project. A missing types directory likewise yields an empty defined-kind
+/// set, so every item is reported as having an unknown kind. Any other read
+/// failure is surfaced.
 pub fn lint_from_disk(backlog_dir: &Path, main_root: &Path) -> Result<Vec<LintFinding>> {
     let items = load_dir(backlog_dir)?;
     let live_projects = live_project_names(main_root)?;
-    Ok(lint(&items, &live_projects))
+    let defined_kinds = types::load_types(&types::type_dir(main_root))?;
+    Ok(lint(&items, &live_projects, &defined_kinds))
 }
 
 /// The live project names in the main checkout's registry at `main_root`, or an
@@ -1093,6 +1137,8 @@ fn open_and_refresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
     }
     Ok(index)
 }
+
+pub mod types;
 
 #[cfg(test)]
 mod tests;

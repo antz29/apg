@@ -15,7 +15,7 @@ use crate::artifacts::parse_args;
 use crate::backlog::{
     BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, complete, dependents_of,
     index_path, lint_from_disk, load_dir, move_item, open_fresh, ordered, parse_depends_on,
-    promote, sparse_rank_between, unfinished_depends_on, validate_depends_on,
+    promote, sparse_rank_between, types, unfinished_depends_on, validate_depends_on,
 };
 
 /// The five queue states in board order: the local decoding set for the wire
@@ -159,21 +159,26 @@ fn refresh_index(queue: &Queue) -> Result<()> {
     index.rebuild(&queue.dir)
 }
 
-/// `apg backlog add <id> --body <text> [--state <s>] [--rank <n>] [--depends-on <id>]…`
+/// `apg backlog add <id> --kind <stem> --body <text> [--state <s>] [--rank <n>] [--depends-on <id>]…`
 /// — write one new item file; a repeated id refuses (there is no implicit
-/// upsert). Without `--rank`, the item is appended past the destination
-/// bucket's last rank. `--depends-on` repeats (and takes a comma-separated
-/// list); the ids are validated against the whole queue before anything is
-/// written.
+/// upsert). The kind must name an `apg/types/<stem>.md` definition, refused
+/// before anything is written. Without `--rank`, the item is appended past the
+/// destination bucket's last rank. `--depends-on` repeats (and takes a
+/// comma-separated list); the ids are validated against the whole queue before
+/// anything is written.
 fn backlog_add(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
         bail!(
-            "usage: apg backlog add <id> --body <text> [--state later|next|now|doing|done] [--rank <n>] [--depends-on <id>]"
+            "usage: apg backlog add <id> --kind <stem> --body <text> [--state later|next|now|doing|done] [--rank <n>] [--depends-on <id>]"
         );
     };
+    let kind = p
+        .get("kind")
+        .with_context(|| "backlog add requires --kind <stem>")?;
     validate_id(id)?;
     let queue = Queue::resolve()?;
+    types::load_type(queue.checkout_root(), &kind)?;
     if item_path(&queue.dir, id).exists() {
         bail!("backlog item `{id}` already exists");
     }
@@ -215,6 +220,7 @@ fn backlog_add(args: &[String]) -> Result<()> {
         bucket: None,
         reason: None,
         depends_on,
+        kind: Some(kind),
     };
     write_item(&queue.dir, &item)?;
     refresh_index(&queue)?;
@@ -348,18 +354,20 @@ fn backlog_rm(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>] [--depends-on <id>]… [--no-depends-on]`
-/// — edit an existing item's body and metadata in place. `--depends-on` repeats
-/// (and takes a comma-separated list) and *replaces* the item's current list,
-/// like `--body`/`--state`; `--no-depends-on` (valueless, mutually exclusive
-/// with `--depends-on`) clears the list outright; neither flag leaves the
-/// parsed list standing. The resulting ids are validated against the whole
-/// queue before anything is written.
+/// `apg backlog update <id> [--kind <stem>] [--body <text>] [--state <s>] [--rank <n>] [--depends-on <id>]… [--no-depends-on]`
+/// — edit an existing item's body and metadata in place. A supplied `--kind`
+/// must name an `apg/types/<stem>.md` definition, refused before anything is
+/// written. `--depends-on` repeats (and takes a comma-separated list) and
+/// *replaces* the item's current list, like `--body`/`--state`;
+/// `--no-depends-on` (valueless, mutually exclusive with `--depends-on`) clears
+/// the list outright; neither flag leaves the parsed list standing. The
+/// resulting ids are validated against the whole queue before anything is
+/// written.
 fn backlog_update(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
         bail!(
-            "usage: apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>] [--depends-on <id>] [--no-depends-on]"
+            "usage: apg backlog update <id> [--kind <stem>] [--body <text>] [--state <s>] [--rank <n>] [--depends-on <id>] [--no-depends-on]"
         );
     };
     validate_id(id)?;
@@ -375,6 +383,10 @@ fn backlog_update(args: &[String]) -> Result<()> {
     }
     let queue = Queue::resolve()?;
     let mut item = load_item(&queue.dir, id)?;
+    if let Some(kind) = p.get("kind") {
+        types::load_type(queue.checkout_root(), &kind)?;
+        item.kind = Some(kind);
+    }
     if let Some(body) = p.get("body") {
         item.body = body;
     }
@@ -414,10 +426,11 @@ fn backlog_update(args: &[String]) -> Result<()> {
 
 /// `apg backlog list` — serve the queue through the derived index (rebuilding
 /// it first when the item files moved on). One tab-separated row per item, in
-/// queue order, with the body's newlines escaped. The `blocked` cell is
-/// `blocked` and the `reason` cell reads `blocked by <ids>` naming each
-/// unfinished dependency in the item's own `depends_on` order; both are empty
-/// on an unblocked item.
+/// queue order, with the body's newlines escaped. The six columns are `id`,
+/// `kind`, `state`, `blocked`, `reason` and `body`: `kind` is the item's type
+/// stem, an empty cell on a legacy item with no kind; `blocked` is `blocked`
+/// and `reason` reads `blocked by <ids>` naming each unfinished dependency in
+/// the item's own `depends_on` order; both are empty on an unblocked item.
 fn backlog_list(args: &[String]) -> Result<()> {
     if !args.is_empty() {
         bail!("apg backlog list takes no arguments");
@@ -425,7 +438,7 @@ fn backlog_list(args: &[String]) -> Result<()> {
     let queue = Queue::resolve()?;
     let index = open_fresh(&queue.index, &queue.dir)?;
     let items = index.list()?;
-    println!("id\tstate\tblocked\treason\tbody");
+    println!("id\tkind\tstate\tblocked\treason\tbody");
     for item in &items {
         let unfinished = unfinished_depends_on(item, &items);
         let (blocked, reason) = if unfinished.is_empty() {
@@ -434,8 +447,9 @@ fn backlog_list(args: &[String]) -> Result<()> {
             ("blocked", format!("blocked by {}", unfinished.join(", ")))
         };
         println!(
-            "{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}",
             item.id,
+            item.kind.as_deref().unwrap_or(""),
             item.state.as_str(),
             blocked,
             reason,
@@ -446,9 +460,10 @@ fn backlog_list(args: &[String]) -> Result<()> {
 }
 
 /// `apg backlog board` — the five-bucket board view, every state present, each
-/// bucket in queue order. An unblocked row is `  <id>\t<body>`; a blocked row
-/// keeps that shape and appends one `blocked by <ids>` cell naming each
-/// unfinished dependency in the item's own `depends_on` order.
+/// bucket in queue order. Every row is `  <id>\t[<kind>]\t<body>`, the item's
+/// kind stem in brackets (empty brackets on a legacy item with no kind); a
+/// blocked row keeps that shape and appends one `blocked by <ids>` cell naming
+/// each unfinished dependency in the item's own `depends_on` order.
 fn backlog_board(args: &[String]) -> Result<()> {
     if !args.is_empty() {
         bail!("apg backlog board takes no arguments");
@@ -465,7 +480,13 @@ fn backlog_board(args: &[String]) -> Result<()> {
             } else {
                 format!("\tblocked by {}", unfinished.join(", "))
             };
-            println!("  {}\t{}{}", item.id, escape(&item.body), suffix);
+            println!(
+                "  {}\t[{}]\t{}{}",
+                item.id,
+                item.kind.as_deref().unwrap_or(""),
+                escape(&item.body),
+                suffix
+            );
         }
     }
     Ok(())
@@ -549,8 +570,9 @@ fn backlog_rebuild(args: &[String]) -> Result<()> {
 
 /// `apg backlog lint` — report the queue's inconsistencies (duplicate rank
 /// within a state, `doing` without a live project, `done` without a recorded
-/// reason). Findings are errors: they are printed to stderr and the command
-/// exits non-zero; a consistent queue prints a one-line summary.
+/// reason, and an absent or undefined kind). Findings are errors: they are
+/// printed to stderr and the command exits non-zero; a consistent queue prints
+/// a one-line summary.
 fn backlog_lint(args: &[String]) -> Result<()> {
     if !args.is_empty() {
         bail!("apg backlog lint takes no arguments");
@@ -584,6 +606,10 @@ fn describe(finding: &LintFinding) -> String {
         LintFinding::DoneWithoutReason { item_id } => {
             format!("`{item_id}` is done without a recorded completion reason")
         }
+        LintFinding::UnknownKind { item_id, kind } => match kind {
+            Some(kind) => format!("`{item_id}` names the undefined backlog kind `{kind}`"),
+            None => format!("`{item_id}` has no backlog kind"),
+        },
         LintFinding::DependsOnSelfEdge { item_id } => {
             format!("`{item_id}` depends on itself")
         }

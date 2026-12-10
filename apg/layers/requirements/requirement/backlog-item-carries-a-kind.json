@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-item-carries-a-kind",
+  "body": "Every backlog item's front-matter carries a `kind` naming one type definition under `apg/types/`, and the item body carries no prose type header.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-queue",
+      "properties": {}
+    }
+  ]
+}

@@ -179,6 +179,9 @@ impl UnmergedBacklogFile {
                 None => out.push_str(&format!("  {label}: (absent)\n")),
                 Some(item) => {
                     let mut extras = String::new();
+                    if let Some(kind) = item.kind.as_deref() {
+                        extras.push_str(&format!("; kind {kind}"));
+                    }
                     if let Some(bucket) = item.bucket {
                         extras.push_str(&format!("; bucket {}", bucket.as_str()));
                     }

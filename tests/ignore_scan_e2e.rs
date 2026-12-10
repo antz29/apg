@@ -113,11 +113,14 @@ fn assert_ok(out: &std::process::Output, what: &str) {
 /// file (the `ignore` fixture has no `apg init`): start's backlog-layout
 /// self-heal then untracks/ignores it, so the claim adds no extra commit.
 fn seed_start_item(repo: &Repo, id: &str) {
+    // The item's `kind: feature` must resolve against a definition committed on
+    // main (the merge kind gate), so seed the defaults into this same commit.
+    apg::backlog::types::seed_default_types(&repo.root).unwrap();
     let backlog = repo.apg_root().join("backlog");
     std::fs::create_dir_all(&backlog).unwrap();
     std::fs::write(
         backlog.join(format!("{id}.md")),
-        format!("---\nstate: now\nrank: 10\n---\n{id} body\n"),
+        format!("---\nstate: now\nrank: 10\nkind: feature\n---\n{id} body\n"),
     )
     .unwrap();
     repo.commit_all(&format!("seed backlog item {id}"));
@@ -508,9 +511,11 @@ mod e2e {
             &["skipdir/", "hidden*.md"],
         );
         let root = &repo.root;
+        // The item and its `kind: feature` definition must be committed before
+        // the scan, so main is clean and fresh for `project start`.
+        seed_start_item(&repo, "demo");
         assert_ok(&scan(root, &[]), "main scan");
 
-        seed_start_item(&repo, "demo");
         let start = ApgCommand::new(&["project", "start", "demo"])
             .cwd(root)
             .output();

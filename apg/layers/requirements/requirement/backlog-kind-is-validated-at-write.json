@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-kind-is-validated-at-write",
+  "body": "`apg backlog add` requires `--kind`, and `add|update` write a stem only when `apg/types/<kind>.md` exists, an absent or unknown kind refusing without writing the item.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ]
+}

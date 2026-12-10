@@ -5,6 +5,7 @@ type ApgBacklogUpdateInput = {
   project: string
   id: string
   body?: string
+  kind?: string
   state?: string
   rank?: number
   dependsOn?: string[]
@@ -18,7 +19,7 @@ export default Plugin.define({
         name: "apg_backlog_update",
         options: { codemode: false },
         description:
-          "Edit an existing item in the main checkout's backlog queue in place (`apg backlog update <id>`). Forward only the fields to change: `body` replaces the item text, `state` re-buckets it (later/next/now/doing/done), `rank` sets its explicit ordinal, and `dependsOn` replaces its dependency list (an empty array clears the list; omitting it leaves the list unchanged — the CLI refuses a self-edge or a cycle). An unknown id, or any other CLI refusal, is surfaced verbatim. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
+          "Edit an existing item in the main checkout's backlog queue in place (`apg backlog update <id>`). Forward only the fields to change: `body` replaces the item text, `kind` resets its type definition — a stem under the tracked `apg/types/` directory (the CLI refuses a kind with no definition), `state` re-buckets it (later/next/now/doing/done), `rank` sets its explicit ordinal, and `dependsOn` replaces its dependency list (an empty array clears the list; omitting it leaves the list unchanged — the CLI refuses a self-edge or a cycle). An unknown id, or any other CLI refusal, is surfaced verbatim. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
         input: {
           type: "object",
           properties: {
@@ -28,6 +29,7 @@ export default Plugin.define({
             },
             id: { type: "string", description: "The item id being edited (the `apg/backlog/<id>.md` file name)." },
             body: { type: "string", description: "New item body text (omit to leave the body unchanged)." },
+            kind: { type: "string", description: "New kind — a stem naming a definition under the tracked `apg/types/` directory (omit to leave unchanged; the CLI refuses an undefined stem)." },
             state: { type: "string", description: 'New bucket: "later", "next", "now", "doing", or "done" (omit to leave unchanged).' },
             rank: { type: "number", description: "New explicit rank / queue ordinal (omit to leave unchanged)." },
             dependsOn: {
@@ -46,6 +48,7 @@ export default Plugin.define({
           if (!id) return { content: "Error: id is required" }
           const cli = ["backlog", "update", id]
           if (input.body !== undefined) cli.push("--body", input.body)
+          if (input.kind !== undefined) cli.push("--kind", input.kind)
           if (input.state !== undefined) cli.push("--state", input.state)
           if (input.rank !== undefined) cli.push("--rank", String(input.rank))
           if (input.dependsOn !== undefined) {

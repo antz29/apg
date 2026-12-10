@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-merge-driver",
-  "body": "The node-file merge driver's backlog arm: the `.gitattributes` binding for `apg/backlog/**` and a per-field three-way merge of the item's state, rank, bucket, reason and depends-on fields, leaving a same-field clash to the conflict-resolver.",
+  "body": "The node-file merge driver's backlog arm: the `.gitattributes` binding for `apg/backlog/**` and a per-field three-way merge of item state, rank, bucket, kind, reason and depends-on fields, leaving a same-field clash to the conflict-resolver.",
   "properties": {},
   "out": [
     {

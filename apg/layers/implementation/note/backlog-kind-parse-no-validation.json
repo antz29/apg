@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-kind-parse-no-validation",
+  "body": "BacklogItem::parse stores any non-empty trimmed kind value verbatim, with no validation that the stem names a definition under apg/types/. Upgrade when phase 2 adds write-time validation and phase 3 adds lint.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.BacklogItem.parse",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

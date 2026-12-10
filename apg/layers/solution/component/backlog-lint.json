@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-lint",
-  "body": "The backlog lint: the duplicate-rank, live-project, completion-record and dependency checks — a self-edge, a cycle and a dangling id — over items that link no graph node.",
+  "body": "The backlog lint: the duplicate-rank, live-project, completion-record, kind and dependency checks — a self-edge, a cycle and a dangling id — over items that link no graph node.",
   "properties": {},
   "out": [
     {

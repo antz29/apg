@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "add-confirmation-position-falls-back-to-zero",
-  "body": "The add confirmation's position falls back to 0 when the just-written item is somehow absent from the reloaded bucket (unreachable after a successful write, since the item file was just written and loaded); upgrade to a hard error if `load_dir` ever gains filtering that could drop a written item.",
+  "body": "The add confirmation's position falls back to 0 when the just-written item is somehow absent from the reloaded bucket (unreachable after a successful write, since the item file was just written and loaded); upgrade to a hard error if `load_dir` ever gains filtering that could drop a written item. Separately, an inline empty `--kind=` value resolves to `apg/types/.md` and refuses with an empty stem in the message rather than a dedicated invalid-kind wording.",
   "properties": {},
   "out": [
     {

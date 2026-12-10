@@ -17,8 +17,8 @@ fn assert_round_trip(item: BacklogItem) {
 }
 
 /// Builds a minimal backlog item for the ordering and transition tests: the
-/// given id, state and rank, a body derived from the id, and no reason or
-/// release bucket.
+/// given id, state and rank, a body derived from the id, a defined `feature`
+/// kind, and no reason or release bucket.
 fn item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
     BacklogItem {
         id: id.into(),
@@ -28,7 +28,14 @@ fn item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
         bucket: None,
         reason: None,
         depends_on: Vec::new(),
+        kind: Some("feature".into()),
     }
+}
+
+/// The defined kind set every lint fixture resolves against: the shared `item`
+/// helper's `feature` stem.
+fn defined_kinds() -> HashSet<String> {
+    ["feature".to_string()].into_iter().collect()
 }
 
 /// Single-unit behaviour: the item parser alone, the renderer alone, and the
@@ -85,6 +92,34 @@ mod unit {
     }
 
     #[test]
+    fn parses_and_renders_the_item_kind() {
+        let content = "---\nstate: now\nrank: 1\nkind: feature\n---\nbody\n";
+        let item = BacklogItem::parse(Path::new("kinded.md"), content).unwrap();
+        assert_eq!(item.kind, Some("feature".to_string()));
+        let rendered = item.render();
+        assert!(rendered.contains("kind: feature\n"), "{rendered}");
+        let reparsed = BacklogItem::parse(Path::new("kinded.md"), &rendered).unwrap();
+        assert_eq!(reparsed, item);
+    }
+
+    #[test]
+    fn parses_a_type_definition_and_its_merge_flag() {
+        let merging = "---\nmerge: true\n---\n";
+        let parsed = types::BacklogType::parse("feature", merging).unwrap();
+        assert_eq!(parsed.stem, "feature");
+        assert!(parsed.merge);
+
+        let non_merging = "---\nmerge: false\n---\n";
+        let parsed = types::BacklogType::parse("spike", non_merging).unwrap();
+        assert_eq!(parsed.stem, "spike");
+        assert!(!parsed.merge);
+
+        // A definition with no `merge:` line is refused.
+        let absent = "---\nnote: no merge flag\n---\n";
+        assert!(types::BacklogType::parse("broken", absent).is_err());
+    }
+
+    #[test]
     fn parses_the_optional_release_bucket() {
         let content = "---\nstate: doing\nrank: 3\nbucket: next\n---\nbody\n";
         let item = BacklogItem::parse(Path::new("claimed.md"), content).unwrap();
@@ -107,6 +142,7 @@ mod unit {
             bucket: Some(BacklogState::Now),
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         };
         assert_eq!(
             item.render(),
@@ -140,6 +176,7 @@ mod unit {
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         };
         assert_eq!(item.render(), "---\nstate: now\nrank: 5\n---\nShip it\n");
     }
@@ -154,6 +191,7 @@ mod unit {
             bucket: None,
             reason: Some(BacklogReason::Dropped),
             depends_on: Vec::new(),
+            kind: None,
         };
         assert_eq!(
             item.render(),
@@ -290,6 +328,7 @@ mod unit {
             bucket: None,
             reason: Some(BacklogReason::Merged),
             depends_on: Vec::new(),
+            kind: None,
         };
         let dropped = complete(&already_done, Some(BacklogReason::Dropped));
         assert_eq!(dropped.state, BacklogState::Done);
@@ -332,7 +371,7 @@ mod unit {
             item("c", BacklogState::Later, 10),
         ];
         assert_eq!(
-            lint(&items, &HashSet::new()),
+            lint(&items, &HashSet::new(), &defined_kinds()),
             vec![
                 LintFinding::DuplicateRank {
                     item_id: "a".into(),
@@ -357,7 +396,7 @@ mod unit {
 
         let live_projects: HashSet<String> = ["backlog-board".to_string()].into_iter().collect();
         assert_eq!(
-            lint(&[absent, live], &live_projects),
+            lint(&[absent, live], &live_projects, &defined_kinds()),
             vec![LintFinding::DoingWithoutLiveProject {
                 item_id: "gone".into(),
             }]
@@ -374,7 +413,7 @@ mod unit {
         reasoned.reason = Some(BacklogReason::Merged);
 
         assert_eq!(
-            lint(&[unreasoned, reasoned], &HashSet::new()),
+            lint(&[unreasoned, reasoned], &HashSet::new(), &defined_kinds()),
             vec![LintFinding::DoneWithoutReason {
                 item_id: "unreasoned".into(),
             }]
@@ -398,7 +437,7 @@ mod unit {
         ];
 
         let live_projects: HashSet<String> = ["backlog-board".to_string()].into_iter().collect();
-        assert!(lint(&items, &live_projects).is_empty());
+        assert!(lint(&items, &live_projects, &defined_kinds()).is_empty());
     }
 
     #[test]
@@ -417,7 +456,7 @@ mod unit {
         ];
 
         assert_eq!(
-            lint(&items, &HashSet::new()),
+            lint(&items, &HashSet::new(), &defined_kinds()),
             vec![
                 LintFinding::DuplicateRank {
                     item_id: "dup-a".into(),
@@ -434,6 +473,53 @@ mod unit {
                 },
                 LintFinding::DoneWithoutReason {
                     item_id: "z-done".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn flags_an_absent_or_undefined_kind() {
+        // A legacy item with no `kind:` line and an item naming a stem outside
+        // the defined set are each reported; an item carrying a defined kind is
+        // not. All three are `later` with distinct ranks, so the kind check is
+        // the only finding.
+        let defined = item("defined", BacklogState::Later, 1);
+        let absent = BacklogItem {
+            id: "absent".into(),
+            state: BacklogState::Later,
+            rank: 2,
+            body: "body of absent".into(),
+            bucket: None,
+            reason: None,
+            depends_on: Vec::new(),
+            kind: None,
+        };
+        let undefined = BacklogItem {
+            id: "undefined".into(),
+            state: BacklogState::Later,
+            rank: 3,
+            body: "body of undefined".into(),
+            bucket: None,
+            reason: None,
+            depends_on: Vec::new(),
+            kind: Some("unlisted".into()),
+        };
+
+        assert_eq!(
+            lint(
+                &[defined, absent, undefined],
+                &HashSet::new(),
+                &defined_kinds()
+            ),
+            vec![
+                LintFinding::UnknownKind {
+                    item_id: "absent".into(),
+                    kind: None,
+                },
+                LintFinding::UnknownKind {
+                    item_id: "undefined".into(),
+                    kind: Some("unlisted".into()),
                 },
             ]
         );
@@ -485,6 +571,7 @@ mod unit {
             bucket: None,
             reason: None,
             depends_on: vec!["a".into(), "b".into()],
+            kind: None,
         };
         let rendered = item.render();
         assert_eq!(rendered.matches("depends-on:").count(), 1);
@@ -624,7 +711,7 @@ mod unit {
             clean,
         ];
 
-        let findings = lint(&items, &HashSet::new());
+        let findings = lint(&items, &HashSet::new(), &defined_kinds());
 
         // A self-edge is the precise finding only: the one-element cycle
         // `dependency_cycle` also sees never rides along beside it.
@@ -691,6 +778,21 @@ mod int {
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
+        });
+    }
+
+    #[test]
+    fn round_trips_an_item_with_a_kind() {
+        assert_round_trip(BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Next,
+            rank: 9,
+            body: "A spike to investigate".into(),
+            bucket: None,
+            reason: None,
+            depends_on: Vec::new(),
+            kind: Some("spike".to_string()),
         });
     }
 
@@ -704,6 +806,7 @@ mod int {
             bucket: None,
             reason: Some(BacklogReason::Merged),
             depends_on: Vec::new(),
+            kind: None,
         });
     }
 
@@ -717,6 +820,7 @@ mod int {
             bucket: Some(BacklogState::Next),
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         });
     }
 
@@ -730,6 +834,7 @@ mod int {
             bucket: None,
             reason: Some(BacklogReason::Dropped),
             depends_on: Vec::new(),
+            kind: None,
         });
     }
 
@@ -743,6 +848,7 @@ mod int {
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         });
     }
 
@@ -763,6 +869,7 @@ mod int {
                 bucket: None,
                 reason: None,
                 depends_on: Vec::new(),
+                kind: None,
             });
         }
     }
@@ -812,6 +919,7 @@ mod int {
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         };
         let moved = move_item(&source, BacklogState::Now, Some(100), Some(200));
         assert_eq!(moved.state, BacklogState::Now);
@@ -845,6 +953,7 @@ mod int {
             bucket: None,
             reason: None,
             depends_on: vec!["a".into(), "b".into()],
+            kind: None,
         };
         let reparsed = BacklogItem::parse(Path::new("dependent.md"), &dependent.render()).unwrap();
         assert_eq!(reparsed.depends_on, ["a", "b"]);

@@ -90,6 +90,7 @@ fn backlog_item(state: BacklogState, rank: i64, body: &str) -> BacklogItem {
         bucket: None,
         reason: None,
         depends_on: Vec::new(),
+        kind: None,
     }
 }
 

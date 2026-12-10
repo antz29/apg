@@ -54,6 +54,26 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-depends-on-blocks-until-done",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-type-definitions-seeded-by-init",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-item-carries-a-kind",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-type-definitions",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-kind-governs-rendering-and-merge-alone",
+      "properties": {}
     }
   ],
   "in": [

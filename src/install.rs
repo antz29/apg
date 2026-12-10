@@ -12,7 +12,7 @@ use std::process::Command;
 use anyhow::Context;
 
 use crate::git::StatusSource;
-use crate::{git, registry, specs, version_gate};
+use crate::{backlog, git, registry, specs, version_gate};
 
 /// The opencode tool suite that `apg init` installs into `~/.config/opencode/`.
 /// Each entry is a file under `plugins/` (opencode 2.x plugin discovery under
@@ -1070,7 +1070,8 @@ fn ensure_plugin_installed(opencode_dir: &Path) {
 /// distributed agents + the upgrade guide into `~/.config/opencode/`, scaffold the
 /// repo `.gitignore` for the apg layout entries (`apg/.trans/`,
 /// `apg/.worktrees/`, `apg/.scratch/`) and the `.gitattributes` merge-driver
-/// binding for `apg/layers/**` (with the repo-local driver command), and warn
+/// binding for `apg/layers/**` (with the repo-local driver command), seed the
+/// default `apg/types/` item-kind definitions, and warn
 /// loudly about any project-local
 /// `.opencode/` files that duplicate the installed suite (never deletes
 /// anything).
@@ -1184,6 +1185,13 @@ pub(crate) fn cmd_init(args: &[String]) -> anyhow::Result<()> {
     // graph), and the whole-directory tracking switch (staged, not committed —
     // the user commits after init).
     scaffold_backlog_layout(&dir)?;
+    // The default item-kind definitions beside the backlog layout (`feature`/
+    // `defect`/`chore` merge, `spike` does not), preserving any existing
+    // definition byte-for-byte and left for the user's post-init commit like
+    // the rest of init's scaffolding. Seeded here, never inside
+    // `scaffold_backlog_layout`: `apg project start`'s self-heal calls that and
+    // seeds no type definitions.
+    backlog::types::seed_default_types(&dir)?;
 
     let project_opencode = dir.join(".opencode");
     let dupes = duplicate_install_files(&project_opencode, &opencode_dir);
@@ -1254,7 +1262,8 @@ fn upgrade_advice(crossed: bool, migration_sections: usize) -> Vec<&'static str>
 /// sliced into `apg/migration-guide.md`, the opencode suite + distributed
 /// agents re-installed write-if-changed, the `@opencode/plugin` pin merged and
 /// `bun install` run only when the installed pin is absent or differs, the
-/// backlog layout and `.gitignore`/`.gitattributes` bindings healed, and the
+/// backlog layout, `.gitignore`/`.gitattributes` bindings and the default
+/// `apg/types/` definitions healed, and the
 /// built-in `main` registry row refreshed — with the new `version` written
 /// **last**, so a failed upgrade re-runs from the old version.
 ///
@@ -1357,6 +1366,11 @@ pub(crate) fn cmd_upgrade(args: &[String]) -> anyhow::Result<()> {
     scaffold_gitignore(&dir)?;
     scaffold_merge_driver(&dir)?;
     scaffold_backlog_layout(&dir)?;
+    // Seed the default item-kind definitions into the same healed layout,
+    // preserving any existing definition byte-for-byte. Seeded here, never
+    // inside `scaffold_backlog_layout`, so `apg project start`'s self-heal
+    // seeds no type definitions.
+    backlog::types::seed_default_types(&dir)?;
     refresh_main_registry(&dir, &apg_dir)?;
     // The binary-managed version is the LAST mutation: it names only a layout
     // whose migration guide, suite install, scaffolds, registry row, and plugin
@@ -1364,18 +1378,26 @@ pub(crate) fn cmd_upgrade(args: &[String]) -> anyhow::Result<()> {
     version_gate::ensure_config_version(&apg_dir, binary_version)?;
 
     // The binary's own one-commit landing of the healed layout: stage the
-    // config (version), the migration guide, and the `.gitignore`/
-    // `.gitattributes` bindings; the backlog-tracking switch is already staged
-    // by `scaffold_backlog_layout`, so the one commit carries it too. Committed
+    // config (version), the migration guide, the `.gitignore`/
+    // `.gitattributes` bindings, and the seeded type definitions; the
+    // backlog-tracking switch is already staged by `scaffold_backlog_layout`,
+    // so the one commit carries it too. Committed
     // on the main checkout's HEAD (the default branch — `apg upgrade` refuses a
     // linked worktree). A commit failure is surfaced: the layout is healed but
     // uncommitted.
-    let healed = [
+    let mut healed: Vec<PathBuf> = vec![
         apg_dir.join("config.json"),
         apg_dir.join(MIGRATION_GUIDE),
         dir.join(".gitignore"),
         dir.join(".gitattributes"),
     ];
+    // The seeded default definitions join the one healed commit. The seeder
+    // returns no path list, so the four stems are named here beside
+    // `type_dir`; a preserved existing definition stages unchanged.
+    let types_dir = backlog::types::type_dir(&dir);
+    for stem in ["feature", "defect", "chore", "spike"] {
+        healed.push(types_dir.join(format!("{stem}.md")));
+    }
     let writes: Vec<&Path> = healed.iter().map(PathBuf::as_path).collect();
     let msg = format!("apg upgrade: advance the layout to v{binary_version}");
     git::commit_files(&dir, &writes, &[], &msg).with_context(|| {

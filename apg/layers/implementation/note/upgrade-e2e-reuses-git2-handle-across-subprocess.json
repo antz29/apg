@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "upgrade-e2e-reuses-git2-handle-across-subprocess",
+  "body": "The upgrade half of this e2e reuses one `git2::Repository` handle across the spawned `apg upgrade` subprocess; it observes the new commit because libgit2 re-reads HEAD on each `head()`/`find_commit` call, so no reopen is needed today. If a future libgit2 caches HEAD on the handle, reopen the repository before the post-upgrade `head()`/`parent()` read; the one-commit assertion (`head.parent(0) == pre`) is what would then fail.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.e2e.init_and_upgrade_seed_the_default_types_and_preserve_existing",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

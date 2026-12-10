@@ -188,7 +188,7 @@ fn apg_root_from_backlog_file(path: &Path) -> Option<PathBuf> {
 ///
 /// Git passes `%O` (base), `%A` (ours — the file git expects the result in) and
 /// `%B` (theirs). The metadata fields (`state`, `rank`, `bucket`, `reason`,
-/// `depends-on`) merge per field, and the body merges line by line, diff3-style:
+/// `kind`, `depends-on`) merge per field, and the body merges line by line, diff3-style:
 /// disjoint changed regions combine into one canonical body, overlapping
 /// changed regions conflict. It is never a text union. On any conflict it
 /// returns an error, leaving `%A` untouched; on success it writes the canonical
@@ -226,6 +226,7 @@ pub fn merge_backlog_item(
         &theirs.reason,
         &mut conflicts,
     );
+    merged.kind = three_way("kind", &base.kind, &ours.kind, &theirs.kind, &mut conflicts);
     // The id list compares as the item file carries it — file order preserved,
     // so a reordered-but-equal row set is a change (the rendered line differs).
     // Never a union: both sides changing differently conflicts the field.
@@ -287,6 +288,7 @@ fn read_backlog_base(path: &Path, ours: &BacklogItem) -> anyhow::Result<BacklogI
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         });
     }
     let mut item = BacklogItem::parse(path, &text)

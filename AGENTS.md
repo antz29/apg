@@ -220,7 +220,11 @@ The backlog is the main checkout's prioritisation queue. Each item is one
 `rank` in five states — `later`, `next`, `now`, `doing`, `done` — and served
 through the disposable `apg/.trans/backlog.db` index, which is re-derived from the
 item files on every read (`apg backlog list`/`board` open it fresh, so a pulled or
-hand-edited item appears without a manual rebuild). The item files are the source
+hand-edited item appears without a manual rebuild). Every item also names a
+**kind** — a stem resolving to a tracked definition file `apg/types/<stem>.md`,
+whose fenced front-matter carries `merge: true|false`; `apg init` and
+`apg upgrade` seed `feature`, `defect` and `chore` with `merge: true` and
+`spike` with `merge: false`. The item files are the source
 of truth; the index is derived and disposable. The queue is authored through
 `apg backlog add|move|rm|update|promote|complete` (beside `sync`/`rebuild`/`lint`).
 
@@ -279,7 +283,7 @@ The project lifecycle commits in durable mode:
   merge whose linked item is not `doing` — missing, or in another state — refuses
   before the default branch is touched, naming the project, `apg/backlog/<name>.md`,
   that state or the absence, and the fix: restore a missing item to the queue with
-  `apg backlog add <name> --state now`, release the project with
+  `apg backlog add <name> --kind <stem> --state now`, release the project with
   `apg project delete <name>`, then re-claim it with `apg project start <name>` —
   both shapes need the release step, because a surviving worktree and registry row
   make `apg project start` refuse.
@@ -1021,7 +1025,7 @@ FQN rendering. See *The installed binary is the contract* above.
 
    ```sh
    "$BIN" scan .                             # main must have a current scan: start copies it
-   "$BIN" backlog add demo --body demo --state now  # seed the backlog item the start will claim
+   "$BIN" backlog add demo --kind feature --body demo --state now  # seed the backlog item the start will claim
    "$BIN" project start demo                 # worktree + branch + branch DB copied from main's scan
    cd apg/.worktrees/demo
    "$BIN" node add requirements requirement demo-req --body "…"

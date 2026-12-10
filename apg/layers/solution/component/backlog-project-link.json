@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-project-link",
-  "body": "The item-to-project link: start claims an unblocked item into `doing` and refuses a blocked one, delete releases it to its recorded bucket, and merge completes it, on the default branch's queue history with one durable-mode commit.",
+  "body": "Item-to-project link by item id: start claims an unblocked item into `doing`, records its bucket, refuses a blocked one; delete returns it there; merge completes it for a merging kind, on default-branch queue history in a durable-mode commit.",
   "properties": {},
   "out": [
     {
@@ -33,6 +33,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.project_cmd.backlog.terminal_markdown",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.project_cmd.backlog.merging_kind",
       "properties": {}
     }
   ],

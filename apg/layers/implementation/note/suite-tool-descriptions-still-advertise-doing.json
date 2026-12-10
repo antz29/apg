@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "suite-tool-descriptions-still-advertise-doing",
-  "body": "The backlog CLI now refuses `doing` as a destination (`add --state doing`, `move … doing`, `update --state doing`) and the `now → doing` promote crossing — the claim is the only path into `doing`. The shipped suite tool descriptions `opencode-suite/tools/apg_backlog_{add,move,update,promote}.ts` still advertise `doing` as an ordinary destination, so their input schemas are stale against the CLI. Upgrade the four tool descriptions (advertise `doing` as claim-only, or drop it from the enum) when a suite-tool documentation task is planned.",
+  "body": "The backlog CLI now refuses `doing` as a destination (`add --state doing`, `move … doing`, `update --state doing`) and the `now → doing` promote crossing — the claim is the only path into `doing`. The shipped suite tool descriptions `opencode-suite/tools/apg_backlog_{add,move,update,promote}.ts` still advertise `doing` as an ordinary destination, so their input schemas are stale against the CLI. Upgrade the four tool descriptions (advertise `doing` as claim-only, or drop it from the enum) when a suite-tool documentation task is planned. Separately, `apg_backlog_add`/`apg_backlog_update` forward `kind` and refuse only its absence, not an undefined stem — the CLI owns the `apg/types/` lookup; add a client-side `apg/types/<stem>.md` pre-check if the suite must surface an undefined kind before spawning the CLI.",
   "properties": {},
   "out": [
     {

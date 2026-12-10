@@ -783,6 +783,10 @@ operation edge.
 
 A single queue of work items lives on the **main checkout** at `apg/backlog/` —
 one `apg/backlog/<id>.md` file per item (the file name is the id). Every item
+names a **kind** — a stem resolving to a tracked definition file
+`apg/types/<stem>.md`, whose fenced front-matter carries `merge: true|false`;
+`apg init` and `apg upgrade` seed `feature`, `defect` and `chore` with
+`merge: true` and `spike` with `merge: false`. Every item
 holds exactly one of five states, ordered from coldest to terminal — `later`,
 `next`, `now`, `doing`, `done` — plus one integer **rank**; a lower rank is the
 earlier position within its state. `move` slots an item between its destination
@@ -810,17 +814,19 @@ to you (the project-lifecycle helpers below commit their own item change).
 
 `apg backlog <sub> …` — run from the main checkout:
 
-- `add <id> --body <text> [--state <s>] [--rank <n>]` — create
+- `add <id> --kind <stem> --body <text> [--state <s>] [--rank <n>]` — create
   one item (state defaults to `later`; appended past the bucket's last rank when
-  `--rank` is omitted; a repeated id is refused).
+  `--rank` is omitted; a repeated id is refused; a kind with no `apg/types/`
+  definition is refused).
 - `move <id> <state> [--before <id>] [--after <id>]` — re-bucket and position one
   item; with neither neighbour it is appended past the bucket's end.
 - `rm <id>` — delete one item and drop its index row.
-- `update <id> [--body <text>] [--state <s>] [--rank <n>]` — edit an item in
-  place.
+- `update <id> [--kind <stem>] [--body <text>] [--state <s>] [--rank <n>]` —
+  edit an item in place (a kind with no `apg/types/` definition is refused).
 - `list` — one tab-separated row per item in queue order, the columns `id`,
-  `state`, `reason` and `body`; `board` — the five buckets, each in
-  queue order.
+  `kind`, `state`, `blocked`, `reason` and `body`; `board` — the five buckets,
+  each in queue order, every item tagged with its kind (`[<kind>]`, empty
+  brackets for a legacy item with no kind).
 - `promote <id>` — advance one state (`later` → `next` → `now` → `doing` →
   `done`; an item already `done` stays `done`).
 - `complete <id> --merged|--dropped` — land the item in `done` with a required
@@ -830,7 +836,8 @@ to you (the project-lifecycle helpers below commit their own item change).
   when stale or damaged); `rebuild` — force a full re-derivation.
 - `lint` — report the queue's inconsistencies as errors: a duplicate rank within
   a state, a `doing` item whose id names no live registered project, a `done`
-  item without a recorded reason.
+  item without a recorded reason, an item whose `kind` is absent or names no
+  `apg/types/` definition.
 
 No queue verb writes `doing` directly — `add --state doing`, `move … doing`, an
 `update --state doing` and a `promote` across `now → doing` all refuse, because
@@ -860,10 +867,14 @@ mode it writes the completed item to the main working tree after the merge
 succeeds). A merge whose linked item is not `doing` — missing, or in another
 state — refuses before the default branch is touched, naming the project,
 `apg/backlog/<name>.md`, that state or the absence, and the fix: restore a
-missing item to the queue with `apg backlog add <name> --state now`, release the
-project with `apg project delete <name>`, then re-claim it with `apg project
-start <name>` — both shapes need the release step, because a surviving worktree
-and registry row make `apg project start` refuse.
+missing item to the queue with
+`apg backlog add <name> --kind <stem> --state now`, release the project with
+`apg project delete <name>`, then re-claim it with `apg project start <name>`
+— both shapes need the release step, because a surviving worktree
+and registry row make `apg project start` refuse. Merge likewise refuses a
+linked item whose kind is `merge: false` (a spike) or names no `apg/types/`
+definition: an item of such a kind reaches `done` through
+`apg backlog complete <id>` alone, never `apg project merge`.
 
 ## Configuration
 

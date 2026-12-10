@@ -3998,13 +3998,16 @@ mod e2e {
     }
 
     /// `apg upgrade` advances an **older** layout: a fresh `apg init` at this
-    /// binary's version, the layout version rewritten to a strictly older one
-    /// and committed so the pre-upgrade tree is clean and provably old, then
-    /// `apg upgrade` heals the layout to the binary version and lands the
-    /// healed tree as **exactly one** commit on the default branch — HEAD one
-    /// ahead of the pre-upgrade tip, the message naming the upgrade, and the
-    /// tree carrying the healed `apg/config.json`, `apg/migration-guide.md`,
-    /// `.gitignore` and `.gitattributes`. The working tree is clean afterwards.
+    /// binary's version (its seeded `apg/types/` definitions then removed, so
+    /// the upgrade genuinely re-seeds them), the layout version rewritten to a
+    /// strictly older one and committed so the pre-upgrade tree is clean and
+    /// provably old, then `apg upgrade` heals the layout to the binary version
+    /// and lands the healed tree as **exactly one** commit on the default
+    /// branch — HEAD one ahead of the pre-upgrade tip, the message naming the
+    /// upgrade, and the tree carrying the healed `apg/config.json`,
+    /// `apg/migration-guide.md`, the four seeded `apg/types/<stem>.md`
+    /// definitions, `.gitignore` and `.gitattributes`. The working tree is
+    /// clean afterwards.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/git); run via cargo test-e2e"]
     fn upgrade_advances_an_older_layout_and_commits_the_healed_tree() {
@@ -4067,6 +4070,11 @@ mod e2e {
             Some(older.as_str()),
             "the fixture layout is now provably older"
         );
+        // The fresh init seeded the four default `apg/types/` definitions; drop
+        // them from the pre-upgrade tree so the upgrade genuinely re-seeds them
+        // into its one healed commit. They are untracked init writes, so the
+        // index is untouched and the committed tree is what lacks them.
+        std::fs::remove_dir_all(repo_dir.join("apg/types")).unwrap();
         scratch_commit_all(&repo_dir, &format!("scaffold apg/ at older v{older}"));
         let pre = git2::Repository::open(&repo_dir)
             .unwrap()
@@ -4092,12 +4100,16 @@ mod e2e {
             "the upgrade writes the binary version into apg/config.json"
         );
 
-        // The healed tree: the config, migration guide, `.gitignore` and
-        // `.gitattributes` are present, with the merge-driver binding and the
-        // apg .gitignore entries healed.
+        // The healed tree: the config, migration guide, the seeded item-kind
+        // definitions, `.gitignore` and `.gitattributes` are present, with the
+        // merge-driver binding and the apg .gitignore entries healed.
         let healed = [
             "apg/config.json",
             "apg/migration-guide.md",
+            "apg/types/feature.md",
+            "apg/types/defect.md",
+            "apg/types/chore.md",
+            "apg/types/spike.md",
             ".gitignore",
             ".gitattributes",
         ];

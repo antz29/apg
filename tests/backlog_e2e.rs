@@ -2,7 +2,7 @@ mod common;
 
 use apg::artifacts;
 use apg::backlog::{
-    BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, index_path,
+    self, BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, index_path,
     lint_from_disk, load_dir, move_item, open_fresh, ordered, unfinished_depends_on,
 };
 use apg::layers::{self, InEdge, NodeFile, OutEdge};
@@ -20,9 +20,17 @@ use std::process::Output;
 // each does real filesystem I/O, so only the `e2e` tier calls it.
 // ---------------------------------------------------------------------------
 
+/// A scratch fixture repo with the default `apg/types/` definitions seeded:
+/// `apg backlog add` requires a `--kind` that resolves against them.
+fn cli_repo(tag: &str) -> Repo {
+    let repo = Repo::new(tag);
+    backlog::types::seed_default_types(&repo.root).unwrap();
+    repo
+}
+
 /// A scratch fixture repo whose `apg/backlog/` directory exists and is empty.
 fn scratch_backlog(tag: &str) -> (Repo, PathBuf) {
-    let repo = Repo::new(tag);
+    let repo = cli_repo(tag);
     let dir = repo.apg_root().join("backlog");
     std::fs::create_dir_all(&dir).unwrap();
     (repo, dir)
@@ -44,6 +52,7 @@ fn fixture_item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
         bucket: None,
         reason: None,
         depends_on: Vec::new(),
+        kind: None,
     }
 }
 
@@ -112,8 +121,9 @@ fn write_items(dir: &Path, ids: &[&str]) {
     }
 }
 
-/// A backlog item carrying an optional completion reason, for the lint
-/// fixtures. `write_backlog_item` renders it to its real file.
+/// A backlog item carrying an optional completion reason and a defined
+/// `feature` kind, for the lint fixtures. `write_backlog_item` renders it to
+/// its real file.
 fn lint_item(
     id: &str,
     state: BacklogState,
@@ -128,6 +138,7 @@ fn lint_item(
         bucket: None,
         reason,
         depends_on: Vec::new(),
+        kind: Some("feature".into()),
     }
 }
 
@@ -159,13 +170,25 @@ fn init_home(tag: &str) -> PathBuf {
 /// Runs `apg init .` in the fixture's main checkout with the isolated `$HOME`,
 /// failing loudly on a non-zero exit.
 fn run_init(repo: &Repo, home: &Path) {
-    let out = ApgCommand::new(&["init", "."])
+    run_apg_in_home(repo, home, "init");
+}
+
+/// Runs `apg upgrade .` in the fixture's main checkout with the isolated
+/// `$HOME`, failing loudly on a non-zero exit.
+fn run_upgrade(repo: &Repo, home: &Path) {
+    run_apg_in_home(repo, home, "upgrade");
+}
+
+/// Runs `apg <verb> .` in the fixture's main checkout with the isolated
+/// `$HOME`, failing loudly on a non-zero exit.
+fn run_apg_in_home(repo: &Repo, home: &Path, verb: &str) {
+    let out = ApgCommand::new(&[verb, "."])
         .cwd(&repo.root)
         .env("HOME", home.to_str().unwrap())
         .output();
     assert!(
         out.status.success(),
-        "apg init: {}{}",
+        "apg {verb}: {}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -331,12 +354,14 @@ fn durable_scanned_repo(tag: &str, item: &str, state: &str) -> Repo {
         ".gitattributes",
         "apg/layers/** merge=apg-durable-node\napg/backlog/** merge=apg-durable-node\n",
     );
+    // A `--kind feature` item resolves against the committed default definitions.
+    backlog::types::seed_default_types(&repo.root).unwrap();
     let dir = repo.apg_root().join("backlog");
     std::fs::create_dir_all(&dir).unwrap();
     write_item(
         &dir,
         item,
-        &format!("---\nstate: {state}\nrank: 10\n---\n{item} body\n"),
+        &format!("---\nstate: {state}\nrank: 10\nkind: feature\n---\n{item} body\n"),
     );
     repo.commit_all("durable backlog fixture");
     // A real scan: the claim commit is backlog-only (phase 8 excludes it from
@@ -605,6 +630,7 @@ fn merge_item(body: &str) -> BacklogItem {
         bucket: None,
         reason: None,
         depends_on: Vec::new(),
+        kind: None,
     }
 }
 
@@ -885,6 +911,7 @@ mod e2e {
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         };
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
@@ -1065,6 +1092,139 @@ mod e2e {
             std::fs::read(repo.root.join(".gitattributes")).unwrap(),
             attrs_bytes,
             "a refused re-init leaves .gitattributes byte-identical"
+        );
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// `apg init` and `apg upgrade` seed the four default `apg/types/`
+    /// definitions — `feature`/`defect`/`chore` with `merge: true` and `spike`
+    /// with `merge: false` — and never rewrite a definition that already
+    /// exists: a fresh init preserves a definition committed before it
+    /// byte-for-byte, and an upgrade on an older layout re-seeds a removed
+    /// definition into its single healed commit while an edited one survives
+    /// byte-for-byte.
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg init/upgrade; run via cargo test-e2e"]
+    fn init_and_upgrade_seed_the_default_types_and_preserve_existing() {
+        // A pre-existing definition of a default stem, carrying the opposite
+        // `merge` flag to the seeded default: an overwrite cannot go unnoticed.
+        const PRE_EXISTING_SPIKE: &str = "---\nmerge: true\n---\nour own spike definition\n";
+        const EDITED_FEATURE: &str = "---\nmerge: true\n---\nour own feature definition\n";
+
+        // A fresh init seeds the defaults beside a definition committed before
+        // it, which it leaves byte-for-byte intact.
+        let repo = Repo::new("kind-seed-init");
+        let home = init_home("kind-seed-init");
+        strip_fixture_config(&repo);
+        repo.write("apg/types/spike.md", PRE_EXISTING_SPIKE);
+        repo.commit_all("a pre-existing spike definition");
+        run_init(&repo, &home);
+
+        for stem in ["feature", "defect", "chore"] {
+            assert!(
+                backlog::types::load_type(&repo.root, stem).unwrap().merge,
+                "a fresh init seeds `{stem}` with merge: true"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(repo.apg_root().join("types/spike.md")).unwrap(),
+            PRE_EXISTING_SPIKE,
+            "init preserves a pre-existing definition byte-for-byte"
+        );
+        assert!(
+            backlog::types::load_type(&repo.root, "spike")
+                .unwrap()
+                .merge,
+            "the preserved spike definition keeps its own merge: true"
+        );
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
+
+        // An older committed layout whose `spike` definition is gone and whose
+        // `feature` definition is hand-edited: the upgrade re-seeds the missing
+        // one into its single healed commit and never rewrites the edited one.
+        let repo = Repo::new("kind-seed-upgrade");
+        let home = init_home("kind-seed-upgrade");
+        strip_fixture_config(&repo);
+        run_init(&repo, &home);
+        // A fresh init writes all four defaults, `spike` alone not merging.
+        for (stem, merge) in [
+            ("feature", true),
+            ("defect", true),
+            ("chore", true),
+            ("spike", false),
+        ] {
+            assert_eq!(
+                backlog::types::load_type(&repo.root, stem).unwrap().merge,
+                merge,
+                "a fresh init seeds `{stem}` with merge: {merge}"
+            );
+        }
+        repo.write("apg/types/feature.md", EDITED_FEATURE);
+        std::fs::remove_file(repo.apg_root().join("types/spike.md")).unwrap();
+        // A strictly older, parseable layout version below the binary's: one
+        // patch down, or one minor down when already at patch 0.
+        let older = {
+            let mut parts = env!("CARGO_PKG_VERSION")
+                .split('.')
+                .map(|p| p.parse::<u64>().unwrap());
+            let major = parts.next().unwrap();
+            let minor = parts.next().unwrap();
+            let patch = parts.next().unwrap_or(0);
+            if patch > 0 {
+                format!("{major}.{minor}.{}", patch - 1)
+            } else if minor > 0 {
+                format!("{major}.{}.0", minor - 1)
+            } else {
+                format!("{}.0.0", major - 1)
+            }
+        };
+        apg::version_gate::ensure_config_version(&repo.apg_root(), &older).unwrap();
+        repo.commit_all(&format!("scaffold apg/ at older v{older}"));
+        let git = testutil::git2_repo(&repo);
+        let pre = git.head().unwrap().peel_to_commit().unwrap();
+        assert!(
+            pre.tree()
+                .unwrap()
+                .get_path(Path::new("apg/types/spike.md"))
+                .is_err(),
+            "the pre-upgrade tree carries no spike definition"
+        );
+
+        run_upgrade(&repo, &home);
+
+        // Exactly one commit landed, and it carries the re-seeded definition.
+        let head = git.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(head.id(), pre.id(), "the upgrade commits the healed layout");
+        assert_eq!(
+            head.parent(0).unwrap().id(),
+            pre.id(),
+            "HEAD is exactly one ahead of the pre-upgrade tip"
+        );
+        assert!(
+            head.tree()
+                .unwrap()
+                .get_path(Path::new("apg/types/spike.md"))
+                .is_ok(),
+            "the healed commit carries the re-seeded spike definition"
+        );
+        assert!(
+            !backlog::types::load_type(&repo.root, "spike")
+                .unwrap()
+                .merge,
+            "the re-seeded spike definition does not merge"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.apg_root().join("types/feature.md")).unwrap(),
+            EDITED_FEATURE,
+            "the upgrade preserves an existing definition byte-for-byte"
+        );
+        assert!(
+            apg::git::checkout_clean(&repo.root),
+            "the working tree is clean after the single healed commit"
         );
 
         testutil::remove(&repo);
@@ -1408,16 +1568,122 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    #[test]
+    #[ignore = "e2e tier: real filesystem + real redb registry + spawned apg; run via cargo test-e2e"]
+    fn lint_reports_an_item_whose_kind_has_no_definition() {
+        // The fixture's `apg/types/` holds only the defaults, so `feature`
+        // resolves: a legacy item with no `kind:` line and an item naming a stem
+        // with no definition are each an unknown-kind finding.
+        let (repo, dir) = scratch_backlog("lint-unknown-kind");
+        write_item(
+            &dir,
+            "legacy",
+            "---\nstate: next\nrank: 10\n---\nlegacy body\n",
+        );
+        write_item(
+            &dir,
+            "no-def",
+            "---\nstate: next\nrank: 20\nkind: ghost\n---\nno-def body\n",
+        );
+
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(!out.status.success(), "unknown-kind findings exit non-zero");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`legacy` has no backlog kind"),
+            "the legacy item's absent kind is reported: {err}"
+        );
+        assert!(
+            err.contains("`no-def` names the undefined backlog kind `ghost`"),
+            "the undefined stem is reported: {err}"
+        );
+        assert!(err.contains("found 2 inconsistency(ies)"), "{err}");
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg backlog list/board/lint; run via cargo test-e2e"]
+    fn a_legacy_item_with_no_kind_parses_and_lints() {
+        // The migration's safety net: an item written before the `kind:` field
+        // existed — no `kind:` front-matter line, a prose `Type:` header in its
+        // body — still parses, is served by `list`/`board` with an empty kind
+        // cell, and has its absent kind reported by `lint`.
+        let (repo, dir) = scratch_backlog("legacy-kind");
+        write_item(
+            &dir,
+            "legacy",
+            "---\nstate: next\nrank: 10\n---\nType: feature\n\nlegacy body\n",
+        );
+        assert!(
+            !std::fs::read_to_string(backlog_item_path(&repo, "legacy"))
+                .unwrap()
+                .contains("kind:"),
+            "the fixture is a legacy item with no `kind:` line"
+        );
+
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list.lines().next(),
+            Some("id\tkind\tstate\tblocked\treason\tbody"),
+            "list headers the six columns: {list}"
+        );
+        let row = list
+            .lines()
+            .find(|line| line.starts_with("legacy\t"))
+            .unwrap_or_else(|| panic!("list serves the legacy item: {list}"));
+        let fields: Vec<&str> = row.split('\t').collect();
+        assert_eq!(fields.len(), 6, "list row has six fields: {row}");
+        assert_eq!(fields[0], "legacy", "the id cell leads the row: {row}");
+        assert_eq!(
+            fields[1], "",
+            "a kind-less item renders an empty kind cell: {row}"
+        );
+        assert_eq!(fields[2], "next", "the state follows the kind cell: {row}");
+        assert!(
+            fields[5].contains("legacy body"),
+            "the escaped body is the last field: {row}"
+        );
+
+        let board = backlog_ok(&repo, &["board"]);
+        assert!(
+            board
+                .lines()
+                .any(|line| line == "  legacy\t[]\tType: feature\\n\\nlegacy body"),
+            "board serves the legacy item with empty brackets and its escaped body: {board}"
+        );
+
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(!out.status.success(), "an absent kind exits non-zero");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`legacy` has no backlog kind"),
+            "lint reports the legacy item's absent kind: {err}"
+        );
+        assert!(err.contains("found 1 inconsistency(ies)"), "{err}");
+
+        testutil::remove(&repo);
+    }
+
     // ---- `apg backlog` CLI verbs -------------------------------------------
 
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn add_writes_the_item_file_and_list_board_serve_it() {
-        let repo = Repo::new("cli-add");
+        let repo = cli_repo("cli-add");
         // `doing` is claim-only: `add` refuses it and writes nothing.
         let out = run_backlog(
             &repo,
-            &["add", "claimed-only", "--body", "x", "--state", "doing"],
+            &[
+                "add",
+                "claimed-only",
+                "--kind",
+                "feature",
+                "--body",
+                "x",
+                "--state",
+                "doing",
+            ],
         );
         assert!(!out.status.success(), "add --state doing refuses");
         let err = String::from_utf8_lossy(&out.stderr);
@@ -1434,7 +1700,16 @@ mod e2e {
         // `add --state done` refuses and writes nothing.
         let out = run_backlog(
             &repo,
-            &["add", "done-only", "--body", "x", "--state", "done"],
+            &[
+                "add",
+                "done-only",
+                "--kind",
+                "feature",
+                "--body",
+                "x",
+                "--state",
+                "done",
+            ],
         );
         assert!(!out.status.success(), "add --state done refuses");
         let err = String::from_utf8_lossy(&out.stderr);
@@ -1449,7 +1724,16 @@ mod e2e {
 
         backlog_ok(
             &repo,
-            &["add", "first", "--body", "First item", "--state", "next"],
+            &[
+                "add",
+                "first",
+                "--kind",
+                "feature",
+                "--body",
+                "First item",
+                "--state",
+                "next",
+            ],
         );
 
         let item = reread_item(&repo, "first");
@@ -1460,14 +1744,14 @@ mod e2e {
         // The canonical metadata fence is on disk, keyed by the file name.
         let raw = std::fs::read_to_string(backlog_item_path(&repo, "first")).unwrap();
         assert!(
-            raw.starts_with("---\nstate: next\nrank: 1024\n---\n"),
+            raw.starts_with("---\nstate: next\nrank: 1024\nkind: feature\n---\n"),
             "{raw}"
         );
 
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("first\tnext\t\t\tFirst item"),
-            "list shows the five-column row (no rank): {list}"
+            list.contains("first\tfeature\tnext\t\t\tFirst item"),
+            "list shows the six-column row (id, kind, state, blocked, reason, body — no rank): {list}"
         );
         assert!(list.contains("First item"), "list shows the body: {list}");
 
@@ -1498,24 +1782,33 @@ mod e2e {
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         };
         write_backlog_item(&dir, &item);
 
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
-            Some("id\tstate\tblocked\treason\tbody"),
-            "list headers the five rank-free columns: {list}"
+            Some("id\tkind\tstate\tblocked\treason\tbody"),
+            "list headers the six rank-free columns: {list}"
         );
         let row = list
             .lines()
             .find(|line| line.starts_with("pulled\t"))
             .unwrap_or_else(|| panic!("list serves the item: {list}"));
-        assert_eq!(row, "pulled\tnow\t\t\tpulled body", "list row: {row}");
+        assert_eq!(row, "pulled\t\tnow\t\t\tpulled body", "list row: {row}");
         let fields: Vec<&str> = row.split('\t').collect();
-        assert_eq!(fields.len(), 5, "list row has five fields: {row}");
+        assert_eq!(fields.len(), 6, "list row has six fields: {row}");
         assert_eq!(
-            (fields[2], fields[3]),
+            fields[1], "",
+            "a legacy item with no kind renders an empty kind cell: {row}"
+        );
+        assert_eq!(
+            fields[2], "now",
+            "the state cell follows the kind cell: {row}"
+        );
+        assert_eq!(
+            (fields[3], fields[4]),
             ("", ""),
             "an unblocked item leaves the blocked and reason cells empty, never a rank: {row}"
         );
@@ -1526,13 +1819,91 @@ mod e2e {
 
         let board = backlog_ok(&repo, &["board"]);
         assert!(
-            board.lines().any(|line| line == "  pulled\tpulled body"),
-            "board row is indented id and body, no rank field: {board}"
+            board
+                .lines()
+                .any(|line| line == "  pulled\t[]\tpulled body"),
+            "board row is indented id, a bracketed kind tag (empty on a legacy item) and body, no rank field: {board}"
         );
         assert!(
             !board.contains("1024"),
             "the sparse rank is not a board field: {board}"
         );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn list_and_board_render_each_items_kind() {
+        // `scratch_backlog` seeds the default `feature`/`defect`/`chore`/`spike`
+        // definitions, so each kind below resolves.
+        let (repo, _dir) = scratch_backlog("cli-kind-render");
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "first",
+                "--kind",
+                "feature",
+                "--body",
+                "first body",
+                "--state",
+                "next",
+            ],
+        );
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "second",
+                "--kind",
+                "defect",
+                "--body",
+                "second body",
+                "--state",
+                "next",
+            ],
+        );
+
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list.lines().next(),
+            Some("id\tkind\tstate\tblocked\treason\tbody"),
+            "list headers exactly the six tab-separated columns: {list}"
+        );
+        // One row per item, its own kind in the second field — proven for both
+        // items, so a render that dropped or fixed the kind cell fails twice.
+        for (id, kind, body) in [
+            ("first", "feature", "first body"),
+            ("second", "defect", "second body"),
+        ] {
+            let row = list
+                .lines()
+                .find(|line| line.starts_with(&format!("{id}\t")))
+                .unwrap_or_else(|| panic!("list serves {id}: {list}"));
+            let fields: Vec<&str> = row.split('\t').collect();
+            assert_eq!(fields.len(), 6, "list row has six fields: {row}");
+            assert_eq!(fields[0], id, "the id cell leads the row: {row}");
+            assert_eq!(
+                fields[1], kind,
+                "the second field is the item's own kind: {row}"
+            );
+            assert_eq!(fields[2], "next", "the state follows the kind: {row}");
+            assert_eq!(fields[5], body, "the body is the last field: {row}");
+        }
+
+        // The board tags each item's own kind inside its bucket, again per item.
+        let board = backlog_ok(&repo, &["board"]);
+        for (id, kind, body) in [
+            ("first", "feature", "first body"),
+            ("second", "defect", "second body"),
+        ] {
+            let tagged = format!("  {id}\t[{kind}]\t{body}");
+            assert!(
+                board.lines().any(|line| line == tagged),
+                "the board tags {id} with its kind `{kind}` in its bucket: {board}"
+            );
+        }
 
         testutil::remove(&repo);
     }
@@ -1569,9 +1940,9 @@ mod e2e {
         }
 
         let list = backlog_ok(&repo, &["list"]);
-        let b = list.find("b\tnow").expect("b in now");
-        let a = list.find("a\tnow").expect("a moved to now");
-        let c = list.find("c\tnow").expect("c in now");
+        let b = list.find("b\t\tnow").expect("b in now");
+        let a = list.find("a\t\tnow").expect("a moved to now");
+        let c = list.find("c\t\tnow").expect("c in now");
         assert!(b < a && a < c, "a slotted between b and c: {list}");
 
         // `doing` is claim-only: moving into it refuses and leaves the item put.
@@ -1615,7 +1986,9 @@ mod e2e {
         // `add` into an empty bucket: position 1 of 1, no rank.
         let first = backlog_ok(
             &repo,
-            &["add", "first", "--body", "First", "--state", "next"],
+            &[
+                "add", "first", "--kind", "feature", "--body", "First", "--state", "next",
+            ],
         );
         assert!(
             first.contains("Added backlog item `first` to next at position 1 of 1"),
@@ -1631,7 +2004,9 @@ mod e2e {
         // A second append: position 2 of 2.
         let second = backlog_ok(
             &repo,
-            &["add", "second", "--body", "Second", "--state", "next"],
+            &[
+                "add", "second", "--kind", "feature", "--body", "Second", "--state", "next",
+            ],
         );
         assert!(
             second.contains("Added backlog item `second` to next at position 2 of 2"),
@@ -1654,6 +2029,8 @@ mod e2e {
             &[
                 "add",
                 "between",
+                "--kind",
+                "feature",
                 "--body",
                 "Between",
                 "--state",
@@ -1678,11 +2055,15 @@ mod e2e {
         // Seed a destination bucket so the move lands between two neighbours.
         backlog_ok(
             &repo,
-            &["add", "now-a", "--body", "Now A", "--state", "now"],
+            &[
+                "add", "now-a", "--kind", "feature", "--body", "Now A", "--state", "now",
+            ],
         );
         backlog_ok(
             &repo,
-            &["add", "now-b", "--body", "Now B", "--state", "now"],
+            &[
+                "add", "now-b", "--kind", "feature", "--body", "Now B", "--state", "now",
+            ],
         );
 
         let moved = backlog_ok(&repo, &["move", "first", "now", "--before", "now-b"]);
@@ -1700,9 +2081,11 @@ mod e2e {
         // The reported position is the destination bucket's served order:
         // `list` and `board` both place `first` between `now-a` and `now-b`.
         let list = backlog_ok(&repo, &["list"]);
-        let now_a = list.find("now-a\tnow").expect("now-a in now");
-        let first_now = list.find("first\tnow").expect("first moved to now");
-        let now_b = list.find("now-b\tnow").expect("now-b in now");
+        let now_a = list.find("now-a\tfeature\tnow").expect("now-a in now");
+        let first_now = list
+            .find("first\tfeature\tnow")
+            .expect("first moved to now");
+        let now_b = list.find("now-b\tfeature\tnow").expect("now-b in now");
         assert!(
             now_a < first_now && first_now < now_b,
             "list serves first at position 2 of the now bucket: {list}"
@@ -1722,9 +2105,15 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn rm_deletes_the_file_and_drops_the_row() {
-        let repo = Repo::new("cli-rm");
-        backlog_ok(&repo, &["add", "keep", "--body", "keep me"]);
-        backlog_ok(&repo, &["add", "gone", "--body", "remove me"]);
+        let repo = cli_repo("cli-rm");
+        backlog_ok(
+            &repo,
+            &["add", "keep", "--kind", "feature", "--body", "keep me"],
+        );
+        backlog_ok(
+            &repo,
+            &["add", "gone", "--kind", "feature", "--body", "remove me"],
+        );
         assert!(backlog_item_path(&repo, "gone").is_file());
         assert!(backlog_ok(&repo, &["list"]).contains("gone"));
 
@@ -1746,10 +2135,12 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn update_edits_body_and_metadata() {
-        let repo = Repo::new("cli-update");
+        let repo = cli_repo("cli-update");
         backlog_ok(
             &repo,
-            &["add", "task", "--body", "original", "--state", "later"],
+            &[
+                "add", "task", "--kind", "feature", "--body", "original", "--state", "later",
+            ],
         );
         backlog_ok(
             &repo,
@@ -1801,9 +2192,12 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn add_and_update_write_depends_on() {
-        let repo = Repo::new("cli-depends-on");
+        let repo = cli_repo("cli-depends-on");
         for id in ["a", "b", "c"] {
-            backlog_ok(&repo, &["add", id, "--body", "dependency"]);
+            backlog_ok(
+                &repo,
+                &["add", id, "--kind", "feature", "--body", "dependency"],
+            );
         }
         // The `depends-on:` lines the item file carries, joined: a second line
         // would show up here, so one line is pinned exactly.
@@ -1822,6 +2216,8 @@ mod e2e {
             &[
                 "add",
                 "spread",
+                "--kind",
+                "feature",
                 "--body",
                 "x",
                 "--depends-on",
@@ -1835,7 +2231,16 @@ mod e2e {
         // One flag carrying the comma-separated list writes the same ids.
         backlog_ok(
             &repo,
-            &["add", "comma", "--body", "x", "--depends-on", "a,b"],
+            &[
+                "add",
+                "comma",
+                "--kind",
+                "feature",
+                "--body",
+                "x",
+                "--depends-on",
+                "a,b",
+            ],
         );
         assert_eq!(depends_on_lines("comma"), "depends-on: a, b");
 
@@ -1857,13 +2262,17 @@ mod e2e {
         let (repo, _dir) = scratch_backlog("cli-blocked-reads");
         backlog_ok(
             &repo,
-            &["add", "dep", "--body", "dep body", "--state", "now"],
+            &[
+                "add", "dep", "--kind", "feature", "--body", "dep body", "--state", "now",
+            ],
         );
         backlog_ok(
             &repo,
             &[
                 "add",
                 "blocked",
+                "--kind",
+                "feature",
                 "--body",
                 "blocked body",
                 "--state",
@@ -1874,22 +2283,31 @@ mod e2e {
         );
         backlog_ok(
             &repo,
-            &["add", "free", "--body", "free body", "--state", "now"],
+            &[
+                "add",
+                "free",
+                "--kind",
+                "feature",
+                "--body",
+                "free body",
+                "--state",
+                "now",
+            ],
         );
 
         // Both reads derive the blocked marker from the dependency edges alone.
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
-            Some("id\tstate\tblocked\treason\tbody"),
-            "list headers the five columns: {list}"
+            Some("id\tkind\tstate\tblocked\treason\tbody"),
+            "list headers the six columns: {list}"
         );
         let blocked_row = list
             .lines()
             .find(|line| line.starts_with("blocked\t"))
             .unwrap_or_else(|| panic!("list serves the blocked item: {list}"));
         assert_eq!(
-            blocked_row, "blocked\tnow\tblocked\tblocked by dep\tblocked body",
+            blocked_row, "blocked\tfeature\tnow\tblocked\tblocked by dep\tblocked body",
             "the list marks the unfinished dependency: {blocked_row}"
         );
         let free_row = list
@@ -1897,7 +2315,7 @@ mod e2e {
             .find(|line| line.starts_with("free\t"))
             .unwrap_or_else(|| panic!("list serves the unblocked item: {list}"));
         assert_eq!(
-            free_row, "free\tnow\t\t\tfree body",
+            free_row, "free\tfeature\tnow\t\t\tfree body",
             "an unblocked row leaves both middle cells empty: {free_row}"
         );
 
@@ -1905,12 +2323,14 @@ mod e2e {
         assert!(
             board
                 .lines()
-                .any(|line| line == "  blocked\tblocked body\tblocked by dep"),
+                .any(|line| line == "  blocked\t[feature]\tblocked body\tblocked by dep"),
             "the board appends the blocked reason cell: {board}"
         );
         assert!(
-            board.lines().any(|line| line == "  free\tfree body"),
-            "an unblocked board row has no third cell: {board}"
+            board
+                .lines()
+                .any(|line| line == "  free\t[feature]\tfree body"),
+            "an unblocked board row has no blocked cell: {board}"
         );
 
         // Completing the dependency clears both markers on the next read,
@@ -1935,12 +2355,14 @@ mod e2e {
             .find(|line| line.starts_with("blocked\t"))
             .unwrap_or_else(|| panic!("list serves the blocked item: {list}"));
         assert_eq!(
-            blocked_row, "blocked\tnow\t\t\tblocked body",
+            blocked_row, "blocked\tfeature\tnow\t\t\tblocked body",
             "a completed dependency clears the list's cells: {blocked_row}"
         );
         let board = backlog_ok(&repo, &["board"]);
         assert!(
-            board.lines().any(|line| line == "  blocked\tblocked body"),
+            board
+                .lines()
+                .any(|line| line == "  blocked\t[feature]\tblocked body"),
             "a completed dependency clears the board's cell: {board}"
         );
 
@@ -1953,7 +2375,19 @@ mod e2e {
         let (repo, dir) = scratch_backlog("cli-depends-on-refusals");
 
         // A self-edge is refused before anything is written.
-        let out = run_backlog(&repo, &["add", "x", "--body", "x", "--depends-on", "x"]);
+        let out = run_backlog(
+            &repo,
+            &[
+                "add",
+                "x",
+                "--kind",
+                "feature",
+                "--body",
+                "x",
+                "--depends-on",
+                "x",
+            ],
+        );
         assert!(!out.status.success(), "a self-edge add is refused");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -1967,8 +2401,20 @@ mod e2e {
 
         // A dangling id is accepted at write, but closing the loop over it is
         // refused and leaves the updated item's file byte-identical.
-        backlog_ok(&repo, &["add", "b", "--body", "b"]);
-        backlog_ok(&repo, &["add", "a", "--body", "a", "--depends-on", "b"]);
+        backlog_ok(&repo, &["add", "b", "--kind", "feature", "--body", "b"]);
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "a",
+                "--kind",
+                "feature",
+                "--body",
+                "a",
+                "--depends-on",
+                "b",
+            ],
+        );
         let b_before = std::fs::read_to_string(backlog_item_path(&repo, "b")).unwrap();
         let out = run_backlog(&repo, &["update", "b", "--depends-on", "a"]);
         assert!(!out.status.success(), "a cycle-forming update is refused");
@@ -1989,6 +2435,8 @@ mod e2e {
             &[
                 "add",
                 "dependent",
+                "--kind",
+                "feature",
                 "--body",
                 "dependent",
                 "--depends-on",
@@ -2040,12 +2488,17 @@ mod e2e {
         let (repo, _dir) = scratch_backlog("cli-no-depends-on-refusals");
         // `dependent` genuinely governs `a`, so the positive path has a
         // `depends-on:` line to clear.
-        backlog_ok(&repo, &["add", "a", "--body", "dependency"]);
+        backlog_ok(
+            &repo,
+            &["add", "a", "--kind", "feature", "--body", "dependency"],
+        );
         backlog_ok(
             &repo,
             &[
                 "add",
                 "dependent",
+                "--kind",
+                "feature",
                 "--body",
                 "dependent",
                 "--depends-on",
@@ -2122,6 +2575,8 @@ mod e2e {
             &[
                 "add",
                 "blocked",
+                "--kind",
+                "feature",
                 "--body",
                 "blocked body",
                 "--state",
@@ -2222,7 +2677,16 @@ mod e2e {
         let (repo, dir) = scratch_backlog("cli-promote");
         backlog_ok(
             &repo,
-            &["add", "p", "--body", "promote me", "--state", "later"],
+            &[
+                "add",
+                "p",
+                "--kind",
+                "feature",
+                "--body",
+                "promote me",
+                "--state",
+                "later",
+            ],
         );
         backlog_ok(&repo, &["promote", "p"]);
         assert_eq!(reread_item(&repo, "p").state, BacklogState::Next);
@@ -2270,7 +2734,8 @@ mod e2e {
     fn complete_lands_done_without_a_reason() {
         let (repo, dir) = scratch_backlog("cli-complete");
         // A hand-edited `doing` item: the claim is the only CLI path into it.
-        write_doing_item(&dir, "done-me", 10);
+        // It carries a defined `feature` kind so the later lint stays clean.
+        write_backlog_item(&dir, &lint_item("done-me", BacklogState::Doing, 10, None));
 
         // `complete` requires exactly one reason flag: a bare completion refuses
         // before any write, so the item stays `doing`.
@@ -2317,12 +2782,17 @@ mod e2e {
         backlog_ok(
             &repo,
             &[
-                "add", "dropped", "--body", "abandon", "--state", "next", "--rank", "10",
+                "add", "dropped", "--kind", "feature", "--body", "abandon", "--state", "next",
+                "--rank", "10",
             ],
         );
         // A hand-edited `done` item with no recorded reason: the only way a
         // reason-less terminal item now exists (the CLI refuses to write one).
-        write_item(&dir, "bare", "---\nstate: done\nrank: 20\n---\nbare body\n");
+        write_item(
+            &dir,
+            "bare",
+            "---\nstate: done\nrank: 20\nkind: feature\n---\nbare body\n",
+        );
 
         // `--dropped` records the abandonment reason and leaves the item in
         // `done` on the board (the file stays; the board includes `done`).
@@ -2341,8 +2811,8 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next().unwrap(),
-            "id\tstate\tblocked\treason\tbody",
-            "list prints the five-column header"
+            "id\tkind\tstate\tblocked\treason\tbody",
+            "list prints the six-column header"
         );
         // The list's `reason` cell carries the blocked reason derived from
         // `unfinished_depends_on`, not the `--dropped` completion reason, so an
@@ -2352,7 +2822,7 @@ mod e2e {
             .find(|line| line.starts_with("dropped\t"))
             .unwrap_or_else(|| panic!("list serves the dropped item: {list}"));
         assert_eq!(
-            row, "dropped\tdone\t\t\tabandon",
+            row, "dropped\tfeature\tdone\t\t\tabandon",
             "the list leaves the blocked and reason cells empty, the completion reason being file-only: {row}"
         );
         let board = backlog_ok(&repo, &["board"]);
@@ -2393,8 +2863,8 @@ mod e2e {
         let out = backlog_ok(&repo, &["sync"]);
         assert!(out.contains("2 item(s)"), "sync reports the count: {out}");
         let list = backlog_ok(&repo, &["list"]);
-        assert!(list.contains("a\tnext"));
-        assert!(list.contains("b\tlater"));
+        assert!(list.contains("a\t\tnext"));
+        assert!(list.contains("b\t\tlater"));
 
         // A direct deletion plus `rebuild` drops the row: a deletion does not
         // advance the newest item mtime, so the forced rebuild is the path.
@@ -2405,9 +2875,9 @@ mod e2e {
             "rebuild reports the count: {out}"
         );
         let list = backlog_ok(&repo, &["list"]);
-        assert!(list.contains("a\tnext"));
+        assert!(list.contains("a\t\tnext"));
         assert!(
-            !list.contains("b\tlater"),
+            !list.contains("b\t\tlater"),
             "rebuild drops the deleted row: {list}"
         );
 
@@ -2416,12 +2886,15 @@ mod e2e {
         // `list` re-derives the index with no `rebuild`/`sync` in between.
         write_backlog_item(&dir, &fixture_item("c", BacklogState::Next, 20));
         let list = backlog_ok(&repo, &["list"]);
-        assert!(list.contains("c\tnext"), "the added item is served: {list}");
+        assert!(
+            list.contains("c\t\tnext"),
+            "the added item is served: {list}"
+        );
         std::fs::remove_file(dir.join("c.md")).unwrap();
         let list = backlog_ok(&repo, &["list"]);
-        assert!(list.contains("a\tnext"));
+        assert!(list.contains("a\t\tnext"));
         assert!(
-            !list.contains("c\tnext"),
+            !list.contains("c\t\tnext"),
             "a read-triggered rebuild drops the deleted row: {list}"
         );
 
@@ -2456,6 +2929,7 @@ mod e2e {
 
         // A consistent queue reports none.
         let clean = Repo::new("cli-lint-clean");
+        backlog::types::seed_default_types(&clean.root).unwrap();
         let clean_dir = clean.apg_root().join("backlog");
         std::fs::create_dir_all(&clean_dir).unwrap();
         write_backlog_item(
@@ -2491,22 +2965,22 @@ mod e2e {
         write_item(
             &dir,
             "a-self",
-            "---\nstate: next\nrank: 10\ndepends-on: a-self\n---\na-self body\n",
+            "---\nstate: next\nrank: 10\nkind: feature\ndepends-on: a-self\n---\na-self body\n",
         );
         write_item(
             &dir,
             "b-ring",
-            "---\nstate: next\nrank: 20\ndepends-on: c-ring\n---\nb-ring body\n",
+            "---\nstate: next\nrank: 20\nkind: feature\ndepends-on: c-ring\n---\nb-ring body\n",
         );
         write_item(
             &dir,
             "c-ring",
-            "---\nstate: next\nrank: 30\ndepends-on: b-ring\n---\nc-ring body\n",
+            "---\nstate: next\nrank: 30\nkind: feature\ndepends-on: b-ring\n---\nc-ring body\n",
         );
         write_item(
             &dir,
             "d-dangle",
-            "---\nstate: next\nrank: 40\ndepends-on: ghost-item\n---\nd-dangle body\n",
+            "---\nstate: next\nrank: 40\nkind: feature\ndepends-on: ghost-item\n---\nd-dangle body\n",
         );
 
         let out = run_backlog(&repo, &["lint"]);
@@ -2537,17 +3011,18 @@ mod e2e {
         // A clean queue proves the command is not permanently failing and
         // reports none of the dependency findings.
         let clean = Repo::new("cli-lint-depends-on-clean");
+        backlog::types::seed_default_types(&clean.root).unwrap();
         let clean_dir = clean.apg_root().join("backlog");
         std::fs::create_dir_all(&clean_dir).unwrap();
         write_item(
             &clean_dir,
             "clean",
-            "---\nstate: next\nrank: 10\ndepends-on: other\n---\nclean body\n",
+            "---\nstate: next\nrank: 10\nkind: feature\ndepends-on: other\n---\nclean body\n",
         );
         write_item(
             &clean_dir,
             "other",
-            "---\nstate: next\nrank: 20\n---\nother body\n",
+            "---\nstate: next\nrank: 20\nkind: feature\n---\nother body\n",
         );
         let out = run_backlog(&clean, &["lint"]);
         let clean_err = String::from_utf8_lossy(&out.stderr);
@@ -2574,10 +3049,12 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem + real redb + spawned apg; run via cargo test-e2e"]
     fn edited_item_file_appears_on_the_next_list() {
-        let repo = Repo::new("cli-pull");
+        let repo = cli_repo("cli-pull");
         backlog_ok(
             &repo,
-            &["add", "pulled", "--body", "before", "--state", "later"],
+            &[
+                "add", "pulled", "--kind", "feature", "--body", "before", "--state", "later",
+            ],
         );
         // Materialise a current index.
         let _ = backlog_ok(&repo, &["list"]);
@@ -2597,6 +3074,7 @@ mod e2e {
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         };
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
@@ -2609,8 +3087,8 @@ mod e2e {
         // No rebuild verb: `list` rebuilds the stale index itself.
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("pulled\tnow\t\t\tafter a pull"),
-            "the pulled edit is served as a five-column row (id, state, blocked, reason, body — no rank): {list}"
+            list.contains("pulled\t\tnow\t\t\tafter a pull"),
+            "the pulled edit is served as a six-column row (id, kind, state, blocked, reason, body — no rank): {list}"
         );
         assert!(list.contains("after a pull"), "{list}");
 
@@ -2620,7 +3098,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn durable_mode_keeps_the_same_cli_behaviour() {
-        let repo = Repo::new("cli-durable");
+        let repo = cli_repo("cli-durable");
         // The committed mode controls gitignore/tracking, not the item
         // operations; the CLI verbs behave identically in durable mode.
         set_durable(&repo, true);
@@ -2628,11 +3106,20 @@ mod e2e {
 
         backlog_ok(
             &repo,
-            &["add", "d", "--body", "durable item", "--state", "next"],
+            &[
+                "add",
+                "d",
+                "--kind",
+                "feature",
+                "--body",
+                "durable item",
+                "--state",
+                "next",
+            ],
         );
         assert!(backlog_item_path(&repo, "d").is_file());
         let list = backlog_ok(&repo, &["list"]);
-        assert!(list.contains("d\tnext") && list.contains("durable item"));
+        assert!(list.contains("d\tfeature\tnext") && list.contains("durable item"));
 
         testutil::remove(&repo);
     }
@@ -2640,10 +3127,10 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn unknown_id_and_duplicate_are_refused_verbatim() {
-        let repo = Repo::new("cli-refusal");
-        backlog_ok(&repo, &["add", "dup", "--body", "one"]);
+        let repo = cli_repo("cli-refusal");
+        backlog_ok(&repo, &["add", "dup", "--kind", "feature", "--body", "one"]);
 
-        let out = run_backlog(&repo, &["add", "dup", "--body", "two"]);
+        let out = run_backlog(&repo, &["add", "dup", "--kind", "feature", "--body", "two"]);
         assert!(!out.status.success(), "a duplicate add is refused");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("backlog item `dup` already exists"), "{err}");
@@ -2677,6 +3164,92 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn add_requires_a_kind_and_refuses_an_unknown_one() {
+        // No `apg/types/` definition is seeded: the bare fixture writes none.
+        let repo = Repo::new("cli-add-kind");
+        let index = index_path(&repo.root);
+
+        // An absent `--kind` refuses before anything is written.
+        let out = run_backlog(&repo, &["add", "no-kind", "--body", "x"]);
+        assert!(!out.status.success(), "an absent --kind is refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("--kind"),
+            "the refusal names the required flag: {err}"
+        );
+
+        // A kind naming no `apg/types/<stem>.md` refuses, naming the directory.
+        let out = run_backlog(
+            &repo,
+            &["add", "ghost-kind", "--kind", "ghost", "--body", "x"],
+        );
+        assert!(!out.status.success(), "an undefined kind is refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg/types") && err.contains("ghost"),
+            "the refusal names the apg/types/ directory and the stem: {err}"
+        );
+
+        // Neither refusal wrote an item file nor derived an index.
+        assert!(
+            !backlog_item_path(&repo, "no-kind").exists()
+                && !backlog_item_path(&repo, "ghost-kind").exists(),
+            "a refused add writes no item file"
+        );
+        assert!(
+            !index.exists(),
+            "a refused add refreshes no index: {}",
+            index.display()
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn update_refuses_an_undefined_kind_and_writes_nothing() {
+        let repo = cli_repo("cli-update-kind");
+        backlog_ok(
+            &repo,
+            &["add", "item", "--kind", "feature", "--body", "original"],
+        );
+        // Materialise the index so the refusal has a row it must leave untouched.
+        let _ = backlog_ok(&repo, &["list"]);
+        let item_before = std::fs::read(backlog_item_path(&repo, "item")).unwrap();
+        let index_before = std::fs::read(index_path(&repo.root)).unwrap();
+
+        let out = run_backlog(
+            &repo,
+            &["update", "item", "--kind", "ghost", "--body", "revised"],
+        );
+        assert!(!out.status.success(), "an undefined kind is refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("apg/types") && err.contains("ghost"),
+            "the refusal names the apg/types/ directory and the stem: {err}"
+        );
+
+        assert_eq!(
+            std::fs::read(backlog_item_path(&repo, "item")).unwrap(),
+            item_before,
+            "a refused update leaves the item file byte-identical"
+        );
+        assert_eq!(
+            reread_item(&repo, "item").kind,
+            Some("feature".to_string()),
+            "the item keeps its kind"
+        );
+        assert_eq!(
+            std::fs::read(index_path(&repo.root)).unwrap(),
+            index_before,
+            "a refused update leaves the index byte-identical"
+        );
+
+        testutil::remove(&repo);
+    }
+
     // ------------------------------------------------------------------
     // phase-11 acceptance: the durable backlog integration seen from the
     // candidate binary against scratch /tmp repos — the project lifecycle in
@@ -2696,7 +3269,7 @@ mod e2e {
         // after a lifecycle write must re-derive it, never serve this row.
         let pre_claim = backlog_ok(&repo, &["list"]);
         assert!(
-            pre_claim.contains("life\tnext\t"),
+            pre_claim.contains("life\tfeature\tnext\t"),
             "the fixture item seeds as `next`: {pre_claim}"
         );
 
@@ -2706,11 +3279,11 @@ mod e2e {
         // `apg backlog rebuild`/`sync` in between.
         let claimed_list = backlog_ok(&repo, &["list"]);
         assert!(
-            claimed_list.contains("life\tdoing\t"),
+            claimed_list.contains("life\tfeature\tdoing\t"),
             "the claim reaches the very next list read: {claimed_list}"
         );
         assert!(
-            !claimed_list.contains("life\tnext\t"),
+            !claimed_list.contains("life\tfeature\tnext\t"),
             "the claimed item no longer reads as `next`: {claimed_list}"
         );
         let claimed_board = backlog_ok(&repo, &["board"]);
@@ -2779,7 +3352,7 @@ mod e2e {
         // the merge must see the completion.
         let pre_merge_list = backlog_ok(&repo, &["list"]);
         assert!(
-            pre_merge_list.contains("life\tdoing\t"),
+            pre_merge_list.contains("life\tfeature\tdoing\t"),
             "the item still reads `doing` before the merge: {pre_merge_list}"
         );
 
@@ -2793,7 +3366,7 @@ mod e2e {
             .find(|row| row.starts_with("life\t"))
             .unwrap_or_else(|| panic!("the completed item is absent from the list: {merged_list}"));
         assert!(
-            merged_row.starts_with("life\tdone\t"),
+            merged_row.starts_with("life\tfeature\tdone\t"),
             "the completion reaches the very next list read: {merged_list}"
         );
         // The list's reason column is the blocked reason, not the completion
@@ -2837,7 +3410,7 @@ mod e2e {
         // Materialise the derived index at the pre-claim state.
         let pre_claim = backlog_ok(&repo, &["list"]);
         assert!(
-            pre_claim.contains("abandon\tnow\t"),
+            pre_claim.contains("abandon\tfeature\tnow\t"),
             "the fixture item seeds as `now`: {pre_claim}"
         );
 
@@ -2846,7 +3419,7 @@ mod e2e {
         // The claim lands on the very next read.
         let claimed_list = backlog_ok(&repo, &["list"]);
         assert!(
-            claimed_list.contains("abandon\tdoing\t"),
+            claimed_list.contains("abandon\tfeature\tdoing\t"),
             "the claim reaches the very next list read: {claimed_list}"
         );
 
@@ -2863,11 +3436,11 @@ mod e2e {
         // `apg backlog rebuild`/`sync` in between.
         let released_list = backlog_ok(&repo, &["list"]);
         assert!(
-            released_list.contains("abandon\tnow\t"),
+            released_list.contains("abandon\tfeature\tnow\t"),
             "the release reaches the very next list read: {released_list}"
         );
         assert!(
-            !released_list.contains("abandon\tdoing\t"),
+            !released_list.contains("abandon\tfeature\tdoing\t"),
             "the released item no longer reads as `doing`: {released_list}"
         );
         let released_board = backlog_ok(&repo, &["board"]);
@@ -2980,10 +3553,19 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real FS + spawned apg backlog list/board; run via cargo test-e2e"]
     fn a_pulled_item_is_served_by_list_and_board_without_a_rebuild() {
-        let repo = Repo::new("phase11-pull");
+        let repo = cli_repo("phase11-pull");
         backlog_ok(
             &repo,
-            &["add", "seeded", "--body", "seeded body", "--state", "later"],
+            &[
+                "add",
+                "seeded",
+                "--kind",
+                "feature",
+                "--body",
+                "seeded body",
+                "--state",
+                "later",
+            ],
         );
         // Materialise a current index first.
         let _ = backlog_ok(&repo, &["list"]);
@@ -3004,6 +3586,7 @@ mod e2e {
             bucket: None,
             reason: None,
             depends_on: Vec::new(),
+            kind: None,
         };
         write_backlog_item(&dir, &pulled);
         let file = std::fs::OpenOptions::new()
@@ -3016,12 +3599,12 @@ mod e2e {
         // No `rebuild`/`sync` verb: the next read re-derives the stale index.
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("pulled\tnow\t\t\tpulled body"),
-            "the pulled item is served as a five-column row (id, state, blocked, reason, body — no rank): {list}"
+            list.contains("pulled\t\tnow\t\t\tpulled body"),
+            "the pulled item is served as a six-column row (id, kind, state, blocked, reason, body — no rank): {list}"
         );
         assert!(list.contains("pulled body"), "{list}");
         assert!(
-            list.contains("seeded\tlater"),
+            list.contains("seeded\tfeature\tlater"),
             "the prior item stays: {list}"
         );
 
@@ -3121,24 +3704,31 @@ mod e2e {
         backlog_ok(
             &repo,
             &[
-                "add", "dup-a", "--body", "a", "--state", "next", "--rank", "10",
+                "add", "dup-a", "--kind", "feature", "--body", "a", "--state", "next", "--rank",
+                "10",
             ],
         );
         backlog_ok(
             &repo,
             &[
-                "add", "dup-b", "--body", "b", "--state", "next", "--rank", "10",
+                "add", "dup-b", "--kind", "feature", "--body", "b", "--state", "next", "--rank",
+                "10",
             ],
         );
         // `doing` whose id names no live registered project (hand-edited: the
-        // claim is the only CLI path into `doing`).
-        write_doing_item(&dir, "doing-x", 20);
+        // claim is the only CLI path into `doing`). The inline front-matter
+        // carries a defined kind so the only finding is the missing project.
+        write_item(
+            &dir,
+            "doing-x",
+            "---\nstate: doing\nrank: 20\nkind: feature\n---\ndoing-x body\n",
+        );
         // `done` with no recorded completion reason (hand-edited: the CLI
         // refuses to write a reason-less terminal item).
         write_item(
             &dir,
             "done-x",
-            "---\nstate: done\nrank: 30\n---\ndone-x body\n",
+            "---\nstate: done\nrank: 30\nkind: feature\n---\ndone-x body\n",
         );
 
         let out = run_backlog(&repo, &["lint"]);

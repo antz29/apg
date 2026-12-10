@@ -104,6 +104,18 @@ function scratchRepo(): string {
   return repo
 }
 
+/// Writes the `feature` backlog type definition `apg backlog add --kind feature`
+/// resolves against — only when absent, so a later `apg init` seeding it is a
+/// no-op. Called between `apg init` and the scaffold commit so the tracked tree
+/// stays clean for `project start`.
+function seedBacklogType(repo: string): void {
+  const dir = path.join(repo, "apg", "types")
+  const file = path.join(dir, "feature.md")
+  if (existsSync(file)) return
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(file, "---\nmerge: true\n---\n")
+}
+
 /// A one-line requirement node-file body. `branchAddedRequirementNames` only
 /// reads the file BASENAMES (the file name IS the requirement name), so the
 /// JSON only needs to be plausible, not schema-valid.
@@ -210,6 +222,7 @@ test.skipIf(!enabled || !binary)(
         Bun.spawnSync({ cmd: ["git", ...args], cwd: repo, stdout: "pipe", stderr: "pipe" })
 
       expect(run(["init", "."]).exitCode).toBe(0)
+      seedBacklogType(repo)
       // Commit the scaffold so the recorded scan matches the checkout state.
       git(["add", "-A"])
       git(["commit", "-q", "-m", "apg init"])
@@ -217,7 +230,17 @@ test.skipIf(!enabled || !binary)(
       if (scan.exitCode !== 0) {
         throw new Error(`scan failed: ${scan.stderr.toString()}`)
       }
-      const started = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      const started = run([
+        "backlog",
+        "add",
+        project,
+        "--kind",
+        "feature",
+        "--body",
+        "claim me",
+        "--state",
+        "now",
+      ])
       if (started.exitCode !== 0) {
         throw new Error(`backlog add failed: ${started.stderr.toString()}`)
       }
@@ -379,6 +402,7 @@ test.skipIf(!enabled || !binary)(
         Bun.spawnSync({ cmd: ["git", ...args], cwd: repo, stdout: "pipe", stderr: "pipe" })
 
       expect(run(["init", "."]).exitCode).toBe(0)
+      seedBacklogType(repo)
       // Commit the scaffold so the recorded scan matches the checkout state and
       // `project start`'s clean-default gate passes.
       git(["add", "-A"])
@@ -388,7 +412,17 @@ test.skipIf(!enabled || !binary)(
       // `apg project start <name>` claims the backlog item whose id is the
       // positional name, so seed that item in `now` before the start. In local
       // mode the queue is gitignored, so this never dirties the tracked tree.
-      const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      const seeded = run([
+        "backlog",
+        "add",
+        project,
+        "--kind",
+        "feature",
+        "--body",
+        "claim me",
+        "--state",
+        "now",
+      ])
       if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
 
       // A faked plugin context: capture the tool added through `editor.add`.
@@ -454,7 +488,17 @@ test.skipIf(!enabled || !binary)(
       // item to `doing` and record its pre-claim bucket, with NO stored project
       // link (the id is the project name).
       const claimProject = "suite-claim"
-      const addedItem = run(["backlog", "add", claimProject, "--body", "claim me", "--state", "next"])
+      const addedItem = run([
+        "backlog",
+        "add",
+        claimProject,
+        "--kind",
+        "feature",
+        "--body",
+        "claim me",
+        "--state",
+        "next",
+      ])
       if (addedItem.exitCode !== 0) {
         throw new Error(`backlog add failed: ${addedItem.stderr.toString()}`)
       }
@@ -520,6 +564,7 @@ test.skipIf(!enabled || !binary)(
       const headSha = (cwd: string) => git(["rev-parse", "HEAD"], cwd)
 
       expect(run(["init", "."]).exitCode).toBe(0)
+      seedBacklogType(repo)
       // Commit the scaffold so the recorded scan matches the checkout state and
       // `project start`'s clean-default gate passes.
       git(["add", "-A"])
@@ -542,7 +587,17 @@ test.skipIf(!enabled || !binary)(
       expect(added).toHaveLength(1)
       expect(added[0].name).toBe("apg_project")
 
-      const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      const seeded = run([
+        "backlog",
+        "add",
+        project,
+        "--kind",
+        "feature",
+        "--body",
+        "claim me",
+        "--state",
+        "now",
+      ])
       if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
       const started = await added[0].execute!({ project, action: "start" }, v2Context(repo))
       expect(started.content).toContain(`Project \`${project}\` started at`)
@@ -1361,6 +1416,7 @@ test.skipIf(!enabled || !binary)(
 
     try {
       expect(run(["init", "."]).exitCode).toBe(0)
+      seedBacklogType(repo)
       // Commit the scaffold (the documented scratch flow) so the durable
       // write's own commit lands on a clean tracked tree.
       git(repo, ["add", "-A"])
@@ -1373,7 +1429,17 @@ test.skipIf(!enabled || !binary)(
       // project branch, so start a project from the scanned main checkout and
       // write from its worktree — the documented flow.
       const project = "suite-invocation"
-      const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      const seeded = run([
+        "backlog",
+        "add",
+        project,
+        "--kind",
+        "feature",
+        "--body",
+        "claim me",
+        "--state",
+        "now",
+      ])
       if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
       const startedProject = run(["project", "start", project], { APG_CALLER_SESSION: "s1" })
       if (startedProject.exitCode !== 0) {
@@ -1672,6 +1738,7 @@ test.skipIf(!enabled || !binary)(
       process.env.APG_BINARY = shim
 
       expect(run(["init", "."]).exitCode).toBe(0)
+      seedBacklogType(repo)
       // Commit the scaffold so the recorded scan matches the checkout state and
       // `project start`'s clean-default gate passes.
       git(["add", "-A"])
@@ -1679,7 +1746,17 @@ test.skipIf(!enabled || !binary)(
       const scan = run(["scan", "."])
       if (scan.exitCode !== 0) throw new Error(`scan failed: ${scan.stderr.toString()}`)
       // The row is owned by the session that starts the project: the navigator.
-      const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+      const seeded = run([
+        "backlog",
+        "add",
+        project,
+        "--kind",
+        "feature",
+        "--body",
+        "claim me",
+        "--state",
+        "now",
+      ])
       if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
       const started = run(["project", "start", project], { APG_CALLER_SESSION: owner })
       if (started.exitCode !== 0) {
@@ -1969,6 +2046,7 @@ async function upgrade_tool_resolves_main_and_returns_advice(): Promise<void> {
     }
 
     expect(run(["init", "."]).exitCode).toBe(0)
+    seedBacklogType(repo)
     // Commit the scaffold so the recorded scan matches the checkout state and
     // `project start`'s clean-default gate passes.
     git(repo, ["add", "-A"])
@@ -1977,7 +2055,17 @@ async function upgrade_tool_resolves_main_and_returns_advice(): Promise<void> {
     if (scan.exitCode !== 0) throw new Error(`scan failed: ${scan.stderr.toString()}`)
     // A linked project worktree on its own branch: the main root must be derived
     // through the shared git dir, never read off the worktree itself.
-    const seeded = run(["backlog", "add", project, "--body", "claim me", "--state", "now"])
+    const seeded = run([
+      "backlog",
+      "add",
+      project,
+      "--kind",
+      "feature",
+      "--body",
+      "claim me",
+      "--state",
+      "now",
+    ])
     if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
     const started = run(["project", "start", project])
     if (started.exitCode !== 0) throw new Error(`project start failed: ${started.stderr.toString()}`)
@@ -2114,11 +2202,11 @@ test.skipIf(!enabled)(
 )
 
 // `buildSidebarModel` discriminates a genuine `apg backlog list` read by its
-// fixed FIVE-column TSV header (`id\tstate\tblocked\treason\tbody`) and counts
-// rows by the `state` cell; anything else is an error that leaves the buckets
-// at 0. A scratch `apg` shim selected through `APG_BINARY` drives both calls
-// deterministically: `backlog list` prints the header-under-test (+ rows), and
-// `query` returns a valid empty result CSV so the branch-graph read cannot
+// fixed SIX-column TSV header (`id\tkind\tstate\tblocked\treason\tbody`) and
+// counts rows by the `state` cell; anything else is an error that leaves the
+// buckets at 0. A scratch `apg` shim selected through `APG_BINARY` drives both
+// calls deterministically: `backlog list` prints the header-under-test (+ rows),
+// and `query` returns a valid empty result CSV so the branch-graph read cannot
 // overwrite the backlog verdict. Real I/O (a scratch /tmp git repo for
 // `mainCheckoutRoot`, spawned shims), so opt-in suite e2e and never a real
 // project (`global.constraint.no-real-project-test`).
@@ -2147,21 +2235,22 @@ async function sidebar_pins_the_exact_backlog_list_header(): Promise<void> {
   }
 
   try {
-    // ACCEPT: the exact five-column header, with rows whose `state` cell names
+    // ACCEPT: the exact six-column header, with rows whose `state` cell names
     // a bucket — the model keeps no error and counts each row once.
     writeShim([
-      "id\tstate\tblocked\treason\tbody",
-      "a\tnow\t\t\tfirst",
-      "b\tdone\t\t\tsecond",
+      "id\tkind\tstate\tblocked\treason\tbody",
+      "a\tfeature\tnow\t\t\tfirst",
+      "b\tfeature\tdone\t\t\tsecond",
     ])
     process.env.APG_BINARY = shim
     const accepted = await buildSidebarModel({ sessionID: "s1", directory: repo })
     expect(accepted.error).toBe("")
     expect(accepted.buckets).toEqual({ later: 0, next: 0, now: 1, doing: 0, done: 1 })
 
-    // REJECT: the pre-change four-column header (no `blocked` cell) is not a
-    // genuine read — the error carries the whole output and nothing is counted.
-    const staleRows = ["id\tstate\treason\tbody", "a\tnow\t\tfirst"]
+    // REJECT: the pre-change five-column header (no `kind` cell, `state` at
+    // index 1) is not a genuine read — the error carries the whole output and
+    // nothing is counted.
+    const staleRows = ["id\tstate\tblocked\treason\tbody", "a\tnow\t\t\tfirst"]
     writeShim(staleRows)
     const rejected = await buildSidebarModel({ sessionID: "s1", directory: repo })
     expect(rejected.error).toBe(staleRows.join("\n"))
@@ -2175,7 +2264,7 @@ async function sidebar_pins_the_exact_backlog_list_header(): Promise<void> {
 }
 
 test.skipIf(!enabled)(
-  "e2e: buildSidebarModel accepts the exact five-column backlog header and rejects a stale four-column one",
+  "e2e: buildSidebarModel accepts the exact six-column backlog header and rejects a stale five-column one",
   sidebar_pins_the_exact_backlog_list_header,
   30000,
 )

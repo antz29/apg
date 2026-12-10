@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-kind-conflict-render-untested",
+  "body": "UnmergedBacklogFile::render includes kind as the first extras field, but this commit adds no assertion for a kind-only conflict; it is exercised only by later e2e conflicts. Add a dedicated assertion there if drift risk matters.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.spec_conflict.UnmergedBacklogFile.render",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

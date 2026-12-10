@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-types-load-types-stem-only",
+  "body": "load_types collects the .md stems in apg/types without parsing or validating each definition; upgrade to parse-validating if a caller must distinguish a malformed definition from an absent one (today lint and seed only need stem presence).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.types.load_types",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

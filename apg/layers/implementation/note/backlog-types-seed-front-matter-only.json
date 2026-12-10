@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-types-seed-front-matter-only",
+  "body": "seed_default_types writes front-matter only (`---`, `merge: bool`, `---`) with no body prose; upgrade to include per-type body/title text if the definitions are ever rendered or documented from the file.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.types.seed_default_types",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

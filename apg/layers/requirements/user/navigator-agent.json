@@ -629,6 +629,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-dependency-integrity-refusals",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-merge-refuses-a-non-merging-kind",
+      "properties": {}
     }
   ],
   "in": []
