@@ -390,102 +390,102 @@ fn apg_projects_tier_nodes() -> Vec<NodeFile> {
         (
             "R1",
             "project-start",
-            "`apg project start <name>` creates the project context in one command: worktree + branch off the repo's DEFAULT branch (symbolic HEAD, not literal main) + auto-scan (worktree + branch + branch DB). Worktree location fixed at <main>/apg/.worktrees/<project>. Always a branch — no escape hatch. Idempotent ONLY when <name> matches the current project context; otherwise hard fail. AC: one command yields worktree + branch + branch DB. Source: SPEC-apg-projects.md §2.1.",
+            "`apg project start <name>` creates the project context in one command: worktree + branch off the default branch + branch DB, at <main>/apg/.worktrees/<project>, idempotent only for the current context (SPEC §2.1).",
         ),
         (
             "R2",
             "project-start",
-            "Hard refusals at project start: non-git dirs (suggest `apg init`); dirty main at start; unborn HEAD; invalid branch names NEVER sanitized (project names inherit git refname constraints); every collision is a case-specific \"project already exists\" naming the actual state and the fix command. `project start` is a main-checkout operation: run from inside a worktree → hard fail (\"you work one project at a time\"). AC: refusal exits 1 with a fix line. Source: SPEC-apg-projects.md §2.1.",
+            "Hard refusals at project start: non-git dirs (suggest `apg init`), a dirty main, an unborn HEAD, and a collision naming the actual state plus the fix; a start inside a worktree refuses as start is a main-checkout operation (SPEC §2.1).",
         ),
         (
             "R3",
             "mutation-guard",
-            "The project membership guard: guards WRITES only — reads are always allowed; `project start` itself is unguarded (the entry point). Writes refuse outside a project context. Membership = \"the project's worktree, on the project's branch\": current branch == project name AND current checkout is the project's worktree; failure messages name which half failed. Main is never a mutation place — delivered or not. AC: a failure names which half failed. Source: SPEC-apg-projects.md §2.2.",
+            "The membership guard covers writes only — reads stay allowed and `project start` is unguarded — and a refused write names which half of membership failed: the worktree or the branch, since main is never a mutation place (SPEC §2.2).",
         ),
         (
             "R4",
             "mutation-guard",
-            "The guard lives in the central mutation funnel — write_jsonl_and_reingest (src/artifacts.rs) — beside the existing staleness gate: one check covers all mutations. Consequence: non-git test fixtures gain a real project context (real git fixtures with branch + worktree). Source: SPEC-apg-projects.md §2.3.",
+            "The guard lives in the central mutation funnel — `write_jsonl_and_reingest` beside the staleness gate — so one check covers every mutation, and non-git test fixtures carry a real project context with a branch and a worktree (SPEC §2.3).",
         ),
         (
             "R5",
             "mutation-guard",
-            "`apg plan apply` is renamed `apg plan verify` — the binary applies nothing; verify is the pre-merge coherence gate (no remaining planned/dangling nodes + all feedback resolved), guarded (a verdict is only meaningful against the branch's graph). `apg project merge` = verify gate → merge → main rebuild: binary-operated via git2 from the main checkout — the project's terminal lifecycle act; the rebuild is a plain unguarded scan on main. Source: SPEC-apg-projects.md §2.2 + §2.3.",
+            "`apg plan apply` is named `apg plan verify`: the guarded pre-merge coherence gate that refuses planned nodes, dangling nodes and open feedback, while `apg project merge` runs it, merges and rebuilds main from the main checkout.",
         ),
         (
             "R6",
             "binary-plumbing",
-            "git2 crate with default-features = false (no https/ssh → no OpenSSL). The git CLI is never shelled out to; push/tag remain human-approved acts. VI: cargo check and cargo test pass green with git2 default-features=false. Source: SPEC-apg-projects.md §2.3.",
+            "The git2 crate is built with `default-features = false` — no https or ssh, so no OpenSSL — the git CLI is never shelled out to, push and tag stay human-approved acts, and `cargo check` plus `cargo test` pass green (SPEC §2.3).",
         ),
         (
             "R7",
             "binary-plumbing",
-            "Root resolution split: keep the existing walk-up for checkout-local apg/ (correct in worktrees by construction); git2 for identity (branch, checkout path, main path, worktree existence). Invariant: the git checkout root contains the walked-up apg/ — verify cheaply, error on divergence. Source: SPEC-apg-projects.md §2.3.",
+            "Root resolution stays split — the walk-up finds the checkout-local `apg/`, git2 supplies identity (branch, checkout path, main path, worktree existence), and a cheap check errors when the git root lacks the walked-up `apg/` (SPEC §2.3).",
         ),
         (
             "R8",
             "binary-plumbing",
-            "Graph mutations auto-commit on the project branch via git2: one commit per logical mutation (single-file diffs); after an auto-commit the staleness gate's recorded scan_meta is re-anchored (DB and tree in sync by construction). Plan mutations NEVER commit — .trans is gitignored and transient. Source: SPEC-apg-projects.md §2.3 + §4.2.",
+            "Graph mutations auto-commit on the project branch through git2 — one commit per logical mutation, with the staleness anchor re-recorded — while plan mutations never commit, since `.trans` is gitignored and transient (SPEC §2.3/§4.2).",
         ),
         (
             "R9",
             "init-version-gate",
-            "`apg init` scaffolds apg/.worktrees/ + its gitignore entry and writes the binary version into apg/config.json as a binary-managed `version` field (user code_type rules untouched). `project start` self-heals the dir/gitignore if absent. Source: SPEC-apg-projects.md §2.4.",
+            "`apg init` scaffolds `apg/.worktrees/` with its gitignore entry and writes the binary version into `apg/config.json` as a binary-managed `version` field, which `apg project start` self-heals along with the dir and gitignore when absent.",
         ),
         (
             "R10",
             "init-version-gate",
-            "The version gate BLOCKS, never warns: same major.minor → proceed (patch diff fine); missing `version` → block; major or minor mismatch in EITHER direction → block with upgrade guidance. Applies to `apg scan` and `apg project start` (the layout-touching ops); `apg init` is the upgrade act. Source: SPEC-apg-projects.md §2.4.",
+            "The version gate blocks rather than warns — a same-major.minor layout proceeds, a missing `version` or any major/minor mismatch blocks with upgrade guidance, and both `apg scan` and `apg project start` apply it (SPEC §2.4).",
         ),
         (
             "R11",
             "tier-model",
-            "One model per layer (2.0 catalog): requirements = Stakeholder/User/Requirement/Note/Constraint with the requirement tree at all depths (theme → epic → feature → story is ONE node type; decompose until each requirement is atomic/testable); domain = Group/Entity/Value/Service/Note/Constraint; solution = System/Container/Component/Person/Note/Constraint; plans = the bridge, .trans-only; implementation = code — scanned, never serialized (Note/Constraint attach only); global = Constraint (the laws) + Notes. Source: SPEC-apg-projects.md §3.1.",
+            "One model per layer under the 2.0 catalog: requirements (stakeholder, user, requirement tree, note, constraint), domain, solution, the transient `plans` bridge and the scanned implementation code, to which notes attach only (SPEC §3.1).",
         ),
         (
             "R12",
             "tier-model",
-            "Domain semantics use PLAIN names (DDD nomenclature is cryptic): Group hierarchical (groups in groups), attributes core/supporting/generic + optional root (aggregate-groups); BoundedContext/Subdomain/Aggregate/DomainRule collapse into it. Entity kind entity|event (events are ephemeral entities with motion, not a type). Value immutable. Service stateless behaviour. Container kind app/service/db/queue. Solution = C4 only; Person is the C4 view of User/Stakeholder. Stakeholder = anyone with an interest (\"a thing that has an opinion\"); User ⊂ Stakeholder (\"a thing that uses the system\"). Source: SPEC-apg-projects.md §3.1.",
+            "Domain names stay plain: groups nest groups, attributes are core, supporting or generic with an optional root, an entity is an entity or an event, a value is immutable, a service is stateless, and the solution tier is C4 only (SPEC §3.1).",
         ),
         (
             "R13",
             "tier-model",
-            "Spine strictly sequential — no tier skips (lint): Stakeholder/User —requires→ Requirement —contains→ Requirement —drives→ Service ←realises— Component —implemented-by→ code. Write-time relationship catalogue (§4): requires/contains/drives/realises/is-role/reads/writes/calls/publishes/subscribes/uses/represents/implemented-by with their exact source/target shapes and cardinalities. Node rules: name allowlist [a-z0-9][a-z0-9-]* (refuse, never sanitize); type must exist in its layer; Entity requires kind; Group takes core/supporting/generic + optional root; Container takes app/service/db/queue; FQN = <layer>.<type>.<name>; names unique per (layer, type); contains trees acyclic; dangling FQN references are write-time errors. Source: SPEC.md §4.",
+            "Write time enforces the sequential spine and the relationship catalogue beside the node rules: the name allowlist, the FQN form `<layer>.<type>.<name>`, unique names per layer and type, an acyclic contains tree and no dangling references.",
         ),
         (
             "R14",
             "tier-model",
-            "Coupling is DERIVED, never stored: A and B are coupled iff a service/event edge chain connects them. The DDD context-map flavors (direct/published/translated/shared/coevolving) are EDGE ATTRIBUTES on calls/publishes/subscribes — never node types, never Group→Group edges. Constraints are PROSE (\"X must hold\") over things that EXIST: the binary validates structure and references at write time; a constraint's layer declares its scope (a requirements/domain/solution constraint binds that tier); SATISFACTION IS ASSESSED BY REVIEW, never executed. Source: SPEC.md §4 + §7.1.",
+            "Coupling is derived, never stored, and the context-map flavours are attributes on `calls`, `publishes` and `subscribes` edges rather than node types, while a constraint is prose over things that exist whose satisfaction is a review judgement.",
         ),
         (
             "R15",
             "serialization",
-            "Layout + identity: the SIX-layer catalog with storage policy separate from it — plans serialize only under apg/.trans/plans/ (transient, per branch); implementation = the code (scanned, never serialized; attach-only note/constraint durable dir); the other four durable. apg/layers/ tree plus the complete .trans mirrors (all six tiers incl. global). One file per node; the file name IS the identity: FQN = <layer>.<type>.<name>, no project prefix. Node-file schema: layer/type/name/body/properties/in/out. Short ids may exist as metadata only, never as identity. Source: SPEC-apg-projects.md §4.1.",
+            "Storage policy is separate from the six-layer catalog: plans serialize under `apg/.trans/plans/`, implementations stay scanned, and one durable `apg/layers/` file per node — its name the identity — holds its layer, type, name and edges.",
         ),
         (
             "R16",
             "serialization",
-            "Edge pairing + atomic write-throughs: BOTH in and out edges live in the node file; an in/out edge in one file without the matching out/in edge (same source, kind, target, AND properties) in the other endpoint's file is an ERROR caught at ingestion; outgoing edges are canonical. Transient-to-durable relationships stay ENTIRELY in .trans. Code endpoints are EXEMPT from the pairwise rule — implemented-by is recorded spec-side only, validated against the scanned graph: resolves → real; planned → pending, not an error; gone → error (spec drift). Renames/deletions are atomic write-throughs: one logical mutation updates ALL affected files and commits once; restore the previous state on failure. Source: SPEC-apg-projects.md §4.1.",
+            "Every edge lives in both endpoint files, a half-edge without its match fails ingestion, code endpoints are exempt from that pairing, and a rename or deletion is one atomic write-through that commits once and restores on failure.",
         ),
         (
             "R17",
             "serialization",
-            "No migration: legacy apg/specs/*.jsonl and apg/notes/ are NOT read; the version gate blocks old layouts; re-materialize instead — the lossy mapping is the spec-writer's judgement, not a converter's. The old `apg spec` / `apg invariant` command surfaces and the old-model graph vocabulary are removed from the binary — node kinds are exactly the §3.2 vocabulary plus the code kinds and the transient plan/review kinds; edge kinds are exactly the §4 relationship catalogue plus the §5 plan/feedback edges. Source: SPEC-apg-projects.md §4.1.",
+            "Legacy `apg/specs/*.jsonl` and `apg/notes/` go unread and the version gate blocks an old layout, so the model is re-materialized by judgement, and the vocabularies hold only the catalog, code and transient kinds.",
         ),
         (
             "R18",
             "plans-transient",
-            "Plans are tier 4 — the bridge. Plan nodes (PlanPhase, Task, planned Implementation nodes) exist ONLY in apg/.trans/plans/ per branch, never durable. Plan edges: contains (Plan ⊃ PlanPhase ⊃ Task), gates (PlanPhase→PlanPhase), satisfies (PlanPhase→Requirement), and Task→Implementation verbs (creates/modifies/deletes/renames/moves — further verbs reveal themselves through dogfooding). Feedback is transient — branch-lifecycle data, never committed; .trans mirrors the layers structure; Reviews edges link feedback to durable nodes; review state dies with the branch, the reviewed nodes persist. Verification items are the plan's test tier (unit/int/e2e), not graph content. Source: SPEC-apg-projects.md §5.",
+            "Plans are the transient tier-4 bridge: plan nodes, phases, tasks and feedback live only under `apg/.trans/plans/`, joined by contains, gates and satisfies edges, and verification items are the plan's test tier, not graph content.",
         ),
         (
             "R19",
             "plans-transient",
-            "Coverage is derived and enforced: every solution node's implemented-by FQN must be touched by at least one plan task; the plan is the HOW for the whole solution; the bridge is complete iff coverage holds. Source: SPEC-apg-projects.md §5.",
+            "Coverage is derived and enforced: every solution node's `implemented-by` FQN is touched by at least one plan task, so the plan is the HOW for the whole solution and the bridge is complete exactly when coverage holds (SPEC §5).",
         ),
         (
             "R20",
             "rollout",
-            "Standalone change-set + dogfood operational flow: the apg repo dogfoods the model — THIS spec is the bootstrap dogfood (authored with the v0.10.4 binary in the old model, within its boundaries; branch/worktree created manually because `apg project start` does not exist yet; from the next feature onward the binary handles it). Agent flow: the navigator runs `apg project start <name>` from the main checkout; the binary prints the worktree path; the navigator operates with cwd inside the worktree; suite tools work unchanged — walk-up discovery finds the worktree's own apg/. Test worktree apg/.worktrees/test stays until before shipping; cleanup deletes no branch. Source: SPEC-apg-projects.md §6.",
+            "The apg repo dogfoods the model: the navigator runs `apg project start <name>` from the main checkout, the binary prints the worktree path, and the suite tools work unchanged inside it, while this bootstrap change-set predates the command.",
         ),
     ];
     for (id, feature, body) in reqs {
@@ -576,7 +576,7 @@ fn apg_projects_tier_nodes() -> Vec<NodeFile> {
             "domain",
             "group",
             "change-sets",
-            "The projects-model domain (SPEC §1): a project is a container for a change-set over the graph (and the code that underpins it) — a project ≠ a spec ≠ a plan, it CONTAINS those things. The worktree/branch context, the membership guard, the node-file serialization semantics, and the .trans plan bridge all express this one domain concept.",
+            "The domain models the change-set: a project is a container for a change-set over the graph and its code — not a spec, not a plan — and the worktree context, the membership guard, the node files and the plan bridge all express that concept.",
             &[("attribute", "core")],
         ),
     );
@@ -587,7 +587,7 @@ fn apg_projects_tier_nodes() -> Vec<NodeFile> {
             "domain",
             "service",
             "change-set-records",
-            "The change-set bookkeeping behaviour: recording project membership, node-file writes, and the pairwise-edge invariants every mutation must hold (SPEC §4).",
+            "The change-set bookkeeping behaviour: recording project membership, node-file writes, and the pairwise-edge invariants every mutation holds (SPEC §4).",
             &[],
         ),
     );
@@ -598,7 +598,7 @@ fn apg_projects_tier_nodes() -> Vec<NodeFile> {
             "domain",
             "entity",
             "project",
-            "The change-set container created by `apg project start <name>`: a git worktree at <main>/apg/.worktrees/<project> on a branch named after the project — branch name == project name is the membership mechanism — off the repo's DEFAULT branch (SPEC §2.1).",
+            "The change-set container from `apg project start <name>`: a git worktree at <main>/apg/.worktrees/<project> on a branch named after the project — branch name == project name is the membership mechanism — off the repo's DEFAULT branch.",
             &[("kind", "entity")],
         ),
     );
@@ -708,7 +708,7 @@ fn apg_projects_tier_nodes() -> Vec<NodeFile> {
         (
             "mutation-guard",
             "service",
-            "The cross-cutting enforcement point: the project membership guard in the central mutation funnel write_jsonl_and_reingest beside the staleness gate (§2.2/§2.3), plus the pre-merge coherence gate behind the renamed `apg plan verify` (§2.2).",
+            "The cross-cutting enforcement point: the project membership guard in the central mutation funnel write_jsonl_and_reingest beside the staleness gate (§2.2/§2.3), plus the pre-merge coherence gate behind `apg plan verify` (§2.2).",
         ),
         (
             "layers-serializer",
@@ -2775,19 +2775,423 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
+    // phase-1 task-5 (e2e): the whole-model durable-spec lint stage inside
+    // plan verify refuses a cardinality-invalid branch BEFORE merge strength
+    // and before the default branch or the backlog completion is written. The
+    // base is `testutil::valid_model()` — the cardinality-valid spine the
+    // positive control proves lint-clean — and the seeded violation is the ONE
+    // difference: `refund`'s only Service `driven-by` half-pair is dropped
+    // (both halves), so the Requirement is driven by no Service.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_refuses_a_seeded_spec_lint_violation() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-lint-refusal");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "spec-lint");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "spec-lint").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // The cardinality-valid base model, committed and projected through the
+        // real durable-write funnel.
+        testutil::seed_valid_model(&wt_apg);
+
+        // The one seeded whole-model violation: drop `refund`'s only Service
+        // `driven-by` half-pair (out half on the Service, matching in half on
+        // the Requirement), so the Requirement is driven by no Service. Written
+        // through the same funnel, so the branch commits and its graph is
+        // projected fresh — the rest of the model is byte-identical to the
+        // valid base.
+        let mut changed: Vec<NodeFile> = Vec::new();
+        for mut node in testutil::valid_model() {
+            let before = node.clone();
+            if node.node_type == "service" {
+                node.out.retain(|e| {
+                    !(e.kind == "driven-by" && e.target == "requirements.requirement.refund")
+                });
+            }
+            if node.layer == "requirements"
+                && node.node_type == "requirement"
+                && node.name == "refund"
+            {
+                node.in_edges.retain(|e| {
+                    !(e.kind == "driven-by" && e.source == "domain.service.place-order")
+                });
+            }
+            if node != before {
+                changed.push(node);
+            }
+        }
+        assert_eq!(
+            changed.len(),
+            2,
+            "the seeded violation must touch exactly the driven-by half-pair"
+        );
+        layers::write_project(&wt_apg, &changed, &[]).unwrap();
+
+        // A minimal plan whose single phase is green-reviewed, clearing the
+        // review gate so the lint stage is the first blocker.
+        let plan_path = wt_apg
+            .join(specs::TRANS)
+            .join("plans")
+            .join("spec-lint.jsonl");
+        write_plan(
+            &wt_apg,
+            &plan_path,
+            "spec-lint",
+            &[
+                Record::Plan {
+                    fqn: "spec-lint/plan".into(),
+                    title: "Spec-lint plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "spec-lint/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the seeded model".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "spec-lint/plan".into(),
+                    to: "spec-lint/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let main_tip_before = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let item_path = repo.apg_root().join("backlog").join("spec-lint.md");
+        let item_state = || {
+            apg::backlog::BacklogItem::parse(
+                &item_path,
+                &std::fs::read_to_string(&item_path).unwrap(),
+            )
+            .unwrap()
+            .state
+        };
+        assert_eq!(
+            item_state(),
+            apg::backlog::BacklogState::Doing,
+            "project start claims the linked item into `doing`"
+        );
+
+        // (1) The merge act refuses through the verify gate's lint stage.
+        let err =
+            project_merge_at(&repo.apg_root(), "spec-lint", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+
+        // (2) The refusal names the offending FQN, the rule, and the lint
+        // subcommand.
+        assert!(msg.contains("apg spec lint"), "{msg}");
+        assert!(msg.contains("requirements.requirement.refund"), "{msg}");
+        assert!(
+            msg.contains("Requirement `requirements.requirement.refund` is `driven-by` no Service"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains(
+                "every Requirement is `driven-by` at least one Service (requirement coverage, SPEC §3.4)"
+            ),
+            "{msg}"
+        );
+
+        // (3) The default branch's HEAD is unchanged by the attempt.
+        assert_eq!(
+            main_repo.head().unwrap().peel_to_commit().unwrap().id(),
+            main_tip_before,
+            "a spec-lint refusal must not move the default branch"
+        );
+
+        // (4) The linked backlog item stays `doing` — merge completion never
+        // lands.
+        assert_eq!(
+            item_state(),
+            apg::backlog::BacklogState::Doing,
+            "a spec-lint refusal must leave the linked item in `doing`"
+        );
+
+        // (5) One message set: the lint refusal (and its single violation) is
+        // reported exactly once, so no second refusal path lists a different
+        // violation set.
+        assert_eq!(
+            msg.matches("the branch's durable spec does not pass `apg spec lint`")
+                .count(),
+            1,
+            "{msg}"
+        );
+        assert_eq!(
+            msg.matches("Requirement `requirements.requirement.refund` is `driven-by` no Service")
+                .count(),
+            1,
+            "{msg}"
+        );
+
+        // The project stays retryable: worktree, registration and branch intact.
+        assert!(wt.is_dir(), "the refusal leaves the worktree in place");
+        assert!(main_repo.find_worktree("spec-lint").is_ok());
+        assert!(
+            main_repo
+                .find_branch("spec-lint", git2::BranchType::Local)
+                .is_ok()
+        );
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // phase-1 task-6 (e2e): the lint refusal's sort + dedupe contract. Several
+    // seeded whole-model gaps over the proven-clean `testutil::valid_model()`
+    // base are each named exactly once, listed in the core's deterministic
+    // sorted order, under ONE refusal header. The seeds are whole-model
+    // cardinality gaps the write funnel deliberately does not check (it
+    // validates per node and per out-edge, never the assembled model), so the
+    // branch graph stays fresh and the lint stage — not a write refusal — is
+    // what blocks. Dedupe is by construction here: every rule emits at most one
+    // message per node identity (the model is a BTreeMap) and the write funnel
+    // refuses duplicate per-edge violations, so no seed can render the same
+    // text twice; the core's BTreeSet dedupe is unit-pinned separately.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_refusal_names_each_violation_once() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-lint-names-once");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "lint-once");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "lint-once").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // The cardinality-valid base model, committed and projected through the
+        // real durable-write funnel.
+        testutil::seed_valid_model(&wt_apg);
+
+        // Four seeded whole-model gaps, each written through the same funnel so
+        // the branch commits and its graph is projected fresh — the rest of the
+        // model stays byte-identical to the valid base:
+        //   1. `refund` loses both `driven-by` halves → the Requirement is
+        //      driven by no Service;
+        //   2. the Role's `applies-to` narrows to `container` while the
+        //      Component still carries it → applies-to mismatch;
+        //   3. `buyer` loses both `calls` halves → the Actor calls no Service,
+        //      so the Person representing it uses a Component whose realised
+        //      Service that Actor no longer reaches;
+        //   4. `commerce` loses both `contains order-api` halves → the System
+        //      contains no Container.
+        let mut changed: Vec<NodeFile> = Vec::new();
+        for mut node in testutil::valid_model() {
+            let before = node.clone();
+            match (
+                node.layer.as_str(),
+                node.node_type.as_str(),
+                node.name.as_str(),
+            ) {
+                ("requirements", "requirement", "refund") => node.in_edges.retain(|e| {
+                    !(e.kind == "driven-by" && e.source == "domain.service.place-order")
+                }),
+                ("domain", "service", "place-order") => {
+                    node.out.retain(|e| {
+                        !(e.kind == "driven-by" && e.target == "requirements.requirement.refund")
+                    });
+                    node.in_edges
+                        .retain(|e| !(e.kind == "calls" && e.source == "domain.actor.buyer"));
+                }
+                ("domain", "actor", "buyer") => node.out.retain(|e| e.kind != "calls"),
+                ("solution", "system", "commerce") => node.out.retain(|e| {
+                    !(e.kind == "contains" && e.target == "solution.container.order-api")
+                }),
+                ("solution", "container", "order-api") => node
+                    .in_edges
+                    .retain(|e| !(e.kind == "contains" && e.source == "solution.system.commerce")),
+                ("solution", "role", "application-service") => {
+                    node.properties
+                        .insert("applies-to".to_string(), "container".to_string());
+                }
+                _ => {}
+            }
+            if node != before {
+                changed.push(node);
+            }
+        }
+        assert_eq!(
+            changed.len(),
+            6,
+            "the seeds must touch exactly the six endpoint files of the four gaps"
+        );
+        layers::write_project(&wt_apg, &changed, &[]).unwrap();
+
+        // A minimal plan whose single phase is green-reviewed, clearing the
+        // review gate so the lint stage is the first blocker.
+        let plan_path = wt_apg
+            .join(specs::TRANS)
+            .join("plans")
+            .join("lint-once.jsonl");
+        write_plan(
+            &wt_apg,
+            &plan_path,
+            "lint-once",
+            &[
+                Record::Plan {
+                    fqn: "lint-once/plan".into(),
+                    title: "Lint-once plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "lint-once/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the seeded model".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "lint-once/plan".into(),
+                    to: "lint-once/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let main_tip_before = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let item_path = repo.apg_root().join("backlog").join("lint-once.md");
+        let item_state = || {
+            apg::backlog::BacklogItem::parse(
+                &item_path,
+                &std::fs::read_to_string(&item_path).unwrap(),
+            )
+            .unwrap()
+            .state
+        };
+        assert_eq!(
+            item_state(),
+            apg::backlog::BacklogState::Doing,
+            "project start claims the linked item into `doing`"
+        );
+
+        // (1) The merge act refuses through the verify gate's lint stage.
+        let err =
+            project_merge_at(&repo.apg_root(), "lint-once", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+
+        // (2) The four seeds render exactly five whole-model violations, in the
+        // core's sorted `BTreeSet<String>` order (this array is that order:
+        // assert it is sorted, so the position assertion below is meaningful).
+        let violations = [
+            "Actor `domain.actor.buyer` calls no Service — every Actor calls at least one Service",
+            "Person `solution.person.web-customer` uses Component `solution.component.order-handler` but the Actor `domain.actor.buyer` it represents calls no Service the Component realises",
+            "Requirement `requirements.requirement.refund` is `driven-by` no Service — every Requirement is `driven-by` at least one Service (requirement coverage, SPEC §3.4)",
+            "Role `solution.role.application-service` `applies-to` `container` does not match its `is-role` user `solution.component.order-handler` (`component`)",
+            "System `solution.system.commerce` contains no Container — every System contains at least one Container",
+        ];
+        let mut sorted = violations.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            violations.to_vec(),
+            "the expected list is the core's sorted order"
+        );
+        let mut last = 0usize;
+        for violation in violations {
+            assert_eq!(
+                msg.matches(violation).count(),
+                1,
+                "each violation is named exactly once: {msg}"
+            );
+            let at = msg
+                .find(violation)
+                .unwrap_or_else(|| panic!("refusal does not name `{violation}`: {msg}"));
+            assert!(
+                at > last,
+                "refusals list in sorted order (`{violation}` at {at}, previous at {last}): {msg}"
+            );
+            last = at;
+        }
+
+        // (3) The `apg spec lint` subcommand is named exactly once.
+        assert_eq!(
+            msg.matches("apg spec lint").count(),
+            1,
+            "the lint subcommand is named exactly once: {msg}"
+        );
+
+        // (4) Exactly one refusal header — one message set, no second path
+        // re-listing the violations.
+        assert_eq!(
+            msg.matches("does not pass `apg spec lint`").count(),
+            1,
+            "one refusal header: {msg}"
+        );
+
+        // (5) The default branch's HEAD is unchanged and the linked backlog item
+        // stays `doing` — merge completion never lands.
+        assert_eq!(
+            main_repo.head().unwrap().peel_to_commit().unwrap().id(),
+            main_tip_before,
+            "a spec-lint refusal must not move the default branch"
+        );
+        assert_eq!(
+            item_state(),
+            apg::backlog::BacklogState::Doing,
+            "a spec-lint refusal must leave the linked item in `doing`"
+        );
+
+        // (6) The refusal is deterministic: a retried merge renders the
+        // byte-identical message (same set, same sorted order, same header).
+        let err_again =
+            project_merge_at(&repo.apg_root(), "lint-once", Some(&start_scan_locked)).unwrap_err();
+        assert_eq!(
+            format!("{err_again:#}"),
+            msg,
+            "a re-run renders the byte-identical refusal"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
     // SPEC §8.2/§9.2: the sole deferred obligation ends at the merge act.
-    // Plan verification tolerates a Component with no `implemented-by` claim;
-    // merge-strength validation does not — the whole-model check refuses
-    // BEFORE the branch is merged and the main graph rebuilt. This pins the
-    // whole refusal matrix over the branch model: a claimless Component, an
-    // undriven Requirement, an unrealised Service, and a claim naming a
-    // planned-only FQN (drift against the branch DB, because merge strength
-    // resolves claims against real scanned code and discards the plan's
-    // planned universe) are each refused, while a claim naming real
-    // branch-database code passes. Every refusal leaves main's tip, the
-    // worktree and the project branch untouched; the passing case runs LAST,
-    // because a successful merge moves main and self-cleans the worktree and
-    // branch.
+    // This pins the two `Context::MergeStrength`-only rules over the branch
+    // model, both of which plan verify tolerates: (1) a Component with no
+    // `implemented-by` claim (presence); (2) a claim naming a planned-only
+    // FQN — drift against the branch DB, because merge strength resolves
+    // claims against real scanned code and discards the plan's planned
+    // universe. Merge-strength validation refuses both BEFORE the branch is
+    // merged and the main graph rebuilt, while a claim naming real
+    // branch-database code passes. The cardinality arms (an undriven
+    // Requirement, an unrealised Service) moved to the lint-stage tests
+    // `merge_refuses_a_seeded_spec_lint_violation` and
+    // `merge_refusal_names_each_violation_once`: the whole-model lint stage
+    // inside plan verify now refuses both gaps before merge strength is
+    // reachable. Every refusal leaves main's tip, the worktree and the project
+    // branch untouched; the passing case runs LAST, because a successful merge
+    // moves main and self-cleans the worktree and branch.
     // ------------------------------------------------------------------
 
     #[test]
@@ -2978,19 +3382,11 @@ mod e2e {
         )
         .unwrap();
 
-        // Variants of the SAME base node set: set the Component's claim and/or
-        // drop both halves of one authored edge, then write only the files that
-        // differ from the current on-disk model so pairing stays intact.
-        let variant = |claim: Option<&str>, drop: Option<(&str, &str, &str)>| -> Vec<NodeFile> {
+        // Variants of the SAME base node set: set the Component's claim, then
+        // write only the files that differ from the current on-disk model so
+        // pairing stays intact.
+        let variant = |claim: Option<&str>| -> Vec<NodeFile> {
             let mut v = nodes.clone();
-            if let Some((kind, from, to)) = drop {
-                v[idx[from]]
-                    .out
-                    .retain(|e| !(e.kind == kind && e.target == to));
-                v[idx[to]]
-                    .in_edges
-                    .retain(|e| !(e.kind == kind && e.source == from));
-            }
             if let Some(target) = claim {
                 v[idx["solution.component.comp"]]
                     .out
@@ -3057,7 +3453,7 @@ mod e2e {
         // database: plan verify tolerates the planned node (root-tolerant
         // realization), but merge strength resolves claims against the branch
         // DB's real code and discards the planned universe.
-        write_variant(variant(Some(planned_fqn), None));
+        write_variant(variant(Some(planned_fqn)));
         plan_cmd::plan_verify_at(&wt_apg, "strength").unwrap();
         let err =
             project_merge_at(&repo.apg_root(), "strength", Some(&start_scan_locked)).unwrap_err();
@@ -3071,47 +3467,9 @@ mod e2e {
             ],
         );
 
-        // 3. An undriven Requirement: drop `s —driven-by→ r1` from both
-        // endpoint files; requirement coverage fails at merge strength.
-        write_variant(variant(
-            Some(&real_fqn),
-            Some((
-                "driven-by",
-                "domain.service.s",
-                "requirements.requirement.r1",
-            )),
-        ));
-        plan_cmd::plan_verify_at(&wt_apg, "strength").unwrap();
-        let err =
-            project_merge_at(&repo.apg_root(), "strength", Some(&start_scan_locked)).unwrap_err();
-        assert_refused(
-            err,
-            &[
-                "merge-strength",
-                "Requirement `requirements.requirement.r1` is `driven-by` no Service",
-            ],
-        );
-
-        // 4. An unrealised Service: drop `comp —realises→ s`; service
-        // realisation fails at merge strength.
-        write_variant(variant(
-            Some(&real_fqn),
-            Some(("realises", "solution.component.comp", "domain.service.s")),
-        ));
-        plan_cmd::plan_verify_at(&wt_apg, "strength").unwrap();
-        let err =
-            project_merge_at(&repo.apg_root(), "strength", Some(&start_scan_locked)).unwrap_err();
-        assert_refused(
-            err,
-            &[
-                "merge-strength",
-                "Service `domain.service.s` is realised by no Component",
-            ],
-        );
-
-        // 5. A claim naming a real branch-database FQN passes — LAST, because a
+        // 3. A claim naming a real branch-database FQN passes — LAST, because a
         // successful merge moves main and self-cleans the worktree + branch.
-        write_variant(variant(Some(&real_fqn), None));
+        write_variant(variant(Some(&real_fqn)));
         project_merge_at(&repo.apg_root(), "strength", Some(&start_scan_locked)).unwrap();
         assert_ne!(
             repo.head_sha(),

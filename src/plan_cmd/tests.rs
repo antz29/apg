@@ -1670,4 +1670,35 @@ mod unit {
         let json = serde_json::to_string(&reviewed).unwrap();
         assert_eq!(serde_json::from_str::<Record>(&json).unwrap(), reviewed);
     }
+
+    /// `spec_lint_refusal_text` is the gate-ready message for the branch's
+    /// whole-model lint: `None` with no violations, otherwise each violation
+    /// named exactly once in deterministic sorted order (never hash order), in
+    /// one message naming the `apg spec lint` subcommand.
+    #[test]
+    fn spec_lint_refusal_sorts_dedupes_and_names_the_subcommand() {
+        // No violations → no refusal at all.
+        assert_eq!(spec_lint_refusal_text(Vec::new()), None);
+
+        // Duplicates collapse and out-of-order input renders sorted. Asserting
+        // the exact text (not just membership) pins BTreeSet order: a hash-order
+        // regression cannot pass.
+        assert_eq!(
+            spec_lint_refusal_text(vec![
+                "second violation".into(),
+                "first violation".into(),
+                "second violation".into(),
+            ]),
+            Some(
+                "the branch's durable spec does not pass `apg spec lint`: first violation; second violation"
+                    .into()
+            )
+        );
+
+        // A single violation keeps the same message shape.
+        assert_eq!(
+            spec_lint_refusal_text(vec!["only violation".into()]),
+            Some("the branch's durable spec does not pass `apg spec lint`: only violation".into())
+        );
+    }
 }

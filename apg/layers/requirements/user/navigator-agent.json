@@ -619,6 +619,11 @@
       "kind": "requires",
       "target": "requirements.requirement.merge-refuses-without-a-linked-doing-item",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.verify-refuses-a-bad-lint",
+      "properties": {}
     }
   ],
   "in": []

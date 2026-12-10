@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "one-name-e2e-dedupe-is-implicit",
+  "body": "The end-to-end dedupe assertion is implicit rather than exercised: no duplicate-producing seed is reachable through the durable write funnel, because the assembled model is a BTreeMap keyed by node identity (one message per identity) and duplicate per-edge violations are refused at write time. This e2e therefore pins multiplicity-one and the deterministic sorted order; the sort-and-dedupe itself is pinned by the unit test on the pure core. Upgrade to a hand-authored node file plus a branch rescan only if a second write route into the branch model is ever sanctioned.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.e2e.merge_refusal_names_each_violation_once",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -379,33 +379,6 @@ fn write_requirement(apg_root: &Path, name: &str) {
     reproject_layers(apg_root);
 }
 
-/// Writes one solution-layer node file under `apg/layers/solution/` with
-/// the given `implemented-by` code-FQN targets (raw file write — the
-/// fixture commits it; the production node-file path is exercised by
-/// layers' own tests).
-fn write_solution_node(apg_root: &Path, node_type: &str, name: &str, refs: &[&str]) {
-    let nf = apg::layers::NodeFile {
-        layer: "solution".to_string(),
-        node_type: node_type.to_string(),
-        name: name.to_string(),
-        body: String::new(),
-        properties: std::collections::BTreeMap::new(),
-        out: refs
-            .iter()
-            .map(|t| apg::layers::OutEdge {
-                kind: "implemented-by".to_string(),
-                target: t.to_string(),
-                properties: std::collections::BTreeMap::new(),
-            })
-            .collect(),
-        in_edges: Vec::new(),
-    };
-    let path = apg::layers::node_file_path(apg_root, apg::layers::Layer::Solution, node_type, name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, serde_json::to_string_pretty(&nf).unwrap()).unwrap();
-    reproject_layers(apg_root);
-}
-
 /// Writes an arbitrary layers node file with the given `(kind, target)`
 /// out-edges (raw file write; the fixture commits it).
 fn write_node_file(
@@ -882,6 +855,25 @@ mod e2e {
         assert!(
             !apg_root.join(specs::TRANS).join("session.sock").exists(),
             "a per-invocation write must leave no session socket"
+        );
+
+        // A note names exactly one code FQN (R4): give the just-written note its
+        // `details` edge in a second per-invocation write, so the branch's whole
+        // model is `apg spec lint`-clean rather than a details-less note.
+        let edge = testutil::spawn_apg(
+            &[
+                "edge",
+                "add",
+                "details",
+                "implementation.note.committed",
+                "github.com/x/y.Store",
+            ],
+            &wt,
+        );
+        assert!(
+            edge.status.success(),
+            "per-invocation edge add: {}",
+            String::from_utf8_lossy(&edge.stderr)
         );
 
         // The committed state is whole: the database's authored digest equals
@@ -3099,22 +3091,42 @@ mod e2e {
         // clause 5): the node is an ADDED claim, in scope; an unchanged
         // pre-existing claim would instead be exempt.
         let (apg_root, repo, wt) = fixture("coverage-ok");
-        write_solution_node(
+        // A whole-model-valid base (SPEC §4) so the branch passes `apg spec
+        // lint`; the fixture's own node plugs into its Component/Service/Role
+        // spine.
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        write_node_file(
             &apg_root,
-            "system",
+            "solution",
+            "component",
             "payments",
-            &["github.com/x/y", "github.com/x/y.Gateway"],
+            &[
+                ("implemented-by", "github.com/x/y"),
+                ("implemented-by", "github.com/x/y.Gateway"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
         );
-        let sha = wt_commit_paths(
-            &wt,
-            &["apg/layers/solution/system/payments.json"],
-            "author solution node",
-        );
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author solution node");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         // task-1 modifies the real scanned Module; task-2 creates the still-absent
         // Gateway. Each task is its title+status record plus its operation edge.
         let mut records = bare_plan();
+        // The seeded requirement spine is branch-added under an empty base, so
+        // the change-set Satisfies gate needs a phase claim on each requirement.
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
@@ -3157,19 +3169,47 @@ mod e2e {
         // verify refuses, naming the FQN, its solution node, and the matching
         // creates suggestion.
         let (apg_root, repo, wt) = fixture("coverage-gap");
-        write_solution_node(&apg_root, "container", "api", &["github.com/x/y.Gateway"]);
-        write_solution_node(&apg_root, "component", "checkout", &["github.com/x/y"]);
-        let sha = wt_commit_paths(
-            &wt,
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "api",
             &[
-                "apg/layers/solution/container/api.json",
-                "apg/layers/solution/component/checkout.json",
+                ("implemented-by", "github.com/x/y.Gateway"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
             ],
-            "author solution nodes",
         );
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "checkout",
+            &[
+                ("implemented-by", "github.com/x/y"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
+        );
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author solution nodes");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let mut records = bare_plan();
+        // The seeded requirement spine is branch-added under an empty base, so
+        // the change-set Satisfies gate needs a phase claim on each requirement.
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
@@ -3187,7 +3227,7 @@ mod e2e {
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("coverage incomplete"), "{msg}");
-        assert!(msg.contains("solution.container.api"), "{msg}");
+        assert!(msg.contains("solution.component.api"), "{msg}");
         assert!(msg.contains("github.com/x/y.Gateway"), "{msg}");
         assert!(
             msg.contains("--verb creates --fqn github.com/x/y.Gateway"),
@@ -3204,20 +3244,36 @@ mod e2e {
         // implemented-by FQN touches it (the new_fqn half of the pair) — the
         // bridge holds under branch-delta scoping.
         let (apg_root, repo, wt) = fixture("coverage-rename");
-        write_solution_node(
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        write_node_file(
             &apg_root,
+            "solution",
             "component",
             "checkout",
-            &["github.com/x/y.Store2"],
+            &[
+                ("implemented-by", "github.com/x/y.Store2"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
         );
-        let sha = wt_commit_paths(
-            &wt,
-            &["apg/layers/solution/component/checkout.json"],
-            "author solution node",
-        );
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author solution node");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let mut records = bare_plan();
+        // The seeded requirement spine is branch-added under an empty base, so
+        // the change-set Satisfies gate needs a phase claim on each requirement.
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
         // A renames edge to the live Module source plus the `target` destination
         // equal to the claim — the destination half of the pair covers it.
         records.extend(task_recs(
@@ -3250,20 +3306,36 @@ mod e2e {
         // solution node, the claim and the creates suggestion. A fresh fixture
         // gives this scenario its own independent merge-base delta.
         let (apg_root, repo, wt) = fixture("coverage-rename-targetless");
-        write_solution_node(
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        write_node_file(
             &apg_root,
+            "solution",
             "component",
             "checkout",
-            &["github.com/x/y.Store2"],
+            &[
+                ("implemented-by", "github.com/x/y.Store2"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
         );
-        let sha = wt_commit_paths(
-            &wt,
-            &["apg/layers/solution/component/checkout.json"],
-            "author solution node",
-        );
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author solution node");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let mut records = bare_plan();
+        // The seeded requirement spine is branch-added under an empty base, so
+        // the change-set Satisfies gate needs a phase claim on each requirement.
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
         records.push(Record::Task {
             fqn: "foo/plan.phase-01.task-1".to_string(),
             title: "T1".to_string(),
@@ -3318,15 +3390,35 @@ mod e2e {
         // (The report content is pinned by the task-4/task-10/task-11 unit
         // tests.)
         let (apg_root, repo, wt) = fixture("coverage-no-claim");
-        write_solution_node(&apg_root, "system", "payments", &[]);
-        let sha = wt_commit_paths(
-            &wt,
-            &["apg/layers/solution/system/payments.json"],
-            "author solution node",
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "payments",
+            &[
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
         );
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author solution node");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
-        let records = bare_plan();
+        let mut records = bare_plan();
+        // The seeded requirement spine is branch-added under an empty base, so
+        // the change-set Satisfies gate needs a phase claim on each requirement.
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
         write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
@@ -3342,93 +3434,64 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_verify_at_ignores_spine_and_supplies_merge_base_delta() {
-        // plan_verify_at computes the MERGE-BASE delta against the repo's
-        // default branch and hands it to coverage_check. It does NOT walk the
-        // Requirement ←driven-by— Service ←realises— Component spine and does NOT read
-        // the phase Satisfies set for implemented-by coverage: an UNCHANGED
-        // pre-existing claim (committed on `main` BEFORE the branch) is exempt
-        // and forces no gap, while the branch's changed claim must be touched.
-        // The Satisfies set is used ONLY by the requirement-Satisfies gate: a
-        // branch-added requirement with no Satisfies'ing phase refuses, naming
-        // the requirement FQN, and passes once a phase Satisfies it.
-        let repo = Repo::new("verify-spine");
-        // The pre-existing worktree-cleanup nodes: present on `main` before the
-        // branch is cut, so they are UNCHANGED and outside the merge-base delta
-        // — even though a branch requirement's (ignored) spine never reaches
-        // them, they must force no gap and no fake `modifies` task.
-        for (node_type, name, code) in [
-            (
-                "component",
-                "project-delete",
-                "apg.project_cmd.delete_project",
-            ),
-            (
-                "component",
-                "project-dispatch",
-                "apg.project_cmd.cmd_project",
-            ),
-            (
-                "component",
-                "project-merge",
-                "apg.project_cmd.project_merge_at",
-            ),
-            (
-                "container",
-                "project-command",
-                "apg.project_cmd.cmd_project",
-            ),
-        ] {
-            layers::write_node(
-                &repo.apg_root(),
-                &nf("solution", node_type, name, &[("implemented-by", code)]),
-            )
-            .unwrap();
+    fn plan_verify_supplies_merge_base_delta_on_a_cardinality_valid_model() {
+        // `plan_verify_at` computes the MERGE-BASE delta against the repo's
+        // default branch and hands it to coverage_check, and it also runs the
+        // whole-model durable-spec lint first — so the model under test is a
+        // cardinality-valid spine, not the old spine-free collection. An
+        // UNCHANGED pre-existing claim (committed on `main` BEFORE the branch)
+        // is exempt and forces no gap, while the branch's added claim must be
+        // touched by a plan task.
+        let repo = Repo::new("verify-merge-base-delta");
+        // A whole-model-valid base plus one pre-existing claim on `main` before
+        // the branch is cut: the claim is UNCHANGED on the branch, so it sits
+        // outside the merge-base delta and must force no gap.
+        // Canonical in-edge order, so the base and the branch's re-projected
+        // tree are byte-identical and the seeded requirements stay UNCHANGED in
+        // the merge-base delta (no spurious Satisfies obligation).
+        for mut node in testutil::valid_model() {
+            node.in_edges
+                .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
+            layers::write_node(&repo.apg_root(), &node).unwrap();
         }
-        repo.commit_all("author pre-existing worktree-cleanup nodes");
+        layers::write_node(
+            &repo.apg_root(),
+            &nf(
+                "solution",
+                "component",
+                "legacy",
+                &[
+                    ("implemented-by", "github.com/x/y.Store"),
+                    ("realises", "domain.service.place-order"),
+                    ("is-role", "solution.role.application-service"),
+                ],
+            ),
+        )
+        .unwrap();
+        repo.commit_all("author the pre-existing valid model with an unchanged claim");
         let wt = repo.start_project("foo");
         db_at(&wt);
         let apg_root = wt.join(specs::LAYOUT);
 
-        // The branch's requirement (the Satisfies-gate input), a service it
-        // drives (the spine is IGNORED by coverage), and two branch-added
-        // solution nodes: one with a claim (required), one with no claim (a
-        // `no_claims` warning, never a blocker).
-        write_node_file(&apg_root, "requirements", "requirement", "cr", &[]);
+        // One branch-added component with a claim that must be touched; it plugs
+        // into the valid model's Service/Role spine.
         write_node_file(
             &apg_root,
-            "domain",
-            "service",
-            "plan-record",
-            &[("driven-by", "requirements.requirement.cr")],
-        );
-        write_solution_node(
-            &apg_root,
+            "solution",
             "component",
-            "coverage-spine-validation",
-            &["github.com/x/y"],
-        );
-        write_solution_node(&apg_root, "component", "plan-store-atomic-rewrite", &[]);
-        let sha = wt_commit_paths(
-            &wt,
+            "fresh",
             &[
-                "apg/layers/requirements/requirement/cr.json",
-                "apg/layers/domain/service/plan-record.json",
-                "apg/layers/solution/component/coverage-spine-validation.json",
-                "apg/layers/solution/component/plan-store-atomic-rewrite.json",
+                ("implemented-by", "github.com/x/y"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
             ],
-            "author the branch spine and solution nodes",
         );
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author the branch component");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
-        // Green: the branch-added claim is touched and the branch-added
-        // requirement is Satisfies'd; the pre-existing unchanged claims are
-        // exempt.
+        // Green: the branch-added claim is touched; the pre-existing unchanged
+        // claim is exempt from the merge-base delta.
         let mut records = bare_plan();
-        records.push(Record::Satisfies {
-            from: "foo/plan.phase-01".to_string(),
-            to: "requirements.requirement.cr".to_string(),
-        });
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
             to: "foo/plan.phase-01.task-1".to_string(),
@@ -3444,14 +3507,10 @@ mod e2e {
         .unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
-        // Claim refusal: drop the touching task (keep the Satisfies) -> the
-        // branch-changed claim is a gap, named with its solution node; the
-        // unchanged pre-existing nodes are still not named (no false gap).
-        let mut records = bare_plan();
-        records.push(Record::Satisfies {
-            from: "foo/plan.phase-01".to_string(),
-            to: "requirements.requirement.cr".to_string(),
-        });
+        // Claim refusal: drop the touching task -> the branch-added claim is a
+        // gap, named with its solution node; the unchanged pre-existing claim is
+        // still not named (it is outside the merge-base delta).
+        let records = bare_plan();
         write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
@@ -3462,31 +3521,51 @@ mod e2e {
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("coverage incomplete"), "{msg}");
-        assert!(
-            msg.contains("solution.component.coverage-spine-validation"),
-            "{msg}"
-        );
+        assert!(msg.contains("solution.component.fresh"), "{msg}");
         assert!(msg.contains("github.com/x/y"), "{msg}");
-        // None of the pre-existing unchanged worktree-cleanup nodes is named.
-        for name in [
-            "project-delete",
-            "project-dispatch",
-            "project-merge",
-            "project-command",
-        ] {
-            assert!(!msg.contains(name), "{name} named in: {msg}");
-        }
+        // The unchanged pre-existing claim is not named.
+        assert!(!msg.contains("legacy"), "{msg}");
+        assert!(!msg.contains("github.com/x/y.Store"), "{msg}");
 
-        // Requirement-Satisfies gate: restore the touching task but DROP the
-        // Satisfies -> verify refuses, naming the branch-added requirement FQN;
-        // the now-covered claim is NOT named (the two gates are distinct).
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // The whole-model durable-spec lint stage of plan verify: a branch whose
+    // durable model is genuinely lint-clean passes, while one cardinality gap
+    // in that same model refuses, naming `apg spec lint`.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn verify_passes_a_clean_branch_under_the_spec_lint_gate() {
+        // The positive control for `plan_verify_at`'s whole-model lint stage:
+        // `testutil::valid_model()` is the cardinality-valid spine the layers
+        // unit tier pins, so a branch carrying it — plus the Satisfies records
+        // the change-set gate demands for its added requirements — passes. A
+        // single element flipped out of that same model (the Requirement's only
+        // Service `driven-by`) is refused naming `apg spec lint`, and restoring
+        // the model passes again.
+        let (apg_root, repo, wt) = fixture("verify-spec-lint");
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author the lint-clean model");
+        testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
+
+        // The seeded requirement spine is branch-added under an empty base, so
+        // the change-set Satisfies gate needs a phase claim on each requirement.
         let mut records = bare_plan();
-        records.push(Record::Contains {
-            from: "foo/plan.phase-01".to_string(),
-            to: "foo/plan.phase-01.task-1".to_string(),
-            properties: layers::NodeProperties::default(),
-        });
-        records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
         write_plan_jsonl(
             &apg_root,
             &specs::plan_jsonl_path(&apg_root, "foo"),
@@ -3494,34 +3573,44 @@ mod e2e {
             &records,
         )
         .unwrap();
+
+        // Positive (the subject): the sound branch clears the lint stage and
+        // every later gate.
+        assert!(plan_verify_at(&apg_root, "foo").is_ok());
+
+        // Minimal negative: drop refund's only Service `driven-by` from the same
+        // model — one whole-model cardinality gap, refused by the lint stage.
+        for mut node in testutil::valid_model() {
+            if node.layer == "domain" && node.node_type == "service" {
+                node.out.retain(|e| {
+                    !(e.kind == "driven-by" && e.target == "requirements.requirement.refund")
+                });
+            }
+            if node.layer == "requirements"
+                && node.node_type == "requirement"
+                && node.name == "refund"
+            {
+                node.in_edges.retain(|e| {
+                    !(e.kind == "driven-by" && e.source == "domain.service.place-order")
+                });
+            }
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
-        assert!(msg.contains("coverage incomplete"), "{msg}");
-        assert!(msg.contains("requirements.requirement.cr"), "{msg}");
-        assert!(
-            !msg.contains("solution.component.coverage-spine-validation"),
-            "{msg}"
-        );
+        assert!(msg.contains("apg spec lint"), "{msg}");
+        assert!(msg.contains("requirements.requirement.refund"), "{msg}");
+        assert!(msg.contains("driven-by"), "{msg}");
 
-        // Adding the Satisfies back resolves the requirement gate -> green.
-        let mut records = bare_plan();
-        records.push(Record::Satisfies {
-            from: "foo/plan.phase-01".to_string(),
-            to: "requirements.requirement.cr".to_string(),
-        });
-        records.push(Record::Contains {
-            from: "foo/plan.phase-01".to_string(),
-            to: "foo/plan.phase-01.task-1".to_string(),
-            properties: layers::NodeProperties::default(),
-        });
-        records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        // Restore: byte-identical to the committed branch again, so the same
+        // call passes — the flipped element alone caused the refusal.
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         testutil::remove(&repo);
@@ -3543,6 +3632,15 @@ mod e2e {
         // the merge-base, so its claim forces no task — a default-TIP base
         // would treat it as a REMOVED claim and refuse.
         let repo = Repo::new("verify-merge-base");
+        // A whole-model-valid base (SPEC §4) so the branch passes the lint gate.
+        // Canonical in-edge order, so the base and the branch's re-projected
+        // tree are byte-identical and the seeded requirements stay UNCHANGED in
+        // the merge-base delta (no spurious Satisfies obligation).
+        for mut node in testutil::valid_model() {
+            node.in_edges
+                .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
+            layers::write_node(&repo.apg_root(), &node).unwrap();
+        }
         // A baseline node on `main` BEFORE the branch is cut (part of the
         // merge-base, unchanged on the branch -> exempt).
         layers::write_node(
@@ -3551,7 +3649,11 @@ mod e2e {
                 "solution",
                 "component",
                 "base",
-                &[("implemented-by", "github.com/x/y.Base")],
+                &[
+                    ("implemented-by", "github.com/x/y.Base"),
+                    ("realises", "domain.service.place-order"),
+                    ("is-role", "solution.role.application-service"),
+                ],
             ),
         )
         .unwrap();
@@ -3568,7 +3670,11 @@ mod e2e {
                 "solution",
                 "component",
                 "main-only",
-                &[("implemented-by", "github.com/x/y.MainOnly")],
+                &[
+                    ("implemented-by", "github.com/x/y.MainOnly"),
+                    ("realises", "domain.service.place-order"),
+                    ("is-role", "solution.role.application-service"),
+                ],
             ),
         )
         .unwrap();
@@ -3576,7 +3682,17 @@ mod e2e {
 
         // The branch carries one node whose claim IS touched, so the delta is
         // non-empty and verify is not passing on a vacuous empty delta.
-        write_solution_node(&apg_root, "component", "branch", &["github.com/x/y.Branch"]);
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "branch",
+            &[
+                ("implemented-by", "github.com/x/y.Branch"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
+        );
         let sha = wt_commit_paths(
             &wt,
             &["apg/layers/solution/component/branch.json"],
@@ -3634,11 +3750,29 @@ mod e2e {
         // code FQN are in scope). Each refuses (naming the owning solution node
         // and the lost FQN) when no task touches it, and passes with a task.
         let repo = Repo::new("verify-removed-claim");
+        // A whole-model-valid base (SPEC §4) so the branch passes the lint gate.
+        // Canonical in-edge order, so the base and the branch's re-projected
+        // tree are byte-identical and the seeded requirements stay UNCHANGED in
+        // the merge-base delta (no spurious Satisfies obligation).
+        for mut node in testutil::valid_model() {
+            node.in_edges
+                .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
+            layers::write_node(&repo.apg_root(), &node).unwrap();
+        }
         // Author the three baseline nodes on `main` BEFORE the branch is cut.
         let base = |node_type: &str, name: &str, code: &str| {
             layers::write_node(
                 &repo.apg_root(),
-                &nf("solution", node_type, name, &[("implemented-by", code)]),
+                &nf(
+                    "solution",
+                    node_type,
+                    name,
+                    &[
+                        ("implemented-by", code),
+                        ("realises", "domain.service.place-order"),
+                        ("is-role", "solution.role.application-service"),
+                    ],
+                ),
             )
             .unwrap();
         };
@@ -3652,7 +3786,16 @@ mod e2e {
 
         // (a) remove the edge (keep the node); (b) delete the node file;
         // (c) re-point the edge to a new code FQN.
-        write_solution_node(&apg_root, "component", "edge-removed", &[]);
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "edge-removed",
+            &[
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
+        );
         std::fs::remove_file(apg::layers::node_file_path(
             &apg_root,
             apg::layers::Layer::Solution,
@@ -3660,11 +3803,16 @@ mod e2e {
             "node-removed",
         ))
         .unwrap();
-        write_solution_node(
+        write_node_file(
             &apg_root,
+            "solution",
             "component",
             "repointed",
-            &["github.com/x/y.NewCode"],
+            &[
+                ("implemented-by", "github.com/x/y.NewCode"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
         );
         let sha = wt_commit_paths(
             &wt,
@@ -3767,26 +3915,54 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn coverage_holds_across_multiple_solution_nodes() {
         // The green end-to-end path through plan_verify_at across MULTIPLE
-        // branch-delta solution nodes (two containers; one real FQN, one
+        // branch-delta solution nodes (two components; one real FQN, one
         // still-absent FQN), not just several FQNs on a single node: verify
         // returns its green verdict. (The derived report content — no gaps,
         // no no-claims warnings — is pinned by the unit coverage tests.)
         let (apg_root, repo, wt) = fixture("coverage-multi-ok");
-        write_solution_node(&apg_root, "container", "api", &["github.com/x/y.Gateway"]);
-        write_solution_node(&apg_root, "component", "checkout", &["github.com/x/y"]);
-        let sha = wt_commit_paths(
-            &wt,
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "api",
             &[
-                "apg/layers/solution/container/api.json",
-                "apg/layers/solution/component/checkout.json",
+                ("implemented-by", "github.com/x/y.Gateway"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
             ],
-            "author solution nodes",
         );
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "checkout",
+            &[
+                ("implemented-by", "github.com/x/y"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
+        );
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author solution nodes");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         // task-1 modifies the real scanned Module; task-2 creates the still-absent
         // Gateway. Each task is its title+status record plus its operation edge.
         let mut records = bare_plan();
+        // The seeded requirement spine is branch-added under an empty base, so
+        // the change-set Satisfies gate needs a phase claim on each requirement.
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
@@ -3826,24 +4002,52 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn coverage_refusal_names_only_the_uncovered_solution() {
         // Mixed coverage across two branch-added nodes: the component's real
-        // FQN is covered by a modifies task, the container's absent FQN is
-        // not. The refusal names the uncovered node/FQN only — the covered
+        // FQN is covered by a modifies task, the other component's absent FQN
+        // is not. The refusal names the uncovered node/FQN only — the covered
         // node and its claim appear nowhere in the message (no false positives
         // for a partially-covered bridge).
         let (apg_root, repo, wt) = fixture("coverage-mixed-names");
-        write_solution_node(&apg_root, "container", "api", &["github.com/x/y.Gateway"]);
-        write_solution_node(&apg_root, "component", "checkout", &["github.com/x/y"]);
-        let sha = wt_commit_paths(
-            &wt,
+        for node in testutil::valid_model() {
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "api",
             &[
-                "apg/layers/solution/container/api.json",
-                "apg/layers/solution/component/checkout.json",
+                ("implemented-by", "github.com/x/y.Gateway"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
             ],
-            "author solution nodes",
         );
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "checkout",
+            &[
+                ("implemented-by", "github.com/x/y"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
+        );
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author solution nodes");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let mut records = bare_plan();
+        // The seeded requirement spine is branch-added under an empty base, so
+        // the change-set Satisfies gate needs a phase claim on each requirement.
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
@@ -3861,7 +4065,7 @@ mod e2e {
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("coverage incomplete"), "{msg}");
-        assert!(msg.contains("solution.container.api"), "{msg}");
+        assert!(msg.contains("solution.component.api"), "{msg}");
         assert!(msg.contains("github.com/x/y.Gateway"), "{msg}");
         // The covered component and its claim are NOT named.
         assert!(!msg.contains("solution.component.checkout"), "{msg}");
@@ -3892,13 +4096,25 @@ mod e2e {
         // the deletion-drift message, naming the solution node and the deleted
         // FQN.
         let repo = Repo::new("verify-delete-unreconciled");
+        // Canonical in-edge order, so the base and the branch's re-projected
+        // tree are byte-identical and the seeded requirements stay UNCHANGED in
+        // the merge-base delta (no spurious Satisfies obligation).
+        for mut node in testutil::valid_model() {
+            node.in_edges
+                .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
+            layers::write_node(&repo.apg_root(), &node).unwrap();
+        }
         layers::write_node(
             &repo.apg_root(),
             &nf(
                 "solution",
                 "component",
                 "deleted-owner",
-                &[("implemented-by", "github.com/x/y")],
+                &[
+                    ("implemented-by", "github.com/x/y"),
+                    ("realises", "domain.service.place-order"),
+                    ("is-role", "solution.role.application-service"),
+                ],
             ),
         )
         .unwrap();
@@ -3947,13 +4163,25 @@ mod e2e {
         // clean. The removed claim is touched by the `deletes` task, so the
         // added/removed-claim arm is also satisfied.
         let repo = Repo::new("verify-delete-removed");
+        // Canonical in-edge order, so the base and the branch's re-projected
+        // tree are byte-identical and the seeded requirements stay UNCHANGED in
+        // the merge-base delta (no spurious Satisfies obligation).
+        for mut node in testutil::valid_model() {
+            node.in_edges
+                .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
+            layers::write_node(&repo.apg_root(), &node).unwrap();
+        }
         layers::write_node(
             &repo.apg_root(),
             &nf(
                 "solution",
                 "component",
                 "deleted-owner",
-                &[("implemented-by", "github.com/x/y")],
+                &[
+                    ("implemented-by", "github.com/x/y"),
+                    ("realises", "domain.service.place-order"),
+                    ("is-role", "solution.role.application-service"),
+                ],
             ),
         )
         .unwrap();
@@ -3962,8 +4190,18 @@ mod e2e {
         db_at(&wt);
         let apg_root = wt.join(specs::LAYOUT);
 
-        // Rewrite the node with no out edges: the claim is removed.
-        write_solution_node(&apg_root, "component", "deleted-owner", &[]);
+        // Rewrite the node with no claim: the claim is removed (the spine edges
+        // stay, so the model is still cardinality-valid).
+        write_node_file(
+            &apg_root,
+            "solution",
+            "component",
+            "deleted-owner",
+            &[
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
+        );
         let sha = wt_commit_paths(
             &wt,
             &["apg/layers/solution/component/deleted-owner.json"],
@@ -3993,13 +4231,25 @@ mod e2e {
         // arm) and the `deletes` of the old code no longer matches a surviving
         // claim, so the deletion-drift arm is clean.
         let repo = Repo::new("verify-delete-repointed");
+        // Canonical in-edge order, so the base and the branch's re-projected
+        // tree are byte-identical and the seeded requirements stay UNCHANGED in
+        // the merge-base delta (no spurious Satisfies obligation).
+        for mut node in testutil::valid_model() {
+            node.in_edges
+                .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
+            layers::write_node(&repo.apg_root(), &node).unwrap();
+        }
         layers::write_node(
             &repo.apg_root(),
             &nf(
                 "solution",
                 "component",
                 "deleted-owner",
-                &[("implemented-by", "github.com/x/y")],
+                &[
+                    ("implemented-by", "github.com/x/y"),
+                    ("realises", "domain.service.place-order"),
+                    ("is-role", "solution.role.application-service"),
+                ],
             ),
         )
         .unwrap();
@@ -4009,12 +4259,17 @@ mod e2e {
         let apg_root = wt.join(specs::LAYOUT);
 
         // Re-point the claim at replacement code (`github.com/x/y.Store` is a
-        // real scanned Struct in the fixture graph).
-        write_solution_node(
+        // real scanned Struct in the fixture graph); the spine edges stay.
+        write_node_file(
             &apg_root,
+            "solution",
             "component",
             "deleted-owner",
-            &["github.com/x/y.Store"],
+            &[
+                ("implemented-by", "github.com/x/y.Store"),
+                ("realises", "domain.service.place-order"),
+                ("is-role", "solution.role.application-service"),
+            ],
         );
         let sha = wt_commit_paths(
             &wt,

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "clean-verify-pin-uses-uncommitted-flip",
+  "body": "The test's negative leg applies its cardinality-breaking flip to the working tree without committing it and then re-records freshness through testutil::write_scan_meta, which folds the live working-tree status into the freshness key. That keeps the negative cheap, but it depends on the freshness key continuing to cover dirty tracked files: if freshness ever stops folding the working tree, the negative leg must commit the flip (or dirty-track it through the proper status path) or plan_verify_at will refuse on staleness before reaching the lint stage. The positive assertion is the test's real subject and is unaffected by this constraint.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.plan_cmd_e2e.e2e.verify_passes_a_clean_branch_under_the_spec_lint_gate",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

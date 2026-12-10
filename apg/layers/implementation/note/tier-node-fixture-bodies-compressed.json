@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "tier-node-fixture-bodies-compressed",
+  "body": "The fixture's durable-model bodies are compressed to satisfy the tier-1-3 body budget (244 characters) and the timeless-wording rule that the verify gate's whole-model lint enforces, so several originals lost detail: r11 drops the tier-4/global catalogue listing, r12 drops \"Person is the C4 view of User\", and r15/r16/r17/r18 drop some schema/source citations. Node, edge, FQN and property structure is unchanged. Upgrade path: when a test needs the full original prose, re-author it under the budget (split into a constraint or a note) rather than restoring the long form, which the gate refuses.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.apg_projects_tier_nodes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

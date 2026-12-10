@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "spec-lint",
-  "body": "The spec-lint command and suite tool: the deterministic check over the durable spec, including the tier-1–3 wording violation classifier shared with the write surface, which skips inline-code spans and leaves plain negation unflagged.",
+  "body": "The spec-lint command and suite tool is the deterministic check over the durable spec, its tier-1–3 wording classifier skipping inline-code spans and plain negation, and the verify gate re-runs it over the whole branch model, refusing a merge.",
   "properties": {},
   "out": [
     {
@@ -48,6 +48,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.layers.validate.validate_cardinalities",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.plan-verification",
       "properties": {}
     }
   ],

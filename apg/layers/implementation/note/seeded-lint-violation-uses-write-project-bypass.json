@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "seeded-lint-violation-uses-write-project-bypass",
+  "body": "The fixture commits its cardinality-breaking branch model through layers::write_project, which runs the per-node, edge-matrix, assembled and code-ref validators but deliberately never validate_cardinalities — that is what lets the invalid model reach the branch graph so the verify gate's whole-model lint is the only thing that refuses it. The test depends on that split: if the write funnel ever adopts whole-model cardinality validation, the seeded violation would be refused at write time and this fixture must instead seed through layers::write_node and rescan the branch to plant the violation. The same split is what keeps the ordinary write path permissive for a partial model.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.e2e.merge_refuses_a_seeded_spec_lint_violation",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

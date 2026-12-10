@@ -111,6 +111,41 @@ function requirementNode(name: string): string {
   return `${JSON.stringify({ layer: "requirements", type: "requirement", name, body: `req ${name}`, feature: "test" })}\n`
 }
 
+/// One durable-spec node, written in the on-disk
+/// `apg/layers/<layer>/<type>/<name>.json` shape. Every edge is recorded on
+/// BOTH endpoints — the `out` half in the source's file, the matching `in`
+/// half in the target's — because the branch scan's pairing check refuses an
+/// unpaired edge (`layers::check_edge_pairing`, SPEC §4.1).
+type SpecNode = {
+  layer: string
+  type: string
+  name: string
+  body: string
+  properties?: Record<string, string>
+  out?: { kind: string; target: string }[]
+  in?: { kind: string; source: string }[]
+}
+
+/// Writes one `SpecNode` under `<apgRoot>/layers/<layer>/<type>/<name>.json`,
+/// creating the tier dirs. The JSON carries the node-file fields verbatim and
+/// an empty `properties` map on each edge half (the pairing check compares
+/// them, so both halves must match).
+function writeSpecNode(apgRoot: string, node: SpecNode): void {
+  const { layer, type, name, body, properties = {}, out = [], in: inEdges = [] } = node
+  const dir = path.join(apgRoot, "layers", layer, type)
+  fs.mkdirSync(dir, { recursive: true })
+  const text = JSON.stringify({
+    layer,
+    type,
+    name,
+    body,
+    properties,
+    out: out.map((e) => ({ kind: e.kind, target: e.target, properties: {} })),
+    in: inEdges.map((e) => ({ kind: e.kind, source: e.source, properties: {} })),
+  })
+  fs.writeFileSync(path.join(dir, `${name}.json`), `${text}\n`)
+}
+
 /// A scratch git repo with an `apg/` layout: a dummy `apg/.trans/db.lbug` and
 /// one PRE-EXISTING requirement node file,
 /// committed on the DEFAULT branch; a LINKED worktree on a `feature` branch
@@ -513,17 +548,74 @@ test.skipIf(!enabled || !binary)(
       expect(started.content).toContain(`Project \`${project}\` started at`)
       const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
 
-      // A durable spec delta on the branch: one requirement node file under
+      // A durable spec delta on the branch: a cardinality-valid spine under
       // `apg/layers/` committed on the branch (so the rebase replays it and the
-      // post-rebase re-verify sees it as a changed requirement in the merge-base
-      // delta). The plan phase below `Satisfies` it, so the re-verify runs the
+      // post-rebase re-verify sees `sync-req` as a changed requirement in the
+      // merge-base delta). The whole model must lint clean: `sync-req` is
+      // driven by the sync service and rooted in the sync user, the leaf group
+      // holds the service, and the component realises the service and holds the
+      // role. NO node carries an `implemented-by` claim, so the change-set
+      // coverage stays empty (the component with no claim is a warning only).
+      // The plan phase below `Satisfies` `sync-req`, so the re-verify runs the
       // real change-set coverage gate instead of an empty spec delta.
       const requirement = "sync-req"
-      const reqDir = path.join(worktree, "apg", "layers", "requirements", "requirement")
-      fs.mkdirSync(reqDir, { recursive: true })
-      fs.writeFileSync(path.join(reqDir, `${requirement}.json`), requirementNode(requirement))
+      const apgRoot = path.join(worktree, "apg")
+      writeSpecNode(apgRoot, {
+        layer: "requirements",
+        type: "user",
+        name: "sync-user",
+        body: "The user who starts a project sync from the main checkout.",
+        out: [{ kind: "requires", target: "requirements.requirement.sync-req" }],
+      })
+      writeSpecNode(apgRoot, {
+        layer: "requirements",
+        type: "requirement",
+        name: requirement,
+        body: "A project sync brings the branch current with the default branch.",
+        in: [
+          { kind: "requires", source: "requirements.user.sync-user" },
+          { kind: "driven-by", source: "domain.service.sync-svc" },
+        ],
+      })
+      writeSpecNode(apgRoot, {
+        layer: "domain",
+        type: "service",
+        name: "sync-svc",
+        body: "The sync service brings a project branch current with the default branch.",
+        out: [{ kind: "driven-by", target: "requirements.requirement.sync-req" }],
+        in: [
+          { kind: "contains", source: "domain.group.sync-grp" },
+          { kind: "realises", source: "solution.component.sync-cmp" },
+        ],
+      })
+      writeSpecNode(apgRoot, {
+        layer: "domain",
+        type: "group",
+        name: "sync-grp",
+        body: "The sync group holds the sync service.",
+        properties: { attribute: "core" },
+        out: [{ kind: "contains", target: "domain.service.sync-svc" }],
+      })
+      writeSpecNode(apgRoot, {
+        layer: "solution",
+        type: "component",
+        name: "sync-cmp",
+        body: "The sync component realises the sync service.",
+        out: [
+          { kind: "realises", target: "domain.service.sync-svc" },
+          { kind: "is-role", target: "solution.role.sync-role" },
+        ],
+      })
+      writeSpecNode(apgRoot, {
+        layer: "solution",
+        type: "role",
+        name: "sync-role",
+        body: "The sync role marks the responsibility of the sync component.",
+        properties: { "applies-to": "component" },
+        in: [{ kind: "is-role", source: "solution.component.sync-cmp" }],
+      })
       git(["add", "-A"], worktree)
-      git(["commit", "-q", "-m", "add requirement"], worktree)
+      git(["commit", "-q", "-m", "add requirement spine"], worktree)
 
       // `project start` seeded the branch graph at the pre-requirement HEAD, so
       // the committed requirement leaves it stale and the mutating `plan add`

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "plan-verification",
-  "body": "The capability that checks a plan against the change-set's spec delta, through the derived-coverage gate and the plan-review verdict.",
+  "body": "The capability that checks a project branch's plan and whole durable model before a merge, through the deterministic lint, derived-coverage gate, planned-node realization, feedback resolution and the plan-review verdict.",
   "properties": {},
   "out": [
     {
@@ -104,6 +104,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.discovered-work-re-enters-authoring-before-its-code",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.verify-refuses-a-bad-lint",
+      "properties": {}
     }
   ],
   "in": [
@@ -130,6 +135,11 @@
     {
       "kind": "realises",
       "source": "solution.component.verify-feedback-stage",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.spec-lint",
       "properties": {}
     }
   ]

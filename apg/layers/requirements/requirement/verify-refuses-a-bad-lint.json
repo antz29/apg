@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "verify-refuses-a-bad-lint",
+  "body": "The verify gate refuses a merge while the branch's whole durable model reports any deterministic lint violation, naming every violation once and the `apg spec lint` subcommand before the default branch or any completion write is touched.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    }
+  ]
+}

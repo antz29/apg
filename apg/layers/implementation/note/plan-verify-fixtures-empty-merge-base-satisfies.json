@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-verify-fixtures-empty-merge-base-satisfies",
+  "body": "Verify/merge e2e fixtures that seed the cardinality-valid spine must satisfy two non-obvious constraints under the whole-model lint stage. First, when the spine is seeded on the branch while the merge base is empty, every seeded requirement is branch-added, so the fixture must also add the Satisfies records the existing requirement-Satisfies gate expects (place-order and refund). Second, fixtures that seed the same model on the merge base must canonicalise each seeded node's in-edges order before writing, because the delta registers a requirement as unchanged only when its bytes match the base; an unstable in-edge order creates a spurious Satisfies obligation. Both constraints belong to the fixture, never to the production verification path.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/plan_cmd_e2e.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

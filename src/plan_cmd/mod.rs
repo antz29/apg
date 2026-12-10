@@ -51,8 +51,9 @@ pub(crate) use verify::{plan_verify, spec_has_requirement};
 pub(crate) use authoring::{cascade_remove, link_phase_edges, push_gate, validate_task_assignment};
 #[cfg(test)]
 pub(crate) use render::render_phase_tasks;
+// Reached by the phase-1 `spec_lint_refusal_text` unit test.
 #[cfg(test)]
-pub(crate) use verify::realization_candidates;
+pub(crate) use verify::{realization_candidates, spec_lint_refusal_text};
 
 // The unit/int tests reach the schema/collections names through
 // `use super::*`; keep them reachable in test builds only, so a non-test build
