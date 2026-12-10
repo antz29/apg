@@ -134,9 +134,25 @@ One command runs per call: a command containing `&&`, `|`, `;`, `$()`, or
 redirection matches no pattern and is refused. Patterns match the whole command
 string, so an env-prefixed form such as `FOO=1 cargo build` no longer matches
 the `cargo build *` pattern and is refused unless that exact env-prefixed
-string is granted. The suite's single deliberate env-prefixed grant is
-`APG_SUITE_E2E=1 bun test tests/boundary.e2e.test.ts`, held by the
-agent-builder template alone.
+string is granted. The suite's deliberate env-prefixed grants are exactly four:
+the agent-builder's narrow `APG_SUITE_E2E=1 bun test
+tests/boundary.e2e.test.ts`; the navigator's `GIT_EDITOR=true git rebase *`;
+and the conflict-resolver's `GIT_EDITOR=true git rebase --continue` and
+`GIT_EDITOR=true git commit --no-edit`. Because the whole value must match, the
+bare `git rebase *` or `git rebase --continue` never admits an env-prefixed
+command — each env-prefixed form is granted on its own.
+
+### The conflict-resolver's shell surface
+
+The conflict-resolver — the documented `apg/layers/**`/`apg/backlog/**`
+read-and-edit exception above — carries a narrow shell surface to finish the
+branch update: staging through `apg spec resolve *` (a node-file resolution that
+validates and stages without committing) and `git add *`; read-only inspection
+through `git status *` and `git diff *`; and the non-interactive continue
+through `GIT_EDITOR=true git rebase --continue` for a rebase or
+`GIT_EDITOR=true git commit --no-edit` for a merge. This is
+`requirements.constraint.agent-driven-git-never-waits-on-an-editor`: no
+agent-driven rebase or merge blocks on user input.
 
 ## The scratch markdown grant
 

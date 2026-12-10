@@ -248,6 +248,9 @@ permissions:
   - action: shell
     resource: "git rebase *"
     effect: allow
+  - action: shell
+    resource: "GIT_EDITOR=true git rebase *"
+    effect: allow
 ---
 
 # Codebase Navigator
@@ -297,7 +300,8 @@ You can:
   advance the layout to an installed release with `apg_upgrade`.
 - shell deny-by-default: only `ls *`, `wc *`, `file *`, `stat *`, `diff *`, `which *`,
   `git status *`, `git diff *`, `git log *`, `git branch --show-current`,
-  `git worktree list *`, `git rebase *` — one command per call, no chaining or redirection.
+  `git worktree list *`, `git rebase *`, and `GIT_EDITOR=true git rebase *` — the
+  non-interactive continue — one command per call, no chaining or redirection.
 - write markdown under `apg/.scratch/*.md` or `apg/.worktrees/*/apg/.scratch/*.md` — the only files you may edit.
 You cannot:
 - edit any project file or node file (no broader `edit` grant, no `apg_rm`/`apg_mv`/`apg_cp`); the
@@ -570,7 +574,8 @@ per-repo `release-agent` is generated only when the project wants one. `migratio
 The hidden read-only `researcher` investigates one research question through the read-only graph and file tools plus web search
 and fetch, then returns a single markdown result under `apg/.scratch/<subject>.md` — it never edits a project file and runs no shell.
 The hidden `conflict-resolver` resolves a git merge conflict in the durable spec node files under `apg/layers/**`: it merges the
-base/ours/theirs conflict-marker sides structurally into one canonical node file, then validates the resolved tree.
+base/ours/theirs conflict-marker sides structurally into one canonical node file, then validates the resolved tree, stages the
+resolved file, and continues the rebase or merge non-interactively — the resolver alone completes the branch update.
 - **Dispatch by assignment.** Every task names exactly one Agent on its `assigned-to` edge —
   dispatch the task to that Agent; never infer an implementer from the paths or the prose. An
   Agent the graph or the repo does not have, or an outdated one, routes to `agent-builder` first

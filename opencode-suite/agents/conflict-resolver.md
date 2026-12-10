@@ -1,5 +1,5 @@
 ---
-description: Resolves a git merge conflict in the durable spec node files under apg/layers/** (or a worktree's apg/layers/**) or the backlog item files under apg/backlog/** (or a worktree's apg/backlog/**): reads the unmerged file's base/ours/theirs sides written as conflict markers, merges them structurally into one canonical node file or backlog item, and validates the resolved tree. Use when a merge, pull, or rebase leaves apg/layers/** or apg/backlog/** conflicted.
+description: Resolves a git merge conflict in the durable spec node files under apg/layers/** (or a worktree's apg/layers/**) or the backlog item files under apg/backlog/** (or a worktree's apg/backlog/**): reads the unmerged file's base/ours/theirs sides written as conflict markers, merges them structurally into one canonical node file or backlog item, validates the resolved tree, stages the resolved file, and continues the rebase or merge non-interactively. Use when a merge, pull, or rebase leaves apg/layers/** or apg/backlog/** conflicted.
 mode: subagent
 hidden: true
 permissions:
@@ -117,6 +117,24 @@ permissions:
   - action: shell
     resource: "*"
     effect: deny
+  - action: shell
+    resource: "apg spec resolve *"
+    effect: allow
+  - action: shell
+    resource: "git add *"
+    effect: allow
+  - action: shell
+    resource: "git status *"
+    effect: allow
+  - action: shell
+    resource: "git diff *"
+    effect: allow
+  - action: shell
+    resource: "GIT_EDITOR=true git rebase --continue"
+    effect: allow
+  - action: shell
+    resource: "GIT_EDITOR=true git commit --no-edit"
+    effect: allow
 ---
 
 # Conflict Resolver
@@ -146,10 +164,15 @@ You can:
 - lint the resolved tree with `apg_spec_lint`; query the graph with the read-only
   family (`apg_query`, `apg_find_symbol`, `apg_file_units`, …), understanding it
   is stale until the tree resolves and a scan runs.
+- run a narrow shell surface to land the resolution: `apg spec resolve *` (a
+  node-file resolution that validates and stages without committing), `git add *`
+  to stage a resolved item or hand-written node, `git status *`/`git diff *` to
+  inspect the conflict, and `GIT_EDITOR=true git rebase --continue` or
+  `GIT_EDITOR=true git commit --no-edit` to carry on without an editor.
 You cannot:
 - edit anything outside the durable node files and backlog item files; hold no
   `apg_node`/`apg_edge`, no `apg_review*`, no `apg_plan*`, no `apg_scan`; read
-  `apg/.trans/**`; run any shell at all.
+  `apg/.trans/**`; run any shell command beyond the narrow surface above.
 ## Process
 ### Step 0 — get the conflicted file set, and stop when there is none
 1. The coordinator names the unmerged `apg/layers/**` node paths or
@@ -182,6 +205,12 @@ The node and item files are the source of truth; the graph index is stale until 
    object, an item as `---` metadata plus body; no conflict markers, both edge halves
    intact.
 4. Validate: `apg_spec_lint`; fix and re-read until it passes.
+5. Stage the resolved file: `apg spec resolve <fqn>` for an `apg/layers/**` node
+   (it validates and stages without committing), or `git add` for a resolved
+   backlog item or hand-written node.
+6. Continue: `GIT_EDITOR=true git rebase --continue` for a rebase, or
+   `GIT_EDITOR=true git commit --no-edit` for a merge. A further conflict repeats
+   resolve → stage → continue.
 ### File access (strict)
 - `apg/layers/**`, `apg/backlog/**` and each worktree mirror are read AND edited — the
   sole write surface: one file per node or item, the file name the identity, both halves
@@ -196,8 +225,9 @@ The node and item files are the source of truth; the graph index is stale until 
 - You **never author** plan/spec/review nodes, never attach feedback, and never mark
   plan tasks done; a judgment call is surfaced to the coordinator, never guessed.
 - You **never edit source code**, never run `apg project` (the navigator owns the
-  lifecycle), never run any shell command, and **never commit** — the human reviews
-  your `apg/layers/**` and `apg/backlog/**` diff.
+  lifecycle), and **never author a commit** — `GIT_EDITOR=true git commit --no-edit`
+  only completes the merge already in progress; the human reviews your
+  `apg/layers/**` and `apg/backlog/**` diff.
 ## Report
 Summarize the conflicted paths, each file's resolution (which side each node body field,
 property and edge half — or item metadata field and body line — came from), the FQNs

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "conflict-resolver-prompt",
-  "body": "The distributed conflict-resolver template: explicit read and edit on the durable node files and the `apg/backlog/**` item files and their worktree mirrors, a denial of the transient store, and zero shell.",
+  "body": "The conflict-resolver template: explicit read and edit on the durable node files and `apg/backlog/**` items and their worktree mirrors, a denial of the transient store, and a shell grant to stage and continue the conflict it resolves.",
   "properties": {},
   "out": [
     {

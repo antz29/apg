@@ -269,7 +269,7 @@ Patch only.
         // a corpus-wide drift fails this aggregate bound.
         const CAPS: [(&str, usize); 10] = [
             ("agent-builder.md", 473),
-            ("codebase-navigator.md", 490),
+            ("codebase-navigator.md", 492),
             ("implementation-phase-reviewer.md", 272),
             ("spec-writer.md", 167),
             ("plan-writer.md", 193),
@@ -277,9 +277,9 @@ Patch only.
             ("migration-agent.md", 95),
             ("spec-review.md", 86),
             ("researcher.md", 56),
-            ("conflict-resolver.md", 90),
+            ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 2_082;
+        const CORPUS_CAP: usize = 2_096;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -428,8 +428,9 @@ Patch only.
                 "{name}: both permission lists carry an entry ({can_entries} can, {cannot_entries} cannot)"
             );
 
-            // (b) The shell rules: deny-all base, then allows; only
-            // agent-builder carries the single env-prefixed narrow rule.
+            // (b) The shell rules: an ordered deny-all base then allows; the
+            // env-prefixed rules are agent-builder's narrow `APG_SUITE_E2E=1`
+            // rule beside the `GIT_EDITOR=true …` non-interactive continues.
             let shell: Vec<(&str, &str, &str)> = rules
                 .iter()
                 .copied()
@@ -479,7 +480,7 @@ Patch only.
             // The conflict-resolver is the second read-and-edit exception
             // (beside the migration-agent): explicit read and edit on the
             // durable node files and their worktree mirrors, the transient
-            // store denied, and zero shell.
+            // store denied, and its own narrow shell grant.
             if name == "conflict-resolver.md" {
                 let granted = |action: &str, resource: &str, effect: &str| {
                     rules.iter().any(|(a, r, e)| {
@@ -513,10 +514,24 @@ Patch only.
                         );
                     }
                 }
+                // Last match wins, so the ordered grant set is the contract:
+                // a deny-all base, then the narrow allows.
+                let shell_grant: Vec<(&str, &str)> = shell
+                    .iter()
+                    .map(|(_, resource, effect)| (unquote(resource), unquote(effect)))
+                    .collect();
                 assert_eq!(
-                    shell.len(),
-                    1,
-                    "{name}: zero shell — the deny-all `*` rule alone"
+                    shell_grant,
+                    vec![
+                        ("*", "deny"),
+                        ("apg spec resolve *", "allow"),
+                        ("git add *", "allow"),
+                        ("git status *", "allow"),
+                        ("git diff *", "allow"),
+                        ("GIT_EDITOR=true git rebase --continue", "allow"),
+                        ("GIT_EDITOR=true git commit --no-edit", "allow"),
+                    ],
+                    "{name}: the ordered shell grant set"
                 );
                 assert!(
                     !rules

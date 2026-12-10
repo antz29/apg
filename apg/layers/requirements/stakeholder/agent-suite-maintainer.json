@@ -204,6 +204,11 @@
       "kind": "requires",
       "target": "requirements.requirement.suite-pin-is-opencode-plugin-2-4-6",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.conflict-resolver-completes-the-conflict",
+      "properties": {}
     }
   ],
   "in": []

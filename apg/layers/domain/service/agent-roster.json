@@ -114,6 +114,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.prompt-corpus-repo-generic",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.conflict-resolver-completes-the-conflict",
+      "properties": {}
     }
   ],
   "in": [

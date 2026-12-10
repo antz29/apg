@@ -364,7 +364,8 @@ The project builds a single `apg` binary (package `apg`):
   read-only and return a markdown result under `apg/.scratch/`), and
   `conflict-resolver` (resolve a git merge conflict in the durable spec node
   files under `apg/layers/**`, structurally merging base/ours/theirs into one
-  canonical node file, then validating) — into
+  canonical node file, then validating, staging the resolved file and
+  continuing the rebase/merge non-interactively) — into
   `~/.config/opencode/agents/`.
   Project-specific implementer/reviewer agents are installed into the project's
   `.opencode/agents/` by the **`agent-builder`** agent, never by init. If the

@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "agent-driven-git-never-waits-on-an-editor",
+  "body": "An agent-driven rebase or merge continue supplies a non-interactive editor wherever git prompts for a commit message, so no agent-driven rebase or merge blocks on user input.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

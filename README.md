@@ -258,7 +258,7 @@ On a fresh target, `apg init`:
   - `agent-builder` — scaffolds a repo's implementer/reviewer agents.
   - `migration-agent` — rewrites `apg/layers/**` for a migration, then validates.
   - `researcher` — investigates one research question read-only and returns a markdown result in `apg/.scratch/`.
-  - `conflict-resolver` — resolves a git merge conflict in the durable spec node files under `apg/layers/**`, structurally merging base/ours/theirs into one canonical node file, then validating.
+  - `conflict-resolver` — resolves a git merge conflict in the durable spec node files under `apg/layers/**`, structurally merging base/ours/theirs into one canonical node file, then validating, staging the resolved file and continuing the rebase/merge non-interactively.
 
 `apg init` is **fresh-only**: it acts only when the target has no
 `apg/config.json`. An existing config — parseable or not — is refused before any

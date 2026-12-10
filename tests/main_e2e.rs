@@ -5653,6 +5653,7 @@ mod e2e {
             ("shell", "git branch --show-current", "allow"),
             ("shell", "git worktree list *", "allow"),
             ("shell", "git rebase *", "allow"),
+            ("shell", "GIT_EDITOR=true git rebase *", "allow"),
         ]);
 
         let navigator_rules = rules(&navigator);

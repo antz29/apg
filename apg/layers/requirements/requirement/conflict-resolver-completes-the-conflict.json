@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "conflict-resolver-completes-the-conflict",
+  "body": "A rebase or merge conflict is resolved, staged and continued by the conflict-resolver with a non-interactive editor, so the conflict-resolver alone completes the branch update.",
+  "properties": {
+    "feature": "conflict-resolution"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-roster",
+      "properties": {}
+    }
+  ]
+}

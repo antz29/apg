@@ -84,6 +84,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.navigator-invokes-upgrade-without-a-commit-grant",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-rebase-continue-is-non-interactive",
+      "properties": {}
     }
   ],
   "in": [

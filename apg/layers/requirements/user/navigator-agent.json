@@ -634,6 +634,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-merge-refuses-a-non-merging-kind",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-rebase-continue-is-non-interactive",
+      "properties": {}
     }
   ],
   "in": []
