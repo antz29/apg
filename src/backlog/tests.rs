@@ -27,6 +27,7 @@ fn item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
         body: format!("body of {id}"),
         bucket: None,
         reason: None,
+        depends_on: Vec::new(),
     }
 }
 
@@ -105,6 +106,7 @@ mod unit {
             body: "Claimed".into(),
             bucket: Some(BacklogState::Now),
             reason: None,
+            depends_on: Vec::new(),
         };
         assert_eq!(
             item.render(),
@@ -137,6 +139,7 @@ mod unit {
             body: "Ship it".into(),
             bucket: None,
             reason: None,
+            depends_on: Vec::new(),
         };
         assert_eq!(item.render(), "---\nstate: now\nrank: 5\n---\nShip it\n");
     }
@@ -150,6 +153,7 @@ mod unit {
             body: "Finished".into(),
             bucket: None,
             reason: Some(BacklogReason::Dropped),
+            depends_on: Vec::new(),
         };
         assert_eq!(
             item.render(),
@@ -285,6 +289,7 @@ mod unit {
             body: "done".into(),
             bucket: None,
             reason: Some(BacklogReason::Merged),
+            depends_on: Vec::new(),
         };
         let dropped = complete(&already_done, Some(BacklogReason::Dropped));
         assert_eq!(dropped.state, BacklogState::Done);
@@ -433,6 +438,242 @@ mod unit {
             ]
         );
     }
+
+    #[test]
+    fn parses_and_renders_depends_on() {
+        // A `depends-on:` metadata line reads into the id list, comma and
+        // single space separated and kept in file order.
+        let content = "---\nstate: now\nrank: 1\ndepends-on: a, b\n---\nbody\n";
+        let item = BacklogItem::parse(Path::new("dependent.md"), content).unwrap();
+        assert_eq!(item.depends_on, ["a", "b"]);
+
+        // A single id yields a one-element list.
+        let content = "---\nstate: now\nrank: 1\ndepends-on: only\n---\nbody\n";
+        let item = BacklogItem::parse(Path::new("dependent.md"), content).unwrap();
+        assert_eq!(item.depends_on, ["only"]);
+
+        // An item file predating the field carries no `depends-on:` line and
+        // parses to an empty list.
+        let content = "---\nstate: now\nrank: 1\n---\nbody\n";
+        let item = BacklogItem::parse(Path::new("legacy.md"), content).unwrap();
+        assert!(item.depends_on.is_empty());
+
+        // An empty entry — a blank value, or a doubled, leading or trailing
+        // comma — is refused, the message naming the item path and the value.
+        let path = Path::new("dependent.md");
+        for value in ["", "a,,b", ",a", "a,"] {
+            let err = parse_depends_on(path, value)
+                .expect_err("an empty `depends-on` entry must be refused");
+            let message = err.to_string();
+            assert!(
+                message.contains("`dependent.md`"),
+                "the refusal names the item path: {message}"
+            );
+            assert!(
+                message.contains(&format!("empty `depends-on` id in `{value}`")),
+                "the refusal names the offending value: {message}"
+            );
+        }
+
+        // A non-empty list renders exactly one `depends-on:` line, ids in
+        // list order, comma plus single space between them.
+        let item = BacklogItem {
+            id: "dependent".into(),
+            state: BacklogState::Now,
+            rank: 1,
+            body: "Body".into(),
+            bucket: None,
+            reason: None,
+            depends_on: vec!["a".into(), "b".into()],
+        };
+        let rendered = item.render();
+        assert_eq!(rendered.matches("depends-on:").count(), 1);
+        assert!(rendered.contains("depends-on: a, b\n"));
+
+        // An empty list writes no `depends-on:` line at all.
+        let mut empty = item.clone();
+        empty.depends_on = Vec::new();
+        assert!(!empty.render().contains("depends-on:"));
+
+        // Round-trip: `parse(render(item))` reproduces the same id list.
+        let reparsed = BacklogItem::parse(Path::new("dependent.md"), &rendered).unwrap();
+        assert_eq!(reparsed.depends_on, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn derives_blocked_until_every_dependency_is_done() {
+        // Two unfinished dependencies are both returned, in `depends-on` order.
+        let mut dependent = item("dependent", BacklogState::Now, 1);
+        dependent.depends_on = vec!["a".into(), "b".into()];
+        let all = vec![
+            item("a", BacklogState::Now, 1),
+            item("b", BacklogState::Next, 2),
+            dependent.clone(),
+        ];
+        assert_eq!(unfinished_depends_on(&dependent, &all), ["a", "b"]);
+
+        // One dependency `done` clears only itself; the other still blocks.
+        let all = vec![
+            item("a", BacklogState::Done, 1),
+            item("b", BacklogState::Next, 2),
+            dependent.clone(),
+        ];
+        assert_eq!(unfinished_depends_on(&dependent, &all), ["b"]);
+
+        // Every dependency `done` leaves the item unblocked.
+        let all = vec![
+            item("a", BacklogState::Done, 1),
+            item("b", BacklogState::Done, 2),
+            dependent.clone(),
+        ];
+        assert!(unfinished_depends_on(&dependent, &all).is_empty());
+
+        // An id naming no item counts as unfinished: a dangling dependency
+        // blocks the item.
+        let all = vec![item("a", BacklogState::Done, 1), dependent.clone()];
+        assert_eq!(unfinished_depends_on(&dependent, &all), ["b"]);
+
+        // An item with no dependencies is never blocked.
+        let bare = item("bare", BacklogState::Now, 1);
+        assert!(unfinished_depends_on(&bare, std::slice::from_ref(&bare)).is_empty());
+    }
+
+    #[test]
+    fn refuses_a_self_edge_or_a_cycle_at_write() {
+        // The write-time dependency validator is the pair
+        // `validate_depends_on(id, depends_on, all) -> Result<()>` (the refused
+        // write, message included) over `dependency_cycle(id, depends_on, all)
+        // -> Option<Vec<String>>` (the cycle path, `id` first and last).
+
+        // A self-edge is refused, and the message names the item.
+        let all = vec![item("x", BacklogState::Now, 1)];
+        let err =
+            validate_depends_on("x", &["x".into()], &all).expect_err("a self-edge must be refused");
+        assert!(err.to_string().contains("`x`"), "{err}");
+        assert_eq!(
+            dependency_cycle("x", &["x".into()], &all),
+            Some(vec!["x".to_string(), "x".to_string()])
+        );
+
+        // A two-item cycle is refused: `a` names `b`, the proposal makes `b`
+        // name `a` back.
+        let mut a = item("a", BacklogState::Now, 1);
+        a.depends_on = vec!["b".into()];
+        let all = vec![a, item("b", BacklogState::Next, 2)];
+        let err = validate_depends_on("b", &["a".into()], &all)
+            .expect_err("a two-item cycle must be refused");
+        assert!(err.to_string().contains("`b`"), "{err}");
+        assert_eq!(
+            dependency_cycle("b", &["a".into()], &all),
+            Some(vec!["b".to_string(), "a".to_string(), "b".to_string()])
+        );
+
+        // A longer cycle is refused the same way: a three-item ring closed by
+        // the proposal, with the whole path named in the message.
+        let mut a = item("a", BacklogState::Now, 1);
+        a.depends_on = vec!["b".into()];
+        let mut b = item("b", BacklogState::Now, 2);
+        b.depends_on = vec!["c".into()];
+        let all = vec![a, b, item("c", BacklogState::Now, 3)];
+        let err = validate_depends_on("c", &["a".into()], &all)
+            .expect_err("a three-item cycle must be refused");
+        assert!(err.to_string().contains("c -> a -> b -> c"), "{err}");
+
+        // An acyclic diamond is accepted: `d` names `b` and `c`, both naming
+        // the shared `a` — a shared dependency is not a cycle.
+        let mut b = item("b", BacklogState::Now, 1);
+        b.depends_on = vec!["a".into()];
+        let mut c = item("c", BacklogState::Now, 2);
+        c.depends_on = vec!["a".into()];
+        let all = vec![item("a", BacklogState::Later, 3), b, c];
+        validate_depends_on("d", &["b".into(), "c".into()], &all).expect("a diamond is accepted");
+        assert_eq!(dependency_cycle("d", &["b".into(), "c".into()], &all), None);
+
+        // An id naming no item is accepted here: a dangling dependency is
+        // lint's finding, never a write refusal.
+        validate_depends_on("e", &["ghost".into()], &all)
+            .expect("a dangling id is not refused by the write validator");
+    }
+
+    #[test]
+    fn flags_a_depends_on_self_edge_cycle_and_dangling_id() {
+        // One item set carrying every `depends-on` finding kind beside a clean
+        // item that contributes nothing. Distinct states and ranks keep the
+        // older checks quiet, so these findings are the dependency ones alone.
+        let mut self_edge = item("a-self", BacklogState::Now, 1);
+        self_edge.depends_on = vec!["a-self".into()];
+
+        let mut a_cycle = item("a-cycle", BacklogState::Now, 2);
+        a_cycle.depends_on = vec!["b-cycle".into()];
+        let mut b_cycle = item("b-cycle", BacklogState::Now, 3);
+        b_cycle.depends_on = vec!["a-cycle".into()];
+
+        let mut one_dangling = item("a-dangling", BacklogState::Now, 4);
+        one_dangling.depends_on = vec!["ghost-one".into()];
+        let mut two_dangling = item("b-dangling", BacklogState::Now, 5);
+        two_dangling.depends_on = vec!["ghost-two".into(), "ghost-three".into()];
+
+        let clean = item("clean", BacklogState::Now, 6);
+
+        let items = vec![
+            self_edge,
+            a_cycle,
+            b_cycle,
+            one_dangling,
+            two_dangling,
+            clean,
+        ];
+
+        let findings = lint(&items, &HashSet::new());
+
+        // A self-edge is the precise finding only: the one-element cycle
+        // `dependency_cycle` also sees never rides along beside it.
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|finding| finding.item_id() == "a-self")
+                .collect::<Vec<_>>(),
+            [&LintFinding::DependsOnSelfEdge {
+                item_id: "a-self".into(),
+            }]
+        );
+
+        // The two-item ring reports the walked path on both items, its own id
+        // first and last, and the whole list comes back ordered by kind then
+        // item id: self-edge (3), then the cycle (4), then the dangling ids
+        // (5) — the two for `b-dangling` kept in its own `depends-on` order.
+        assert_eq!(
+            findings,
+            vec![
+                LintFinding::DependsOnSelfEdge {
+                    item_id: "a-self".into(),
+                },
+                LintFinding::DependsOnCycle {
+                    item_id: "a-cycle".into(),
+                    path: vec!["a-cycle".into(), "b-cycle".into(), "a-cycle".into()],
+                },
+                LintFinding::DependsOnCycle {
+                    item_id: "b-cycle".into(),
+                    path: vec!["b-cycle".into(), "a-cycle".into(), "b-cycle".into()],
+                },
+                LintFinding::DependsOnDangling {
+                    item_id: "a-dangling".into(),
+                    missing: "ghost-one".into(),
+                },
+                LintFinding::DependsOnDangling {
+                    item_id: "b-dangling".into(),
+                    missing: "ghost-two".into(),
+                },
+                LintFinding::DependsOnDangling {
+                    item_id: "b-dangling".into(),
+                    missing: "ghost-three".into(),
+                },
+            ]
+        );
+
+        // The clean item contributes nothing.
+        assert!(findings.iter().all(|finding| finding.item_id() != "clean"));
+    }
 }
 
 /// Two-or-more-unit wiring: the renderer feeding the parser, asserted as an
@@ -449,6 +690,7 @@ mod int {
             body: "A minimal item".into(),
             bucket: None,
             reason: None,
+            depends_on: Vec::new(),
         });
     }
 
@@ -461,6 +703,7 @@ mod int {
             body: "Completed".into(),
             bucket: None,
             reason: Some(BacklogReason::Merged),
+            depends_on: Vec::new(),
         });
     }
 
@@ -473,6 +716,7 @@ mod int {
             body: "Claimed by a project".into(),
             bucket: Some(BacklogState::Next),
             reason: None,
+            depends_on: Vec::new(),
         });
     }
 
@@ -485,6 +729,7 @@ mod int {
             body: "Dropped after a project link".into(),
             bucket: None,
             reason: Some(BacklogReason::Dropped),
+            depends_on: Vec::new(),
         });
     }
 
@@ -497,6 +742,7 @@ mod int {
             body: "First line\nSecond line\nThird line".into(),
             bucket: None,
             reason: None,
+            depends_on: Vec::new(),
         });
     }
 
@@ -516,6 +762,7 @@ mod int {
                 body: "Body".into(),
                 bucket: None,
                 reason: None,
+                depends_on: Vec::new(),
             });
         }
     }
@@ -564,6 +811,7 @@ mod int {
             body: "Move me".into(),
             bucket: None,
             reason: None,
+            depends_on: Vec::new(),
         };
         let moved = move_item(&source, BacklogState::Now, Some(100), Some(200));
         assert_eq!(moved.state, BacklogState::Now);
@@ -583,5 +831,44 @@ mod int {
         assert_eq!(moved_out.id, "leaving-now");
         assert_eq!(leaving_now.state, BacklogState::Now);
         assert_eq!(leaving_now.rank, 200);
+    }
+
+    #[test]
+    fn round_trips_depends_on() {
+        // A two-id list survives the parse → render → parse wiring: the ids
+        // come back in file order, unchanged.
+        let dependent = BacklogItem {
+            id: "dependent".into(),
+            state: BacklogState::Now,
+            rank: 1,
+            body: "Waits on a and b".into(),
+            bucket: None,
+            reason: None,
+            depends_on: vec!["a".into(), "b".into()],
+        };
+        let reparsed = BacklogItem::parse(Path::new("dependent.md"), &dependent.render()).unwrap();
+        assert_eq!(reparsed.depends_on, ["a", "b"]);
+
+        // Beside its two named dependencies, both unfinished, the item reports
+        // both as unfinished.
+        let a = item("a", BacklogState::Now, 1);
+        let b = item("b", BacklogState::Next, 2);
+        let queue = vec![a.clone(), b.clone(), reparsed.clone()];
+        assert_eq!(unfinished_depends_on(&reparsed, &queue), ["a", "b"]);
+
+        // Completing `a` clears only `a`: the dependent keeps both ids and only
+        // `b` remains unfinished.
+        let a_done = complete(&a, Some(BacklogReason::Merged));
+        let queue = vec![a_done.clone(), b.clone(), reparsed.clone()];
+        assert_eq!(reparsed.depends_on, ["a", "b"]);
+        assert_eq!(unfinished_depends_on(&reparsed, &queue), ["b"]);
+
+        // Completing `b` too leaves the dependent's id list intact — the edge
+        // survives its targets' completion rather than being pruned — while
+        // nothing is unfinished.
+        let b_done = complete(&b, Some(BacklogReason::Dropped));
+        let queue = vec![a_done, b_done, reparsed.clone()];
+        assert_eq!(reparsed.depends_on, ["a", "b"]);
+        assert!(unfinished_depends_on(&reparsed, &queue).is_empty());
     }
 }

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "depends-on-merge-compares-the-rendered-order",
+  "body": "The backlog merge driver three-way-merges `depends-on` over the raw `Vec<String>`, so its equality is element-wise and order-sensitive: `depends-on: a, b` against `b, a` is a conflict, not an agreement, because a reorder changes the rendered line and the store preserves file order rather than sorting. A one-sided reorder wins cleanly; a both-sides reorder conflicts. Upgrade route: switch to unordered set semantics if reorder-only edits prove noisy in practice — that would require sorting one side on write, which authors a file neither side wrote, so it is a deliberate trade rather than an oversight.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "src/spec_merge.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

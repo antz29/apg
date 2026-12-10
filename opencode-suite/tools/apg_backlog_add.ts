@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveBacklogRoot, runCli, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgBacklogAddInput = { project: string; id: string; body: string; state?: string; rank?: number }
+type ApgBacklogAddInput = { project: string; id: string; body: string; state?: string; rank?: number; dependsOn?: string[] }
 
 export default Plugin.define({
   id: "apg_backlog_add",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_backlog_add",
         options: { codemode: false },
         description:
-          "Add one item to the main checkout's backlog queue (`apg backlog add <id> --body <text>`). Writes a new `apg/backlog/<id>.md` item file and re-derives the disposable index; a repeated id is refused (there is no implicit upsert). `state` is the destination bucket (later/next/now/doing/done; defaults to `later`), and `rank` is an optional explicit ordinal (appended past the bucket's last item when omitted). The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
+          "Add one item to the main checkout's backlog queue (`apg backlog add <id> --body <text>`). Writes a new `apg/backlog/<id>.md` item file and re-derives the disposable index; a repeated id is refused (there is no implicit upsert). `state` is the destination bucket (later/next/now/doing/done; defaults to `later`), and `rank` is an optional explicit ordinal (appended past the bucket's last item when omitted). The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there. `dependsOn` optionally names the item ids the new item depends on, and the CLI refuses a self-edge or a cycle.",
         input: {
           type: "object",
           properties: {
@@ -23,6 +23,11 @@ export default Plugin.define({
             body: { type: "string", description: "The item body text." },
             state: { type: "string", description: 'The destination bucket: "later" (default), "next", "now", "doing", or "done".' },
             rank: { type: "number", description: "Optional explicit rank (the one queue ordinal); appended past the bucket's last item when omitted." },
+            dependsOn: {
+              type: "array",
+              items: { type: "string" },
+              description: "Item ids the new item depends on; the CLI refuses a self-edge or a cycle.",
+            },
           },
           required: ["project", "id", "body"],
           additionalProperties: false,
@@ -36,6 +41,7 @@ export default Plugin.define({
           const cli = ["backlog", "add", id, "--body", body]
           if (input.state) cli.push("--state", input.state)
           if (input.rank !== undefined) cli.push("--rank", String(input.rank))
+          if (input.dependsOn) for (const dep of input.dependsOn) cli.push("--depends-on", dep)
           const merged: ToolContext = {
             agent: context.agent,
             sessionID: context.sessionID,

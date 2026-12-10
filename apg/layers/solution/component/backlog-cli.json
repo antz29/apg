@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-cli",
-  "body": "The `apg backlog` subcommands over the item store, the ordering and the index, whose `list` header and rows carry the item id, state, reason and body columns and whose reads present positional order, never the internal rank.",
+  "body": "The `apg backlog` subcommands over the item store, the ordering and the index: `list` carries id, state, blocked, reason and body columns and `board` marks a blocked item, and both present positional order, never the internal rank.",
   "properties": {},
   "out": [
     {

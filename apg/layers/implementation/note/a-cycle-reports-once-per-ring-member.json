@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "a-cycle-reports-once-per-ring-member",
+  "body": "A `depends-on` cycle of N items yields N lint findings, one per ring member, each naming the ring starting from that member (`a -> b -> a` and `b -> a -> b`). That is deliberate — the finding set is per item, so each item's own row names its cycle and the item-id sort keeps the set stable — but it means one ring appears N times in the output, and a three-item ring reads as three findings. Upgrade route: report each ring once from a canonical start id (the lexicographically smallest member) if the duplication proves noisy; the cycle unit test and the lint e2e both pin the current cardinality, so the change would surface in exactly two places.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "src/backlog/mod.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

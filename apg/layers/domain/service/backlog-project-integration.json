@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.merge-refuses-without-a-linked-doing-item",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-dependency-integrity-refusals",
+      "properties": {}
     }
   ],
   "in": [

@@ -1,0 +1,32 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-dependency-integrity-refusals",
+  "body": "A `depends-on` naming its own item or forming a cycle is refused at write time, deleting an item another depends on refuses, and `apg project start` refuses a blocked item.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-project-integration",
+      "properties": {}
+    }
+  ]
+}

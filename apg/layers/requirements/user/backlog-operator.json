@@ -64,6 +64,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-reads-present-positional-order",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-dependency-integrity-refusals",
+      "properties": {}
     }
   ],
   "in": []

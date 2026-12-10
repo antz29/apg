@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "validator-unit-pins-the-rendered-cycle-path",
+  "body": "This unit test pins `dependency_cycle`'s walked path shape — the self-edge `[x, x]`, a two-item ring `b -> a -> b` and a three-item ring `c -> a -> b -> c` — not only the accept/refuse disposition, because `validate_depends_on` renders that path into the refusal message a user reads. The walk is file order and deterministic; a change to its traversal order therefore changes a user-visible message and must update this test deliberately rather than read as an incidental test break.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.tests.unit.refuses_a_self_edge_or_a_cycle_at_write",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

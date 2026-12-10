@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "board-blocked-cell-is-one-trailing-reason-cell",
+  "body": "A blocked item on the board grows one trailing `blocked by <ids>` cell rather than a discrete blockedness column beside the list's separate `blocked` and `reason` cells. That keeps an unblocked row byte-identical to the pre-change shape and keeps the body as field 2, so existing board assertions and any reader keying on the id or body stay valid. The trade: a machine consumer must parse the reason text to learn blockedness rather than reading a marker. Upgrade route: add a discrete marker cell only if a consumer needs blockedness apart from the reason, which would also mean revisiting the row-shape assertions in `tests/backlog_e2e.rs`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog_cmd.backlog_board",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

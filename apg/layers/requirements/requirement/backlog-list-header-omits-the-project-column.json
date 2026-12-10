@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-list-header-omits-the-project-column",
-  "body": "The `apg backlog list` header and rows carry the item id, state, reason and body columns, and the status sidebar recognises a successful listing by that exact header.",
+  "body": "The `apg backlog list` header and rows carry the item id, state, blocked, reason and body columns, and the status sidebar recognises a successful listing by that exact header.",
   "properties": {
     "feature": "backlog-board"
   },

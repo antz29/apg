@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "refusal-test-proves-the-item-file-not-the-index",
+  "body": "This test proves the two `--no-depends-on` refusals by pinning the item file's bytes before and after each refused call, but it does not assert that no `apg/.trans/backlog.db` index is created or rebuilt: the refusals fire before `Queue::resolve()`, so no index work happens, and that is inferred from the code path rather than observed. The byte comparison is the load-bearing proof of \"nothing written\". Upgrade route: assert the index path is absent (or unchanged) after each refused call if the refusal's position relative to `Queue::resolve()` ever moves.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.e2e.no_depends_on_refuses_a_supplied_value_and_the_combined_flag",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

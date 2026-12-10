@@ -89,6 +89,7 @@ fn backlog_item(state: BacklogState, rank: i64, body: &str) -> BacklogItem {
         body: body.to_string(),
         bucket: None,
         reason: None,
+        depends_on: Vec::new(),
     }
 }
 
@@ -685,6 +686,124 @@ mod e2e {
             before,
             "a refused merge must not land a chosen side into %A"
         );
+    }
+
+    /// `depends-on` merges as one metadata field: a one-sided dependency edit
+    /// lands the changed side's list and leaves every other field the unchanged
+    /// side held, two sides changing the list differently conflict (naming
+    /// `depends-on` and leaving `%A` byte-identical), and an identical change on
+    /// both sides agrees.
+    #[test]
+    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn backlog_depends_on_one_side_wins_and_both_sides_conflict() {
+        // One-sided: only theirs edits the list, so its new list lands and the
+        // unchanged side's state, rank, bucket and body survive.
+        let repo = Repo::new("backlog-merge-depends-one-sided");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+
+        let mut base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
+        base.bucket = Some(BacklogState::Now);
+        base.depends_on = vec!["a".to_string()];
+        let ours = base.clone();
+        let mut theirs = base.clone();
+        theirs.depends_on = vec!["a".to_string(), "b".to_string()];
+
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            out.status.success(),
+            "a one-sided dependency edit must merge: {}",
+            stderr(&out)
+        );
+        let text = std::fs::read_to_string(&ours_path).unwrap();
+        let merged = BacklogItem::parse(&ours_path, &text).unwrap();
+        assert_eq!(
+            merged.depends_on,
+            ["a", "b"],
+            "the changed side's dependency list must land"
+        );
+        assert_eq!(
+            (
+                merged.state,
+                merged.rank,
+                merged.bucket,
+                merged.body.as_str()
+            ),
+            (ours.state, ours.rank, ours.bucket, ours.body.as_str()),
+            "a one-sided dependency edit must leave the unchanged side's other fields alone"
+        );
+        assert_eq!(
+            text,
+            theirs.render(),
+            "the driver must write the canonical item"
+        );
+
+        // Both sides replace the list differently: a conflict, and `%A` stays
+        // byte-identical (no side is silently chosen).
+        let repo = Repo::new("backlog-merge-depends-conflict");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+
+        let mut base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
+        base.depends_on = vec!["a".to_string(), "b".to_string()];
+        let mut ours = base.clone();
+        ours.depends_on = vec!["a".to_string()];
+        let mut theirs = base.clone();
+        theirs.depends_on = vec!["b".to_string()];
+
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+        let before = std::fs::read(&ours_path).unwrap();
+
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            !out.status.success(),
+            "two different dependency edits must exit non-zero"
+        );
+        let err = format!("{}{}", stderr(&out), stdout(&out));
+        assert!(
+            err.contains("depends-on") && err.contains("conflict"),
+            "the refusal must name the conflicting field and the conflict: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&ours_path).unwrap(),
+            before,
+            "a refused merge must not land a chosen side into %A"
+        );
+
+        // Identical changes on both sides agree: the merge lands and exits zero.
+        let repo = Repo::new("backlog-merge-depends-agreement");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+
+        let mut base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
+        base.depends_on = vec!["a".to_string()];
+        let mut ours = base.clone();
+        ours.depends_on = vec!["a".to_string(), "b".to_string()];
+        let theirs = ours.clone();
+
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            out.status.success(),
+            "identical dependency edits must agree: {}",
+            stderr(&out)
+        );
+        let text = std::fs::read_to_string(&ours_path).unwrap();
+        let merged = BacklogItem::parse(&ours_path, &text).unwrap();
+        assert_eq!(merged.depends_on, ["a", "b"]);
+        assert_eq!(text, ours.render(), "the agreed list must land unchanged");
     }
 
     /// `apg init` binds `apg/backlog/**` to the same durable merge driver,

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "lint-dependency-checks-are-quadratic-in-the-queue",
+  "body": "The dependency checks are quadratic in the queue size: the dangling check scans the whole item slice once per `depends-on` entry, and the cycle probe walks a path per item, so a queue of N items costs roughly N² comparisons. That is deliberate for the store's scale — the backlog is a checkout-local queue of tens to low hundreds of items, and lint runs on demand — and it keeps the code direct. Upgrade route: build an id set for the dangling check and a precomputed adjacency map for the cycle probe only if lint is ever pointed at a queue of many thousands; at that point the per-item `sort_by` also becomes worth revisiting.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.lint",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

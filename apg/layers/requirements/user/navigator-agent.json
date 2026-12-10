@@ -624,6 +624,11 @@
       "kind": "requires",
       "target": "requirements.requirement.verify-refuses-a-bad-lint",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-dependency-integrity-refusals",
+      "properties": {}
     }
   ],
   "in": []

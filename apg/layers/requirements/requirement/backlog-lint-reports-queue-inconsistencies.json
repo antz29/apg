@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-lint-reports-queue-inconsistencies",
-  "body": "`apg backlog lint` reports a duplicate rank, a `doing` item whose id names no live registered project, and a `done` item whose completion reason is unrecorded.",
+  "body": "`apg backlog lint` reports a duplicate rank, a `doing` item whose id names no live registered project, a `done` item whose completion reason is unrecorded, and a `depends-on` that is a self-edge, a cycle or a dangling id.",
   "properties": {
     "feature": "backlog-board"
   },

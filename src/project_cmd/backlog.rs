@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::backlog::{BacklogItem, BacklogReason, BacklogState, complete, load_dir};
+use crate::backlog::{
+    BacklogItem, BacklogReason, BacklogState, complete, load_dir, unfinished_depends_on,
+};
 use crate::git;
 use crate::specs;
 
@@ -71,7 +73,9 @@ fn write_item(main_apg_root: &Path, item: &BacklogItem, msg: &str) -> Result<()>
 
 /// Claims item `id` — whose id is the project name — recording its pre-claim
 /// state as its release bucket and moving it to `doing`. Refuses an item already
-/// `doing` (already claimed), so a live project never claims a second time.
+/// `doing` (already claimed), so a live project never claims a second time, and
+/// an item whose `depends-on` list names an item not in state `done`, so a
+/// blocked item is never claimed before what it waits on finishes.
 /// Durable mode commits the item; local mode writes it only.
 ///
 /// `apg project start <id>` calls this with the positional name, so a missing
@@ -87,6 +91,14 @@ pub fn claim(main_apg_root: &Path, id: &str) -> Result<()> {
     if item.state == BacklogState::Doing {
         bail!(
             "refused: backlog item `{id}` is already claimed (state doing) at `apg/backlog/{id}.md`, so `apg project start {id}` would claim it twice. If project `{id}` is live, release it (`apg project delete {id}`); if its `apg project start` never cut a worktree, restore the item from its recorded `bucket:` line (`apg backlog move {id} <bucket>`, or to the `now` bucket with `apg backlog move {id} now`), then re-run `apg project start {id}`."
+        );
+    }
+    let unfinished = unfinished_depends_on(&item, &load_dir(&backlog_dir(main_apg_root))?);
+    if !unfinished.is_empty() {
+        let named: Vec<String> = unfinished.iter().map(|dep| format!("`{dep}`")).collect();
+        bail!(
+            "refused: backlog item `{id}` is blocked — its `depends-on` names {} still unfinished at `apg/backlog/{id}.md`, so `apg project start {id}` would claim it too early. Fix: complete those items (`apg backlog complete <id>`), or drop the edge from its `depends-on` line (`apg backlog update {id} --no-depends-on`), then re-run `apg project start {id}`.",
+            named.join(", ")
         );
     }
     item.bucket = Some(item.state);

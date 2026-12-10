@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-project-link",
-  "body": "The item-to-project link identified by the item's id: start claims it into `doing` with its bucket recorded, delete releases it to that bucket, and merge completes it, on the default branch's queue history with one durable-mode commit.",
+  "body": "The item-to-project link: start claims an unblocked item into `doing` and refuses a blocked one, delete releases it to its recorded bucket, and merge completes it, on the default branch's queue history with one durable-mode commit.",
   "properties": {},
   "out": [
     {

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "cycle-probe-reports-only-id-rooted-cycles",
+  "body": "The probe reports only a cycle that closes back on the id whose proposed list it is given, so a pre-existing cycle wholly among other items is pruned by the visited set and never named. That matches the write-time question it answers (does this proposed list create a cycle), and keeps the walk terminating with an id-rooted path. The upgrade route: if a refusal ever has to name an unrelated pre-existing cycle, add a separate whole-queue scan for lint rather than widening this probe, so the write-time refusal keeps its single-purpose contract.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.dependency_cycle",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

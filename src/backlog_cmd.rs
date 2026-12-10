@@ -13,8 +13,9 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::artifacts::parse_args;
 use crate::backlog::{
-    BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, complete, index_path,
-    lint_from_disk, load_dir, move_item, open_fresh, ordered, promote, sparse_rank_between,
+    BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, complete, dependents_of,
+    index_path, lint_from_disk, load_dir, move_item, open_fresh, ordered, parse_depends_on,
+    promote, sparse_rank_between, unfinished_depends_on, validate_depends_on,
 };
 
 /// The five queue states in board order: the local decoding set for the wire
@@ -158,15 +159,17 @@ fn refresh_index(queue: &Queue) -> Result<()> {
     index.rebuild(&queue.dir)
 }
 
-/// `apg backlog add <id> --body <text> [--state <s>] [--rank <n>]`
+/// `apg backlog add <id> --body <text> [--state <s>] [--rank <n>] [--depends-on <id>]…`
 /// — write one new item file; a repeated id refuses (there is no implicit
 /// upsert). Without `--rank`, the item is appended past the destination
-/// bucket's last rank.
+/// bucket's last rank. `--depends-on` repeats (and takes a comma-separated
+/// list); the ids are validated against the whole queue before anything is
+/// written.
 fn backlog_add(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
         bail!(
-            "usage: apg backlog add <id> --body <text> [--state later|next|now|doing|done] [--rank <n>]"
+            "usage: apg backlog add <id> --body <text> [--state later|next|now|doing|done] [--rank <n>] [--depends-on <id>]"
         );
     };
     validate_id(id)?;
@@ -184,12 +187,18 @@ fn backlog_add(args: &[String]) -> Result<()> {
     let body = p
         .get("body")
         .with_context(|| "backlog add requires --body")?;
+    let items = load_dir(&queue.dir)?;
+    let path = item_path(&queue.dir, id);
+    let mut depends_on = Vec::new();
+    for value in p.all("depends-on") {
+        depends_on.extend(parse_depends_on(&path, &value)?);
+    }
+    validate_depends_on(id, &depends_on, &items)?;
     let rank = match p.get("rank") {
         Some(raw) => raw
             .parse::<i64>()
             .with_context(|| format!("invalid --rank `{raw}`"))?,
         None => {
-            let items = load_dir(&queue.dir)?;
             let last = items
                 .iter()
                 .filter(|item| item.state == state)
@@ -205,6 +214,7 @@ fn backlog_add(args: &[String]) -> Result<()> {
         body,
         bucket: None,
         reason: None,
+        depends_on,
     };
     write_item(&queue.dir, &item)?;
     refresh_index(&queue)?;
@@ -308,7 +318,8 @@ fn backlog_move(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `apg backlog rm <id>` — delete the item file and drop its index row.
+/// `apg backlog rm <id>` — delete the item file and drop its index row,
+/// refusing while another item's `depends-on` still names it.
 fn backlog_rm(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
@@ -320,6 +331,16 @@ fn backlog_rm(args: &[String]) -> Result<()> {
     if !path.is_file() {
         bail!("backlog item `{id}` not found at {}", path.display());
     }
+    // A delete would dangle every `depends-on` naming this item, so the whole
+    // queue is consulted before the item file or the index is touched.
+    let dependents = dependents_of(id, &load_dir(&queue.dir)?);
+    if !dependents.is_empty() {
+        let named: Vec<String> = dependents.iter().map(|dep| format!("`{dep}`")).collect();
+        bail!(
+            "the backlog item `{id}` is a dependency of {} — clear those `depends-on` entries first",
+            named.join(", ")
+        );
+    }
     std::fs::remove_file(&path)
         .with_context(|| format!("removing the backlog item `{}`", path.display()))?;
     refresh_index(&queue)?;
@@ -327,14 +348,31 @@ fn backlog_rm(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>]` — edit
-/// an existing item's body and metadata in place.
+/// `apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>] [--depends-on <id>]… [--no-depends-on]`
+/// — edit an existing item's body and metadata in place. `--depends-on` repeats
+/// (and takes a comma-separated list) and *replaces* the item's current list,
+/// like `--body`/`--state`; `--no-depends-on` (valueless, mutually exclusive
+/// with `--depends-on`) clears the list outright; neither flag leaves the
+/// parsed list standing. The resulting ids are validated against the whole
+/// queue before anything is written.
 fn backlog_update(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
-        bail!("usage: apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>]");
+        bail!(
+            "usage: apg backlog update <id> [--body <text>] [--state <s>] [--rank <n>] [--depends-on <id>] [--no-depends-on]"
+        );
     };
     validate_id(id)?;
+    // `--no-depends-on` takes no value; `parse_args` files a supplied value
+    // (`--no-depends-on=x`, or the word after it) under the same flag, so a
+    // non-empty value list means one was supplied.
+    let clear = p.has("no-depends-on");
+    if clear && !p.all("no-depends-on").is_empty() {
+        bail!("--no-depends-on takes no value");
+    }
+    if clear && p.has("depends-on") {
+        bail!("--no-depends-on cannot be combined with --depends-on");
+    }
     let queue = Queue::resolve()?;
     let mut item = load_item(&queue.dir, id)?;
     if let Some(body) = p.get("body") {
@@ -352,6 +390,22 @@ fn backlog_update(args: &[String]) -> Result<()> {
             .parse::<i64>()
             .with_context(|| format!("invalid --rank `{raw}`"))?;
     }
+    // A supplied `--depends-on` replaces the item's list and `--no-depends-on`
+    // clears it; without either flag the parsed list stands. Either way the
+    // proposal is validated against the whole queue before the item file or
+    // the index is touched.
+    let values = p.all("depends-on");
+    if clear {
+        item.depends_on = Vec::new();
+    } else if !values.is_empty() {
+        let path = item_path(&queue.dir, id);
+        let mut depends_on = Vec::new();
+        for value in values {
+            depends_on.extend(parse_depends_on(&path, &value)?);
+        }
+        item.depends_on = depends_on;
+    }
+    validate_depends_on(&item.id, &item.depends_on, &load_dir(&queue.dir)?)?;
     write_item(&queue.dir, &item)?;
     refresh_index(&queue)?;
     println!("Updated backlog item `{id}`");
@@ -360,20 +414,31 @@ fn backlog_update(args: &[String]) -> Result<()> {
 
 /// `apg backlog list` — serve the queue through the derived index (rebuilding
 /// it first when the item files moved on). One tab-separated row per item, in
-/// queue order, with the body's newlines escaped.
+/// queue order, with the body's newlines escaped. The `blocked` cell is
+/// `blocked` and the `reason` cell reads `blocked by <ids>` naming each
+/// unfinished dependency in the item's own `depends_on` order; both are empty
+/// on an unblocked item.
 fn backlog_list(args: &[String]) -> Result<()> {
     if !args.is_empty() {
         bail!("apg backlog list takes no arguments");
     }
     let queue = Queue::resolve()?;
     let index = open_fresh(&queue.index, &queue.dir)?;
-    println!("id\tstate\treason\tbody");
-    for item in index.list()? {
+    let items = index.list()?;
+    println!("id\tstate\tblocked\treason\tbody");
+    for item in &items {
+        let unfinished = unfinished_depends_on(item, &items);
+        let (blocked, reason) = if unfinished.is_empty() {
+            ("", String::new())
+        } else {
+            ("blocked", format!("blocked by {}", unfinished.join(", ")))
+        };
         println!(
-            "{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}",
             item.id,
             item.state.as_str(),
-            item.reason.map(|reason| reason.as_str()).unwrap_or("-"),
+            blocked,
+            reason,
             escape(&item.body)
         );
     }
@@ -381,17 +446,26 @@ fn backlog_list(args: &[String]) -> Result<()> {
 }
 
 /// `apg backlog board` — the five-bucket board view, every state present, each
-/// bucket in queue order.
+/// bucket in queue order. An unblocked row is `  <id>\t<body>`; a blocked row
+/// keeps that shape and appends one `blocked by <ids>` cell naming each
+/// unfinished dependency in the item's own `depends_on` order.
 fn backlog_board(args: &[String]) -> Result<()> {
     if !args.is_empty() {
         bail!("apg backlog board takes no arguments");
     }
     let queue = Queue::resolve()?;
     let index = open_fresh(&queue.index, &queue.dir)?;
-    for (state, items) in index.board()? {
+    let items = index.list()?;
+    for (state, bucket) in index.board()? {
         println!("{}", state.as_str());
-        for item in items {
-            println!("  {}\t{}", item.id, escape(&item.body));
+        for item in bucket {
+            let unfinished = unfinished_depends_on(&item, &items);
+            let suffix = if unfinished.is_empty() {
+                String::new()
+            } else {
+                format!("\tblocked by {}", unfinished.join(", "))
+            };
+            println!("  {}\t{}{}", item.id, escape(&item.body), suffix);
         }
     }
     Ok(())
@@ -509,6 +583,15 @@ fn describe(finding: &LintFinding) -> String {
         }
         LintFinding::DoneWithoutReason { item_id } => {
             format!("`{item_id}` is done without a recorded completion reason")
+        }
+        LintFinding::DependsOnSelfEdge { item_id } => {
+            format!("`{item_id}` depends on itself")
+        }
+        LintFinding::DependsOnCycle { item_id, path } => {
+            format!("`{item_id}` has a dependency cycle: {}", path.join(" -> "))
+        }
+        LintFinding::DependsOnDangling { item_id, missing } => {
+            format!("`{item_id}` depends on `{missing}`, which is not in the queue")
         }
     }
 }

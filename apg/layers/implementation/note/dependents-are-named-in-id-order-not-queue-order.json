@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "dependents-are-named-in-id-order-not-queue-order",
+  "body": "`dependents_of` returns the items that name the given id in `load_dir`'s id-sorted order, so the `backlog rm` refusal lists them deterministically but not in rank/queue order. The message is complete and stable either way; only its reading order differs from the board. Upgrade route: pass the result through `ordered()` before joining when the refusal should read in queue order — a one-line change inside `backlog_rm`, not inside `dependents_of`, since the pure lookup's contract is set membership.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.dependents_of",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

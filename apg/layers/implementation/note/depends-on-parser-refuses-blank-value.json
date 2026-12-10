@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "depends-on-parser-refuses-blank-value",
+  "body": "The parser refuses an empty depends-on value (a blank line, or a leading, doubled or trailing comma) with a bail naming the item path and the value, rather than treating a blank value as an empty list. That keeps a malformed list visible instead of silently dropping dependencies. The upgrade route: if a consumer ever needs the empty case rendered as a blank line, tolerate an all-blank value as an empty list then — and reconcile parse and render together so the round-trip test stays green.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.parse_depends_on",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

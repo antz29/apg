@@ -543,7 +543,12 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/worktree); run via cargo test-e2e"]
     fn project_start_needs_no_rescan_after_a_backlog_only_commit() {
         let repo = durable_backlog_repo("start-backlog-fresh");
-        repo.write("apg/backlog/item-1.md", "# item one\n");
+        // A conforming sibling item: `project start` loads and parses the whole
+        // queue, so every item in it must carry the `---` metadata fence.
+        repo.write(
+            "apg/backlog/item-1.md",
+            "---\nstate: next\nrank: 20\n---\n# item one\n",
+        );
         // `project start demo` claims the item whose id is the project name.
         repo.write(
             "apg/backlog/demo.md",
@@ -558,7 +563,10 @@ mod e2e {
 
         // A backlog-only commit since the last scan. The main checkout stays
         // clean, so start's dirty-check passes; only freshness could refuse.
-        repo.write("apg/backlog/item-1.md", "# item one\n\nedited body\n");
+        repo.write(
+            "apg/backlog/item-1.md",
+            "---\nstate: next\nrank: 20\n---\n# item one\n\nedited body\n",
+        );
         repo.commit_all("backlog-only commit");
         assert!(repo.is_clean());
         assert!(is_fresh(&apg));

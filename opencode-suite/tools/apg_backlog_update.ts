@@ -7,6 +7,7 @@ type ApgBacklogUpdateInput = {
   body?: string
   state?: string
   rank?: number
+  dependsOn?: string[]
 }
 
 export default Plugin.define({
@@ -17,7 +18,7 @@ export default Plugin.define({
         name: "apg_backlog_update",
         options: { codemode: false },
         description:
-          "Edit an existing item in the main checkout's backlog queue in place (`apg backlog update <id>`). Forward only the fields to change: `body` replaces the item text, `state` re-buckets it (later/next/now/doing/done), and `rank` sets its explicit ordinal. An unknown id, or any other CLI refusal, is surfaced verbatim. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
+          "Edit an existing item in the main checkout's backlog queue in place (`apg backlog update <id>`). Forward only the fields to change: `body` replaces the item text, `state` re-buckets it (later/next/now/doing/done), `rank` sets its explicit ordinal, and `dependsOn` replaces its dependency list (an empty array clears the list; omitting it leaves the list unchanged — the CLI refuses a self-edge or a cycle). An unknown id, or any other CLI refusal, is surfaced verbatim. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
         input: {
           type: "object",
           properties: {
@@ -29,6 +30,11 @@ export default Plugin.define({
             body: { type: "string", description: "New item body text (omit to leave the body unchanged)." },
             state: { type: "string", description: 'New bucket: "later", "next", "now", "doing", or "done" (omit to leave unchanged).' },
             rank: { type: "number", description: "New explicit rank / queue ordinal (omit to leave unchanged)." },
+            dependsOn: {
+              type: "array",
+              items: { type: "string" },
+              description: "Item ids the item now depends on — replaces the whole list; an empty array clears it, and omitting leaves it unchanged. The CLI refuses a self-edge or a cycle.",
+            },
           },
           required: ["project", "id"],
           additionalProperties: false,
@@ -42,6 +48,10 @@ export default Plugin.define({
           if (input.body !== undefined) cli.push("--body", input.body)
           if (input.state !== undefined) cli.push("--state", input.state)
           if (input.rank !== undefined) cli.push("--rank", String(input.rank))
+          if (input.dependsOn !== undefined) {
+            if (input.dependsOn.length === 0) cli.push("--no-depends-on")
+            else for (const dep of input.dependsOn) cli.push("--depends-on", dep)
+          }
           const merged: ToolContext = {
             agent: context.agent,
             sessionID: context.sessionID,

@@ -49,6 +49,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-cli-done-path-records-a-reason",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-depends-on-blocks-until-done",
+      "properties": {}
     }
   ],
   "in": [

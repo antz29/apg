@@ -3,7 +3,7 @@ mod common;
 use apg::artifacts;
 use apg::backlog::{
     BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, index_path,
-    lint_from_disk, load_dir, move_item, open_fresh, ordered,
+    lint_from_disk, load_dir, move_item, open_fresh, ordered, unfinished_depends_on,
 };
 use apg::layers::{self, InEdge, NodeFile, OutEdge};
 use apg::project_cmd::project_start_at;
@@ -43,6 +43,7 @@ fn fixture_item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
         body: format!("{id} body"),
         bucket: None,
         reason: None,
+        depends_on: Vec::new(),
     }
 }
 
@@ -126,6 +127,7 @@ fn lint_item(
         body: format!("{id} body"),
         bucket: None,
         reason,
+        depends_on: Vec::new(),
     }
 }
 
@@ -602,6 +604,7 @@ fn merge_item(body: &str) -> BacklogItem {
         body: body.to_string(),
         bucket: None,
         reason: None,
+        depends_on: Vec::new(),
     }
 }
 
@@ -881,6 +884,7 @@ mod e2e {
             body: "edited on disk".into(),
             bucket: None,
             reason: None,
+            depends_on: Vec::new(),
         };
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
@@ -1462,8 +1466,8 @@ mod e2e {
 
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("first\tnext\t-\tFirst item"),
-            "list shows the four-column row (no rank): {list}"
+            list.contains("first\tnext\t\t\tFirst item"),
+            "list shows the five-column row (no rank): {list}"
         );
         assert!(list.contains("First item"), "list shows the body: {list}");
 
@@ -1493,25 +1497,27 @@ mod e2e {
             body: "pulled body".into(),
             bucket: None,
             reason: None,
+            depends_on: Vec::new(),
         };
         write_backlog_item(&dir, &item);
 
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
-            Some("id\tstate\treason\tbody"),
-            "list headers the four rank-free columns: {list}"
+            Some("id\tstate\tblocked\treason\tbody"),
+            "list headers the five rank-free columns: {list}"
         );
         let row = list
             .lines()
             .find(|line| line.starts_with("pulled\t"))
             .unwrap_or_else(|| panic!("list serves the item: {list}"));
-        assert_eq!(row, "pulled\tnow\t-\tpulled body", "list row: {row}");
+        assert_eq!(row, "pulled\tnow\t\t\tpulled body", "list row: {row}");
         let fields: Vec<&str> = row.split('\t').collect();
-        assert_eq!(fields.len(), 4, "list row has four fields: {row}");
+        assert_eq!(fields.len(), 5, "list row has five fields: {row}");
         assert_eq!(
-            fields[2], "-",
-            "the third field is the reason, never a rank: {row}"
+            (fields[2], fields[3]),
+            ("", ""),
+            "an unblocked item leaves the blocked and reason cells empty, never a rank: {row}"
         );
         assert!(
             !row.contains("1024"),
@@ -1794,6 +1800,424 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn add_and_update_write_depends_on() {
+        let repo = Repo::new("cli-depends-on");
+        for id in ["a", "b", "c"] {
+            backlog_ok(&repo, &["add", id, "--body", "dependency"]);
+        }
+        // The `depends-on:` lines the item file carries, joined: a second line
+        // would show up here, so one line is pinned exactly.
+        let depends_on_lines = |id: &str| -> String {
+            std::fs::read_to_string(backlog_item_path(&repo, id))
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("depends-on:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        // `--depends-on` repeats: the ids land as one comma-separated line.
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "spread",
+                "--body",
+                "x",
+                "--depends-on",
+                "a",
+                "--depends-on",
+                "b",
+            ],
+        );
+        assert_eq!(depends_on_lines("spread"), "depends-on: a, b");
+
+        // One flag carrying the comma-separated list writes the same ids.
+        backlog_ok(
+            &repo,
+            &["add", "comma", "--body", "x", "--depends-on", "a,b"],
+        );
+        assert_eq!(depends_on_lines("comma"), "depends-on: a, b");
+
+        // `update --depends-on` replaces the list, never appends to it.
+        backlog_ok(&repo, &["update", "spread", "--depends-on", "c"]);
+        assert_eq!(depends_on_lines("spread"), "depends-on: c");
+
+        // An update without the flag leaves the line byte-identical.
+        let before = depends_on_lines("spread");
+        backlog_ok(&repo, &["update", "spread", "--body", "revised"]);
+        assert_eq!(depends_on_lines("spread"), before);
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn list_and_board_mark_blocked_items() {
+        let (repo, _dir) = scratch_backlog("cli-blocked-reads");
+        backlog_ok(
+            &repo,
+            &["add", "dep", "--body", "dep body", "--state", "now"],
+        );
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "blocked",
+                "--body",
+                "blocked body",
+                "--state",
+                "now",
+                "--depends-on",
+                "dep",
+            ],
+        );
+        backlog_ok(
+            &repo,
+            &["add", "free", "--body", "free body", "--state", "now"],
+        );
+
+        // Both reads derive the blocked marker from the dependency edges alone.
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list.lines().next(),
+            Some("id\tstate\tblocked\treason\tbody"),
+            "list headers the five columns: {list}"
+        );
+        let blocked_row = list
+            .lines()
+            .find(|line| line.starts_with("blocked\t"))
+            .unwrap_or_else(|| panic!("list serves the blocked item: {list}"));
+        assert_eq!(
+            blocked_row, "blocked\tnow\tblocked\tblocked by dep\tblocked body",
+            "the list marks the unfinished dependency: {blocked_row}"
+        );
+        let free_row = list
+            .lines()
+            .find(|line| line.starts_with("free\t"))
+            .unwrap_or_else(|| panic!("list serves the unblocked item: {list}"));
+        assert_eq!(
+            free_row, "free\tnow\t\t\tfree body",
+            "an unblocked row leaves both middle cells empty: {free_row}"
+        );
+
+        let board = backlog_ok(&repo, &["board"]);
+        assert!(
+            board
+                .lines()
+                .any(|line| line == "  blocked\tblocked body\tblocked by dep"),
+            "the board appends the blocked reason cell: {board}"
+        );
+        assert!(
+            board.lines().any(|line| line == "  free\tfree body"),
+            "an unblocked board row has no third cell: {board}"
+        );
+
+        // Completing the dependency clears both markers on the next read,
+        // rewriting only the dependency's own file.
+        let blocked_before = std::fs::read_to_string(backlog_item_path(&repo, "blocked")).unwrap();
+        backlog_ok(&repo, &["complete", "dep", "--merged"]);
+        assert_eq!(reread_item(&repo, "dep").state, BacklogState::Done);
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "blocked")).unwrap(),
+            blocked_before,
+            "the dependent's file is never touched by its target's completion"
+        );
+        assert_eq!(
+            reread_item(&repo, "blocked").depends_on,
+            vec!["dep".to_string()],
+            "the dependency edge stays recorded"
+        );
+
+        let list = backlog_ok(&repo, &["list"]);
+        let blocked_row = list
+            .lines()
+            .find(|line| line.starts_with("blocked\t"))
+            .unwrap_or_else(|| panic!("list serves the blocked item: {list}"));
+        assert_eq!(
+            blocked_row, "blocked\tnow\t\t\tblocked body",
+            "a completed dependency clears the list's cells: {blocked_row}"
+        );
+        let board = backlog_ok(&repo, &["board"]);
+        assert!(
+            board.lines().any(|line| line == "  blocked\tblocked body"),
+            "a completed dependency clears the board's cell: {board}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn dependency_refusals_cover_self_edge_cycle_and_dependents_delete() {
+        let (repo, dir) = scratch_backlog("cli-depends-on-refusals");
+
+        // A self-edge is refused before anything is written.
+        let out = run_backlog(&repo, &["add", "x", "--body", "x", "--depends-on", "x"]);
+        assert!(!out.status.success(), "a self-edge add is refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("backlog item `x` cannot depend on itself"),
+            "the refusal names the self-edge: {err}"
+        );
+        assert!(
+            !backlog_item_path(&repo, "x").exists(),
+            "a refused add writes no item file"
+        );
+
+        // A dangling id is accepted at write, but closing the loop over it is
+        // refused and leaves the updated item's file byte-identical.
+        backlog_ok(&repo, &["add", "b", "--body", "b"]);
+        backlog_ok(&repo, &["add", "a", "--body", "a", "--depends-on", "b"]);
+        let b_before = std::fs::read_to_string(backlog_item_path(&repo, "b")).unwrap();
+        let out = run_backlog(&repo, &["update", "b", "--depends-on", "a"]);
+        assert!(!out.status.success(), "a cycle-forming update is refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("backlog item `b` would form a dependency cycle"),
+            "the refusal names the cycle: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "b")).unwrap(),
+            b_before,
+            "a refused update leaves the item file byte-identical"
+        );
+
+        // `rm` refuses while another item still waits on the target.
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "dependent",
+                "--body",
+                "dependent",
+                "--depends-on",
+                "a",
+            ],
+        );
+        let out = run_backlog(&repo, &["rm", "a"]);
+        assert!(!out.status.success(), "a depended-on delete is refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`dependent`"),
+            "the refusal names the dependent: {err}"
+        );
+        assert!(
+            backlog_item_path(&repo, "a").is_file(),
+            "the refused delete keeps the item file"
+        );
+
+        // The escape hatch: clearing the dependent's list drops its
+        // `depends-on:` line, so nothing derives a blocked reason for it, and
+        // the former target deletes.
+        backlog_ok(&repo, &["update", "dependent", "--no-depends-on"]);
+        let cleared_text = std::fs::read_to_string(backlog_item_path(&repo, "dependent")).unwrap();
+        assert!(
+            !cleared_text
+                .lines()
+                .any(|line| line.starts_with("depends-on:")),
+            "the cleared item carries no `depends-on:` line: {cleared_text}"
+        );
+        let cleared = reread_item(&repo, "dependent");
+        assert!(cleared.depends_on.is_empty());
+        assert!(
+            unfinished_depends_on(&cleared, &load_dir(&dir).unwrap()).is_empty(),
+            "no dependency is unfinished once the list is cleared"
+        );
+
+        backlog_ok(&repo, &["rm", "a"]);
+        assert!(
+            !backlog_item_path(&repo, "a").exists(),
+            "the former target's file is deleted"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn no_depends_on_refuses_a_supplied_value_and_the_combined_flag() {
+        let (repo, _dir) = scratch_backlog("cli-no-depends-on-refusals");
+        // `dependent` genuinely governs `a`, so the positive path has a
+        // `depends-on:` line to clear.
+        backlog_ok(&repo, &["add", "a", "--body", "dependency"]);
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "dependent",
+                "--body",
+                "dependent",
+                "--depends-on",
+                "a",
+            ],
+        );
+        let before = std::fs::read_to_string(backlog_item_path(&repo, "dependent")).unwrap();
+        assert!(
+            before.lines().any(|line| line.starts_with("depends-on:")),
+            "the fixture carries a `depends-on:` line to clear: {before}"
+        );
+
+        // A supplied value is refused, and the item file is untouched.
+        let out = run_backlog(&repo, &["update", "dependent", "--no-depends-on=x"]);
+        assert!(
+            !out.status.success(),
+            "a supplied --no-depends-on value is refused"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("--no-depends-on takes no value"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "dependent")).unwrap(),
+            before,
+            "the refused value leaves the item file byte-identical"
+        );
+
+        // The flag combined with `--depends-on` is refused, and the file is
+        // untouched.
+        let out = run_backlog(
+            &repo,
+            &[
+                "update",
+                "dependent",
+                "--no-depends-on",
+                "--depends-on",
+                "a",
+            ],
+        );
+        assert!(!out.status.success(), "the combined flags are refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("--no-depends-on cannot be combined with --depends-on"),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "dependent")).unwrap(),
+            before,
+            "the refused combination leaves the item file byte-identical"
+        );
+
+        // The flag alone is not simply always refused: it clears the list, so
+        // the item carries no `depends-on:` line afterwards.
+        backlog_ok(&repo, &["update", "dependent", "--no-depends-on"]);
+        assert!(reread_item(&repo, "dependent").depends_on.is_empty());
+        let cleared = std::fs::read_to_string(backlog_item_path(&repo, "dependent")).unwrap();
+        assert!(
+            !cleared.lines().any(|line| line.starts_with("depends-on:")),
+            "the cleared item carries no `depends-on:` line: {cleared}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan + spawned apg; run via cargo test-e2e"]
+    fn project_start_refuses_a_blocked_item() {
+        // A durable, scanned main checkout with the dependency already queued:
+        // `project start` seeds the branch from main's scan, so main must be
+        // fresh — the seed commits below are backlog-only, which the freshness
+        // key ignores.
+        let repo = durable_scanned_repo("cli-start-blocked", "dep", "now");
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "blocked",
+                "--body",
+                "blocked body",
+                "--state",
+                "now",
+                "--depends-on",
+                "dep",
+            ],
+        );
+        repo.commit_all("seed the blocked item");
+        let wt = repo.project_worktree_dir("blocked");
+
+        // While `dep` is unfinished the claim refuses, naming it, before any
+        // branch, worktree or registry row exists.
+        let out = run_apg(&repo, &["project", "start", "blocked"]);
+        assert!(!out.status.success(), "a blocked claim is refused");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`blocked`") && err.contains("`dep`") && err.contains("unfinished"),
+            "the refusal names the unfinished dependency: {err}"
+        );
+        assert!(
+            !wt.exists(),
+            "a refused start creates no worktree: {}",
+            wt.display()
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("blocked")
+                .unwrap()
+                .is_none(),
+            "a refused start registers no project row"
+        );
+
+        // `complete` takes exactly one of `--merged`/`--dropped` (there is no
+        // `--reason` flag); completing the dependency unblocks the claim. The
+        // durable queue edit is committed so the main checkout stays clean.
+        backlog_ok(&repo, &["complete", "dep", "--merged"]);
+        assert_eq!(reread_item(&repo, "dep").state, BacklogState::Done);
+        repo.commit_all("complete the dependency");
+
+        // The same start now claims `blocked`: it prints the worktree path and
+        // records the claim in the item file. The item id is the project
+        // identity, so the recorded pre-claim bucket is the release link.
+        let started = apg_ok(&repo, &["project", "start", "blocked"]);
+        // `project start` prints the canonical main-checkout path; resolve the
+        // fixture root the same way to compare.
+        let claimed_wt = std::fs::canonicalize(&repo.root)
+            .unwrap()
+            .join(specs::LAYOUT)
+            .join(".worktrees")
+            .join("blocked");
+        let stdout = String::from_utf8_lossy(&started.stdout);
+        assert!(
+            stdout.contains(claimed_wt.to_str().unwrap()),
+            "start prints the worktree path: {stdout}"
+        );
+        assert!(wt.is_dir(), "the started project's worktree exists");
+        let item = reread_item(&repo, "blocked");
+        assert_eq!(
+            item.state,
+            BacklogState::Doing,
+            "the item is claimed as doing"
+        );
+        assert_eq!(
+            item.bucket,
+            Some(BacklogState::Now),
+            "the pre-claim bucket is recorded for release"
+        );
+        assert_eq!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("blocked")
+                .unwrap()
+                .expect("the claim registers the project")
+                .worktree,
+            claimed_wt,
+            "the project row points at the claimed worktree"
+        );
+
+        // Leave no registered project behind for the rest of the suite.
+        apg_ok(&repo, &["project", "delete", "blocked"]);
+        assert!(!wt.exists(), "the deleted project's worktree is removed");
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("blocked")
+                .unwrap()
+                .is_none(),
+            "the deleted project's row is removed"
+        );
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
     fn promote_advances_one_state() {
         let (repo, dir) = scratch_backlog("cli-promote");
         backlog_ok(
@@ -1917,13 +2341,19 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next().unwrap(),
-            "id\tstate\treason\tbody",
-            "list prints the four-column header"
+            "id\tstate\tblocked\treason\tbody",
+            "list prints the five-column header"
         );
-        assert!(list.contains("dropped\tdone"), "{list}");
-        assert!(
-            list.contains("\tdropped\t"),
-            "list serves the recorded reason: {list}"
+        // The list's `reason` cell carries the blocked reason derived from
+        // `unfinished_depends_on`, not the `--dropped` completion reason, so an
+        // unblocked item's blocked and reason cells are both empty.
+        let row = list
+            .lines()
+            .find(|line| line.starts_with("dropped\t"))
+            .unwrap_or_else(|| panic!("list serves the dropped item: {list}"));
+        assert_eq!(
+            row, "dropped\tdone\t\t\tabandon",
+            "the list leaves the blocked and reason cells empty, the completion reason being file-only: {row}"
         );
         let board = backlog_ok(&repo, &["board"]);
         assert!(
@@ -2050,6 +2480,98 @@ mod e2e {
     }
 
     #[test]
+    #[ignore = "e2e tier: real filesystem + real redb registry + spawned apg; run via cargo test-e2e"]
+    fn lint_reports_dependency_self_edge_cycle_and_dangling() {
+        let (repo, dir) = scratch_backlog("cli-lint-depends-on");
+        // `add`/`update` refuse a self-edge and a cycle, so these fixtures are
+        // written straight to their item files — the pulled/hand-edited shape
+        // `lint` must still report. Every rank is unique and no item is
+        // `doing` or `done`, so the older checks stay quiet and only the
+        // dependency findings are reported.
+        write_item(
+            &dir,
+            "a-self",
+            "---\nstate: next\nrank: 10\ndepends-on: a-self\n---\na-self body\n",
+        );
+        write_item(
+            &dir,
+            "b-ring",
+            "---\nstate: next\nrank: 20\ndepends-on: c-ring\n---\nb-ring body\n",
+        );
+        write_item(
+            &dir,
+            "c-ring",
+            "---\nstate: next\nrank: 30\ndepends-on: b-ring\n---\nc-ring body\n",
+        );
+        write_item(
+            &dir,
+            "d-dangle",
+            "---\nstate: next\nrank: 40\ndepends-on: ghost-item\n---\nd-dangle body\n",
+        );
+
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(!out.status.success(), "dependency findings exit non-zero");
+        let err = String::from_utf8_lossy(&out.stderr);
+        // Each `describe` arm's exact rendered text: a self-edge, the two-item
+        // ring's path in order (reported once per item in the ring), and a
+        // dangling id.
+        let self_edge = "`a-self` depends on itself";
+        let ring_b = "`b-ring` has a dependency cycle: b-ring -> c-ring -> b-ring";
+        let ring_c = "`c-ring` has a dependency cycle: c-ring -> b-ring -> c-ring";
+        let dangling = "`d-dangle` depends on `ghost-item`, which is not in the queue";
+        for line in [self_edge, ring_b, ring_c, dangling] {
+            assert!(err.contains(line), "expected `{line}` in: {err}");
+        }
+        let position = |needle: &str| {
+            err.find(needle)
+                .unwrap_or_else(|| panic!("`{needle}` missing from: {err}"))
+        };
+        assert!(
+            position(self_edge) < position(ring_b)
+                && position(ring_b) < position(ring_c)
+                && position(ring_c) < position(dangling),
+            "findings render in kind order (self-edge, cycle, dangling): {err}"
+        );
+        assert!(err.contains("found 4 inconsistency(ies)"), "{err}");
+
+        // A clean queue proves the command is not permanently failing and
+        // reports none of the dependency findings.
+        let clean = Repo::new("cli-lint-depends-on-clean");
+        let clean_dir = clean.apg_root().join("backlog");
+        std::fs::create_dir_all(&clean_dir).unwrap();
+        write_item(
+            &clean_dir,
+            "clean",
+            "---\nstate: next\nrank: 10\ndepends-on: other\n---\nclean body\n",
+        );
+        write_item(
+            &clean_dir,
+            "other",
+            "---\nstate: next\nrank: 20\n---\nother body\n",
+        );
+        let out = run_backlog(&clean, &["lint"]);
+        let clean_err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "a consistent queue lints clean: {clean_err}"
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("no inconsistencies"));
+        for line in [
+            "depends on itself",
+            "has a dependency cycle",
+            "which is not in the queue",
+        ] {
+            assert!(
+                !clean_err.contains(line),
+                "a clean queue reports no `{line}`: {clean_err}"
+            );
+        }
+
+        testutil::remove(&repo);
+        testutil::remove(&clean);
+    }
+
+    #[test]
     #[ignore = "e2e tier: real filesystem + real redb + spawned apg; run via cargo test-e2e"]
     fn edited_item_file_appears_on_the_next_list() {
         let repo = Repo::new("cli-pull");
@@ -2074,6 +2596,7 @@ mod e2e {
             body: "after a pull".into(),
             bucket: None,
             reason: None,
+            depends_on: Vec::new(),
         };
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
@@ -2086,8 +2609,8 @@ mod e2e {
         // No rebuild verb: `list` rebuilds the stale index itself.
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("pulled\tnow\t-\tafter a pull"),
-            "the pulled edit is served as a four-column row (id, state, reason, body — no rank): {list}"
+            list.contains("pulled\tnow\t\t\tafter a pull"),
+            "the pulled edit is served as a five-column row (id, state, blocked, reason, body — no rank): {list}"
         );
         assert!(list.contains("after a pull"), "{list}");
 
@@ -2273,10 +2796,8 @@ mod e2e {
             merged_row.starts_with("life\tdone\t"),
             "the completion reaches the very next list read: {merged_list}"
         );
-        assert!(
-            merged_row.contains("\tmerged\t"),
-            "the completion records `reason: merged` on the next read: {merged_row}"
-        );
+        // The list's reason column is the blocked reason, not the completion
+        // reason; the merge reason is asserted on the landing commit's tree.
         let merged_board = backlog_ok(&repo, &["board"]);
         assert!(
             merged_board.contains("done\n  life\t"),
@@ -2482,6 +3003,7 @@ mod e2e {
             body: "pulled body".into(),
             bucket: None,
             reason: None,
+            depends_on: Vec::new(),
         };
         write_backlog_item(&dir, &pulled);
         let file = std::fs::OpenOptions::new()
@@ -2494,8 +3016,8 @@ mod e2e {
         // No `rebuild`/`sync` verb: the next read re-derives the stale index.
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("pulled\tnow\t-\tpulled body"),
-            "the pulled item is served as a four-column row (id, state, reason, body — no rank): {list}"
+            list.contains("pulled\tnow\t\t\tpulled body"),
+            "the pulled item is served as a five-column row (id, state, blocked, reason, body — no rank): {list}"
         );
         assert!(list.contains("pulled body"), "{list}");
         assert!(

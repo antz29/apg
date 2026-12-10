@@ -48,7 +48,7 @@ import apgContext, { contextHandover, type ContextSurface } from "../tools/apg_c
 // The apg.status TUI part: `Plugin.define` runs at module scope, so the returned
 // `{ id, setup }` is asserted directly here. The `Plugin` namespace is
 // type-only — its `Context` carries the slot-tree path type pinned below.
-import tuiStatus from "../plugins/apg_status/tui.tsx"
+import tuiStatus, { buildSidebarModel } from "../plugins/apg_status/tui.tsx"
 import type { Plugin } from "@opencode/plugin/tui"
 
 /// A faked opencode 2.x tool-executor context — the V2 shape
@@ -2111,4 +2111,71 @@ async function tui_registers_the_status_plugin_and_sidebar_content_claim(): Prom
 test.skipIf(!enabled)(
   "e2e: apg.status registers its module id, setup and sidebar.content/sidebar.footer claims",
   tui_registers_the_status_plugin_and_sidebar_content_claim,
+)
+
+// `buildSidebarModel` discriminates a genuine `apg backlog list` read by its
+// fixed FIVE-column TSV header (`id\tstate\tblocked\treason\tbody`) and counts
+// rows by the `state` cell; anything else is an error that leaves the buckets
+// at 0. A scratch `apg` shim selected through `APG_BINARY` drives both calls
+// deterministically: `backlog list` prints the header-under-test (+ rows), and
+// `query` returns a valid empty result CSV so the branch-graph read cannot
+// overwrite the backlog verdict. Real I/O (a scratch /tmp git repo for
+// `mainCheckoutRoot`, spawned shims), so opt-in suite e2e and never a real
+// project (`global.constraint.no-real-project-test`).
+async function sidebar_pins_the_exact_backlog_list_header(): Promise<void> {
+  const repo = scratchRepo()
+  const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-sidebar-shim-"))
+  const shim = path.join(shimDir, "apg")
+  const previousBinary = process.env.APG_BINARY
+
+  // `$1` selects the subcommand. `printf`'s format string carries the one
+  // newline; the TSV rows are single-quoted with their tabs literal.
+  const writeShim = (backlogRows: string[]) => {
+    fs.writeFileSync(
+      shim,
+      [
+        "#!/bin/sh",
+        'case "$1" in',
+        `  backlog) printf '%s\\n' ${backlogRows.map((row) => `'${row}'`).join(" ")} ;;`,
+        "  query) printf 'kind,name,status,title,number\\n' ;;",
+        "esac",
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    )
+  }
+
+  try {
+    // ACCEPT: the exact five-column header, with rows whose `state` cell names
+    // a bucket — the model keeps no error and counts each row once.
+    writeShim([
+      "id\tstate\tblocked\treason\tbody",
+      "a\tnow\t\t\tfirst",
+      "b\tdone\t\t\tsecond",
+    ])
+    process.env.APG_BINARY = shim
+    const accepted = await buildSidebarModel({ sessionID: "s1", directory: repo })
+    expect(accepted.error).toBe("")
+    expect(accepted.buckets).toEqual({ later: 0, next: 0, now: 1, doing: 0, done: 1 })
+
+    // REJECT: the pre-change four-column header (no `blocked` cell) is not a
+    // genuine read — the error carries the whole output and nothing is counted.
+    const staleRows = ["id\tstate\treason\tbody", "a\tnow\t\tfirst"]
+    writeShim(staleRows)
+    const rejected = await buildSidebarModel({ sessionID: "s1", directory: repo })
+    expect(rejected.error).toBe(staleRows.join("\n"))
+    expect(rejected.buckets).toEqual({ later: 0, next: 0, now: 0, doing: 0, done: 0 })
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+    fs.rmSync(shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: buildSidebarModel accepts the exact five-column backlog header and rejects a stale four-column one",
+  sidebar_pins_the_exact_backlog_list_header,
+  30000,
 )

@@ -59,6 +59,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-item-id-is-the-project-identity",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-depends-on-blocks-until-done",
+      "properties": {}
     }
   ],
   "in": []

@@ -17,7 +17,7 @@
 //! [`BacklogItem::render`] is the inverse writer, and [`load_dir`] reads a whole
 //! `apg/backlog/` directory into items.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -126,6 +126,8 @@ pub struct BacklogItem {
     pub bucket: Option<BacklogState>,
     /// Why the item is `done`, when recorded.
     pub reason: Option<BacklogReason>,
+    /// The ids of the items this one waits on, in file order.
+    pub depends_on: Vec<String>,
 }
 
 impl BacklogItem {
@@ -157,6 +159,7 @@ impl BacklogItem {
         let mut rank = None;
         let mut bucket = None;
         let mut reason = None;
+        let mut depends_on = Vec::new();
         let mut body_started = false;
         let mut body_lines = Vec::new();
 
@@ -191,6 +194,7 @@ impl BacklogItem {
                 }
                 "reason" => reason = Some(BacklogReason::parse(value)?),
                 "bucket" => bucket = Some(BacklogState::parse(value)?),
+                "depends-on" => depends_on = parse_depends_on(path, value)?,
                 // A legacy `project:` line is tolerated and ignored: the item id
                 // is the project identity.
                 _ => {}
@@ -222,12 +226,14 @@ impl BacklogItem {
             body,
             bucket,
             reason,
+            depends_on,
         })
     }
 
     /// Renders the item to its canonical markdown: the metadata block (state,
-    /// rank, then bucket and reason only when set) fenced by two `---` lines,
-    /// the body verbatim, and one trailing newline.
+    /// rank, then bucket and reason only when set, then `depends-on` only when
+    /// the list is non-empty) fenced by two `---` lines, the body verbatim, and
+    /// one trailing newline.
     pub fn render(&self) -> String {
         let mut out = String::new();
         out.push_str("---\n");
@@ -245,11 +251,148 @@ impl BacklogItem {
             out.push_str(reason.as_str());
             out.push('\n');
         }
+        if !self.depends_on.is_empty() {
+            out.push_str("depends-on: ");
+            out.push_str(&self.depends_on.join(", "));
+            out.push('\n');
+        }
         out.push_str("---\n");
         out.push_str(&self.body);
         out.push('\n');
         out
     }
+}
+
+/// Parses a `depends-on` front-matter value into the ids it names: a
+/// comma-separated list whose entries are trimmed and kept in file order,
+/// repeats included. An empty entry (a blank value or a doubled, leading or
+/// trailing comma) is refused, naming the item path and the value.
+pub fn parse_depends_on(path: &Path, value: &str) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for token in value.split(',') {
+        let id = token.trim();
+        if id.is_empty() {
+            bail!(
+                "the backlog item `{}` has an empty `depends-on` id in `{value}`",
+                path.display()
+            );
+        }
+        ids.push(id.to_string());
+    }
+    Ok(ids)
+}
+
+/// Returns the ids from `item.depends_on` whose named item is not in state
+/// [`BacklogState::Done`], in the `depends_on` order and repeats included.
+///
+/// An id naming no item in `all` counts as unfinished — a dangling dependency
+/// blocks the item — so only a dependency whose item is present and `done`
+/// clears. The caller renders the blocked reason; [`lint`] reports the
+/// dangling id itself.
+pub fn unfinished_depends_on(item: &BacklogItem, all: &[BacklogItem]) -> Vec<String> {
+    item.depends_on
+        .iter()
+        .filter(|id| {
+            !all.iter()
+                .any(|other| &other.id == *id && other.state == BacklogState::Done)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The ids of the items in `all` whose `depends_on` names `id`, in queue order
+/// (the order of `all`) and repeats included.
+///
+/// An id naming no item, or no item naming it, yields an empty list. Purely
+/// in-memory: this is the reverse of [`BacklogItem::depends_on`], what `rm`
+/// consults to refuse deleting an item another item waits on.
+pub fn dependents_of(id: &str, all: &[BacklogItem]) -> Vec<String> {
+    all.iter()
+        .filter(|item| item.depends_on.iter().any(|dep| dep == id))
+        .map(|item| item.id.clone())
+        .collect()
+}
+
+/// The cycle that giving item `id` the dependency list `depends_on` would
+/// create over the rest of the queue `all`, or `None` when the proposal keeps
+/// the queue acyclic.
+///
+/// `depends_on` *replaces* any list `all` holds for `id`; every other item
+/// contributes its own `depends_on` edges. The breadth-first walk starts at
+/// `id`'s proposed ids and follows each item's list in file order, so the same
+/// queue always yields the same path. The returned path names the cycle's ids
+/// in order with `id` first and last: a self-edge reads `[id, id]`, and
+/// `a → b → a` reads `[a, b, a]`.
+///
+/// An id naming no item is ignored: a dangling dependency is [`lint`]'s
+/// business, never a cycle. Purely in-memory.
+pub fn dependency_cycle(
+    id: &str,
+    depends_on: &[String],
+    all: &[BacklogItem],
+) -> Option<Vec<String>> {
+    if depends_on.iter().any(|dep| dep == id) {
+        return Some(vec![id.to_string(), id.to_string()]);
+    }
+
+    // Walk from the proposed ids back to `id`, remembering each node's first
+    // discoverer so the closing path can be rebuilt.
+    let mut parent: HashMap<&str, &str> = HashMap::new();
+    let mut queue: VecDeque<&str> = VecDeque::new();
+    for dep in depends_on {
+        parent.insert(dep, id);
+        queue.push_back(dep);
+    }
+    while let Some(cur) = queue.pop_front() {
+        let next_ids = all
+            .iter()
+            .find(|item| item.id == cur)
+            .map(|item| item.depends_on.as_slice())
+            .unwrap_or(&[]);
+        for next in next_ids {
+            if next == id {
+                // Rebuild `id → … → cur` through the discoverers, then close.
+                let mut chain = vec![cur];
+                let mut node = cur;
+                while let Some(&prev) = parent.get(node)
+                    && prev != id
+                {
+                    chain.push(prev);
+                    node = prev;
+                }
+                chain.reverse();
+                let mut path = vec![id.to_string()];
+                path.extend(chain.into_iter().map(str::to_string));
+                path.push(id.to_string());
+                return Some(path);
+            }
+            if !parent.contains_key(next.as_str()) {
+                parent.insert(next, cur);
+                queue.push_back(next);
+            }
+        }
+    }
+    None
+}
+
+/// Refuses giving item `id` the dependency list `depends_on` when it names
+/// `id` itself or when the list would close a cycle over the rest of the queue
+/// `all`, naming the offending ids.
+///
+/// `depends_on` *replaces* any list `all` holds for `id`. An id naming no item
+/// is not refused here: a dangling dependency is [`lint`]'s business, never a
+/// write refusal. Purely in-memory.
+pub fn validate_depends_on(id: &str, depends_on: &[String], all: &[BacklogItem]) -> Result<()> {
+    let Some(path) = dependency_cycle(id, depends_on, all) else {
+        return Ok(());
+    };
+    if path.len() == 2 {
+        bail!("the backlog item `{id}` cannot depend on itself");
+    }
+    bail!(
+        "the backlog item `{id}` would form a dependency cycle: {}",
+        path.join(" -> ")
+    );
 }
 
 /// The regular `*.md` files directly inside the backlog directory `dir`. A
@@ -439,6 +582,28 @@ pub enum LintFinding {
         /// The offending item.
         item_id: String,
     },
+    /// An item lists itself among its `depends-on` ids.
+    DependsOnSelfEdge {
+        /// The offending item.
+        item_id: String,
+    },
+    /// An item's `depends-on` ids close a cycle back to it.
+    DependsOnCycle {
+        /// The offending item.
+        item_id: String,
+        /// The cycle's ids in order, the offending item's id first and last.
+        path: Vec<String>,
+    },
+    /// An item names a `depends-on` id that no item in the queue carries. One
+    /// finding per missing id, so an item naming several dangling ids reports
+    /// each one; the `item_id` sort groups them, and the stable sort keeps
+    /// their `depends-on` order within that group.
+    DependsOnDangling {
+        /// The offending item.
+        item_id: String,
+        /// The named dependency id the queue does not carry.
+        missing: String,
+    },
 }
 
 impl LintFinding {
@@ -449,6 +614,9 @@ impl LintFinding {
             LintFinding::DuplicateRank { .. } => 0,
             LintFinding::DoingWithoutLiveProject { .. } => 1,
             LintFinding::DoneWithoutReason { .. } => 2,
+            LintFinding::DependsOnSelfEdge { .. } => 3,
+            LintFinding::DependsOnCycle { .. } => 4,
+            LintFinding::DependsOnDangling { .. } => 5,
         }
     }
 
@@ -457,7 +625,10 @@ impl LintFinding {
         match self {
             LintFinding::DuplicateRank { item_id, .. }
             | LintFinding::DoingWithoutLiveProject { item_id, .. }
-            | LintFinding::DoneWithoutReason { item_id } => item_id,
+            | LintFinding::DoneWithoutReason { item_id }
+            | LintFinding::DependsOnSelfEdge { item_id }
+            | LintFinding::DependsOnCycle { item_id, .. }
+            | LintFinding::DependsOnDangling { item_id, .. } => item_id,
         }
     }
 }
@@ -465,7 +636,7 @@ impl LintFinding {
 /// Scans `items` against the live registered project names `live_projects` and
 /// returns every inconsistency, ordered by finding kind then item id.
 ///
-/// The three checks are:
+/// The checks are:
 ///
 /// - **duplicate rank** — two or more items in the *same* state share a `rank`
 ///   (equal ranks in different states are normal and never a finding); each
@@ -473,7 +644,12 @@ impl LintFinding {
 /// - **`doing` without a live registered project** — a `doing` item whose id
 ///   names no project in `live_projects` (the id is the project identity);
 /// - **`done` without a recorded completion reason** — a `done` item whose
-///   `reason` is `None`.
+///   `reason` is `None`;
+/// - **`depends-on` self-edge** — an item naming its own id; it reports only
+///   this finding, never the one-element cycle [`dependency_cycle`] also sees;
+/// - **`depends-on` cycle** — [`dependency_cycle`] finds a path back to the
+///   item over the rest of the queue, reported verbatim;
+/// - **dangling `depends-on` id** — an id no item in `items` carries.
 ///
 /// Purely in-memory: the caller supplies the item set and the live project
 /// names, and nothing here reads a file, registry or database.
@@ -502,6 +678,28 @@ pub fn lint(items: &[BacklogItem], live_projects: &HashSet<String>) -> Vec<LintF
             findings.push(LintFinding::DoneWithoutReason {
                 item_id: item.id.clone(),
             });
+        }
+        // A self-edge is the precise finding, so an item naming itself reports
+        // that alone: `dependency_cycle` would also see its `[id, id]` cycle,
+        // and a one-element cycle is noise beside it.
+        let self_edge = item.depends_on.iter().any(|dep| dep == &item.id);
+        if self_edge {
+            findings.push(LintFinding::DependsOnSelfEdge {
+                item_id: item.id.clone(),
+            });
+        } else if let Some(path) = dependency_cycle(&item.id, &item.depends_on, items) {
+            findings.push(LintFinding::DependsOnCycle {
+                item_id: item.id.clone(),
+                path,
+            });
+        }
+        for missing in &item.depends_on {
+            if !items.iter().any(|other| &other.id == missing) {
+                findings.push(LintFinding::DependsOnDangling {
+                    item_id: item.id.clone(),
+                    missing: missing.clone(),
+                });
+            }
         }
     }
     findings.sort_by(|a, b| {

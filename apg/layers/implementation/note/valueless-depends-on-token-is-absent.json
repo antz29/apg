@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "valueless-depends-on-token-is-absent",
+  "body": "A valueless --depends-on (trailing, or followed by another flag) is treated as absent by the shared parse_args path, exactly like --state, so a typo silently adds no dependencies instead of refusing. The repeated and comma-separated forms both work and an id can never contain a comma, so the file format round-trips. Upgrade route: tighten the flag parser to refuse a valueless dependency flag only if that proves a real footgun in use; changing it in isolation would diverge from the other value-taking flags.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "src/backlog_cmd.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
