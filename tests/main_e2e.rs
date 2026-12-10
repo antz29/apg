@@ -5627,6 +5627,7 @@ mod e2e {
             ("apg_review_action", "*", "allow"),
             ("apg_spec_lint", "*", "allow"),
             ("question", "*", "allow"),
+            ("notify_phone", "*", "allow"),
         ]);
         for action in ["read", "glob", "grep"] {
             expected.push((action, "*", "allow"));

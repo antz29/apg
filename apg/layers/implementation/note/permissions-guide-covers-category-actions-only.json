@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "permissions-guide-covers-category-actions-only",
+  "body": "The permission guide documents the shell, scratch-edit, external-directory and web-action categories and gives a custom non-`apg_*` tool action no section of its own; upgrade when the suite carries a second custom action, at which point a tool-action section is warranted.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "opencode-suite/PERMISSIONS.md",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

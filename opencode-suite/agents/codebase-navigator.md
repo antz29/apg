@@ -149,6 +149,9 @@ permissions:
   - action: question
     resource: "*"
     effect: allow
+  - action: notify_phone
+    resource: "*"
+    effect: allow
   - action: read
     resource: "*"
     effect: allow
@@ -288,7 +291,7 @@ You can:
 - read/glob/grep the tree except `apg/.trans/**` and `apg/layers/**` (repo-local and every
   `apg/.worktrees/*/` mirror), and `/tmp/**` externally; dispatch via `subagent` to `agent-builder`,
   `spec-writer`, `plan-writer`, `spec-review`, `plan-review`, `implementer`, `*-implementer`,
-  `implementation-phase-reviewer`, `release-agent`, `migration-agent`, `researcher`; ask with `question`.
+  `implementation-phase-reviewer`, `release-agent`, `migration-agent`, `researcher`; ask with `question`; message the owner's phone with `notify_phone`.
 - query with `apg_query`, `apg_find_symbol`, `apg_modules`, `apg_module_files`,
   `apg_module_structs`, `apg_file_units`, `apg_file_path`, `apg_methods`, `apg_struct`,
   `apg_callers`, `apg_callees`, `apg_uses`, `apg_unresolved`, `apg_hunk`; run the project
