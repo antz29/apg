@@ -99,6 +99,11 @@
       "kind": "requires",
       "target": "requirements.requirement.suite-tool-descriptions-name-live-edge-kinds",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.spec-lint-reports-wording-violations",
+      "properties": {}
     }
   ],
   "in": []

@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_spec_lint",
         options: { codemode: false },
         description:
-          "Run the deterministic, read-only durable-spec lint (`apg spec lint`) in the registered project's resolved worktree and return its report. Reports the shared mechanical validator set (the edge matrix, the event-only publishes/subscribes target rule, and the whole-model cardinalities the write path also uses), the R3/R4 rule violations, and the tier-1-3 body budget as ERRORS (a non-zero exit) and the tier-1-3 wording advisories as non-blocking warnings — the deterministic pre-pass the plan-review and spec-review passes run before their semantic review. Whole-model change-set delta coverage is excluded (a plan-verification concern). Reads the durable node files; never writes. `--tier requirements|domain|solution` selects a cumulative scope: the named tier is checked together with every tier above it in the catalog ladder (requirements above domain above solution), including each tier-crossing coverage rule whose supplying tier is in scope (requirement coverage needs Domain, service realisation needs Solution). Omit `tier` to lint all tiers. `lint` is the only subcommand.",
+          "Run the deterministic, read-only durable-spec lint (`apg spec lint`) in the registered project's resolved worktree and return its report. One severity only — every finding is an ERROR (a non-zero exit): the shared mechanical validator set (the edge matrix, the event-only publishes/subscribes target rule, and the whole-model cardinalities the write path also uses), the R3/R4 rule violations, the tier-1-3 body budget, and the tier-1-3 R1/R5 wording rule (future/obligation or time-relative wording, inline-code spans and plain negation excepted, a layer-scoped constraint exempt) — the deterministic pre-pass the plan-review and spec-review passes run before their semantic review, and the rules the node write path refuses a violating body on. A sound spec prints `no violations`; there is no warning severity. Whole-model change-set delta coverage is excluded (a plan-verification concern). Reads the durable node files; never writes. `--tier requirements|domain|solution` selects a cumulative scope: the named tier is checked together with every tier above it in the catalog ladder (requirements above domain above solution), including each tier-crossing coverage rule whose supplying tier is in scope (requirement coverage needs Domain, service realisation needs Solution). Omit `tier` to lint all tiers. `lint` is the only subcommand.",
         input: {
           type: "object",
           properties: {
@@ -40,10 +40,9 @@ export default Plugin.define({
           }
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)
-          // `apg spec lint` prints its whole report to stderr (the blocking errors AND
-          // the non-blocking advisories) and only a one-line summary to stdout, so the
-          // shared `runCli` (whose success contract is stdout-only) would drop the
-          // advisories on a clean run. Capture both streams, like `apg_scan`.
+          // `apg spec lint` prints each violation as an error on stderr and exits
+          // non-zero, and only a one-line summary (`no violations`) on stdout, so the
+          // report spans both streams. Capture both and surface the exit code.
           const args = [apgBinary(), "spec", "lint"]
           if (input.tier) args.push("--tier", input.tier)
           const proc = Bun.spawn(args, {

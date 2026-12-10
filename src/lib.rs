@@ -124,9 +124,9 @@ USAGE:
   apg review <sub> …          Writer↔reviewer feedback cycle:
                               add/action/resolve/reject/list
   apg spec <sub> …            Durable-spec lint and git merge tooling:
-                              lint — report the R3/R4 rule violations and
-                              the shared structural validator set as errors,
-                              plus the non-blocking tier-1-3 wording advisories;
+                              lint — report the R3/R4 rule violations, the
+                              shared structural validator set and non-timeless
+                              tier-1-3 wording as errors;
                               merge-driver <base> <ours> <theirs> — the
                               three-way driver apg init (and project start's
                               self-heal) binds apg/layers/** to in

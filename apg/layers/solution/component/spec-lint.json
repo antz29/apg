@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "spec-lint",
-  "body": "The spec-lint subcommand and its suite tool: the deterministic check over the durable spec's structural rules and change-set gates, plus the wording-warning classifier the write surface and the linter share.",
+  "body": "The spec-lint command and suite tool: the deterministic check over the durable spec, including the tier-1–3 wording violation classifier shared with the write surface, which skips inline-code spans and leaves plain negation unflagged.",
   "properties": {},
   "out": [
     {

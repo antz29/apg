@@ -1,0 +1,25 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "spec-lint-reports-wording-violations",
+  "body": "The spec lint reports a tier-1–3 body that violates the R1/R5 wording rule as a blocking violation beside the structural rules, skipping inline-code spans and leaving plain negation unflagged, with constraints exempt.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-authoring",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.deterministic-spec-lint",
+      "properties": {}
+    }
+  ]
+}

@@ -1,19 +1,19 @@
-//! Deterministic spec lint (`apg spec lint`) and the shared advisory wording
-//! classifier.
+//! Deterministic spec lint (`apg spec lint`) and the shared wording classifier.
 //!
 //! `apg spec lint` is the read-only, whole-durable-spec integrity check that
 //! sits beside review. It reports the shared mechanical validator set (the
 //! SPEC §4 edge-kind matrix, the event-only `publishes`/`subscribes` target
 //! rule, and the whole-model cardinalities — the SAME functions the write path
-//! calls, never a reimplementation), the mechanical R3/R4 violations, and
-//! the tier-1-3 body-budget rule as **errors**, and emits non-blocking advisory
-//! wording warnings for tier-1-3 node bodies a reviewer is likely to reject.
+//! calls, never a reimplementation), the mechanical R3/R4 violations, the
+//! tier-1-3 body-budget rule and tier-1-3 wording that is not timeless — all as
+//! **errors**, on one list and one non-zero exit path; a sound spec prints
+//! exactly `no violations`.
 //!
 //! **Scope** (`--tier`) is cumulative (SPEC §9.2): the named tier is checked
 //! together with every tier above it in the catalog ladder (`requirements`
 //! alone, `domain` with `requirements`, `solution` with both), so the per-node
-//! rules, R3/R4, note confinement, the body budget and the wording advisories
-//! all select nodes by that ladder. The shared mechanical validator still
+//! rules, R3/R4, note confinement, the body budget and the wording rule all
+//! select nodes by that ladder. The shared mechanical validator still
 //! receives the full model and applies its own scope ([`model_errors`]).
 //! Scope and **context** are orthogonal: the context is always ordinary lint
 //! (a missing Component `implemented-by` is permitted, SPEC §8.2). Save and
@@ -24,9 +24,10 @@
 //! (SPEC §9.3): they are plan-verification concerns, owned by
 //! `crate::plan_cmd::change_set_spec_delta` / `coverage_check` behind
 //! `apg plan verify`, never additional lint structural rules.
-//! `wording_warning` is the single definition of the tier-1-3 wording advisory:
-//! the lint and the `apg node add` / `apg node update` write hooks all consume
-//! it. The linter is read-only — it never writes.
+//! `wording_warning` is the single definition of the tier-1-3 timeless-wording
+//! rule: plain `apg spec lint` and the `apg node add` / `apg node update` write
+//! hooks all consume it (never the resolution-scoped gate, which stays
+//! structural). The linter is read-only — it never writes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -182,52 +183,60 @@ pub(crate) fn model_errors(
     errors
 }
 
-/// The advisory message [`wording_warning`] returns for likely-flagged
-/// tier-1-3 wording — the single source of truth both the lint and the
-/// `apg node add` / `apg node update` write hooks print.
-pub const WORDING_ADVISORY: &str =
-    "this wording appears likely to be flagged in review — would you like to re-phrase?";
+/// The wording-rule message [`wording_warning`] returns for tier-1-3 prose that
+/// is not timeless — the single source of truth both plain lint and the
+/// `apg node add` / `apg node update` write hooks report.
+pub const WORDING_ADVISORY: &str = "wording: body carries future/obligation or time-relative wording — a tier-1-3 body states the rule in the timeless present (global.constraint.spec-timelessness)";
 
-/// The shared advisory wording classifier over a tier-1-3 node body (R1/R5):
-/// returns [`WORDING_ADVISORY`] when `body` carries negation, future-tense or
-/// obligation, or time-relative wording a reviewer is likely to reject, and
-/// `None` for plain present-tense prose. Pure — no I/O.
+/// The shared timeless-wording classifier over a tier-1-3 node body (R1/R5):
+/// returns a violation message naming the offending token(s) when `body`
+/// carries future/obligation (`will`/`shall`/`must`/`should`/`would`) or
+/// time-relative (`today`/`now`/`currently`/`was`/`previously`) wording, and
+/// `None` when it is timeless. Pure — no I/O.
 ///
-/// Words are matched as whole tokens (case-insensitively), so `note` and
-/// `non-note` never trip the negation token `no`, while `no longer` does (its
-/// `no` token). Tier-1-3 constraints are excluded by the lint, not here: a
-/// negative rule legitimately lives in a layer-scoped constraint, so this
-/// classifier stays a pure predicate over a body.
-pub fn wording_warning(body: &str) -> Option<&'static str> {
-    const NEGATION: [&str; 4] = ["not", "never", "no", "without"];
+/// Inline-code spans between backticks are not tokenised, so a literal such as
+/// `` `now` `` or `` `--no-progress` `` never trips the rule. Plain negation
+/// (`not`/`never`/`no`/`without`) is not flagged: a negative rule legitimately
+/// lives in a layer-scoped constraint, and [`tier_body_warning`] exempts the
+/// constraint body itself. Words are matched as whole tokens
+/// (case-insensitively) with edge punctuation stripped.
+pub fn wording_warning(body: &str) -> Option<String> {
     const FUTURE: [&str; 5] = ["will", "shall", "must", "should", "would"];
     const TIME_RELATIVE: [&str; 5] = ["today", "now", "currently", "was", "previously"];
-    let lowered = body.to_lowercase();
-    let flagged = lowered.split_whitespace().any(|word| {
-        // Edge punctuation is stripped, interior punctuation is not: `(no)` is
-        // the token `no`, while `--no-progress` stays one token.
+    let mut offending: Vec<&str> = Vec::new();
+    for word in body
+        .split('`')
+        .step_by(2)
+        .flat_map(|span| span.split_whitespace())
+    {
+        // Edge punctuation is stripped, interior punctuation is not: `(now)` is
+        // the token `now`, while `--no-progress` stays one token.
         let tok = word.trim_matches(|c: char| !c.is_alphanumeric());
-        NEGATION.contains(&tok) || FUTURE.contains(&tok) || TIME_RELATIVE.contains(&tok)
-    });
-    if flagged {
-        Some(WORDING_ADVISORY)
-    } else {
+        let lowered = tok.to_lowercase();
+        if (FUTURE.contains(&lowered.as_str()) || TIME_RELATIVE.contains(&lowered.as_str()))
+            && !offending.contains(&tok)
+        {
+            offending.push(tok);
+        }
+    }
+    if offending.is_empty() {
         None
+    } else {
+        Some(format!(
+            "{WORDING_ADVISORY} (offending token(s): {})",
+            offending.join(", ")
+        ))
     }
 }
 
-/// The shared tier-1-3 wording-advisory selection: a node in a tier-1-3 layer
+/// The shared tier-1-3 wording-violation selection: a node in a tier-1-3 layer
 /// (`requirements`/`domain`/`solution`) that is not a constraint — a negative
 /// rule legitimately lives in a layer-scoped constraint (R2) — and whose body
-/// carries likely-flagged wording. [`lint`] and the `apg node add` /
-/// `apg node update` write hooks both consume this, so their advisory sets
-/// agree by construction. `pub(crate)` — the write surface's single source of
-/// truth for the selection, never a public unit.
-pub(crate) fn tier_body_warning(
-    layer_dir: &str,
-    node_type: &str,
-    body: &str,
-) -> Option<&'static str> {
+/// carries non-timeless wording, a blocking violation for plain [`lint`].
+/// [`lint`] and the `apg node add` / `apg node update` write hooks both consume
+/// this, so their finding sets agree by construction. `pub(crate)` — the write
+/// surface's single source of truth for the selection, never a public unit.
+pub(crate) fn tier_body_warning(layer_dir: &str, node_type: &str, body: &str) -> Option<String> {
     let is_tier = matches!(layer_dir, "requirements" | "domain" | "solution");
     if is_tier && node_type != "constraint" {
         wording_warning(body)
@@ -331,7 +340,7 @@ pub(crate) const TIER_BODY_BUDGET: usize = 244;
 ///
 /// The requirement scopes the budget to the tier ("every authored requirement,
 /// domain, and solution node body"), not to a node type, and states no
-/// exemption. The wording advisory's constraint carve-out is about a
+/// exemption. The timeless-wording rule's constraint carve-out is about a
 /// constraint's negative *wording* (`global.constraint.spec-timelessness`), not
 /// its *length*, so a layer-scoped constraint is included here — a negative
 /// rule is still one sentence within the same budget. Pure — no I/O — so the
@@ -355,19 +364,19 @@ pub(crate) fn body_budget_errors(nodes: &[NodeFile]) -> Vec<String> {
         .collect()
 }
 
-/// The whole-durable-spec deterministic check. Returns `(errors, advisories)`:
-/// the blocking rule violations first, the non-blocking tier-1-3 wording
-/// advisories second. Read-only — it reads the durable node files and never
-/// writes, nor does it read the merge-base tree or the plan store (the
-/// change-set delta coverage gates are plan-verification concerns, SPEC §9.3).
+/// The whole-durable-spec deterministic check. Returns the blocking rule
+/// violations — wording included — as one error list. Read-only — it reads the
+/// durable node files and never writes, nor does it read the merge-base tree or
+/// the plan store (the change-set delta coverage gates are plan-verification
+/// concerns, SPEC §9.3).
 ///
 /// `tier` is the **scope** (SPEC §9.2/§9.4) and it is cumulative: `Some(layer)`
 /// checks that tier together with every tier above it in the catalog ladder
 /// (`requirements` alone, `domain` with `requirements`, `solution` with both),
 /// so the per-node rules, R3/R4, note confinement, the body budget and the
-/// advisories select nodes by the ladder; the shared mechanical validator still
-/// receives the full model and applies its own scope ([`model_errors`]). `None`
-/// checks all tiers. Scope is not context: lint always enforces the
+/// wording rule select nodes by the ladder; the shared mechanical validator
+/// still receives the full model and applies its own scope ([`model_errors`]).
+/// `None` checks all tiers. Scope is not context: lint always enforces the
 /// ordinary-lint `Context::Lint` boundary (a missing Component `implemented-by`
 /// is permitted, SPEC §8.2).
 ///
@@ -390,29 +399,39 @@ pub(crate) fn body_budget_errors(nodes: &[NodeFile]) -> Vec<String> {
 ///   domain, or solution layer is one sentence of at most
 ///   [`TIER_BODY_BUDGET`] characters (counted in characters, never bytes), so
 ///   an over-budget body is a violation
-///   (`requirements.requirement.spec-body-budget`).
-///
-/// Advisories (non-blocking, R1/R5): [`wording_warning`] over every tier-1-3
-/// node body except a constraint (a negative rule legitimately lives in a
-/// layer-scoped constraint).
-pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+///   (`requirements.requirement.spec-body-budget`);
+/// - **the tier-1-3 timeless-wording rule** — a requirements/domain/solution
+///   body that carries future/obligation or time-relative wording (inline-code
+///   spans and plain negation excepted) is a violation; a layer-scoped
+///   constraint is exempt (`global.constraint.spec-timelessness`).
+pub fn lint(apg_root: &Path, tier: Option<Layer>) -> anyhow::Result<Vec<String>> {
     let nodes = crate::layers::read_existing_nodes(apg_root)?;
-    Ok(lint_nodes(&nodes, tier, &BTreeSet::new()))
+    let mut errors = lint_nodes(&nodes, tier, &BTreeSet::new());
+    // Wording is a blocking rule of plain lint alone — [`lint_resolution_scoped`]
+    // stays structural. One violation per scoped tier-1-3 body, the shared
+    // [`tier_body_warning`] selection exempting a constraint.
+    for n in &nodes {
+        let in_scope = tier.is_none_or(|scope| layer_of(&n.layer) <= scope);
+        if in_scope && let Some(msg) = tier_body_warning(&n.layer, &n.node_type, &n.body) {
+            errors.push(format!(
+                "{}: {msg}",
+                fqn(layer_of(&n.layer), &n.node_type, &n.name)
+            ));
+        }
+    }
+    Ok(errors)
 }
 
 /// The rule core shared by [`lint`] and [`lint_resolution_scoped`]: run the
 /// R3/R4, note-confinement, body-budget and shared mechanical validator rules
-/// plus the wording advisories over an already-read durable node set. Pure — no
-/// I/O — so the resolution-scoped entry can hand it the parseable subset of the
-/// tree. `unmerged` is the resolution walk's skipped-identity set (empty for
-/// ordinary lint). Returns `(errors, advisories)`.
-fn lint_nodes(
-    nodes: &[NodeFile],
-    tier: Option<Layer>,
-    unmerged: &BTreeSet<String>,
-) -> (Vec<String>, Vec<String>) {
+/// over an already-read durable node set. Pure — no I/O — so the
+/// resolution-scoped entry can hand it the parseable subset of the tree.
+/// `unmerged` is the resolution walk's skipped-identity set (empty for ordinary
+/// lint). Returns the blocking structural/mechanical errors only — the wording
+/// rule is plain [`lint`]'s, folded in there so the resolution gate never
+/// refuses on wording.
+fn lint_nodes(nodes: &[NodeFile], tier: Option<Layer>, unmerged: &BTreeSet<String>) -> Vec<String> {
     let mut errors: Vec<String> = Vec::new();
-    let mut advisories: Vec<String> = Vec::new();
 
     let fqn_of =
         |n: &NodeFile| crate::layers::fqn(crate::layers::layer_of(&n.layer), &n.node_type, &n.name);
@@ -420,8 +439,8 @@ fn lint_nodes(
     // Scope is cumulative: the selected tier together with every tier above it
     // in the catalog ladder (`Layer`'s declaration order — requirements above
     // domain above solution), because this one selection feeds R3/R4, note
-    // confinement, the body budget and the advisories. The shared validator
-    // below still sees the whole model and applies its own scope.
+    // confinement and the body budget. The shared validator below still sees
+    // the whole model and applies its own scope.
     let scoped: Vec<NodeFile> = match tier {
         Some(scope) => nodes
             .iter()
@@ -488,16 +507,7 @@ fn lint_nodes(
     // upstream spine path resolves even under a single-tier scope.
     errors.extend(model_errors(nodes, tier, Context::Lint, unmerged));
 
-    // Advisories — tier-1-3 bodies a reviewer is likely to reject (R1/R5). The
-    // shared [`tier_body_warning`] selection exempts a constraint: a negative
-    // rule lives legitimately in a layer-scoped constraint.
-    for n in &scoped {
-        if let Some(msg) = tier_body_warning(&n.layer, &n.node_type, &n.body) {
-            advisories.push(format!("{}: {msg}", fqn_of(n)));
-        }
-    }
-
-    (errors, advisories)
+    errors
 }
 
 /// The resolution-scoped spec lint — the `apg spec resolve` gate.
@@ -527,11 +537,12 @@ fn lint_nodes(
 /// stage an in-half whose counterpart out-half disagrees and the mismatch would
 /// surface only at the next scan. An in-half whose counterpart file is itself
 /// unmerged (skipped here) cannot be checked — that window stays open to the
-/// next scan. Returns the blocking errors only (the non-blocking wording
-/// advisories are plain lint's concern).
+/// next scan. Returns the blocking **structural/mechanical** errors only: the
+/// wording rule is plain [`lint`]'s concern, so the resolve gate never refuses
+/// on wording.
 pub fn lint_resolution_scoped(apg_root: &Path) -> anyhow::Result<Vec<String>> {
     let (nodes, unmerged) = read_parseable_nodes(apg_root)?;
-    let mut errors = lint_nodes(&nodes, None, &unmerged).0;
+    let mut errors = lint_nodes(&nodes, None, &unmerged);
     errors.extend(in_edge_pairing_errors(&nodes));
     Ok(errors)
 }
@@ -647,10 +658,10 @@ fn has_conflict_markers(text: &str) -> bool {
 /// optional `--tier` scope
 /// (`requirements`/`domain`/`solution`, the named tier plus every tier above
 /// it; omitted = all tiers, SPEC §9.4),
-/// resolve the layout root, run [`lint`], print the non-blocking advisories and
-/// then the blocking errors to stderr, and exit non-zero (via the returned
-/// error) when any error is found; a clean spec prints a one-line summary to
-/// stdout. Unknown flags, a repeated `--tier`, a missing/invalid tier value,
+/// resolve the layout root, run [`lint`], print the blocking errors to stderr,
+/// and exit non-zero (via the returned error) when any error is found; a sound
+/// spec prints exactly `no violations` to stdout. Unknown flags, a repeated
+/// `--tier`, a missing/invalid tier value,
 /// and unexpected positional arguments are usage errors. Any other subcommand
 /// is a usage error. `pub` so the CLI dispatch in `main` wires it
 /// (`rust.apg.main`).
@@ -664,15 +675,9 @@ pub fn cmd_spec(args: &[String]) -> anyhow::Result<()> {
         "lint" => {
             let tier = parse_lint_args(rest)?;
             let apg_root = crate::plan_cmd::require_apg_root()?;
-            let (errors, advisories) = lint(&apg_root, tier)?;
-            for advisory in &advisories {
-                eprintln!("apg: warning: {advisory}");
-            }
+            let errors = lint(&apg_root, tier)?;
             if errors.is_empty() {
-                println!(
-                    "spec lint: no violations ({} advisory warning(s))",
-                    advisories.len()
-                );
+                println!("no violations");
                 return Ok(());
             }
             for error in &errors {

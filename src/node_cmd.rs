@@ -174,15 +174,6 @@ pub fn cmd_node(args: &[String]) -> anyhow::Result<()> {
         }
     }
     println!("{}", change.message);
-    // Write-time advisories — the node-add/update wording advisory alone — print
-    // on the caller's stderr after the output: one per line, verbatim, already
-    // beginning `apg: warning: …`. They are advisory only and never block or
-    // alter the write's result. A `node rm` no longer warns about feedback: it
-    // reports the deleted-feedback count in its message and deletes the
-    // reviewing Feedback together with its `Reviews` edge (the sweep above).
-    for warning in &change.warnings {
-        eprintln!("{warning}");
-    }
     Ok(())
 }
 
@@ -230,17 +221,17 @@ pub fn cmd_edge(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// A complete logical mutation: the node files to write, the paths to delete,
-/// the write-time advisories to surface to the caller, and the human message the
+/// the write-time advisories carried with the change, and the human message the
 /// command prints. Building the change only READS the store (existence checks +
 /// RMW); applying it is the durable sequence. The command builds a change and
 /// applies it itself in the same invocation.
 pub struct Change {
     pub writes: Vec<NodeFile>,
     pub deletes: Vec<PathBuf>,
-    /// Write-time advisories built beside the write — the node-add/update
-    /// wording advisory alone. They ride in the change so the command that built
-    /// it prints them on its own stderr after the result line — they never block
-    /// the write. A `node rm` no longer warns about feedback: it reports the
+    /// Write-time advisories carried with the change. Retained but currently
+    /// empty: a `node add`/`node update` whose tier-1-3 body violates the
+    /// wording rule refuses the change outright, and the edge builders produce
+    /// none, so no builder supplies a warning. A `node rm` reports its
     /// deleted-feedback count in its message (the [`feedback_reviewing`]
     /// selection) and deletes the reviewing Feedback together with its `Reviews`
     /// edge.
@@ -388,22 +379,18 @@ fn node_add_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Change>
     // wording the write funnel's `validate_change_over` applies, so an invalid
     // candidate is refused before anything is written.
     layers::validate_node(layer, &pos[1], &pos[2], &node.properties, &universe)?;
-    // Advisory-only wording warning (R1/R5): a proposed tier-1-3 body carrying
-    // likely-flagged wording rides in the returned [`Change`], but the write
-    // proceeds unchanged — the author decides. The selection mirrors
-    // `apg spec lint` ([`crate::spec_lint::tier_body_warning`]), so a
-    // constraint is exempt (a negative rule lives legitimately in a
-    // layer-scoped constraint, R2). Carrying it (rather than printing here)
-    // keeps the warning in the returned [`Change`], which `cmd_node` prints on
-    // its own stderr while the add completes.
-    let mut warnings = Vec::new();
+    // A tier-1-3 body carrying non-timeless wording is a blocking violation of
+    // the shared R1/R5 selection ([`crate::spec_lint::tier_body_warning`]): it
+    // refuses the add here, while the change is built, so nothing is written,
+    // committed or projected. A constraint is exempt (a negative rule lives
+    // legitimately in a layer-scoped constraint, R2).
     if let Some(msg) = crate::spec_lint::tier_body_warning(layer.layer_dir(), &pos[1], &node.body) {
-        warnings.push(format!("apg: warning: {f}: {msg}"));
+        anyhow::bail!("{f}: {msg}");
     }
     Ok(Change {
         writes: vec![node],
         deletes: Vec::new(),
-        warnings,
+        warnings: Vec::new(),
         message: format!("Added node {f}"),
     })
 }
@@ -470,24 +457,21 @@ fn node_update_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Chan
     // merged candidate (e.g. an `--property kind=…` that breaks a node's kind
     // attribute) is refused before anything is written.
     layers::validate_node(layer, &pos[1], &pos[2], &updated.properties, &universe)?;
-    // Advisory-only wording warning (R1/R5): when the supplied `--body` carries
-    // likely-flagged wording, carry the shared advisory in the returned
-    // [`Change`] but let the update proceed unchanged — the author decides. Only
-    // `--body` carries wording, so an update with no body is silent; the
-    // selection mirrors `apg spec lint` ([`crate::spec_lint::tier_body_warning`]).
-    // Carrying it (rather than printing here) keeps the warning in the returned
-    // [`Change`], which `cmd_node` prints on its own stderr while the update
-    // completes.
-    let mut warnings = Vec::new();
+    // A supplied tier-1-3 `--body` carrying non-timeless wording is a blocking
+    // violation of the shared R1/R5 selection
+    // ([`crate::spec_lint::tier_body_warning`]): it refuses the update here,
+    // while the change is built, so nothing is written, committed or projected.
+    // Only `--body` carries wording, so an update with no body is silent; a
+    // constraint is exempt (R2).
     if let Some(b) = body.as_deref()
         && let Some(msg) = crate::spec_lint::tier_body_warning(layer.layer_dir(), &pos[1], b)
     {
-        warnings.push(format!("apg: warning: {f}: {msg}"));
+        anyhow::bail!("{f}: {msg}");
     }
     Ok(Change {
         writes: vec![updated],
         deletes: Vec::new(),
-        warnings,
+        warnings: Vec::new(),
         message: format!("Updated node {f}"),
     })
 }

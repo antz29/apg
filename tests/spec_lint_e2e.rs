@@ -1,9 +1,8 @@
 //! Relocated e2e tests for the `spec_lint` module: the deterministic
 //! `apg spec lint` report (R3/R4 and the shared validator set; the
 //! change-set delta gates are plan-verification concerns and are excluded,
-//! SPEC §9.3) and the write-surface advisory/refusal hooks (`apg node add` /
-//! `apg node update`). Real I/O only; every test is `#[ignore]`d and runs
-//! through `cargo test-e2e`.
+//! SPEC §9.3) and the write-surface wording-refusal hook (`apg node add`).
+//! Real I/O only; every test is `#[ignore]`d and runs through `cargo test-e2e`.
 
 mod common;
 
@@ -181,26 +180,23 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// `apg node add` and `apg node update` on a tier node
-    /// whose `--body` carries negation/future/time-relative wording still
-    /// SUCCEED — the writer decides, the advisory never blocks a write — and
-    /// land their node files; AND the write-time wording advisory
-    /// (`crate::spec_lint::WORDING_ADVISORY`, R1/R5) reaches the CALLER's stderr
-    /// (`apg: warning: <fqn>: …`) while the write completes. Plain present-tense
-    /// wording prints no warning and is accepted too. Covers the write-surface
-    /// hooks `rust.apg.node_cmd.node_add_change` / `node_update_change`, the
-    /// write command's warning carrier, and `cmd_node`'s caller-side print.
+    /// A durable `apg node add` on a tier-1-3 node whose `--body` is not
+    /// timeless is a REFUSAL, not an advisory: the invocation exits non-zero
+    /// with the shared wording violation (the rule text and the offending
+    /// token) on stderr, and nothing is written — no node file appears, no
+    /// commit is made, HEAD does not move and the worktree stays clean. The
+    /// change is built and validated before the write critical section, so the
+    /// refusal lands before any node file, commit or projection.
     ///
-    /// Every durable write is its own invocation: it opens the worktree
-    /// database read-only, upgrades under the blocking worktree lock, writes
-    /// its node file, makes exactly one commit and projects the change, then
-    /// releases. There is no session to start, save or end — the durability
-    /// point IS the write.
+    /// A `constraint` body carrying the same wording is accepted (a negative
+    /// rule lives legitimately in a layer-scoped constraint, R2), and a body
+    /// whose flagged word is inside an inline-code span or whose only negative
+    /// is plain negation is accepted too.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn node_add_and_update_emit_advisory_wording_warning() {
+    fn node_add_refuses_wording_violation_before_writing() {
         testutil::install_fixture_db_config();
-        let (apg_root, repo, wt) = wt_fixture("advisory");
+        let (apg_root, repo, wt) = wt_fixture("refuse");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let path = apg::layers::node_file_path(
@@ -211,10 +207,7 @@ mod e2e {
         );
 
         // A durable write always opens the worktree database, so seed a
-        // committed baseline and scan it before the write. The base is a
-        // complete, whole-model-valid durable model (SPEC §8.1), so the
-        // `demo-val` requirement added below can be rooted and driven-by'd onto
-        // it.
+        // committed baseline and scan it before the write.
         //
         // Ordering constraint: the direct `write_project` seed validates code
         // refs against the worktree database, so a minimal current (empty) DB
@@ -231,21 +224,27 @@ mod e2e {
         testutil::seed_valid_model(&apg_root);
         testutil::scan_checkout(&wt).unwrap();
 
-        // Every durable write is its own invocation: record the baseline the
-        // three writes and two updates below must each advance by exactly one
-        // commit.
-        let before_commits = testutil::commit_count(&wt);
-
         let run = |args: &[&str]| -> std::process::Output {
             testutil::ApgCommand::new(args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output()
         };
+        let head = |wt: &Path| -> String {
+            git2::Repository::open(wt)
+                .unwrap()
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id()
+                .to_string()
+        };
+        let head_before = head(&wt);
+        let before_commits = testutil::commit_count(&wt);
 
-        // `node add`: time-relative wording (`was`) still succeeds — an
-        // advisory, never a refusal — and the node file lands in this same
-        // invocation.
+        // Future/obligation wording (`will`) on a requirement is refused; the
+        // shared violation text names the rule and the offending token.
         let out = run(&[
             "node",
             "add",
@@ -253,186 +252,237 @@ mod e2e {
             "requirement",
             "demo-val",
             "--body",
-            "The old flow was synchronous.",
+            "The service will retry the request.",
         ]);
         assert!(
-            out.status.success(),
-            "the advisory must not block the add: {}",
+            !out.status.success(),
+            "a non-timeless tier-1-3 body must refuse the add: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        // The advisory is printed by the write command on the CALLER's stderr,
-        // naming the mutated node — while the write completes (the success
-        // assert above).
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            stderr.contains("apg: warning: requirements.requirement.demo-val:"),
-            "the warning must name the mutated node on the caller's stderr: {stderr}"
-        );
-        assert!(
             stderr.contains(apg::spec_lint::WORDING_ADVISORY),
-            "the wording advisory must reach the caller's stderr: {stderr}"
+            "the refusal must carry the shared wording violation: {stderr}"
         );
-        // Root the new requirement under the seeded Stakeholder and drive it
-        // from the seeded Service so the durable model stays whole-model-valid
-        // (SPEC §8.1/§3.4).
-        for edge in [
-            &[
-                "edge",
-                "add",
-                "requires",
-                "requirements.stakeholder.owner",
-                "requirements.requirement.demo-val",
-            ][..],
-            &[
-                "edge",
-                "add",
-                "driven-by",
-                "domain.service.place-order",
-                "requirements.requirement.demo-val",
-            ][..],
-        ] {
-            let out = run(edge);
-            assert!(
-                out.status.success(),
-                "edge add: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-        // Each of the three invocations landed its own durable write: the node
-        // file is on disk immediately and every invocation made exactly one
-        // commit.
         assert!(
-            path.exists(),
-            "the flagged-but-advisory write must still land its node file"
+            stderr.contains("offending token(s): will"),
+            "the refusal must name the offending token: {stderr}"
         );
+        assert!(
+            stderr.contains("requirements.requirement.demo-val"),
+            "the refusal must name the refused node: {stderr}"
+        );
+        assert!(
+            !stderr.contains("apg: warning:"),
+            "the retired advisory must not reappear: {stderr}"
+        );
+        // Nothing was written: no node file, no commit, no HEAD move, and the
+        // worktree is clean.
+        assert!(!path.exists(), "a refused add must not land its node file");
         assert_eq!(
             testutil::commit_count(&wt),
-            before_commits + 3,
-            "each durable invocation must land exactly one commit"
+            before_commits,
+            "a refused add must make no commit"
         );
-        // The invocation that wrote the requirement projected it into the
-        // branch database inside the same critical section.
-        let q = testutil::spawn_apg(
-            &[
-                "query",
-                "MATCH (r:Requirement {fqn: 'requirements.requirement.demo-val'}) RETURN count(r)",
-            ],
-            &wt,
-        );
+        assert_eq!(head(&wt), head_before, "a refused add must not move HEAD");
+        let mut status = git2::StatusOptions::new();
+        status.include_untracked(true);
         assert!(
-            q.status.success(),
-            "query: {}",
-            String::from_utf8_lossy(&q.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&q.stdout)
-                .lines()
-                .last()
-                .map(str::trim),
-            Some("1"),
-            "the written requirement must be in the branch database"
+            git2::Repository::open(&wt)
+                .unwrap()
+                .statuses(Some(&mut status))
+                .unwrap()
+                .is_empty(),
+            "a refused add must leave the worktree clean"
         );
 
-        // `node update`: future-tense wording (`will`) still succeeds; the body
-        // is stored.
+        // A constraint body with the same wording is exempt (R2) and lands.
+        let law_path = apg::layers::node_file_path(
+            &apg_root,
+            apg::layers::Layer::Requirements,
+            "constraint",
+            "timeless-wording",
+        );
         let out = run(&[
             "node",
-            "update",
+            "add",
             "requirements",
-            "requirement",
-            "demo-val",
+            "constraint",
+            "timeless-wording",
             "--body",
             "The service will retry the request.",
         ]);
         assert!(
             out.status.success(),
-            "the advisory must not block the update: {}",
+            "a constraint body with the same wording must be accepted: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        // The future-tense (`will`) advisory also reaches the caller's stderr
-        // while the update completes.
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("apg: warning: requirements.requirement.demo-val:"),
-            "the warning must name the mutated node on the caller's stderr: {stderr}"
+        assert!(law_path.exists(), "the constraint's node file must land");
+        assert_eq!(
+            testutil::commit_count(&wt),
+            before_commits + 1,
+            "the constraint write must land exactly one commit"
         );
-        assert!(
-            stderr.contains(apg::spec_lint::WORDING_ADVISORY),
-            "the wording advisory must reach the caller's stderr: {stderr}"
-        );
-        // Durable at once: the updated body is on disk in this same invocation.
-        let back = apg::layers::read_node_file(
+
+        // A flagged word inside an inline-code span, and plain negation, are
+        // not flagged: the requirement lands.
+        let code_path = apg::layers::node_file_path(
             &apg_root,
             apg::layers::Layer::Requirements,
             "requirement",
-            "demo-val",
-        )
-        .unwrap();
-        assert_eq!(back.body, "The service will retry the request.");
-        assert_eq!(
-            testutil::commit_count(&wt),
-            before_commits + 4,
-            "the update must land exactly one commit"
+            "demo-code",
         );
-
-        // Plain present-tense wording is accepted too; the body is stored. Its
-        // accepted wording is NOT flagged, so the caller's stderr carries no
-        // warning — the advisory is body-driven, not unconditional.
         let out = run(&[
             "node",
-            "update",
+            "add",
             "requirements",
             "requirement",
-            "demo-val",
+            "demo-code",
             "--body",
-            "The service stores the record.",
+            "The retry flag is `now`; the service never retries without it.",
         ]);
         assert!(
             out.status.success(),
-            "a plain update must succeed: {}",
+            "inline-code and plain negation are not flagged: {}",
             String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            code_path.exists(),
+            "the accepted add must land its node file"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            before_commits + 2,
+            "each accepted write must land exactly one commit"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// `apg spec lint` reports tier-1-3 non-timeless wording as a BLOCKING
+    /// violation — one severity, no advisory tier: a sound spec prints exactly
+    /// `no violations` (no `apg: warning:` line, no advisory suffix), while a
+    /// requirement whose body carries future/obligation or time-relative prose
+    /// makes the command exit non-zero and lists that node's wording violation
+    /// among the errors. A flagged word inside an inline-code span and plain
+    /// negation are not flagged, and a constraint carrying the same flagged
+    /// wording stays clean (R2).
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/git/process); run via cargo test-e2e"]
+    fn spec_lint_reports_wording_as_blocking_violation() {
+        testutil::install_fixture_db_config();
+        let repo = Repo::new("speclint-wording");
+        let wt = repo.start_project("foo");
+        let apg_root = wt.join(specs::LAYOUT);
+        // Ordering constraint: `seed_valid_model` validates code refs against
+        // the worktree database, so seed the empty DB and record it at the
+        // worktree HEAD first.
+        testutil::touch_db(&apg_root);
+        testutil::write_scan_meta(
+            &apg_root,
+            Some(&repo.head_sha()),
+            true,
+            "2026-09-07T00:00:00Z",
+        );
+        testutil::seed_valid_model(&apg_root);
+
+        let lint = || testutil::spawn_apg(&["spec", "lint"], &wt);
+
+        // The complete model is sound — exactly `no violations`, no advisory
+        // line and no suffix anywhere.
+        let out = lint();
+        assert!(
+            out.status.success(),
+            "the complete model must pass lint: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout.trim(),
+            "no violations",
+            "a sound spec prints exactly `no violations`"
+        );
+        assert!(
+            !stdout.contains("advisory"),
+            "a sound spec prints no advisory suffix: {stdout}"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).trim().is_empty(),
+            "a sound spec prints no warning line: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // The requirement's body now holds a flagged word only inside an
+        // inline-code span, beside plain negation — not flagged, so lint stays
+        // clean.
+        let nodes = testutil::valid_model();
+        let mut requirement = nodes
+            .into_iter()
+            .find(|n| {
+                n.layer == "requirements" && n.node_type == "requirement" && n.name == "place-order"
+            })
+            .unwrap();
+        requirement.body =
+            "The retry flag is `now`; the service never retries without it.".to_string();
+        apg::layers::write_project(&apg_root, &[requirement], &[]).unwrap();
+        let out = lint();
+        assert!(
+            out.status.success(),
+            "inline-code and plain negation are not flagged: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "no violations");
+
+        // A layer-scoped constraint carrying the same flagged wording is exempt
+        // (R2): the model stays sound.
+        let mut law = testutil::node("domain", "constraint", "timeless-wording");
+        law.body = "The service will retry the request.".to_string();
+        apg::layers::write_project(&apg_root, &[law], &[]).unwrap();
+        let out = lint();
+        assert!(
+            out.status.success(),
+            "a constraint carrying flagged wording stays clean: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "no violations");
+
+        // One requirement body carries future/obligation prose: lint exits
+        // non-zero listing that node's wording violation among the errors, and
+        // still prints no advisory line.
+        let mut requirement = testutil::valid_model()
+            .into_iter()
+            .find(|n| {
+                n.layer == "requirements" && n.node_type == "requirement" && n.name == "place-order"
+            })
+            .unwrap();
+        requirement.body = "The service will retry the request.".to_string();
+        apg::layers::write_project(&apg_root, &[requirement], &[]).unwrap();
+
+        let out = lint();
+        assert!(
+            !out.status.success(),
+            "a non-timeless tier-1-3 body must fail the lint"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
+            stderr.contains("requirements.requirement.place-order"),
+            "the finding must name the offending node: {stderr}"
+        );
+        assert!(
+            stderr.contains("wording: body carries"),
+            "the finding must be the wording rule: {stderr}"
+        );
+        assert!(
+            stderr.contains("offending token(s): will"),
+            "the finding must name the offending token: {stderr}"
+        );
+        assert!(
             !stderr.contains("apg: warning:"),
-            "plain wording must not print a warning: {stderr}"
-        );
-        let back = apg::layers::read_node_file(
-            &apg_root,
-            apg::layers::Layer::Requirements,
-            "requirement",
-            "demo-val",
-        )
-        .unwrap();
-        assert_eq!(back.body, "The service stores the record.");
-        assert_eq!(
-            testutil::commit_count(&wt),
-            before_commits + 5,
-            "the plain update must land exactly one commit"
-        );
-        // The branch database carries the projected body, not the stale one.
-        let q = testutil::spawn_apg(
-            &[
-                "query",
-                "MATCH (r:Requirement {fqn: 'requirements.requirement.demo-val'}) RETURN r.body",
-            ],
-            &wt,
+            "the retired advisory must not reappear: {stderr}"
         );
         assert!(
-            q.status.success(),
-            "query: {}",
-            String::from_utf8_lossy(&q.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&q.stdout).contains("The service stores the record."),
-            "the update must be projected into the branch database: {}",
-            String::from_utf8_lossy(&q.stdout)
-        );
-
-        // Per-invocation sessions leave no daemon and no session socket behind.
-        assert!(
-            !apg_root.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            !String::from_utf8_lossy(&out.stdout).contains("no violations"),
+            "a violating spec must not print the clean line"
         );
 
         testutil::remove(&repo);

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "cli-session-warning-propagation",
-  "body": "The write-time report transport: the mutation builders raise the wording advisories and the removal's feedback count, and the command prints them to stderr while the write proceeds.",
+  "body": "The write-time report transport: the mutation builders raise the tier-1–3 wording violation, and the command reports it on stderr and refuses the write before any node file is written.",
   "properties": {},
   "out": [
     {

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "write-time-advisory",
-  "body": "The write-time advisory event: wording guidance on an add or update, printed to the caller on stderr and leaving the write intact.",
+  "body": "The write-time wording check of a durable mutation: a tier-1–3 body that violates the wording rule is refused with the violation on stderr before any node file is written, and a permitted body lands.",
   "properties": {
     "kind": "event"
   },

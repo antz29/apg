@@ -33,74 +33,94 @@ mod unit {
             .retain(|e| !(e.kind == kind && e.target == target));
     }
 
-    /// `wording_warning` flags the three word classes a reviewer is likely to
-    /// reject in a tier-1-3 node body — negation (`not`/`never`/`no`),
-    /// future-tense (`will`/`shall`) and time-relative
-    /// (`today`/`now`/`currently`/`no longer`/`was`) — returning the shared
-    /// [`WORDING_ADVISORY`], and is silent on plain present-tense prose.
-    /// Words match as whole tokens, so only edge punctuation is stripped: `(no)`
-    /// flags while the literal `--no-progress` does not.
+    /// `wording_warning` flags the timeless-wording rule's classes —
+    /// future/obligation (`will`/`shall`/`must`/`should`/`would`) and
+    /// time-relative (`today`/`now`/`currently`/`was`/`previously`) — naming the
+    /// offending token(s), and is silent on timeless present-tense prose. It
+    /// **skips inline-code spans** (a literal `` `now` `` or `` `--no-progress` ``
+    /// is not tokenised) and **does not flag plain negation**
+    /// (`not`/`never`/`no`/`without`). A layer-scoped constraint body is exempt
+    /// through the shared [`tier_body_warning`] selection, not the classifier.
     #[test]
-    fn wording_warning_flags_negation_future_and_time_words() {
-        // Negation.
+    fn wording_warning_skips_inline_code_and_plain_negation() {
+        // Inline-code spans are not tokenised, so a flagged literal is clean.
         for body in [
-            "The system does not store passwords.",
-            "Never delete a record.",
-            "No customer sees another customer's data.",
-            "The cache holds (no) stale entries.",
-        ] {
-            assert_eq!(
-                wording_warning(body),
-                Some(WORDING_ADVISORY),
-                "negation must be flagged: {body}"
-            );
-        }
-
-        // Future-tense / obligation.
-        for body in [
-            "The service will retry the request.",
-            "The operator shall approve every change.",
-        ] {
-            assert_eq!(
-                wording_warning(body),
-                Some(WORDING_ADVISORY),
-                "future-tense wording must be flagged: {body}"
-            );
-        }
-
-        // Time-relative.
-        for body in [
-            "Today the price is fixed.",
-            "The job now runs hourly.",
-            "Currently the queue drains nightly.",
-            "The account is no longer active.",
-            "The old flow was synchronous.",
-        ] {
-            assert_eq!(
-                wording_warning(body),
-                Some(WORDING_ADVISORY),
-                "time-relative wording must be flagged: {body}"
-            );
-        }
-
-        // Plain present-tense prose is silent — including a literal flag name
-        // and words that merely contain `no`.
-        for body in [
-            "A customer places an order.",
-            "The service stores the record.",
-            "Each order carries a total.",
-            "The system reuses the cached value.",
-            "The scan accepts the --no-progress flag.",
-            "A note describes one code node.",
-            "A non-note record is rejected.",
-            "",
+            "The job runs `now`.",
+            "The scan accepts `--no-progress`.",
+            "The rule names `will` and `today` literally.",
+            "The body holds `currently` and `previously` as literals.",
         ] {
             assert_eq!(
                 wording_warning(body),
                 None,
-                "plain present-tense prose must stay silent: {body}"
+                "an inline-code span must not be tokenised: {body}"
             );
         }
+
+        // Plain negation is not flagged: a negative rule lives legitimately in
+        // a layer-scoped constraint.
+        for body in [
+            "The system does not store passwords.",
+            "Never delete a record.",
+            "The service keeps no separate copy.",
+            "The cache works without a lock.",
+        ] {
+            assert_eq!(
+                wording_warning(body),
+                None,
+                "plain negation must stay unflagged: {body}"
+            );
+        }
+
+        // Future/obligation wording is still flagged, naming the token.
+        for (body, token) in [
+            ("The service will retry the request.", "will"),
+            ("The operator shall approve every change.", "shall"),
+            ("The system must log every write.", "must"),
+            ("The client should retry once.", "should"),
+            ("The client would reconnect.", "would"),
+        ] {
+            let msg = wording_warning(body)
+                .unwrap_or_else(|| panic!("future/obligation wording must be flagged: {body}"));
+            assert!(
+                msg.starts_with(WORDING_ADVISORY) && msg.contains(token),
+                "the violation must state the rule and the offending token `{token}`: {msg}"
+            );
+        }
+
+        // Time-relative wording is still flagged.
+        for body in [
+            "Today the price is fixed.",
+            "The job now runs hourly.",
+            "Currently the queue drains nightly.",
+            "The old flow was synchronous.",
+            "The value was previously cached.",
+        ] {
+            assert!(
+                wording_warning(body).is_some(),
+                "time-relative wording must be flagged: {body}"
+            );
+        }
+
+        // A tier-1-3 constraint body is exempt from the rule (R2), whatever the
+        // wording; a non-constraint tier-1-3 body gets the same finding.
+        let flagged = "The service will retry the request.";
+        for layer in ["requirements", "domain", "solution"] {
+            assert_eq!(
+                tier_body_warning(layer, "constraint", flagged),
+                None,
+                "a `{layer}` constraint body must be exempt"
+            );
+            assert!(
+                tier_body_warning(layer, "requirement", flagged).is_some(),
+                "a non-constraint `{layer}` body must still be flagged"
+            );
+        }
+        assert_eq!(
+            tier_body_warning("implementation", "note", flagged),
+            None,
+            "a non-tier-1-3 body is outside the rule"
+        );
     }
 
     /// The note-confinement rule (`global.constraint.note-implementation-only`)

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "lint-verdict",
-  "body": "The deterministic lint verdict: a blocking error per structural violation and a non-blocking warning per forbidden wording.",
+  "body": "The deterministic lint verdict: a blocking error for every structural rule violation and every forbidden wording.",
   "properties": {},
   "out": [],
   "in": [

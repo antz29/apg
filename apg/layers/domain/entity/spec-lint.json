@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "spec-lint",
-  "body": "The deterministic spec-integrity check, run by the binary and the suite tool alike over the whole durable spec, reporting the structural rule violations as errors and likely-forbidden wording as a warning.",
+  "body": "The deterministic spec-integrity check the binary and the suite tool alike run over the whole durable spec, reporting a blocking error for every structural rule violation and every forbidden wording.",
   "properties": {
     "kind": "entity"
   },

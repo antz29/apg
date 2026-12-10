@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "advisory-message",
-  "body": "The non-blocking wording advisory a durable mutation returns to its caller.",
+  "body": "The wording violation a durable mutation reports on stderr when it refuses a tier-1-3 body.",
   "properties": {},
   "out": [],
   "in": [

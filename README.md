@@ -456,7 +456,7 @@ session claims it with `apg project claim <name>` (the `apg_project` tool's
 | `apg_scan` | rebuild `apg/.trans/db.lbug` |
 | `apg_project` | project lifecycle — `start` (main → worktree + branch + branch DB), `sync` (rebase a behind branch onto the default, then re-scan + re-verify), `verify`, `merge` (syncs first, then lands one squashed commit), `claim` (take ownership of an ownerless registered project) |
 | `apg_node` / `apg_edge` | durable spec mutations — node files under `apg/layers/`, paired edges (each write takes the blocking worktree lock inside its own invocation; no started session) |
-| `apg_spec_lint` | deterministic, read-only durable-spec lint (`apg spec lint`) — the shared validator set plus R3/R4 and the tier-1-3 body budget as errors, tier-1-3 wording advisories as warnings |
+| `apg_spec_lint` | deterministic, read-only durable-spec lint (`apg spec lint`) — one severity, every finding an error: the shared validator set plus R3/R4, the tier-1-3 body budget and the tier-1-3 wording rule (inline-code spans and plain negation not flagged; constraints exempt); a sound spec prints `no violations` |
 | `apg_plan` / `apg_plan_*` | plan phases/tasks/planned nodes, verify gate |
 | `apg_review` / `apg_review_*` | coordinator-mediated writer↔reviewer feedback cycle (transient mirrors) |
 | `apg_context` | context-budget guard — `status` measures the caller session's fill, `policy` reports the effective thresholds, `handover` writes and queues the handover markdown |
@@ -671,10 +671,13 @@ code that implements it, any code traces up to the why.
 
 `apg spec lint [--tier requirements|domain|solution]` is the deterministic,
 read-only integrity check over that node-file store: it reports the mechanical
-R3/R4 violations, the tier-1-3 body-budget rule, and the shared mechanical
-validator set — the edge-kind matrix, the event-only `publishes`/`subscribes`
-target rule, and the model cardinalities, the same functions the write path
-calls — as blocking errors, plus the non-blocking tier-1-3 wording advisories.
+R3/R4 violations, the tier-1-3 body-budget rule, the tier-1-3 wording rule
+(future/obligation or time-relative prose, with inline-code spans and plain
+negation not flagged and a layer-scoped constraint exempt), and the shared
+mechanical validator set — the edge-kind matrix, the event-only
+`publishes`/`subscribes` target rule, and the model cardinalities, the same
+functions the write path calls — every finding a blocking error on the
+non-zero-exit path, and a sound spec printing exactly `no violations`.
 It never writes. `--tier` is cumulative: the named tier is checked together
 with every tier above it, including each coverage rule whose supplying tier is
 in scope; omitted, it checks all tiers. Change-set delta coverage is not a lint

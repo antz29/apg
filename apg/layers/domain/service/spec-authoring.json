@@ -94,6 +94,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.prompt-corpus-repo-generic",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-lint-reports-wording-violations",
+      "properties": {}
     }
   ],
   "in": [

@@ -509,15 +509,17 @@ The project builds a single `apg` binary (package `apg`):
   rule (a note's `details` edge names exactly one code FQN — never another
   note and never an authored-node FQN), the note-confinement rule (a note
   attaches only to implementation-layer code), the tier-1-3 body budget (one
-  sentence of at most 244 characters), and the shared structural validator set
-  the write path itself calls (the SPEC §4 edge-kind matrix, the event-only
-  `publishes`/`subscribes` target rule, and the whole-model cardinalities);
-  non-blocking R1/R5 wording advisories are emitted for tier-1-3 bodies
-  (constraints exempt). `--tier` is cumulative: the named tier is checked
-  together with every tier above it, including each coverage rule whose
-  supplying tier is in scope; omitted, it checks every tier. `lint` never
-  writes, never reads the merge-base tree, and leaves the plan change-set
-  delta/coverage gates to `apg plan verify`.
+  sentence of at most 244 characters), the tier-1-3 wording rule (R1/R5 —
+  future/obligation or time-relative prose; inline-code spans and plain
+  negation are not flagged, and a layer-scoped constraint is exempt), and the
+  shared structural validator set the write path itself calls (the SPEC §4
+  edge-kind matrix, the event-only `publishes`/`subscribes` target rule, and
+  the whole-model cardinalities) — one severity throughout, no warning tier,
+  so a sound spec prints exactly `no violations`. `--tier` is cumulative: the
+  named tier is checked together with every tier above it, including each
+  coverage rule whose supplying tier is in scope; omitted, it checks every
+  tier. `lint` never writes, never reads the merge-base tree, and leaves the
+  plan change-set delta/coverage gates to `apg plan verify`.
   `merge-driver <base> <ours> <theirs>` is the three-way merge driver `apg init`
   (and `apg project start`'s self-heal) binds `apg/layers/**` to in
   `.gitattributes`, registering the repo-local command

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cli-session-warning-visibility",
-  "body": "A durable mutation's write-time advisories reach the caller as non-blocking stderr output and leave the write result intact.",
+  "body": "A durable mutation's write-time outcome is visible to the caller: a tier-1–3 body that violates the wording rule is refused with the violation on stderr, and a permitted body lands.",
   "properties": {
     "feature": "cli-session-substrate"
   },

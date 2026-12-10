@@ -2,11 +2,17 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "deterministic-spec-lint",
-  "body": "The durable spec carries a deterministic read-only integrity check beside review that reports the spec rules and the delta gates as errors and flags likely-rejected tier wording as an advisory.",
+  "body": "The durable spec carries a deterministic read-only check that reports the shared structural rules, note confinement, body budget and the wording findings as errors, leaving change-set deltas to plan verification.",
   "properties": {
     "feature": "spec-principles"
   },
-  "out": [],
+  "out": [
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.spec-lint-reports-wording-violations",
+      "properties": {}
+    }
+  ],
   "in": [
     {
       "kind": "contains",
