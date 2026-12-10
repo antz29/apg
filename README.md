@@ -460,7 +460,7 @@ session claims it with `apg project claim <name>` (the `apg_project` tool's
 | `apg_plan` / `apg_plan_*` | plan phases/tasks/planned nodes, verify gate |
 | `apg_review` / `apg_review_*` | coordinator-mediated writer↔reviewer feedback cycle (transient mirrors) |
 | `apg_context` | context-budget guard — `status` measures the caller session's fill, `policy` reports the effective thresholds, `handover` writes and queues the handover markdown |
-| `apg_backlog` / `apg_backlog_*` | backlog queue — read the board/list and add/move/update/rm/promote items on the **main checkout's** `apg/backlog/` store (the required `project` resolves to its worktree, then the main checkout root) |
+| `apg_backlog` / `apg_backlog_*` | backlog queue — read the board/list and add/move/update/rm/promote/complete items on the **main checkout's** `apg/backlog/` store (the required `project` resolves to its worktree, then the main checkout root); `complete <id> --merged\|--dropped` lands the item in `done` with its recorded reason (`reason: merged` / `reason: dropped`) |
 | `apg_rm` | path-scoped remove — resolves each path against the required registered project's worktree and self-enforces the acting agent's granted globs + the project/worktree boundary |
 | `apg_mv` | path-scoped move/rename — source and destination each resolved against the required registered project's worktree and scope-checked (agent globs + worktree boundary; both ends) |
 | `apg_cp` | path-scoped copy — source and destination each resolved against the required registered project's worktree and scope-checked (agent globs + worktree boundary; both ends) |

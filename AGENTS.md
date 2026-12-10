@@ -565,7 +565,7 @@ lint), `apg_plan_add`
 authoring surface), `apg_plan` (+ phases/tasks/verify/done/undone/note/complete/
 render), `apg_review` (+ add/action/resolve/reject), the backlog queue's
 `apg_backlog` (board/list) plus `apg_backlog_add` / `apg_backlog_move` /
-`apg_backlog_update` / `apg_backlog_rm` / `apg_backlog_promote`, `apg_context`
+`apg_backlog_update` / `apg_backlog_rm` / `apg_backlog_promote` / `apg_backlog_complete`, `apg_context`
 (context-budget status/policy/handover), and the path-scoped
 filesystem tools `apg_rm` / `apg_mv` / `apg_cp` (remove/move/copy that
 self-enforce the acting agent's granted path scope and the project/worktree

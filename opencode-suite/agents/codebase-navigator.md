@@ -146,6 +146,9 @@ permissions:
   - action: apg_backlog_promote
     resource: "*"
     effect: allow
+  - action: apg_backlog_complete
+    resource: "*"
+    effect: allow
   - action: question
     resource: "*"
     effect: allow
@@ -299,7 +302,7 @@ You can:
   `apg_plan_phases`, `apg_plan_tasks`, `apg_plan_render`, `apg_plan_verify`; feedback with
   `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; check context with `apg_context`;
   manage the backlog queue with `apg_backlog`, `apg_backlog_add`, `apg_backlog_move`,
-  `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`; scan with `apg_scan` (`ask`);
+  `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`, `apg_backlog_complete`; scan with `apg_scan` (`ask`);
   advance the layout to an installed release with `apg_upgrade`.
 - shell deny-by-default: only `ls *`, `wc *`, `file *`, `stat *`, `diff *`, `which *`,
   `git status *`, `git diff *`, `git log *`, `git branch --show-current`,

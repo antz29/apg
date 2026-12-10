@@ -79,6 +79,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-kind-renders-in-list-and-board",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-suite-lands-done-with-a-reason",
+      "properties": {}
     }
   ],
   "in": []

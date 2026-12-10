@@ -44,6 +44,7 @@ import apgQuery from "../tools/apg_query.ts"
 import apgScan from "../tools/apg_scan.ts"
 import apgProject from "../tools/apg_project.ts"
 import apgUpgrade from "../tools/apg_upgrade.ts"
+import apgBacklogComplete from "../tools/apg_backlog_complete.ts"
 import apgContext, { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
 // The apg.status TUI part: `Plugin.define` runs at module scope, so the returned
 // `{ id, setup }` is asserted directly here. The `Plugin` namespace is
@@ -2268,3 +2269,99 @@ test.skipIf(!enabled)(
   sidebar_pins_the_exact_backlog_list_header,
   30000,
 )
+
+// `apg_backlog_complete` is a MAIN-checkout queue write: it resolves the
+// registered project to its worktree (here the `main` row `apg init` records,
+// whose worktree IS the scratch repo), derives the main checkout root, and runs
+// `apg backlog complete <id> --merged|--dropped` there. The faked opencode 2.x
+// setup captures the tool through `editor.add` and executes it twice, one item
+// per reason; each item file is read back to prove the CLI wrote the reasoned
+// `done` state. Real I/O (scratch /tmp repo, spawned binary, item files), so
+// opt-in suite e2e against a candidate binary
+// (`global.constraint.no-real-project-test`).
+test.skipIf(!enabled || !binary)(
+  "e2e: apg_backlog_complete lands `done` with the matching reason through the main checkout's queue",
+  async () => {
+    const bin = binary as string
+    const previousBinary = process.env.APG_BINARY
+    process.env.APG_BINARY = bin
+
+    const repo = scratchRepo()
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-complete-home-"))
+    // Keep `apg init` hermetic: pre-create the plugin dir so it never shells
+    // out to `bun install`.
+    fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+      recursive: true,
+    })
+    const env = { ...process.env, HOME: home, APG_CALLER_SESSION: "s1" }
+    try {
+      const run = (args: string[], cwd: string = repo) =>
+        Bun.spawnSync({ cmd: [bin, ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+
+      expect(run(["init", "."]).exitCode).toBe(0)
+      seedBacklogType(repo)
+
+      // A faked plugin context: capture the tool added through `editor.add`.
+      type AddedTool = {
+        name?: string
+        execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+      }
+      const added: AddedTool[] = []
+      const editor = { add: (tool: AddedTool) => added.push(tool) }
+      await apgBacklogComplete.setup({
+        location: { directory: repo },
+        permission: { assert: async () => {} },
+        tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
+      } as never)
+      expect(added).toHaveLength(1)
+      expect(added[0].name).toBe("apg_backlog_complete")
+
+      // Two items in the main checkout's queue (local mode: gitignored). The
+      // `main` project `apg init` registered resolves back to this repo, so the
+      // tool's `resolveBacklogRoot` lands the writes on `apg/backlog/` here.
+      const droppedId = "suite-complete-dropped"
+      const mergedId = "suite-complete-merged"
+      for (const id of [droppedId, mergedId]) {
+        const seeded = run([
+          "backlog",
+          "add",
+          id,
+          "--kind",
+          "feature",
+          "--body",
+          `complete ${id}`,
+          "--state",
+          "now",
+        ])
+        if (seeded.exitCode !== 0) throw new Error(`backlog add failed: ${seeded.stderr.toString()}`)
+      }
+
+      const dropped = await added[0].execute!(
+        { project: "main", id: droppedId, reason: "dropped" },
+        v2Context(repo),
+      )
+      expect(dropped.content).toContain(`Completed backlog item \`${droppedId}\``)
+      const droppedFile = fs.readFileSync(path.join(repo, "apg", "backlog", `${droppedId}.md`), "utf8")
+      expect(droppedFile).toContain("state: done")
+      expect(droppedFile).toContain("reason: dropped")
+      expect(droppedFile).not.toContain("reason: merged")
+
+      const merged = await added[0].execute!(
+        { project: "main", id: mergedId, reason: "merged" },
+        v2Context(repo),
+      )
+      expect(merged.content).toContain(`Completed backlog item \`${mergedId}\``)
+      const mergedFile = fs.readFileSync(path.join(repo, "apg", "backlog", `${mergedId}.md`), "utf8")
+      expect(mergedFile).toContain("state: done")
+      expect(mergedFile).toContain("reason: merged")
+      expect(mergedFile).not.toContain("reason: dropped")
+    } finally {
+      if (previousBinary === undefined) delete process.env.APG_BINARY
+      else process.env.APG_BINARY = previousBinary
+      fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  },
+  60000,
+)
+

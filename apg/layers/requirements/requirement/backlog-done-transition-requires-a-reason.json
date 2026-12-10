@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-done-transition-requires-a-reason",
-  "body": "An item enters `done` only with a recorded reason: `move … done`, `update --state done`, and a `promote` crossing into `done` each refuse and name `apg backlog complete --merged|--dropped` or `--reason`.",
+  "body": "An item enters `done` only with a recorded reason: `move … done`, `update --state done`, and a `promote` crossing into `done` each refuse a reason-less write and name `apg backlog complete --merged|--dropped`.",
   "properties": {
     "feature": "backlog-board"
   },

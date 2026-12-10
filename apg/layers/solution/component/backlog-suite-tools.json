@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-suite-tools",
-  "body": "The `apg_backlog` suite tools resolving the main checkout root: board and list reads plus add, move, update, rm and promote.",
+  "body": "The `apg_backlog` suite tools resolving the main checkout root: board and list reads plus add, move, update, rm, promote and complete.",
   "properties": {},
   "out": [
     {

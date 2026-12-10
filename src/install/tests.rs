@@ -986,7 +986,7 @@ Patch only.
     /// deliberately `ask`, with only a `deny` or an absent rule ungranted). The
     /// forbidden filesystem mutators and the two mark-done assertions the
     /// resumed implementer owns are excluded. The D18 case (`apg_context`,
-    /// named in the body and granted in the frontmatter) and the six
+    /// named in the body and granted in the frontmatter) and the seven
     /// `apg_backlog*` tools are asserted present on both sides so the pin
     /// cannot pass vacuously.
     #[test]
@@ -1085,7 +1085,7 @@ Patch only.
             "{NAME}: the body names `apg_context`, but the frontmatter does not grant it"
         );
 
-        // The six backlog tools the navigator's instructions invoke must each
+        // The seven backlog tools the navigator's instructions invoke must each
         // be genuinely exercised on both sides for the same reason.
         for tool in [
             "apg_backlog",
@@ -1094,6 +1094,7 @@ Patch only.
             "apg_backlog_update",
             "apg_backlog_rm",
             "apg_backlog_promote",
+            "apg_backlog_complete",
         ] {
             assert!(
                 invoked.contains(&tool),

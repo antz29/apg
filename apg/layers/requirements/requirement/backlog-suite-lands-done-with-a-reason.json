@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-suite-lands-done-with-a-reason",
+  "body": "The `apg_backlog` suite lands an item in `done` with `reason: merged` or `reason: dropped` in one call, and the CLI guard refuses a reason-less `done` transition.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    }
+  ]
+}
