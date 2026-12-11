@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "plan-review-body-cap-exactly-consumed",
-  "body": "The plan-review template body is at exactly its pinned 137-line cap after the D7 note-reconciliation bullet (the two-line margin is consumed), so any further growth to that template fails `shipped_agent_templates_carry_the_skeleton_and_body_budget` and needs a coordinated per-template cap + corpus re-pin. Upgrade when the next plan-review edit is planned.",
+  "body": "The plan-review template body sits at its pinned cap after the note-reconciliation bullet, so any further growth fails `shipped_agent_templates_carry_the_skeleton_and_body_budget` and needs a deliberate re-pin of that template's cap, re-pinning the corpus ceiling only if the aggregate reaches it. Upgrade when the next plan-review edit is planned.",
   "properties": {},
   "out": [
     {

@@ -360,6 +360,9 @@ review targeting a `Note`).
 **Reconcile notes the change falsifies.** A code change reconciles every
 implementation-layer `Note` whose subject it changes — rewritten or removed in
 the same change-set; a falsified one this phase left unreconciled is a finding.
+**A note states the invariant, not a mutable measurement.** A note quoting a
+count, threshold, version or line number is flagged: rewrite it to name the
+invariant — and, where a constant is the law, the constant's name, not its value.
 ### The review procedure
 Phase reviews run against a **branch scan** of the proposed reality; the navigator scans,
 you never do. Read tasks with `apg_plan_tasks` (phase, title, status, assigned Agent,
