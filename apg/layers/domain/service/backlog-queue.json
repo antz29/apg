@@ -74,6 +74,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-kind-governs-rendering-and-merge-alone",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-index-contention-is-waited-and-named",
+      "properties": {}
     }
   ],
   "in": [

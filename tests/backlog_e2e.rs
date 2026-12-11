@@ -2,8 +2,8 @@ mod common;
 
 use apg::artifacts;
 use apg::backlog::{
-    self, BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, index_path,
-    lint_from_disk, load_dir, move_item, open_fresh, ordered, unfinished_depends_on,
+    self, BacklogIndex, BacklogItem, BacklogLock, BacklogReason, BacklogState, LintFinding,
+    index_path, lint_from_disk, load_dir, move_item, open_fresh, ordered, unfinished_depends_on,
 };
 use apg::layers::{self, InEdge, NodeFile, OutEdge};
 use apg::project_cmd::project_start_at;
@@ -3796,5 +3796,138 @@ mod e2e {
 
         testutil::remove(&repo);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb + spawned apg backlog list; run via cargo test-e2e"]
+    fn a_held_index_gate_is_waited_out_then_the_read_succeeds() {
+        let (repo, dir) = scratch_backlog("index-wait");
+        let expected = seed_board(&dir);
+        let path = index_path(&repo.root);
+
+        // Materialise a current index and close it, so the child's successful
+        // open serves it as-is rather than rebuilding it from the files.
+        {
+            let index = open_fresh(&path, &dir).unwrap();
+            assert_eq!(index.list().unwrap(), expected);
+        }
+        let item_files_before = snapshot(&dir);
+
+        // Hold the external gate in-process. The contender must be a spawned
+        // child: a second in-process descriptor would burn the whole budget at
+        // the advisory lock instead of blocking and succeeding.
+        let gate = BacklogLock::acquire(&path).unwrap();
+        let mut child = ApgCommand::new(&["backlog", "list"])
+            .cwd(&repo.root)
+            .env("APG_BACKLOG_INDEX_LOCK_BUDGET_MS", "20000")
+            .spawn();
+
+        // Rendezvous: the child cannot have taken the gate we hold, and a
+        // 20 s child budget against this ~0.3 s hold leaves over a minute of
+        // headroom. `try_wait` merely proves the child is alive and inside the
+        // poll; a slow start that has not yet reached the lock also stays
+        // alive, and is admitted the moment the gate is released.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the child must still be waiting at the held gate"
+        );
+        drop(gate);
+
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "the waited open succeeds once the gate is released: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let list = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            list.lines().next(),
+            Some("id\tkind\tstate\tblocked\treason\tbody"),
+            "the list read serves the six-column header: {list}"
+        );
+        for item in &expected {
+            assert!(
+                list.lines()
+                    .any(|line| line.starts_with(&format!("{}\t", item.id))),
+                "the waited list serves item `{}`: {list}",
+                item.id
+            );
+        }
+
+        assert_eq!(
+            snapshot(&dir),
+            item_files_before,
+            "a waited open loses no item file"
+        );
+        assert!(path.exists(), "the waited open leaves the index in place");
+        let served = {
+            let index = open_fresh(&path, &dir).unwrap();
+            index.list().unwrap()
+        };
+        assert_eq!(
+            served, expected,
+            "the waited open leaves the index uncorrupted, still serving the full item-file board"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb + spawned apg backlog list; run via cargo test-e2e"]
+    fn an_expired_index_gate_refuses_the_read_and_leaves_the_index_intact() {
+        let (repo, dir) = scratch_backlog("index-refuse");
+        seed_board(&dir);
+        let path = index_path(&repo.root);
+
+        {
+            let index = open_fresh(&path, &dir).unwrap();
+            assert_eq!(index.list().unwrap().len(), 6, "all six items are indexed");
+        }
+        let item_files_before = snapshot(&dir);
+        let index_before = std::fs::read(&path).unwrap();
+
+        // Hold the gate across the child's whole 200 ms budget: the refusal is
+        // deterministic, and costs the budget rather than the 10 s default.
+        let gate = BacklogLock::acquire(&path).unwrap();
+        let out = ApgCommand::new(&["backlog", "list"])
+            .cwd(&repo.root)
+            .env("APG_BACKLOG_INDEX_LOCK_BUDGET_MS", "200")
+            .output();
+        drop(gate);
+
+        assert!(
+            !out.status.success(),
+            "a gate held past the budget refuses the open: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("backlog index") && err.contains("backlog.db"),
+            "the refusal names the index path: {err}"
+        );
+        assert!(
+            err.contains("held by another invocation"),
+            "the refusal names the contention: {err}"
+        );
+        assert!(
+            err.contains("waited") && err.contains("budget") && err.contains("retryable"),
+            "the refusal names the wait, the budget and retryability: {err}"
+        );
+
+        assert_eq!(
+            snapshot(&dir),
+            item_files_before,
+            "a refused open loses no item file"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            index_before,
+            "a refused open neither corrupts nor drops the index"
+        );
+
+        testutil::remove(&repo);
     }
 }

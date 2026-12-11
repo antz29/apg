@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-index-lock-budget-bounds-legitimate-waits",
+  "body": "The ten-second backlog index lock budget bounds waiting for any competing opener, and a competing opener holds the gate for its whole open and rebuild, so a queue whose rebuild exceeds ten seconds turns a legitimate concurrent read into a retryable refusal; raise the budget or make the wait progress-aware once real queue rebuilds approach ten seconds.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog.BacklogLock.acquire",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

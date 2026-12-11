@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "held-gate-wait-test-uses-a-fixed-sleep-rendezvous",
+  "body": "The wait-then-succeed contention scenario proves the gate with a fixed three-hundred-millisecond parent sleep plus an alive-check against a twenty-second child budget rather than a child-to-parent signal; upgrade to a signalling rendezvous if this suite ever runs under severe CPU starvation or the success path shortens enough for the margin to matter.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.e2e.a_held_index_gate_is_waited_out_then_the_read_succeeds",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

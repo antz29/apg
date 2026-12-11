@@ -84,6 +84,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-depends-on-blocks-until-done",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-index-contention-is-waited-and-named",
+      "properties": {}
     }
   ],
   "in": []

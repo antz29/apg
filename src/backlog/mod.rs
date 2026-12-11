@@ -19,13 +19,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use redb::{
-    Database, DatabaseError, ReadOnlyDatabase, ReadableDatabase, ReadableTable, TableDefinition,
-    TableError,
-};
+use redb::{Database, DatabaseError, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 
 use crate::registry;
 
@@ -792,12 +790,20 @@ fn live_project_names(main_root: &Path) -> Result<HashSet<String>> {
 /// The backlog index file name inside a checkout's `apg/.trans/`.
 pub const BACKLOG_INDEX_FILE: &str = "backlog.db";
 
-/// How many times a read open is attempted before a transient failure is
-/// surfaced.
-const READ_OPEN_ATTEMPTS: u32 = 5;
+/// How long an index open waits for a competing opener before failing with
+/// [`BacklogContention`].
+const BACKLOG_INDEX_LOCK_BUDGET: Duration = Duration::from_secs(10);
 
-/// The pause between read-open attempts.
-const READ_OPEN_RETRY_DELAY: Duration = Duration::from_millis(20);
+/// The pause between `try_lock` attempts while waiting out a competing opener.
+const BACKLOG_INDEX_LOCK_POLL: Duration = Duration::from_millis(50);
+
+/// The environment variable overriding [`BACKLOG_INDEX_LOCK_BUDGET`], in
+/// milliseconds.
+const BACKLOG_INDEX_LOCK_BUDGET_ENV: &str = "APG_BACKLOG_INDEX_LOCK_BUDGET_MS";
+
+/// The external advisory lock file beside `backlog.db`: the cross-process open
+/// gate redb's own open cannot provide.
+const BACKLOG_INDEX_LOCK_FILE: &str = "backlog.lock";
 
 /// The item table: item id -> the item's rendered markdown bytes.
 ///
@@ -821,11 +827,136 @@ pub fn index_path(root: &Path) -> PathBuf {
     root.join("apg").join(".trans").join(BACKLOG_INDEX_FILE)
 }
 
-/// Whether a failed read open may clear on a short retry: another invocation
-/// holds the store's write lock, is repairing it, or the open hit a transient
-/// filesystem condition.
+/// The lock path for the index at `index_path`: [`BACKLOG_INDEX_LOCK_FILE`]
+/// beside it in the same directory (`<root>/backlog.db` -> `<root>/backlog.lock`).
+fn lock_path(index_path: &Path) -> PathBuf {
+    let mut path = index_path.to_path_buf();
+    path.set_file_name(BACKLOG_INDEX_LOCK_FILE);
+    path
+}
+
+/// The named backlog index contention: another invocation held the external
+/// `backlog.lock` gate past the wait budget. Typed so a caller can distinguish
+/// contention from an ordinary open failure.
+#[derive(Debug)]
+pub struct BacklogContention {
+    /// The index path whose open gate could not be taken.
+    pub path: PathBuf,
+    /// How long the open waited before giving up.
+    pub waited: Duration,
+    /// The budget that wait spent.
+    pub budget: Duration,
+}
+
+impl std::fmt::Display for BacklogContention {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "backlog index `{}` is held by another invocation; waited {:?} for the open lock (budget {:?}); the call is retryable",
+            self.path.display(),
+            self.waited,
+            self.budget
+        )
+    }
+}
+
+impl std::error::Error for BacklogContention {}
+
+/// The named contention error: another invocation held the external
+/// `backlog.lock` gate past the budget.
+fn contention_error(path: &Path, waited: Duration, budget: Duration) -> anyhow::Error {
+    anyhow::Error::new(BacklogContention {
+        path: path.to_path_buf(),
+        waited,
+        budget,
+    })
+}
+
+/// The held external open gate: an exclusive advisory lock on `backlog.lock`,
+/// released when the owned file is dropped (or explicitly unlocked).
+pub struct BacklogLock {
+    file: std::fs::File,
+}
+
+impl BacklogLock {
+    /// Takes the external open gate for the index at `index_path`, creating the
+    /// lock file (and its directory) on demand. A live holder is waited out for
+    /// at most the resolved [`lock_wait_budget`], then the failure is the named
+    /// [`BacklogContention`]; every other I/O failure propagates.
+    pub fn acquire(index_path: &Path) -> Result<BacklogLock> {
+        let path = lock_path(index_path);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "creating the backlog index lock directory `{}`",
+                    parent.display()
+                )
+            })?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("opening the backlog index lock `{}`", path.display()))?;
+        let budget = lock_wait_budget()?;
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(BacklogLock { file }),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    let waited = started.elapsed();
+                    if waited >= budget {
+                        return Err(contention_error(index_path, waited, budget));
+                    }
+                    std::thread::sleep(BACKLOG_INDEX_LOCK_POLL);
+                }
+                Err(std::fs::TryLockError::Error(err)) => {
+                    return Err(err).with_context(|| {
+                        format!("locking the backlog index lock `{}`", path.display())
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl Drop for BacklogLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+/// The wait budget for taking the index gate: [`BACKLOG_INDEX_LOCK_BUDGET`],
+/// unless `APG_BACKLOG_INDEX_LOCK_BUDGET_MS` names a positive millisecond
+/// count. A non-empty unparseable or zero value fails closed, naming the
+/// variable: a zero budget could never wait.
+fn lock_wait_budget() -> Result<Duration> {
+    let Some(raw) = std::env::var_os(BACKLOG_INDEX_LOCK_BUDGET_ENV) else {
+        return Ok(BACKLOG_INDEX_LOCK_BUDGET);
+    };
+    let raw = raw.to_string_lossy();
+    if raw.is_empty() {
+        return Ok(BACKLOG_INDEX_LOCK_BUDGET);
+    }
+    let millis: u64 = raw.trim().parse().with_context(|| {
+        format!("parsing {BACKLOG_INDEX_LOCK_BUDGET_ENV}=`{raw}` as a millisecond count")
+    })?;
+    if millis == 0 {
+        bail!("{BACKLOG_INDEX_LOCK_BUDGET_ENV} must be a positive millisecond count (got `0`)");
+    }
+    Ok(Duration::from_millis(millis))
+}
+
+/// Whether a failed open may clear on a retry: another invocation holds the
+/// store's write lock, is repairing it, or the open hit a transient filesystem
+/// condition.
 fn open_is_transient(err: &DatabaseError) -> bool {
     match err {
+        // No reachable producer under the external gate: kept as classification
+        // defence in depth, so a transient open failure is never treated as
+        // damage.
         DatabaseError::DatabaseAlreadyOpen | DatabaseError::RepairAborted => true,
         DatabaseError::Storage(redb::StorageError::Io(io)) => matches!(
             io.kind(),
@@ -885,88 +1016,47 @@ fn discard_index(path: &Path) -> Result<()> {
     }
 }
 
-/// The backlog index's open store: a read-write [`Database`], or a
-/// [`ReadOnlyDatabase`] that takes no exclusive write class.
-enum BacklogDb {
-    ReadWrite(Database),
-    ReadOnly(ReadOnlyDatabase),
-}
-
-impl BacklogDb {
-    fn begin_read(&self) -> Result<redb::ReadTransaction, redb::TransactionError> {
-        match self {
-            BacklogDb::ReadWrite(db) => db.begin_read(),
-            BacklogDb::ReadOnly(db) => db.begin_read(),
-        }
-    }
-
-    fn begin_write(&self) -> Result<redb::WriteTransaction> {
-        match self {
-            BacklogDb::ReadWrite(db) => Ok(db.begin_write()?),
-            BacklogDb::ReadOnly(_) => bail!("the backlog index was opened for reading"),
-        }
-    }
-}
-
 /// The opened backlog index: the derived, disposable store at
 /// `apg/.trans/backlog.db`, keyed by item id. The `apg/backlog/<id>.md` item
 /// files stay the source of truth; the index is rebuilt from them.
 pub struct BacklogIndex {
-    db: BacklogDb,
+    db: Database,
     path: PathBuf,
+    /// The held external open gate. Kept last so declaration-order drop closes
+    /// the database handle before the gate is released — exactly the span redb
+    /// holds its own file lock.
+    _gate: Arc<BacklogLock>,
 }
 
 impl BacklogIndex {
-    /// An index record around an already-open store at `path`.
-    fn at(db: BacklogDb, path: &Path) -> BacklogIndex {
+    /// An index record around an already-open store at `path`, keeping `gate`
+    /// held for as long as the index lives.
+    fn at(db: Database, path: &Path, gate: Arc<BacklogLock>) -> BacklogIndex {
         BacklogIndex {
             db,
             path: path.to_path_buf(),
+            _gate: gate,
         }
     }
 
-    /// Opens (or creates) the backlog index at `path`, creating its parent
-    /// directory. An existing store is opened in place; a missing one is
-    /// created empty.
+    /// Opens (or creates) the backlog index at `path`, taking the external open
+    /// gate first so a competing opener is waited out. The gate creates the
+    /// index's parent directory; an existing store is opened in place and a
+    /// missing one is created empty.
     pub fn open(path: &Path) -> Result<BacklogIndex> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "creating the backlog index directory `{}`",
-                    parent.display()
-                )
-            })?;
-        }
+        let gate = Arc::new(BacklogLock::acquire(path)?);
+        BacklogIndex::open_gated(path, gate)
+    }
+
+    /// Opens (or creates) the store at `path` under an already-held `gate`.
+    fn open_gated(path: &Path, gate: Arc<BacklogLock>) -> Result<BacklogIndex> {
         let db = if path.exists() {
             Database::open(path)
         } else {
             Database::create(path)
         }
         .with_context(|| format!("opening the backlog index `{}`", path.display()))?;
-        Ok(BacklogIndex::at(BacklogDb::ReadWrite(db), path))
-    }
-
-    /// Opens the backlog index at `path` for reading alone, never creating the
-    /// store or its parent directory. A read open takes no exclusive write
-    /// class, so concurrent reads share the store; a transient open failure is
-    /// retried a bounded number of times before it is surfaced.
-    pub fn open_read_only(path: &Path) -> Result<BacklogIndex> {
-        let mut attempt = 1;
-        let db = loop {
-            match ReadOnlyDatabase::open(path) {
-                Ok(db) => break db,
-                Err(err) if attempt < READ_OPEN_ATTEMPTS && open_is_transient(&err) => {
-                    attempt += 1;
-                    std::thread::sleep(READ_OPEN_RETRY_DELAY);
-                }
-                Err(err) => {
-                    return Err(err).with_context(|| {
-                        format!("opening the backlog index `{}`", path.display())
-                    });
-                }
-            }
-        };
-        Ok(BacklogIndex::at(BacklogDb::ReadOnly(db), path))
+        Ok(BacklogIndex::at(db, path, gate))
     }
 
     /// The backlog index database path.
@@ -1068,7 +1158,8 @@ impl BacklogIndex {
     /// in the metadata table. The item files are the source of truth: each row
     /// is rebuilt from its file's [`BacklogItem`], every row whose key is no
     /// longer present (an item deleted since the last rebuild) is removed, so
-    /// the index mirrors the files exactly. A read-only open refuses the write.
+    /// the index mirrors the files exactly. The open gate is held for the
+    /// index's whole lifetime, so the write lands under it.
     pub fn rebuild(&self, dir: &Path) -> Result<()> {
         let items = load_dir(dir)?;
         let key = newest_item_mtime(dir)?;
@@ -1105,9 +1196,12 @@ impl BacklogIndex {
 ///
 /// The index is derived and disposable. A damaged or unopenable store is
 /// discarded and rebuilt from the item files rather than refusing, so a corrupt
-/// `apg/.trans/backlog.db` never blocks a read.
+/// `apg/.trans/backlog.db` never blocks a read. The external gate is taken
+/// exactly once and reused for the discard-then-rebuild retry, so the retry
+/// never re-enters it.
 pub fn open_fresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
-    match open_and_refresh(path, dir) {
+    let gate = Arc::new(BacklogLock::acquire(path)?);
+    match open_and_refresh(path, dir, Arc::clone(&gate)) {
         Ok(index) => Ok(index),
         // A transient store conflict (locked or under repair) is not damage:
         // surface it rather than deleting a file another opener is using.
@@ -1120,18 +1214,18 @@ pub fn open_fresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
         }
         Err(_) => {
             discard_index(path)?;
-            open_and_refresh(path, dir)
+            open_and_refresh(path, dir, gate)
         }
     }
 }
 
-/// Opens (or creates) the index and refreshes it from the item files: rebuild
-/// only when the recorded content key is absent or differs from the files'
-/// current key. A fresh index has no key, so the first read builds it; an
-/// unchanged queue is served from the index with no rebuild, and an empty queue
-/// folds to its own stable key so it too reads as current.
-fn open_and_refresh(path: &Path, dir: &Path) -> Result<BacklogIndex> {
-    let index = BacklogIndex::open(path)?;
+/// Opens (or creates) the index under the already-held `gate` and refreshes it
+/// from the item files: rebuild only when the recorded content key is absent or
+/// differs from the files' current key. A fresh index has no key, so the first
+/// read builds it; an unchanged queue is served from the index with no rebuild,
+/// and an empty queue folds to its own stable key so it too reads as current.
+fn open_and_refresh(path: &Path, dir: &Path, gate: Arc<BacklogLock>) -> Result<BacklogIndex> {
+    let index = BacklogIndex::open_gated(path, gate)?;
     if index.is_stale(dir)? {
         index.rebuild(dir)?;
     }
