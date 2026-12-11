@@ -13,23 +13,46 @@ const OPERATION_EDGES: [table: string, kind: string, verb: string][] = [
 
 /** The task listing Cypher: every task under the project's phases with its
  *  optional assigned Agent and implemented Component. The status predicate
- *  joins the phase-prefix predicate in the one WHERE, so the LIMIT bounds the
- *  filtered set instead of a pre-filter page. */
-export function tasksQuery(project: string, status: string | undefined, limit: number): string {
+ *  joins the phase-prefix predicate in the one WHERE, so the status filter
+ *  bounds the set in the query; the numeric order and the limit are applied by
+ *  the caller to the full filtered set. */
+export function tasksQuery(project: string, status: string | undefined): string {
   const where = [`pp.fqn STARTS WITH ${lit(`${project}/plan.`)}`]
   if (status) where.push(`t.status = ${lit(status)}`)
   return `MATCH (pp:PlanPhase)-[:Contains]->(t:Task)
  WHERE ${where.join(" AND ")}
  OPTIONAL MATCH (t)-[:AssignedTo]->(a:Agent)
  OPTIONAL MATCH (t)-[:Implements]->(c:Component)
- RETURN pp.fqn, t.fqn, t.title, t.status, a.fqn, c.fqn ORDER BY t.fqn LIMIT ${limit}`
+ RETURN pp.fqn, t.fqn, t.title, t.status, a.fqn, c.fqn`
+}
+
+/** The numeric index a plan FQN's `<marker><n>` tail carries. A malformed FQN
+ *  is a named error rather than an ordering fallback (mirroring the render). */
+function fqnIndex(fqn: string, marker: string, what: string): number {
+  const at = fqn.lastIndexOf(marker)
+  const digits = at < 0 ? "" : fqn.slice(at + marker.length)
+  if (!/^\d+$/.test(digits))
+    throw new Error(`plan ${what} FQN \`${fqn}\` has no numeric ${what} index`)
+  return Number(digits)
+}
+
+/** Order the task-listing data rows numerically by the phase index parsed from
+ *  the phase FQN, then by the task index parsed from the task FQN, so task-10
+ *  follows task-9 and phase-10 follows phase-9 regardless of the CSV row order
+ *  or the FQN's string form. */
+export function sortTasksByIndex(rows: string[][]): string[][] {
+  return [...rows].sort(
+    (a, b) =>
+      fqnIndex(a[0], "/plan.phase-", "phase") - fqnIndex(b[0], "/plan.phase-", "phase") ||
+      fqnIndex(a[1], ".task-", "task") - fqnIndex(b[1], ".task-", "task"),
+  )
 }
 
 /** The page verdict for a task listing: the data rows (the CSV header already
  *  stripped) clamped to exactly `limit`, plus the notice to show in place of
  *  the table (zero rows) or beneath it (truncated). An exactly-`limit` page is
- *  complete and carries no notice, so the caller fetches one probe row past
- *  the limit — only that extra row can prove the page was truncated. */
+ *  complete and carries no notice; the caller passes the full sorted set, so
+ *  any row past the limit proves the page was truncated. */
 export function tasksPageNotice(
   project: string,
   status: string | undefined,
@@ -104,21 +127,22 @@ export default Plugin.define({
           if (!project) return { content: "Error: project is required" }
           const limit = input.limit ? Math.max(1, Math.min(1000, Number(input.limit))) : 500
 
-          let tasks: string[][]
+          let rows: string[][]
           let edges: string[][]
           try {
-            tasks = csvToRows(
-              await runCypher(merged, tasksQuery(project, input.status, limit + 1)),
+            rows = sortTasksByIndex(
+              csvToRows(await runCypher(merged, tasksQuery(project, input.status))).slice(1),
             )
             edges = csvToRows(await runCypher(merged, operationQuery()))
           } catch (e) {
-            // Surface the verbatim `apg query failed …` message instead of an
-            // opaque crash (or a benign "no tasks") when the guard rejects the result.
+            // Surface the verbatim `apg query failed …` (or malformed-FQN) message
+            // instead of an opaque crash (or a benign "no tasks") when the guard
+            // rejects the result or an index does not parse.
             return { content: e instanceof Error ? e.message : String(e) }
           }
           // The header row is stripped before the page verdict, so a
           // status-filtered empty result is a zero-match, never "no plan".
-          const page = tasksPageNotice(project, input.status, limit, tasks.slice(1))
+          const page = tasksPageNotice(project, input.status, limit, rows)
           if (page.rows.length === 0 && page.notice) return { content: page.notice }
 
           const ops = new Map<string, [string, string, string][]>()

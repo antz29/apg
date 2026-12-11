@@ -522,6 +522,137 @@ mod unit {
         );
     }
 
+    /// Each phase's task list renders ordered by the numeric index parsed from
+    /// the task FQN, not by the phase's `Contains` record order or the FQN's
+    /// string order. The two-digit boundary (`task-10` after `task-9`) is the
+    /// discriminator: "task-10" sorts before "task-9" lexicographically, so a
+    /// string-ordered list would fail here.
+    #[test]
+    fn render_phase_tasks_orders_tasks_numerically() {
+        let phase = "foo/plan.phase-01";
+        let mut records = vec![Record::PlanPhase {
+            fqn: phase.into(),
+            number: 1,
+            title: "P".into(),
+            deliverable: "D".into(),
+            status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
+        // Deliberately out of order, with `task-10` listed before `task-9`.
+        for (k, title) in [(10, "T10"), (2, "T2"), (9, "T9"), (1, "T1")] {
+            let fqn = format!("{phase}.task-{k}");
+            records.push(Record::Contains {
+                from: phase.into(),
+                to: fqn.clone(),
+                properties: NodeProperties::default(),
+            });
+            records.push(Record::Task {
+                fqn,
+                title: title.into(),
+                status: "pending".into(),
+            });
+        }
+
+        let out = render_phase_tasks(&records, phase);
+        let pos = |k: u32| {
+            let needle = format!("- [ ] `{phase}.task-{k}`");
+            out.find(&needle)
+                .unwrap_or_else(|| panic!("task-{k} missing from render: {out}"))
+        };
+        assert!(pos(1) < pos(2), "{out}");
+        assert!(pos(2) < pos(9), "{out}");
+        assert!(pos(9) < pos(10), "{out}");
+    }
+
+    /// A task FQN whose tail carries no numeric `.task-<k>` index is a named
+    /// error from the checked render — never silently ordered last. Both a
+    /// non-numeric index and a missing `.task-` segment name the offending FQN
+    /// (and, for the former, the bad index value).
+    #[test]
+    fn render_phase_tasks_checked_errors_on_unparseable_task_index() {
+        let phase = "foo/plan.phase-01";
+        let records = |task_fqn: &str| {
+            vec![
+                Record::PlanPhase {
+                    fqn: phase.into(),
+                    number: 1,
+                    title: "P".into(),
+                    deliverable: "D".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: phase.into(),
+                    to: task_fqn.into(),
+                    properties: NodeProperties::default(),
+                },
+                Record::Task {
+                    fqn: task_fqn.into(),
+                    title: "T".into(),
+                    status: "pending".into(),
+                },
+            ]
+        };
+
+        // A non-numeric index names the FQN and the offending value.
+        let non_numeric = "foo/plan.phase-01.task-xyz";
+        let err = crate::plan_cmd::render::render_phase_tasks_checked(&records(non_numeric), phase)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(non_numeric), "{err}");
+        assert!(err.contains("`xyz`"), "{err}");
+
+        // A task FQN with no `.task-<k>` segment names the FQN.
+        let no_segment = "foo/plan.phase-01.badtask";
+        let err = crate::plan_cmd::render::render_phase_tasks_checked(&records(no_segment), phase)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(no_segment), "{err}");
+        assert!(err.contains(".task-<k>"), "{err}");
+    }
+
+    /// The phase's task lookup keys on the record's own FQN, not a `{n:02}`
+    /// reconstruction of its number: a phase at `foo/plan.phase-7` (number 7,
+    /// no zero padding) renders its tasks, while the padded `foo/plan.phase-07`
+    /// names no `Contains` record and renders none.
+    #[test]
+    fn render_phase_tasks_uses_the_record_fqn_not_a_padded_reconstruction() {
+        let fqn = "foo/plan.phase-7";
+        let task_fqn = "foo/plan.phase-7.task-1";
+        let records = vec![
+            Record::PlanPhase {
+                fqn: fqn.into(),
+                number: 7,
+                title: "P7".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Contains {
+                from: fqn.into(),
+                to: task_fqn.into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: task_fqn.into(),
+                title: "T".into(),
+                status: "pending".into(),
+            },
+        ];
+
+        let own = render_phase_tasks(&records, fqn);
+        assert!(own.contains(&format!("- [ ] `{task_fqn}`")), "{own}");
+
+        // The old `<project>/plan.phase-{n:02}` form is a different FQN: no
+        // `Contains` edge names it, so no task renders.
+        let padded = render_phase_tasks(&records, "foo/plan.phase-07");
+        assert!(!padded.contains(task_fqn), "{padded}");
+        assert!(padded.contains("0/0 tasks done"), "{padded}");
+    }
+
     #[test]
     fn plan_add_phase_rejects_transitive_gate_cycle() {
         // Phase-1 gates on phase-2, phase-2 gates on phase-3. Adding

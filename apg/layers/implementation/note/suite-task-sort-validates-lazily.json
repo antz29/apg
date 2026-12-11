@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "suite-task-sort-validates-lazily",
+  "body": "The suite's task-order sort validates each phase and task index lazily inside its comparator, so a single-row set whose task FQN carries no numeric index passes through without the named error, while the CLI render validates eagerly and refuses. The sort's guarantee is therefore \"never silently ordered last\", not \"always rejected\". Upgrade by validating every row's phase and task index in an upfront pass before the sort when single-row sets must be refused too.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.tools.apg_plan_tasks.sortTasksByIndex",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

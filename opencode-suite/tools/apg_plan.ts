@@ -26,6 +26,12 @@ function taskEdgeQuery(): string {
   ].join(" UNION ALL ")
 }
 
+/** The overview's phase rows. `pp.number` is an INT64 property, so the order
+ *  is numeric (phase 10 after phase 9), never store or FQN-string order. */
+export function phasesQuery(): string {
+  return "MATCH (pp:PlanPhase) RETURN pp.fqn, pp.number, pp.title, pp.deliverable ORDER BY pp.number"
+}
+
 type ApgPlanInput = { project: string }
 
 export default Plugin.define({
@@ -68,7 +74,7 @@ export default Plugin.define({
           let edges: string[][]
           try {
             plans = csvToRows(await runCypher(merged, `MATCH (p:Plan)${where} RETURN p.fqn, p.title, p.strategy ORDER BY p.fqn`))
-            phases = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase) RETURN pp.fqn, pp.number, pp.title, pp.deliverable"))
+            phases = csvToRows(await runCypher(merged, phasesQuery()))
             sat = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) RETURN pp.fqn, r.fqn"))
             tasks = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) RETURN pp.fqn, t.fqn, t.status"))
             edges = csvToRows(await runCypher(merged, taskEdgeQuery()))

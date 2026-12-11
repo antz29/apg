@@ -39,17 +39,17 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     if !strategy.is_empty() {
         out.push_str(&format!("## Strategy\n{strategy}\n\n"));
     }
-    let mut phases: Vec<u32> = records
+    let mut phases: Vec<(u32, &str)> = records
         .iter()
         .filter_map(|r| match r {
-            Record::PlanPhase { number, .. } => Some(*number),
+            Record::PlanPhase { number, fqn, .. } => Some((*number, fqn.as_str())),
             _ => None,
         })
         .collect();
-    phases.sort_unstable();
+    phases.sort_unstable_by_key(|(number, _)| *number);
     out.push_str("## Phases\n\n| Phase | Status | Review | Stage | Deliverable | Satisfies | Prereq |\n|---|---|---|---|---|---|---|\n");
-    for n in &phases {
-        let pfqn = format!("{project}/plan.phase-{n:02}");
+    for (n, pfqn) in &phases {
+        let pfqn = *pfqn;
         let (deliverable, status) = records
             .iter()
             .find_map(|r| match r {
@@ -58,26 +58,28 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
                     deliverable,
                     status,
                     ..
-                } if fqn == &pfqn => Some((deliverable.clone(), status.clone())),
+                } if fqn.as_str() == pfqn => Some((deliverable.clone(), status.clone())),
                 _ => None,
             })
             .unwrap_or_default();
         let satisfies: Vec<String> = records
             .iter()
             .filter_map(|e| match e {
-                Record::Satisfies { from, to } if from == &pfqn => Some(short_id(to, project)),
+                Record::Satisfies { from, to } if from.as_str() == pfqn => {
+                    Some(short_id(to, project))
+                }
                 _ => None,
             })
             .collect();
         let prereqs: Vec<String> = records
             .iter()
             .filter_map(|e| match e {
-                Record::Gates { from, to } if from == &pfqn => Some(short_id(to, project)),
+                Record::Gates { from, to } if from.as_str() == pfqn => Some(short_id(to, project)),
                 _ => None,
             })
             .collect();
         let (_, review_status, reviewed_revision, done, total) =
-            phase_review_and_counts(&records, &pfqn);
+            phase_review_and_counts(&records, pfqn)?;
         let reviewed = review_status.as_deref().is_some_and(|s| !s.is_empty());
         let stage = phase_stage_position(reviewed, done, total);
         let review = match (review_status.as_deref(), reviewed_revision.as_deref()) {
@@ -95,23 +97,25 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
         ));
     }
     out.push('\n');
-    for n in &phases {
-        let pfqn = format!("{project}/plan.phase-{n:02}");
+    for (n, pfqn) in &phases {
+        let pfqn = *pfqn;
         let pstatus = records
             .iter()
             .find_map(|r| match r {
-                Record::PlanPhase { fqn, status, .. } if fqn == &pfqn => Some(status.clone()),
+                Record::PlanPhase { fqn, status, .. } if fqn.as_str() == pfqn => {
+                    Some(status.clone())
+                }
                 _ => None,
             })
             .unwrap_or_default();
         let marker = if pstatus == "done" { " (complete)" } else { "" };
-        let (_, review_status, _, _, _) = phase_review_and_counts(&records, &pfqn);
+        let (_, review_status, _, _, _) = phase_review_and_counts(&records, pfqn)?;
         let review_marker = match review_status.as_deref() {
             Some(status) if !status.is_empty() => format!("[{status}]"),
             _ => "[unreviewed]".to_string(),
         };
         out.push_str(&format!("## Phase {n}{marker} {review_marker}\n\n"));
-        out.push_str(&render_phase_tasks(&records, &pfqn));
+        out.push_str(&render_phase_tasks_checked(&records, pfqn)?);
         out.push('\n');
     }
     match p.get("out").as_deref() {
@@ -166,9 +170,9 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
 /// `stage: <plan|implement|implementation review> — <done>/<total> tasks done,
 /// <n> outstanding feedback`. Feedback living only in a tier mirror (outside
 /// the plan store this function is handed) is not counted.
-pub(crate) fn render_phase_tasks(records: &[Record], pfqn: &str) -> String {
+pub(crate) fn render_phase_tasks_checked(records: &[Record], pfqn: &str) -> anyhow::Result<String> {
     let (tasks, review_status, reviewed_revision, done, total) =
-        phase_review_and_counts(records, pfqn);
+        phase_review_and_counts(records, pfqn)?;
     let reviewed = review_status.as_deref().is_some_and(|s| !s.is_empty());
     let targets: Vec<&str> = std::iter::once(pfqn)
         .chain(tasks.iter().map(String::as_str))
@@ -251,22 +255,31 @@ pub(crate) fn render_phase_tasks(records: &[Record], pfqn: &str) -> String {
             }
         }
     }
-    out
+    Ok(out)
 }
+
+/// The infallible form of [`render_phase_tasks_checked`] the unit tests reach:
+/// a malformed task FQN renders as an `error:` line instead of failing.
+#[cfg(test)]
+pub(crate) fn render_phase_tasks(records: &[Record], pfqn: &str) -> String {
+    render_phase_tasks_checked(records, pfqn).unwrap_or_else(|e| format!("error: {e}\n"))
+}
+
+/// A phase's ordered task FQNs, its recorded review state, and its done/total
+/// task counts.
+type PhaseSummary = (Vec<String>, Option<String>, Option<String>, usize, usize);
 
 /// One phase's review state and task-completion counts — the shared derivation
 /// behind both the phase section's review/stage lines and the whole-plan phase
 /// table's Review and Stage columns. Returns the phase's task FQNs (those a
-/// `Contains` edge from `pfqn` names and a `Task` record confirms), its recorded
+/// `Contains` edge from `pfqn` names and a `Task` record confirms) ordered by
+/// the numeric index parsed from each task FQN, its recorded
 /// `review_status`/`reviewed_revision`, and its done/total task counts.
-fn phase_review_and_counts(
-    records: &[Record],
-    pfqn: &str,
-) -> (Vec<String>, Option<String>, Option<String>, usize, usize) {
-    let tasks: Vec<String> = records
+fn phase_review_and_counts(records: &[Record], pfqn: &str) -> anyhow::Result<PhaseSummary> {
+    let mut tasks: Vec<(u32, String)> = records
         .iter()
         .filter_map(|e| match e {
-            Record::Contains { from, to, .. } if from == pfqn => Some(to.clone()),
+            Record::Contains { from, to, .. } if from.as_str() == pfqn => Some(to.clone()),
             _ => None,
         })
         .filter(|t| {
@@ -274,7 +287,10 @@ fn phase_review_and_counts(
                 .iter()
                 .any(|r| matches!(r, Record::Task { fqn, .. } if fqn == t))
         })
-        .collect();
+        .map(|t| task_index(&t).map(|k| (k, t)))
+        .collect::<anyhow::Result<_>>()?;
+    tasks.sort_unstable_by_key(|(k, _)| *k);
+    let tasks: Vec<String> = tasks.into_iter().map(|(_, t)| t).collect();
     let (review_status, reviewed_revision) = records
         .iter()
         .find_map(|r| match r {
@@ -283,7 +299,7 @@ fn phase_review_and_counts(
                 review_status,
                 reviewed_revision,
                 ..
-            } if fqn == pfqn => Some((review_status.clone(), reviewed_revision.clone())),
+            } if fqn.as_str() == pfqn => Some((review_status.clone(), reviewed_revision.clone())),
             _ => None,
         })
         .unwrap_or_default();
@@ -296,7 +312,17 @@ fn phase_review_and_counts(
             )
         })
         .count();
-    (tasks, review_status, reviewed_revision, done, total)
+    Ok((tasks, review_status, reviewed_revision, done, total))
+}
+
+/// The numeric task index `<k>` a `<project>/plan.phase-<n>.task-<k>` FQN ends
+/// in. A malformed FQN is a named error rather than an ordering fallback.
+fn task_index(fqn: &str) -> anyhow::Result<u32> {
+    let Some((_, k)) = fqn.rsplit_once(".task-") else {
+        anyhow::bail!("plan task FQN `{fqn}` has no `.task-<k>` segment");
+    };
+    k.parse::<u32>()
+        .map_err(|_| anyhow::anyhow!("plan task FQN `{fqn}`: task index `{k}` is not a number"))
 }
 
 /// The change-set stage position derived from a phase's recorded review state

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-render-phase-order-has-no-unit-seam",
+  "body": "The phase-table numeric order in `plan_render` has no pure-in-memory seam because the render reads the plan store and sorts inline; the unit tier pins the per-phase task order, the own-FQN lookup and the parse error, while the phase-table order rests on the e2e tier. That e2e seeds zero-padded phase FQNs, so a phase-order regression to FQN string sorting would still pass there; only the unpadded task indices discriminate numeric from lexicographic order. Upgrade by extracting a `#[cfg(test)]` phase-order helper, or by seeding unpadded phase FQNs, so the default gate pins the phase order.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.render.plan_render",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

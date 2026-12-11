@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.plan-phase-bridge-sets-clearable",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-listings-and-render-order-numerically",
+      "properties": {}
     }
   ],
   "in": [

@@ -6513,6 +6513,181 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// E2E, phase-3: `apg plan render` orders the phase sections (and the phase
+    /// table) and each phase's task list numerically — never by the plan
+    /// store's record order and never by FQN string order — so `Phase 10`
+    /// follows `Phase 9` and `task-10` follows `task-9`, not `Phase 1`/
+    /// `task-1`. Twelve phases with twelve tasks each are seeded in a
+    /// deliberately scrambled order, pinning the ≥10-index case end to end
+    /// through the real candidate binary; an in-place metadata update (one
+    /// phase's title+deliverable and one task's title rewritten in the store)
+    /// leaves every position unchanged, because an update is a metadata change
+    /// and never a reorder.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
+    fn plan_render_orders_phases_and_tasks_numerically_past_index_ten() {
+        /// The phase numbers in seed order — a permutation of `1..=12` whose
+        /// store order is neither numeric nor FQN-lexicographic.
+        const PHASE_SEED: [u32; 12] = [12, 3, 1, 10, 2, 11, 5, 9, 4, 8, 6, 7];
+        /// The task indices in seed order within each phase — likewise a
+        /// permutation of `1..=12`, so only numeric ordering can produce the
+        /// rendered sequence.
+        const TASK_SEED: [u32; 12] = [10, 2, 1, 9, 12, 3, 11, 4, 8, 5, 7, 6];
+
+        let repo = Repo::new("plan-render-numeric-order");
+        let mut records = vec![Record::Plan {
+            fqn: "main/plan".to_string(),
+            title: "Numeric order".to_string(),
+            strategy: String::new(),
+        }];
+        for n in PHASE_SEED {
+            let phase = format!("main/plan.phase-{n:02}");
+            records.push(Record::PlanPhase {
+                fqn: phase.clone(),
+                number: n,
+                title: format!("P{n} phase"),
+                deliverable: format!("Phase {n} deliverable"),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            });
+            records.push(Record::Contains {
+                from: "main/plan".to_string(),
+                to: phase.clone(),
+                properties: layers::NodeProperties::default(),
+            });
+            for k in TASK_SEED {
+                let task = format!("main/plan.phase-{n:02}.task-{k}");
+                records.push(Record::Task {
+                    fqn: task.clone(),
+                    title: format!("P{n} task {k}"),
+                    status: "pending".to_string(),
+                });
+                records.push(Record::Contains {
+                    from: phase.clone(),
+                    to: task,
+                    properties: layers::NodeProperties::default(),
+                });
+            }
+        }
+        let store = specs::plan_jsonl_path(&repo.apg_root(), "main");
+        specs::write_jsonl(&store, &records).unwrap();
+
+        let render = || {
+            let out = testutil::spawn_apg(&["plan", "render", "main", "--out", "-"], &repo.root);
+            assert!(
+                out.status.success(),
+                "render must succeed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        // The `## Phase <n> [unreviewed]` section headings' numeric order, by
+        // their position in the document.
+        let phase_order = |stdout: &str| -> Vec<u32> {
+            let mut positioned: Vec<(usize, u32)> = (1..=12u32)
+                .map(|n| {
+                    let needle = format!("## Phase {n} [unreviewed]");
+                    let at = stdout.find(needle.as_str()).unwrap_or_else(|| {
+                        panic!("render must carry the `{needle}` section:\n{stdout}")
+                    });
+                    (at, n)
+                })
+                .collect();
+            positioned.sort_unstable_by_key(|(at, _)| *at);
+            positioned.into_iter().map(|(_, n)| n).collect()
+        };
+        // The phase table's first column, in row order.
+        let table_phase_order = |stdout: &str| -> Vec<String> {
+            stdout
+                .lines()
+                .filter(|l| l.starts_with("| "))
+                .skip(1)
+                .filter_map(|l| l.split('|').nth(1))
+                .map(|cell| cell.trim().to_string())
+                .collect()
+        };
+        // Every rendered task line's FQN, in document order.
+        let task_fqns = |stdout: &str| -> Vec<String> {
+            stdout
+                .lines()
+                .filter_map(|l| l.strip_prefix("- [ ] `"))
+                .filter_map(|rest| rest.split('`').next().map(str::to_string))
+                .collect()
+        };
+
+        let expected_phases: Vec<u32> = (1..=12u32).collect();
+        let expected_table: Vec<String> = expected_phases.iter().map(u32::to_string).collect();
+        let expected_tasks: Vec<String> = (1..=12u32)
+            .flat_map(|n| (1..=12u32).map(move |k| format!("main/plan.phase-{n:02}.task-{k}")))
+            .collect();
+
+        let first = render();
+        assert_eq!(
+            phase_order(&first),
+            expected_phases,
+            "phase sections must follow numeric order (Phase 10 after Phase 9):\n{first}"
+        );
+        assert_eq!(
+            table_phase_order(&first),
+            expected_table,
+            "the phase table must follow numeric order too:\n{first}"
+        );
+        assert_eq!(
+            task_fqns(&first),
+            expected_tasks,
+            "each phase's tasks must follow numeric order (task-10 after task-9):\n{first}"
+        );
+
+        // An in-place metadata update — never a reorder.
+        for r in &mut records {
+            match r {
+                Record::PlanPhase {
+                    fqn,
+                    title,
+                    deliverable,
+                    ..
+                } if fqn.as_str() == "main/plan.phase-03" => {
+                    *title = "P3 phase (updated)".to_string();
+                    *deliverable = "Phase 3 deliverable (updated)".to_string();
+                }
+                Record::Task { fqn, title, .. } if fqn.as_str() == "main/plan.phase-03.task-3" => {
+                    *title = "P3 task 3 (updated)".to_string();
+                }
+                _ => {}
+            }
+        }
+        specs::write_jsonl(&store, &records).unwrap();
+
+        let after = render();
+        assert_eq!(
+            phase_order(&after),
+            expected_phases,
+            "an in-place update must never reorder the phase sections:\n{after}"
+        );
+        assert_eq!(
+            table_phase_order(&after),
+            expected_table,
+            "an in-place update must never reorder the phase table:\n{after}"
+        );
+        assert_eq!(
+            task_fqns(&after),
+            expected_tasks,
+            "an in-place update must never reorder a phase's tasks:\n{after}"
+        );
+        for needle in [
+            "| 3 | pending | none | plan | Phase 3 deliverable (updated) |  |  |",
+            "- [ ] `main/plan.phase-03.task-3` — P3 task 3 (updated)",
+        ] {
+            assert!(
+                after.contains(needle),
+                "the updated metadata must render in place (`{needle}`):\n{after}"
+            );
+        }
+
+        testutil::remove(&repo);
+    }
+
     /// E2E, half (a): `apg plan verify` stays branch-scoped —
     /// on the main checkout it refuses through the `require_membership` inside
     /// `plan_verify_at` (which precedes `load_plan`), naming the branch framing

@@ -1,11 +1,14 @@
-// Unit tests for the plan-task listing Cypher and page verdict (`tasksQuery`
-// and `tasksPageNotice` in `opencode-suite/tools/apg_plan_tasks.ts`) and the
-// phase `--satisfies`/`--prereq` forwarding (`appendSatisfies`/`appendPrereq`
-// in `opencode-suite/tools/apg_plan_add.ts`). Pure string/row/argument
+// Unit tests for the plan-task listing Cypher, numeric row order and page
+// verdict (`tasksQuery`, `sortTasksByIndex` and `tasksPageNotice` in
+// `opencode-suite/tools/apg_plan_tasks.ts`), the overview's phases query
+// (`phasesQuery` in `opencode-suite/tools/apg_plan.ts`) and the phase
+// `--satisfies`/`--prereq` forwarding (`appendSatisfies`/`appendPrereq` in
+// `opencode-suite/tools/apg_plan_add.ts`). Pure string/row/argument
 // composition — no database, no subprocess — so plain `bun test` runs them.
 import { test, expect } from "bun:test"
 
-import { tasksQuery, tasksPageNotice } from "../tools/apg_plan_tasks.ts"
+import { sortTasksByIndex, tasksQuery, tasksPageNotice } from "../tools/apg_plan_tasks.ts"
+import { phasesQuery } from "../tools/apg_plan.ts"
 import { appendPrereq, appendSatisfies } from "../tools/apg_plan_add.ts"
 
 /// The single WHERE clause of the composed query, from ` WHERE ` to the
@@ -18,23 +21,84 @@ function whereClause(query: string): string {
   return query.slice(start + "WHERE ".length, end).trim()
 }
 
-test("a supplied status joins the phase-prefix predicate in the one WHERE ahead of ORDER BY/LIMIT", () => {
-  const query = tasksQuery("proj", "done", 25)
+test("a supplied status joins the phase-prefix predicate in the one WHERE, and the query carries no ORDER BY/LIMIT tail", () => {
+  const query = tasksQuery("proj", "done")
 
   expect(whereClause(query)).toBe("pp.fqn STARTS WITH 'proj/plan.' AND t.status = 'done'")
   // One WHERE only: the status predicate is not a post-query filter.
   expect(query.split("WHERE ")).toHaveLength(2)
-  expect(query.indexOf("t.status = 'done'")).toBeLessThan(query.indexOf("ORDER BY t.fqn LIMIT 25"))
-  expect(query.endsWith("ORDER BY t.fqn LIMIT 25")).toBe(true)
+  // The full filtered set is returned; the caller sorts it and applies the limit.
+  expect(query.includes("ORDER BY")).toBe(false)
+  expect(query.includes("LIMIT")).toBe(false)
 })
 
 test("an unfiltered query omits the status predicate entirely", () => {
-  const query = tasksQuery("proj", undefined, 500)
+  const query = tasksQuery("proj", undefined)
 
   expect(query.includes("t.status =")).toBe(false)
   expect(whereClause(query)).toBe("pp.fqn STARTS WITH 'proj/plan.'")
   expect(query.split("WHERE ")).toHaveLength(2)
-  expect(query.endsWith("ORDER BY t.fqn LIMIT 500")).toBe(true)
+  expect(query.includes("ORDER BY")).toBe(false)
+  expect(query.includes("LIMIT")).toBe(false)
+})
+
+/// One task-listing data row (`pp.fqn, t.fqn, t.title, t.status, a.fqn, c.fqn`).
+function taskRow(phase: number, task: number): string[] {
+  const phaseFqn = `proj/plan.phase-${String(phase).padStart(2, "0")}`
+  return [phaseFqn, `${phaseFqn}.task-${task}`, `task ${task}`, "pending", "agent.a", "solution.component.c"]
+}
+
+test("rows sort numerically by phase then task index, independent of the input row order and with task-10 after task-9", () => {
+  const rows = [
+    taskRow(10, 2),
+    taskRow(9, 10),
+    taskRow(2, 1),
+    taskRow(10, 1),
+    taskRow(9, 2),
+  ]
+
+  const sorted = sortTasksByIndex(rows)
+
+  expect(sorted).toEqual([
+    taskRow(2, 1),
+    taskRow(9, 2),
+    taskRow(9, 10),
+    taskRow(10, 1),
+    taskRow(10, 2),
+  ])
+  // Each row moves whole (columns stay together); the input is not mutated.
+  expect(sorted[1][2]).toBe("task 2")
+  expect(rows.map((row) => row[1])).toEqual([
+    "proj/plan.phase-10.task-2",
+    "proj/plan.phase-09.task-10",
+    "proj/plan.phase-02.task-1",
+    "proj/plan.phase-10.task-1",
+    "proj/plan.phase-09.task-2",
+  ])
+})
+
+test("an unparseable phase FQN throws the named error naming it, never sorting it last", () => {
+  const bad = ["proj/plan.phase-x", "proj/plan.phase-01.task-1", "t", "pending", "a", "c"]
+
+  expect(() => sortTasksByIndex([taskRow(1, 1), bad])).toThrow(
+    "plan phase FQN `proj/plan.phase-x` has no numeric phase index",
+  )
+})
+
+test("an unparseable task FQN throws the named error naming it, never sorting it last", () => {
+  // Both rows share a phase, so the comparator reaches the task index.
+  const bad = ["proj/plan.phase-01", "proj/plan.phase-01.task-x", "t", "pending", "a", "c"]
+
+  expect(() => sortTasksByIndex([taskRow(1, 1), bad])).toThrow(
+    "plan task FQN `proj/plan.phase-01.task-x` has no numeric task index",
+  )
+})
+
+test("the overview's phases query orders numerically by the INT64 phase number, never by store or FQN order", () => {
+  const query = phasesQuery()
+
+  expect(query.endsWith("ORDER BY pp.number")).toBe(true)
+  expect(query.includes("ORDER BY pp.fqn")).toBe(false)
 })
 
 /// `n` data rows (the CSV header is already stripped before the verdict).

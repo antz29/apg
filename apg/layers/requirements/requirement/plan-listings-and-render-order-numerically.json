@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-listings-and-render-order-numerically",
+  "body": "The plan's listing and render surfaces present phases and each phase's tasks in numeric index order, parsing the index from the FQN rather than store order or zero padding, so editing a phase or task leaves its position unchanged.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    }
+  ]
+}

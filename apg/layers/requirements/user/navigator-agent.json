@@ -639,6 +639,11 @@
       "kind": "requires",
       "target": "requirements.requirement.navigator-rebase-continue-is-non-interactive",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-listings-and-render-order-numerically",
+      "properties": {}
     }
   ],
   "in": []
