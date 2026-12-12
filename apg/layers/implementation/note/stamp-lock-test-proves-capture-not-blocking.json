@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "stamp-lock-test-proves-capture-not-blocking",
+  "body": "The stamp e2e lock test asserts that `append` takes `artifacts::acquire_spec_lock` (the lock file appears only after an append), not that a concurrent same-process append blocks: the lock is reentrant per lock path across the whole process, so a second in-process acquisition shares the held fd and never blocks, while cross-process blocking is covered by the node-command e2e suite; upgrade to a spawned-child blocking assertion if lock serialisation ever becomes per-thread or per-path.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/stamp_store_e2e.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

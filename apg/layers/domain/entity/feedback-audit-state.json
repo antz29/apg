@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "feedback-audit-state",
+  "body": "The folded state of one feedback item in the audit log: the item's identity, its concerned SHA, and whether it is open or terminal.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.feedback-audit-status",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "layer": "requirements",
+  "type": "user",
+  "name": "stamp-signer",
+  "body": "The reviewer or agent that issues a named stamp over a commit's SHA and signs it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-events-name-the-sha-they-concern",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-log-appends-under-the-durable-write-lock",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-log-dumps-before-project-delete",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-feedback-lifecycle-is-appended-events",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

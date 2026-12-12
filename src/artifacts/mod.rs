@@ -17,6 +17,7 @@ use std::collections::HashMap;
 pub mod db;
 pub mod merge;
 pub mod project;
+pub mod stamp;
 
 pub use db::*;
 pub use merge::*;

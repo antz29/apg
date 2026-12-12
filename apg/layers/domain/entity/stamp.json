@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "stamp",
+  "body": "A named, signed assertion about a commit, folded from a stamp-issued event into a valid stamp for its SHA.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.stamp-signer",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    }
+  ]
+}

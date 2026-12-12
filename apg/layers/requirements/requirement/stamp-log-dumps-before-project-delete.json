@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-log-dumps-before-project-delete",
+  "body": "`apg project delete` can dump the in-flight log to stdout before the worktree and branch are removed.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.stamp-signer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.change-set-log-dump",
+      "properties": {}
+    }
+  ]
+}

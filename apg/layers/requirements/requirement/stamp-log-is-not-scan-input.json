@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-log-is-not-scan-input",
+  "body": "Files under the top-level `apg/` layout, merged logs included, are pruned from the scan and produce no graph node.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.change-set-log-publishing",
+      "properties": {}
+    }
+  ]
+}

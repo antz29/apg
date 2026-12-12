@@ -311,6 +311,41 @@
       "kind": "contains",
       "target": "solution.component.layout-version-gate",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.feedback-event-recorder",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.stamp-event-store",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.audit-state-fold",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.change-set-log-serialiser",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.merge-log-staging",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.log-freshness-exclusion",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.project-delete-log-dump",
+      "properties": {}
     }
   ],
   "in": [

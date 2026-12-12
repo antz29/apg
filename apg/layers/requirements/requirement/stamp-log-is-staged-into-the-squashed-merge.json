@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-log-is-staged-into-the-squashed-merge",
+  "body": "The serialised log is staged into the single squashed merge tree before its commit, so it lands inside that one commit and never a second one.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.change-set-log-publishing",
+      "properties": {}
+    }
+  ]
+}

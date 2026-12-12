@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-log-serialises-to-a-tracked-log-at-merge",
+  "body": "A merge writes the in-flight log to `apg/logs/<changeset>.log` as one JSON event per line, and the file is tracked with the change-set.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.change-set-log-publishing",
+      "properties": {}
+    }
+  ]
+}

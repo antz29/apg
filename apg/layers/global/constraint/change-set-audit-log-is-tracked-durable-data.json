@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "change-set-audit-log-is-tracked-durable-data",
+  "body": "A landed change-set's audit log is tracked repository data at `apg/logs/**` that persists after its branch and worktree are removed, while the in-flight log lives in the transient `apg/.trans` store.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

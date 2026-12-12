@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "stamp-store-opens-before-lock",
+  "body": "`StampStore` opens the redb handle before `append` takes the durable-write flock (`artifacts::acquire_spec_lock`), which guards only the read-insert-commit span, mirroring the ungated `registry` precedent; upgrade by opening the handle under the lock if cross-process redb open ordering ever contends.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.store.StampStore",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

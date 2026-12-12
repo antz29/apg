@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-log-appends-under-the-durable-write-lock",
+  "body": "Event append is the log's only mutation and runs under the worktree's existing durable write lock, so concurrent writers queue instead of interleaving.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.stamp-signer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-log-recording",
+      "properties": {}
+    }
+  ]
+}

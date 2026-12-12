@@ -15,10 +15,11 @@
 //! unlanded and retryable.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
+use crate::artifacts::stamp::{serialise::serialise_log, store::StampStore};
 use crate::artifacts::{ArtifactDb, parse_args};
 use crate::git;
 use crate::layers::{self, NodeFile};
@@ -287,17 +288,29 @@ pub fn project_merge_at(
     } else {
         None
     };
-    land_squashed_merge(
-        &repo,
-        &head_commit,
-        &their,
-        name,
-        default,
-        &wt_dir,
-        landed_completion
-            .as_ref()
-            .map(|(path, markdown)| (path.as_path(), *markdown)),
-    )?;
+    // The change-set log: the branch worktree's in-flight stamp/feedback event
+    // log, rendered JSONL, landed beside the completion. A missing store (or an
+    // empty one) stages nothing, so no empty log file is ever committed. The log
+    // is always tracked: it is appended to the staged set unconditionally, never
+    // gated on `path_is_ignored` — that gate belongs to the backlog item's
+    // durable/local mode alone. The store is opened only here, on the success
+    // path past every refusal.
+    let log_rel = PathBuf::from(specs::LAYOUT)
+        .join("logs")
+        .join(format!("{name}.log"));
+    let log_text = match StampStore::open(&wt_apg)? {
+        Some(store) => serialise_log(&store.events()?),
+        None => String::new(),
+    };
+    let mut staged: Vec<(&Path, &str)> = landed_completion
+        .as_ref()
+        .map(|(path, markdown)| (path.as_path(), *markdown))
+        .into_iter()
+        .collect();
+    if !log_text.is_empty() {
+        staged.push((log_rel.as_path(), log_text.as_str()));
+    }
+    land_squashed_merge(&repo, &head_commit, &their, name, default, &wt_dir, &staged)?;
 
     // Main rebuild: a forced, full-load scan on main, and it is unconditional —
     // every change-set (a spec-only one included) takes this same rebuild, with
@@ -396,11 +409,11 @@ pub fn project_merge_at(
 /// commit**: compute the merged tree with [`git2::Repository::merge_commits`]
 /// (a conflict is a hard refusal), refuse when that tree equals the default
 /// branch's tree (the change-set is already landed, so a commit would be an
-/// empty duplicate), optionally stage the completed backlog item into the same
+/// empty duplicate), write each staged path's blob and index entry into the same
 /// merged index, then commit the tree with the pre-merge tip (`head_commit`) as
 /// its **single parent** and force the checkout to follow. Never moves the
 /// branch ref as a fast-forward and never creates a two-parent commit, so every
-/// change-set is one commit on the default branch — the completion included.
+/// change-set is one commit on the default branch — every staged path included.
 fn land_squashed_merge(
     repo: &git2::Repository,
     head_commit: &git2::Commit<'_>,
@@ -408,7 +421,7 @@ fn land_squashed_merge(
     name: &str,
     default: &str,
     wt_dir: &Path,
-    completion: Option<(&Path, &str)>,
+    staged: &[(&Path, &str)],
 ) -> anyhow::Result<()> {
     let mut index = repo.merge_commits(head_commit, their, None)?;
     if index.has_conflicts() {
@@ -416,7 +429,7 @@ fn land_squashed_merge(
             "refused: merging `{name}` into `{default}` conflicts. Fix: resolve the conflicts manually (`git status` shows them), commit the merge, then re-run `apg project merge {name}` (or rebase `{name}` onto `{default}` first)."
         );
     }
-    // Tree equality is judged on the pure merged tree, before the completion is
+    // Tree equality is judged on the pure merged tree, before anything is
     // staged, so an already-landed change-set still refuses rather than landing
     // a commit that only marks the item done.
     if index.write_tree_to(repo)? == head_commit.tree_id() {
@@ -425,13 +438,12 @@ fn land_squashed_merge(
             wt_dir.display()
         );
     }
-    // Stage the terminal backlog item into the same merged index before the
-    // tree is written, so the item reaches `done` with `reason: merged` in this
-    // one squashed commit — never a second commit. The blob is written into the
-    // repository and the merged (bare, in-memory) index gains the entry; the
-    // index is not repository-attached, so the blob is written explicitly
-    // rather than through `Index::add_frombuffer`.
-    if let Some((path, markdown)) = completion {
+    // Stage each path into the same merged index before the tree is written, so
+    // it reaches the one squashed commit — never a second commit. The blob is
+    // written into the repository and the merged (bare, in-memory) index gains
+    // the entry; the index is not repository-attached, so the blob is written
+    // explicitly rather than through `Index::add_frombuffer`.
+    for (path, text) in staged {
         let entry = git2::IndexEntry {
             ctime: git2::IndexTime::new(0, 0),
             mtime: git2::IndexTime::new(0, 0),
@@ -440,8 +452,8 @@ fn land_squashed_merge(
             mode: 0o100644,
             uid: 0,
             gid: 0,
-            file_size: markdown.len() as u32,
-            id: repo.blob(markdown.as_bytes())?,
+            file_size: text.len() as u32,
+            id: repo.blob(text.as_bytes())?,
             flags: 0,
             flags_extended: 0,
             path: path.to_string_lossy().replace('\\', "/").into_bytes(),

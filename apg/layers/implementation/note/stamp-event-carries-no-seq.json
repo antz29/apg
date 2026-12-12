@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "stamp-event-carries-no-seq",
+  "body": "`StampEvent` carries no `seq` — the store assigns it at append and `StampStore::events` yields `(seq, event)` pairs, so a consumer that serialises an event alone loses the sequence number — and each feedback variant carries its item identity as one `<project>/feedback-<n>` string rather than split project/number fields; upgrade by embedding the seq or decomposing the identity if a consumer needs either without the store's pairing.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.event.StampEvent",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

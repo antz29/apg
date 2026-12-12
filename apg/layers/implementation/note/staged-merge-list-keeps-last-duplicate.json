@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "staged-merge-list-keeps-last-duplicate",
+  "body": "`land_squashed_merge` writes each `(path, text)` in its `staged` slice with mode `100644` and no uniqueness check, so a duplicated path silently keeps the last blob written; upgrade to reject duplicate paths (or merge their content) if a caller ever passes overlapping targets.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.merge.land_squashed_merge",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

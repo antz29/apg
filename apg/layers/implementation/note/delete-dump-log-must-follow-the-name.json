@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "delete-dump-log-must-follow-the-name",
+  "body": "`apg project delete` parses `--dump-log` through the greedy `parse_args`, so the flag must follow the project name (`delete <name> [--dump-log]`); a flag-first or value-taking form would make the parser swallow the following token as the flag's value and refuse with the usage line — upgrade to a positional-aware parser if flag-first ordering or value-carrying flags are ever needed there.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.delete.project_delete",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

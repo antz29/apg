@@ -3,24 +3,26 @@
 use std::path::Path;
 
 use crate::artifacts::parse_args;
+use crate::artifacts::stamp::{serialise::serialise_log, store::StampStore};
 use crate::git;
 use crate::specs;
 
 use super::{require_apg_root, validate_project_name};
 
-/// `apg project delete <name>` — the explicit abandon act for a project that
-/// is NOT merged. Refuses (naming the actual state + one fix command) unless
-/// deleting the branch is safe; on success removes the project's worktree at
-/// `<main>/apg/.worktrees/<name>` and deletes `refs/heads/<name>` via the
-/// shared project helpers. Discarding the branch's commits is the point —
-/// delete does NOT require the branch to be merged.
+/// `apg project delete <name> [--dump-log]` — the explicit abandon act for a
+/// project that is NOT merged. Refuses (naming the actual state + one fix
+/// command) unless deleting the branch is safe; on success removes the
+/// project's worktree at `<main>/apg/.worktrees/<name>` and deletes
+/// `refs/heads/<name>` via the shared project helpers. Discarding the branch's
+/// commits is the point — delete does NOT require the branch to be merged.
 pub(crate) fn project_delete(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(name) = p.positional.first() else {
-        anyhow::bail!("usage: apg project delete <name>");
+        anyhow::bail!("usage: apg project delete <name> [--dump-log]");
     };
+    let dump_log = p.has("dump-log");
     let apg_root = require_apg_root()?;
-    project_delete_at(&apg_root, name)?;
+    project_delete_at_with(&apg_root, name, dump_log)?;
     println!(
         "Deleted project `{name}`: removed its worktree and deleted branch `{name}` (its commits were discarded)."
     );
@@ -44,6 +46,23 @@ pub(crate) fn project_delete(args: &[String]) -> anyhow::Result<()> {
 /// `git::delete_branch` remove the project and its registry row is removed
 /// best-effort; the default branch and the main checkout are never touched.
 pub fn project_delete_at(main_apg_root: &Path, name: &str) -> anyhow::Result<()> {
+    project_delete_at_with(main_apg_root, name, false)
+}
+
+/// [`project_delete_at`] with the change-set log dumped to stdout first.
+///
+/// Identical delete sequence: the same refusal preflight, the worktree's
+/// blocking lock, and the clean-tree check. When `dump_log` is true and every
+/// refusal has passed, the worktree's in-flight stamp/feedback event log is
+/// opened read-only (a missing store is an empty log and is never created),
+/// rendered with [`serialise_log`] and printed as JSONL immediately before the
+/// worktree and branch are removed — the last point at which the log exists.
+/// An empty or missing log prints nothing; a refused delete dumps nothing.
+pub fn project_delete_at_with(
+    main_apg_root: &Path,
+    name: &str,
+    dump_log: bool,
+) -> anyhow::Result<()> {
     let identity = git::repo_identity(main_apg_root)?;
     if identity.is_worktree {
         anyhow::bail!(
@@ -126,6 +145,14 @@ pub fn project_delete_at(main_apg_root: &Path, name: &str) -> anyhow::Result<()>
             "refused: the project worktree has tracked uncommitted changes — deleting the project would discard them (the branch's commits are already the abandon act; this would destroy work not in any commit). Fix: commit or stash them (`git status` inside {}), then re-run `apg project delete {name}`.",
             wt_dir.display()
         );
+    }
+
+    // Every refusal has passed, so the project is about to be destroyed: dump
+    // the worktree's change-set log now, immediately before the removal. The
+    // store is opened read-only and a missing log is empty — delete never
+    // creates one — and an empty log prints nothing.
+    if dump_log && let Some(store) = StampStore::open(&wt_apg)? {
+        print!("{}", serialise_log(&store.events()?));
     }
 
     // The branch may be unmerged — delete is the explicit abandon path and

@@ -1,0 +1,45 @@
+{
+  "layer": "requirements",
+  "type": "stakeholder",
+  "name": "change-set-auditor",
+  "body": "A person or team that audits a landed change-set, reading its tracked event log to confirm which stamps and feedback decisions accompanied the change.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-log-is-append-only",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-log-orders-events-by-a-monotonic-sequence",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-state-is-a-deterministic-fold",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-log-serialises-to-a-tracked-log-at-merge",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-log-is-not-scan-input",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-log-joins-the-freshness-exclusion",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-log-is-staged-into-the-squashed-merge",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

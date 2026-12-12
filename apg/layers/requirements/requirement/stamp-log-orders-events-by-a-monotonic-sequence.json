@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-log-orders-events-by-a-monotonic-sequence",
+  "body": "Every appended event carries a strictly increasing sequence number assigned at append, so the log has one total order independent of timestamps.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-log-recording",
+      "properties": {}
+    }
+  ]
+}

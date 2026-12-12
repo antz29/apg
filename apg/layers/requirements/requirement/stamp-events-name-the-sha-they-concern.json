@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-events-name-the-sha-they-concern",
+  "body": "Every stamp and feedback event names the commit SHA it concerns, and a stamp-issued event also names the stamp and its signer.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.stamp-signer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-log-recording",
+      "properties": {}
+    }
+  ]
+}

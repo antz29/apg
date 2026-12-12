@@ -6,6 +6,9 @@
 mod common;
 
 use apg::artifacts;
+use apg::artifacts::stamp::event::{StampEvent, record_event};
+use apg::artifacts::stamp::serialise::serialise_log;
+use apg::artifacts::stamp::store::StampStore;
 use apg::git;
 use apg::layers::{self, InEdge, NodeFile, OutEdge};
 use apg::plan_cmd;
@@ -1095,6 +1098,22 @@ fn assert_project_gone(repo: &testutil::Repo, name: &str) {
         !repo.project_worktree_dir(name).exists(),
         "project `{name}` worktree dir must be removed"
     );
+}
+
+/// Spawns `apg project delete <name> [--dump-log]` as a real CLI child from the
+/// main checkout (delete is a main-checkout operation), capturing its output.
+/// An isolated `HOME` keeps the child off the developer's global config — the
+/// same form the other spawned-delete case uses.
+fn spawn_project_delete(repo: &testutil::Repo, name: &str, dump_log: bool) -> std::process::Output {
+    let home = repo.root.join("home");
+    let mut args = vec!["project", "delete", name];
+    if dump_log {
+        args.push("--dump-log");
+    }
+    testutil::ApgCommand::new(&args)
+        .cwd(&repo.root)
+        .env("HOME", home.to_str().unwrap())
+        .output()
 }
 
 fn git2_repo_test(repo: &testutil::Repo) -> git2::Repository {
@@ -5884,6 +5903,205 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    // ------------------------------------------------------------------
+    // phase-04 (e2e): `apg project delete <name> --dump-log` prints the
+    // worktree's in-flight change-set events (one JSON object per line,
+    // ascending seq) to stdout BEFORE the `Deleted project` summary and before
+    // the worktree/branch are removed; the flag is opt-in, and a missing or
+    // empty store prints nothing (and never errors).
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/spawned apg); run via cargo test-e2e"]
+    fn delete_dumps_the_change_set_log_before_the_summary() {
+        let repo = Repo::new("del-dump-log");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        let wt = repo.start_project("dumped");
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // Seed the branch worktree's in-flight log with two events, then drop
+        // the write handle before the spawned delete opens it read-only.
+        let expected = {
+            let store = StampStore::create(&wt_apg).unwrap();
+            record_event(
+                &store,
+                &StampEvent::StampIssued {
+                    sha: repo.head_sha(),
+                    name: "sign-off".into(),
+                    signer: "alice".into(),
+                },
+            )
+            .unwrap();
+            record_event(
+                &store,
+                &StampEvent::FeedbackOpened {
+                    sha: repo.head_sha(),
+                    feedback: "dumped/feedback-1".into(),
+                },
+            )
+            .unwrap();
+            serialise_log(&store.events().unwrap())
+        };
+
+        let out = spawn_project_delete(&repo, "dumped", true);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "delete --dump-log must succeed: {stderr}"
+        );
+
+        // The event lines precede the `Deleted project` summary.
+        let lines: Vec<&str> = stdout.lines().collect();
+        let summary = lines
+            .iter()
+            .position(|l| l.starts_with("Deleted project `dumped`"))
+            .unwrap_or_else(|| panic!("the Deleted project summary is missing: {stdout}"));
+        let event_lines = &lines[..summary];
+        // Exactly the seeded events, one JSON object per line, before the
+        // summary.
+        let rendered: String = event_lines.iter().map(|l| format!("{l}\n")).collect();
+        assert_eq!(
+            rendered, expected,
+            "stdout event lines are the seeded log, before the summary: {stdout}"
+        );
+        // Ascending seq, each line one JSON object, fields preserved.
+        let seqs: Vec<u64> = event_lines
+            .iter()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l)
+                    .unwrap_or_else(|e| panic!("event line is one JSON object `{l}`: {e}"));
+                v["seq"]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("event line carries a seq: `{l}`"))
+            })
+            .collect();
+        assert_eq!(
+            seqs,
+            vec![1, 2],
+            "events are in ascending seq order: {stdout}"
+        );
+        assert!(
+            event_lines[0].contains("\"kind\":\"stamp-issued\"")
+                && event_lines[0].contains("\"name\":\"sign-off\"")
+                && event_lines[0].contains("\"signer\":\"alice\""),
+            "the stamp-issued event is preserved: {stdout}"
+        );
+        assert!(
+            event_lines[1].contains("\"kind\":\"feedback-opened\"")
+                && event_lines[1].contains("\"feedback\":\"dumped/feedback-1\""),
+            "the feedback-opened event is preserved: {stdout}"
+        );
+
+        // The worktree and branch are removed afterwards.
+        assert_project_gone(&repo, "dumped");
+        assert!(!wt.exists(), "the deleted worktree dir must be removed");
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/spawned apg); run via cargo test-e2e"]
+    fn delete_without_the_dump_flag_prints_no_event_lines() {
+        let repo = Repo::new("del-no-dump");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        let wt = repo.start_project("quiet");
+        // A store WITH events that must stay silent without the flag.
+        {
+            let store = StampStore::create(&wt.join(specs::LAYOUT)).unwrap();
+            record_event(
+                &store,
+                &StampEvent::StampIssued {
+                    sha: repo.head_sha(),
+                    name: "sign-off".into(),
+                    signer: "alice".into(),
+                },
+            )
+            .unwrap();
+        }
+
+        let out = spawn_project_delete(&repo, "quiet", false);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "plain delete must succeed: {stderr}");
+        assert!(
+            stdout.contains("Deleted project `quiet`"),
+            "the summary is still printed: {stdout}"
+        );
+        assert!(
+            !stdout.contains("\"kind\":\"stamp-issued\"")
+                && !stdout.lines().any(|l| l.trim_start().starts_with('{')),
+            "no event lines appear without --dump-log: {stdout}"
+        );
+        assert_project_gone(&repo, "quiet");
+        assert!(!wt.exists(), "the deleted worktree dir must be removed");
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/spawned apg); run via cargo test-e2e"]
+    fn delete_dump_log_with_a_missing_or_empty_store_prints_nothing() {
+        let repo = Repo::new("del-dump-empty");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+
+        // A project whose worktree never created a stamp store: `--dump-log`
+        // finds nothing to open and prints no events (and no error).
+        let wt_missing = repo.start_project("missing");
+        let out = spawn_project_delete(&repo, "missing", true);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "a missing store must not error: {stderr}"
+        );
+        assert!(stdout.contains("Deleted project `missing`"), "{stdout}");
+        assert!(
+            !stdout.lines().any(|l| l.trim_start().starts_with('{')),
+            "a missing store prints no event lines: {stdout}"
+        );
+        assert_project_gone(&repo, "missing");
+        assert!(
+            !wt_missing.exists(),
+            "the deleted worktree dir must be removed"
+        );
+
+        // A project with an empty store (created, no events appended): the same
+        // no-output, no-error outcome.
+        let wt_empty = repo.start_project("empty");
+        let _ = StampStore::create(&wt_empty.join(specs::LAYOUT)).unwrap();
+        let out = spawn_project_delete(&repo, "empty", true);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "an empty store must not error: {stderr}"
+        );
+        assert!(stdout.contains("Deleted project `empty`"), "{stdout}");
+        assert_eq!(
+            stdout.lines().count(),
+            1,
+            "an empty store prints only the summary: {stdout}"
+        );
+        assert_project_gone(&repo, "empty");
+        assert!(
+            !wt_empty.exists(),
+            "the deleted worktree dir must be removed"
+        );
+
+        testutil::remove(&repo);
+    }
+
     /// A SPEC-ONLY `apg project
     /// merge` — no code change at all — must land the merged authored
     /// node/edge rows in main's `db.lbug`: the rebuild's one landing artifact,
@@ -9895,6 +10113,158 @@ mod e2e {
         assert!(
             repo.is_clean(),
             "the completed local item stays gitignored, leaving main clean"
+        );
+        assert_project_gone(&repo, "foo");
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // phase-03 task-5 (e2e): the change-set log is always tracked. A merge in
+    // LOCAL backlog mode stages the branch worktree's rendered
+    // `apg/logs/<name>.log` into the squashed landing commit even though the
+    // gitignored `apg/backlog/<name>.md` item is not staged — the log's
+    // tracking is independent of the backlog's durability mode.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_lands_the_rendered_log_in_local_mode_while_the_item_stays_untracked() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-log-local");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // A real branch commit (the plan store is gitignored): the layers write
+        // plus a verify-passing plan over the claimed scanned code.
+        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
+        write_plan(
+            &wt_apg,
+            &plan_path,
+            "foo",
+            &[
+                Record::Plan {
+                    fqn: "foo/plan".into(),
+                    title: "Foo plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the staged change-set log".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "foo/plan".into(),
+                    to: "foo/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "foo/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".into(),
+                    title: "touch go.fixture.mod.Store".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Store".into(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // Seed the branch worktree's in-flight log with two events; the expected
+        // landed blob is its JSONL rendering, in seq order. Drop the write
+        // handle before the merge opens the store read-only.
+        let expected = {
+            let store = StampStore::create(&wt_apg).unwrap();
+            record_event(
+                &store,
+                &StampEvent::StampIssued {
+                    sha: repo.head_sha(),
+                    name: "sign-off".into(),
+                    signer: "alice".into(),
+                },
+            )
+            .unwrap();
+            record_event(
+                &store,
+                &StampEvent::FeedbackOpened {
+                    sha: repo.head_sha(),
+                    feedback: "foo/feedback-1".into(),
+                },
+            )
+            .unwrap();
+            serialise_log(&store.events().unwrap())
+        };
+
+        let main_tip = repo.head_sha();
+        project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
+
+        // Exactly one squashed landing commit on the default branch, whose
+        // single parent is the pre-merge tip.
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let landed = main_repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(landed.parent_count(), 1);
+        assert_eq!(landed.parent(0).unwrap().id().to_string(), main_tip);
+
+        // The landing commit's tree carries the log at `apg/logs/foo.log`,
+        // byte-equal to the rendered events — one JSON object per line, in
+        // ascending seq order, newline-terminated.
+        let tree = landed.tree().unwrap();
+        let log_rel = format!("{}/logs/foo.log", specs::LAYOUT);
+        let log_entry = tree
+            .get_path(Path::new(&log_rel))
+            .unwrap_or_else(|e| panic!("{log_rel} must be in the merged commit tree: {e}"));
+        let log_blob = main_repo.find_blob(log_entry.id()).unwrap();
+        let log_text = std::str::from_utf8(log_blob.content()).unwrap();
+        assert_eq!(log_text, expected, "the log is the rendered event JSONL");
+        assert!(log_text.ends_with('\n'), "the log is newline-terminated");
+        assert_eq!(log_text.lines().count(), 2, "one line per event");
+        for line in log_text.lines() {
+            serde_json::from_str::<serde_json::Value>(line)
+                .unwrap_or_else(|e| panic!("log line is one JSON object: {line}: {e}"));
+        }
+
+        // Local mode: the gitignored backlog item is NOT in the landing commit;
+        // the merge writes it `done` to the main working tree instead.
+        let item_rel = format!("{}/backlog/foo.md", specs::LAYOUT);
+        assert!(
+            tree.get_path(Path::new(&item_rel)).is_err(),
+            "the gitignored backlog item must not be staged into the merge commit"
+        );
+        let item_path = repo.apg_root().join("backlog").join("foo.md");
+        let completed = apg::backlog::BacklogItem::parse(
+            &item_path,
+            &std::fs::read_to_string(&item_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(completed.state, apg::backlog::BacklogState::Done);
+        assert!(
+            repo.is_clean(),
+            "the completed item stays gitignored, leaving main clean"
         );
         assert_project_gone(&repo, "foo");
         testutil::remove(&repo);

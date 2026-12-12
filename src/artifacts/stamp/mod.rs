@@ -1,0 +1,17 @@
+//! The change-set stamp/feedback event log.
+//!
+//! The log is append-only: one redb store in the worktree's `apg/.trans/`
+//! ([`store`]) assigns a strictly increasing `seq` at append and never edits or
+//! removes a row. [`event`] is the typed event model and its append entry point;
+//! [`fold`] is the pure deterministic fold that derives the audit state (valid
+//! stamps and open feedback) from the seq-ordered events, so there is no stored
+//! current-state record — the state is always recomputed from the log;
+//! [`serialise`] renders the log itself as JSONL for its durable record.
+
+pub mod event;
+pub mod fold;
+pub mod serialise;
+pub mod store;
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "stamp-event",
+  "body": "One immutable record in the change-set audit log, carrying a sequence number, its event kind, the SHA it concerns, and its payload.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.audit-event-kind",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.event-sequence",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    }
+  ]
+}

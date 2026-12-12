@@ -424,27 +424,41 @@ impl StatusSource for RepoStatusSource<'_> {
     }
 }
 
-/// The `/`-separated repo-relative prefix of the backlog item store. It is
-/// unmodelled content (`apg/config.json` ignores it for the scan), so the
-/// freshness content identity excludes every path under it — in both the
-/// tracked HEAD-tree fold and the working-tree status fold. Only this prefix is
-/// excluded; every other path keeps moving the key.
-const BACKLOG_PREFIX: &str = "apg/backlog";
+/// The `/`-separated repo-relative prefixes whose content the freshness
+/// content identity excludes: the backlog item store and the change-set log
+/// store. Both are unmodelled content (`apg/config.json` ignores them for the
+/// scan), so every path under them is dropped — in both the tracked HEAD-tree
+/// fold and the working-tree status fold. Only these prefixes are excluded;
+/// every other path keeps moving the key.
+const EXCLUDED_PREFIXES: &[&str] = &["apg/backlog", "apg/logs"];
 
-/// True when `path` (a `/`-separated repo-relative path) is the backlog store
-/// root or lies under it.
+/// True when `path` (a `/`-separated repo-relative path) is an excluded
+/// prefix's root or lies under it.
 fn is_backlog_path(path: &str) -> bool {
-    path == BACKLOG_PREFIX
-        || path
-            .strip_prefix(BACKLOG_PREFIX)
-            .is_some_and(|rest| rest.starts_with('/'))
+    EXCLUDED_PREFIXES.iter().any(|prefix| {
+        path == *prefix
+            || path
+                .strip_prefix(*prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
-/// Folds the non-backlog HEAD tree into `h`: every entry's path, file mode and
-/// object id, skipping the backlog subtree wholesale. A subtree the walk is not
+/// True when `path` is an excluded prefix itself or one of its ancestor
+/// directories — the only directories [`fold_tree`] opens.
+fn is_excluded_prefix_ancestor(path: &str) -> bool {
+    EXCLUDED_PREFIXES.iter().any(|prefix| {
+        *prefix == path
+            || prefix
+                .strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// Folds the HEAD tree into `h`: every entry's path, file mode and object id,
+/// skipping each excluded prefix's subtree wholesale. A subtree the walk is not
 /// descended into is folded by its object id alone (the id already captures its
-/// whole content), so only the directory chain leading to `apg/backlog` is
-/// opened. Entries are sorted by name so the digest is order-independent.
+/// whole content), so only the union of the excluded prefixes' ancestor chains
+/// is opened. Entries are sorted by name so the digest is order-independent.
 fn fold_tree(h: &mut u64, repo: &git2::Repository, tree: &git2::Tree<'_>, prefix: &str) {
     let mut entries: Vec<git2::TreeEntry<'_>> = tree.iter().collect();
     entries.sort_by(|a, b| a.name().cmp(&b.name()));
@@ -458,12 +472,9 @@ fn fold_tree(h: &mut u64, repo: &git2::Repository, tree: &git2::Tree<'_>, prefix
         if is_backlog_path(&path) {
             continue;
         }
-        // Only the backlog's ancestor chain is descended: a non-ancestor
+        // Only an excluded prefix's ancestor chain is descended: a non-ancestor
         // subtree's oid captures its whole content, so it is folded whole.
-        let is_backlog_ancestor = BACKLOG_PREFIX
-            .strip_prefix(path.as_str())
-            .is_some_and(|rest| rest.starts_with('/'));
-        if entry.kind() == Some(git2::ObjectType::Tree) && is_backlog_ancestor {
+        if entry.kind() == Some(git2::ObjectType::Tree) && is_excluded_prefix_ancestor(&path) {
             if let Ok(subtree) = entry.to_object(repo).and_then(|o| o.peel_to_tree()) {
                 fold_tree(h, repo, &subtree, &path);
             }

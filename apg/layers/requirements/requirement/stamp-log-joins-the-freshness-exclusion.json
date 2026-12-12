@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-log-joins-the-freshness-exclusion",
+  "body": "`apg/logs/**` joins `apg/backlog/**` in the freshness content-key exclusion, so a commit that changes only logs leaves the graph fresh.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.change-set-log-publishing",
+      "properties": {}
+    }
+  ]
+}

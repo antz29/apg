@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "freshness-exclusion-covers-the-tool-owned-log",
+  "body": "The scan freshness content identity excludes exactly the tool-owned `apg/backlog/**` and `apg/logs/**` prefixes from both folds, and every other path still moves the key.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

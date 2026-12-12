@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "tracked-change-set-log-holds-events-alone",
+  "body": "The tracked `apg/logs/<changeset>.log` holds the event stream alone, one JSON event per line, and never a folded stamp or feedback state, so every reader recomputes state from the events.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

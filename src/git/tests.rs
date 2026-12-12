@@ -919,4 +919,67 @@ mod unit {
             "an empty collection reproduces the pinned head-only digest"
         );
     }
+
+    /// The change-set log store shares the backlog filter: an `apg/logs/**`
+    /// entry never moves the content key, but it is still a real status entry
+    /// so it keeps the raw collection unclean. Every other path keeps folding,
+    /// and an `apg/logs-old` sibling is not under the excluded prefix.
+    #[test]
+    fn status_collection_log_entries_are_excluded_from_the_key_not_clean() {
+        let log = StatusEntry {
+            path: "apg/logs/run.jsonl".into(),
+            bits: 0x0000_0002,
+            index_oid: None,
+            content: Some(b"line".to_vec()),
+        };
+        let real = StatusEntry {
+            path: "src/lib.rs".into(),
+            bits: 0x0000_0100,
+            index_oid: Some("0123abcd".into()),
+            content: Some(b"one".to_vec()),
+        };
+        let head_only = fold_status_entries("tree", &[]).1;
+
+        let log_only = StatusCollection {
+            entries: vec![log.clone()],
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert!(
+            !log_only.is_clean(),
+            "a log entry is still a real status entry"
+        );
+        assert_eq!(
+            log_only.fold("tree"),
+            (false, head_only.clone()),
+            "a log-only collection keeps clean false yet the head-only key"
+        );
+
+        let mixed = StatusCollection {
+            entries: vec![log, real.clone()],
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert_eq!(
+            mixed.fold("tree").1,
+            fold_status_entries("tree", std::slice::from_ref(&real)).1,
+            "the log entry is dropped before the status fold"
+        );
+
+        // Only the exact `apg/logs` root prefix is excluded, not a longer
+        // sibling name.
+        let sibling = StatusCollection {
+            entries: vec![StatusEntry {
+                path: "apg/logs-old/run.jsonl".into(),
+                ..real
+            }],
+            index: Vec::new(),
+            renames: Vec::new(),
+        };
+        assert_ne!(
+            sibling.fold("tree").1,
+            head_only,
+            "an `apg/logs-old` sibling still folds"
+        );
+    }
 }

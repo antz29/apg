@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "audit-event-kind",
+  "body": "The closed set of audit event kinds: stamp-issued, feedback-opened, feedback-actioned, feedback-resolved and feedback-rejected.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.stamp-event",
+      "properties": {}
+    }
+  ]
+}

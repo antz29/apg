@@ -1,0 +1,56 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "change-set-log-publishing",
+  "body": "The capability that publishes a change-set's in-flight log as a tracked JSONL file at merge, stages it into the squashed commit, and keeps it outside the scan and the freshness key.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-log-joins-the-freshness-exclusion",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-log-is-staged-into-the-squashed-merge",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-log-serialises-to-a-tracked-log-at-merge",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-log-is-not-scan-input",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "realises",
+      "source": "solution.component.merge-log-staging",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.change-set-log-serialiser",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.log-freshness-exclusion",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.scan-hygiene",
+      "properties": {}
+    }
+  ]
+}

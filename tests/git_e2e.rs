@@ -535,6 +535,94 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// A commit that touches only `apg/logs/**` — the change-set log store, the
+    /// second excluded prefix — is outside the scan freshness key exactly as a
+    /// backlog-only commit is: the tracked content identity excludes it, so the
+    /// graph stays fresh though HEAD moved — while a non-log commit in the same
+    /// repo still moves the key and reads stale (the filter is narrow).
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
+    fn logs_only_commit_leaves_the_graph_fresh() {
+        let repo = fixture_repo("logs-commit-fresh");
+        repo.write("apg/logs/run-1.log", "scan started\n");
+        let sha0 = repo.commit_all("seed change-set log");
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha0), true, "2026-09-07T00:00:00Z");
+        assert!(is_fresh(&apg));
+
+        // A commit that touches only the tracked log store.
+        repo.write("apg/logs/run-1.log", "scan started\nscan done\n");
+        repo.write("apg/logs/run-2.log", "second run\n");
+        let sha1 = repo.commit_all("logs-only commit");
+        assert_ne!(sha0, sha1, "the logs-only commit moved HEAD");
+        assert!(repo.is_clean(), "the logs-only commit leaves a clean tree");
+        assert!(
+            is_fresh(&apg),
+            "a logs-only commit must leave the graph fresh"
+        );
+        assert!(!is_stale(&apg));
+        let line = staleness_line(&apg, &git_state(&apg));
+        assert!(line.contains("→ FRESH"), "printed line: {line}");
+        assert!(
+            !line.contains("differing:"),
+            "a logs-only commit names no differing input: {line}"
+        );
+
+        // The filter is narrow: an ordinary source commit still stales.
+        repo.write("src/feature.txt", "fn feature() {}\n");
+        repo.commit_all("source commit");
+        assert!(is_stale(&apg), "a non-log commit must still read stale");
+        testutil::remove(&repo);
+    }
+
+    /// A working-tree edit confined to `apg/logs/**` is filtered out of the
+    /// working-tree status fold, so the graph stays fresh though the raw
+    /// checkout is dirty — while a non-log working-tree change in the same tree
+    /// still reads stale (the filter is narrow).
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
+    fn logs_only_working_tree_change_leaves_the_graph_fresh() {
+        let repo = fixture_repo("logs-edit-fresh");
+        repo.write("apg/logs/run-1.log", "scan started\n");
+        let sha = repo.commit_all("seed change-set log");
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        assert!(is_fresh(&apg));
+
+        // Working-tree-only edit of the tracked log: the raw checkout is dirty,
+        // but the graph-relevant content is unchanged.
+        repo.write("apg/logs/run-1.log", "scan started\nscan done\n");
+        assert!(!git_state(&apg).clean, "the raw checkout is dirty");
+        assert!(
+            is_fresh(&apg),
+            "a logs-only working-tree edit must leave the graph fresh"
+        );
+        assert!(!is_stale(&apg));
+
+        // An untracked log file joins the same filtered prefix.
+        repo.write("apg/logs/run-2.log", "second run\n");
+        assert!(
+            is_fresh(&apg),
+            "an untracked log file is also filtered out of the key"
+        );
+
+        // A non-log working-tree change in the same tree still stales.
+        repo.write("src/feature.txt", "fn feature() {}\n");
+        assert!(
+            is_stale(&apg),
+            "a non-log working-tree change must still read stale"
+        );
+        assert!(
+            refusal_message(&apg)
+                .unwrap()
+                .contains("differing: content key"),
+            "the non-log change is the differing input"
+        );
+        testutil::remove(&repo);
+    }
+
     /// `project_start_at` seeds main's scan without a rescan when the only
     /// change since the scan is a backlog-only commit: the freshness gate is
     /// blind to it, so start copies main's DB into the branch instead of

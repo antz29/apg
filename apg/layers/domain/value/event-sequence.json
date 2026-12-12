@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "event-sequence",
+  "body": "The strictly increasing integer each appended event carries, which totally orders a log's events.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.stamp-event",
+      "properties": {}
+    }
+  ]
+}

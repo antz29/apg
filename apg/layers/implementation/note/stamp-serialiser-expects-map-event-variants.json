@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "stamp-serialiser-expects-map-event-variants",
+  "body": "`serialise_log` renders each `(seq, event)` line with `serde_json::to_string` under an `expect`, relying on every `StampEvent` variant being map-shaped so the flattened `LogEntry` serialises infallibly; upgrade to a fallible return (or a non-flattened per-variant encoding) if a variant ever gains a newtype or non-map shape.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.serialise.serialise_log",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

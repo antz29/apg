@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-state-is-a-deterministic-fold",
+  "body": "Valid stamps and open feedback are computed as a pure deterministic fold over the ordered events, with no mutable current-state record beside the log.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.audit-state-fold",
+      "properties": {}
+    }
+  ]
+}

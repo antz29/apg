@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-feedback-lifecycle-is-appended-events",
+  "body": "Feedback moves through opened, actioned, resolved and rejected as appended events, each naming the feedback item and the SHA it concerns.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.stamp-signer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-audit-lifecycle",
+      "properties": {}
+    }
+  ]
+}

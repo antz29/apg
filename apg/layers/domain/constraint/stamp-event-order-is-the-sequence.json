@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "stamp-event-order-is-the-sequence",
+  "body": "A log's event order is its strictly increasing sequence numbers alone, so a reader never derives order from timestamps, file position, or arrival time.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

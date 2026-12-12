@@ -312,6 +312,41 @@
       "kind": "is-role",
       "source": "solution.component.layout-upgrade",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.stamp-event-store",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.feedback-event-recorder",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.audit-state-fold",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.change-set-log-serialiser",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.merge-log-staging",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.log-freshness-exclusion",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.project-delete-log-dump",
+      "properties": {}
     }
   ]
 }

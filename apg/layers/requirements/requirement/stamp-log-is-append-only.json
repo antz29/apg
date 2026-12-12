@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-log-is-append-only",
+  "body": "The in-flight log records events by insertion alone: an event is never edited or removed, and resolving or rejecting feedback is a new appended event.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-log-recording",
+      "properties": {}
+    }
+  ]
+}

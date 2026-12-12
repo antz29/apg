@@ -1,0 +1,41 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "stamp-log-recording",
+  "body": "The capability that appends stamp and feedback events to the in-flight log under the single-writer lock, assigning each an increasing sequence number.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-log-is-append-only",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-log-orders-events-by-a-monotonic-sequence",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-events-name-the-sha-they-concern",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-log-appends-under-the-durable-write-lock",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "realises",
+      "source": "solution.component.stamp-event-store",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    }
+  ]
+}

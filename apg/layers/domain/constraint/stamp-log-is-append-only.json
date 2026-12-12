@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "stamp-log-is-append-only",
+  "body": "The change-set audit log grows by insertion alone: an event is never edited or removed, and a resolution or rejection is a new appended event, never a rewrite of an earlier one.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

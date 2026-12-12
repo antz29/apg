@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "stamp-signer",
+  "body": "The identity that issued a stamp, recorded on its stamp-issued event and folded into the valid stamp.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.stamp",
+      "properties": {}
+    }
+  ]
+}
