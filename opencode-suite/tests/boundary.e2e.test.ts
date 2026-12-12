@@ -1947,7 +1947,7 @@ test.skipIf(!enabled)(
 // registration is pinned structurally: a faked plugin context records every
 // `ctx.session.hook(name, cb)` beside the tool `editor.add` capture, and the
 // fake session is never drained. Registering `experimental.idle` is the
-// e2e-visible part of the pinned `@opencode/plugin@2.4.6` surface (a hook name
+// e2e-visible part of the pinned `@opencode/plugin@2.5.1` surface (a hook name
 // the host must accept); the per-band re-admission itself — re-admitting the
 // fixed write-handover instruction at the pause threshold and each one-percent
 // band above the last admission, once per visit, until a handover exists, with

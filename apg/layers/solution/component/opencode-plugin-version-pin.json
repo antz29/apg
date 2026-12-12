@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "opencode-plugin-version-pin",
-  "body": "The version pin carries the opencode plugin version through the suite manifest, lockfile, embedded literal and e2e literals that the install gate compares.",
+  "body": "The component merges the embedded `@opencode/plugin` pin into the user's `package.json` dependencies, preserving every other entry, and runs `bun install` only when the installed plugin is absent or its version differs from the pin.",
   "properties": {},
   "out": [
     {

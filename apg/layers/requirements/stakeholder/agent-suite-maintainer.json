@@ -202,12 +202,12 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.suite-pin-is-opencode-plugin-2-4-6",
+      "target": "requirements.requirement.conflict-resolver-completes-the-conflict",
       "properties": {}
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.conflict-resolver-completes-the-conflict",
+      "target": "requirements.requirement.suite-pin-is-one-exact-opencode-plugin-version",
       "properties": {}
     }
   ],

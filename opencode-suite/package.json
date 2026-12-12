@@ -5,7 +5,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@opencode/plugin": "2.4.6"
+    "@opencode/plugin": "2.5.1"
   },
   "devDependencies": {
     "@opentui/solid": "0.9.13",

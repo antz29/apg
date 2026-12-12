@@ -2521,7 +2521,7 @@ mod e2e {
         let parsed: serde_json::Value =
             serde_json::from_str(&manifest).expect("the installed package.json is valid JSON");
         assert_eq!(
-            parsed["dependencies"]["@opencode/plugin"], "2.4.6",
+            parsed["dependencies"]["@opencode/plugin"], "2.5.1",
             "the fresh manifest pins the embedded @opencode/plugin version: {manifest}"
         );
 
@@ -2592,7 +2592,7 @@ mod e2e {
         let parsed: serde_json::Value =
             serde_json::from_str(&manifest).expect("the installed package.json is valid JSON");
         assert_eq!(
-            parsed["dependencies"]["@opencode/plugin"], "2.4.6",
+            parsed["dependencies"]["@opencode/plugin"], "2.5.1",
             "the refresh bumps the plugin pin to the embedded version: {manifest}"
         );
         assert_eq!(
@@ -2983,7 +2983,7 @@ mod e2e {
         let parsed: serde_json::Value =
             serde_json::from_str(&manifest).expect("the rewritten package.json is valid JSON");
         assert_eq!(
-            parsed["dependencies"]["@opencode/plugin"], "2.4.6",
+            parsed["dependencies"]["@opencode/plugin"], "2.5.1",
             "the re-run writes the embedded plugin pin: {manifest}"
         );
         assert_eq!(
@@ -3043,7 +3043,7 @@ mod e2e {
             std::fs::create_dir_all(opencode_dir.join("node_modules/@opencode/plugin")).unwrap();
             std::fs::write(
                 opencode_dir.join("package.json"),
-                r#"{"dependencies":{"@opencode/plugin":"2.4.6"}}"#,
+                r#"{"dependencies":{"@opencode/plugin":"2.5.1"}}"#,
             )
             .unwrap();
             std::fs::write(
@@ -3085,7 +3085,7 @@ mod e2e {
 
         // Equal installed version: nothing to reinstall, so init must not
         // spawn `bun` at all.
-        let current_home = seed_home("current", "2.4.6");
+        let current_home = seed_home("current", "2.5.1");
         let log = current_home.join("bun-calls.log");
         run_init(&make_repo("current-repo"), &current_home);
         assert!(

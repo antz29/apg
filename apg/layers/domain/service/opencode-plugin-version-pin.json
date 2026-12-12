@@ -2,12 +2,12 @@
   "layer": "domain",
   "type": "service",
   "name": "opencode-plugin-version-pin",
-  "body": "The version pin keeps the suite's opencode plugin dependency at one exact version across every surface that reads or compares it.",
+  "body": "The version pin fixes the suite's opencode plugin dependency at one exact version rather than a floating range, so the plugin API the suite imports stays in step with the tools that use it.",
   "properties": {},
   "out": [
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.suite-pin-is-opencode-plugin-2-4-6",
+      "target": "requirements.requirement.suite-pin-is-one-exact-opencode-plugin-version",
       "properties": {}
     }
   ],
