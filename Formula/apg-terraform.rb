@@ -15,8 +15,8 @@ class ApgTerraform < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.37.0"
-    rebuild 10
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "122829aba0b027a696cfbe4ef94ffb90d634341ecf8286a7437f1ab5b9b2e4e5"
+    rebuild 11
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "684e46e4d2f5e422636ae56683b199c32bd2d08aa110308d4614343111aecb1f"
   end
 
   # A bottle sha256 is merged here by the bottle workflow once this formula is

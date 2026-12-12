@@ -12,8 +12,8 @@ class ApgGo < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.37.0"
-    rebuild 41
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "fc1d62c69e3ba35a2b2be813cb61bee86d4d61cdfff88091f49e5a15a2b04825"
+    rebuild 42
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "5f93596885091fec2ede6963f9566ea683e25aafc261d49397377bc2902fa197"
   end
 
   depends_on "go" => :build
