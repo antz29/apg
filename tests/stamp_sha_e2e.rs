@@ -20,7 +20,7 @@ use apg::schema::Record;
 use apg::specs;
 use apg::testutil::{self, Repo, git2_repo};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The scan's one status capture over a fixture checkout — the `status` half of
 /// every [`WorktreeContent`] the tests below build.
@@ -86,7 +86,7 @@ fn plan_shas(repo: &Repo, project: &str) -> [String; 4] {
         repo: &git,
         status: &status,
     };
-    let apg_root = repo.apg_root();
+    let apg_root = repo.project_apg_root(project);
     [
         StampName::PlanSkeleton,
         StampName::PlanPhase(1),
@@ -104,7 +104,7 @@ fn plan_paths(repo: &Repo, project: &str, name: StampName) -> Vec<String> {
         repo: &git,
         status: &status,
     };
-    plan_entries(name, project, &content, &repo.apg_root())
+    plan_entries(name, project, &content, &repo.project_apg_root(project))
         .into_iter()
         .map(|entry| entry.path)
         .collect()
@@ -130,18 +130,29 @@ fn assert_moved(before: &[String; 4], after: &[String; 4], moved: [bool; 4], wha
     }
 }
 
-/// Writes `records` as the project's real plan store — one serialised record per
-/// line at the one [`specs::plan_jsonl_path`] — so the fixture store can never
-/// drift from `Record`'s serde shape.
+/// Seeds `project`'s real project context — the linked worktree at
+/// `<main>/apg/.worktrees/<project>` on branch `<project>` plus its registry row
+/// — and returns that worktree's `apg` layout root. The plan store is
+/// per-worktree, and `store::save_store` resolves the named project through the
+/// registry before its write, so the fixture needs both halves before it can
+/// seed a plan.
+fn plan_project(repo: &Repo, project: &str) -> PathBuf {
+    repo.start_project(project);
+    let registry = apg::registry::Registry::open(&apg::registry::registry_path(&repo.root))
+        .expect("open the fixture project registry");
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    entry.branch = Some(project.to_string());
+    registry.put(&entry).expect("register the fixture project");
+    repo.project_apg_root(project)
+}
+
+/// Writes `records` as the project's real split plan store through the store's
+/// own writer — `plan_cmd::store::save_store` — so the fixture's buckets are
+/// `phase-<n>.jsonl`, `tasks-<n>.jsonl`, `planned.jsonl` and `progress.jsonl`
+/// by exactly the bucketing the plan verbs use, never a hand-built layout.
 fn write_plan_store(apg_root: &Path, project: &str, records: &[Record]) {
-    let path = specs::plan_jsonl_path(apg_root, project);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let text = records
-        .iter()
-        .map(|record| serde_json::to_string(record).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    std::fs::write(&path, format!("{text}\n")).unwrap();
+    apg::plan_cmd::store::save_store(apg_root, project, records)
+        .expect("the fixture plan store saves");
 }
 
 /// The fixture plan store's records: two phases and three phase-01 tasks — a
@@ -353,37 +364,75 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// The plan store is read raw: exactly the bytes written at the one store
-    /// path `apg/.trans/plans/<project>.jsonl`, re-read when they change, and
-    /// `None` for a project with no store file.
+    /// The plan store is read raw: exactly the concatenated bytes of its content
+    /// files — `phase-<n>.jsonl`, then `tasks-<n>.jsonl`, then `planned.jsonl` —
+    /// re-read when they change, with `progress.jsonl` excluded (a status is not
+    /// plan content) and `None` for a checkout with no store directory.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
     fn plan_store_bytes_returns_the_store_raw_bytes_and_none_for_an_absent_project() {
         let repo = Repo::new("plan-store");
-        let apg_root = repo.apg_root();
-        let path = specs::plan_jsonl_path(&apg_root, "proj");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let first = b"{\"type\":\"plan\",\"fqn\":\"proj/plan\"}\n".to_vec();
-        std::fs::write(&path, &first).unwrap();
+        let project = "proj";
+        let apg_root = plan_project(&repo, project);
 
+        // Every task carries a real status, so `progress.jsonl` is written and the
+        // exclusion below proves something.
+        let mut records = fixture_plan_records(project);
+        for record in &mut records {
+            if let Record::Task { status, .. } = record {
+                *status = "done".to_string();
+            }
+        }
+        write_plan_store(&apg_root, project, &records);
+
+        let store = specs::plan_store_dir(&apg_root);
+        assert!(
+            store.join("progress.jsonl").exists(),
+            "the fixture seeds a status file"
+        );
+        let content_bytes = || {
+            let mut bytes = Vec::new();
+            for name in ["phase-1.jsonl", "phase-2.jsonl", "tasks-1.jsonl"] {
+                bytes.extend_from_slice(&std::fs::read(store.join(name)).unwrap());
+            }
+            bytes
+        };
+        let first = WorktreeContent::plan_store_bytes(&apg_root, project)
+            .expect("the fixture carries a plan store");
         assert_eq!(
-            WorktreeContent::plan_store_bytes(&apg_root, "proj"),
-            Some(first.clone()),
-            "the store's raw bytes come back unparsed"
+            first,
+            content_bytes(),
+            "the store's content files come back unparsed, in projection order"
+        );
+        assert!(
+            !String::from_utf8(first.clone())
+                .unwrap()
+                .contains("\"status\":\"done\""),
+            "a `progress.jsonl` status line is not plan content"
         );
         assert_eq!(
-            WorktreeContent::plan_store_bytes(&apg_root, "no-such-project"),
+            WorktreeContent::plan_store_bytes(&repo.apg_root(), project),
             None,
-            "a project with no store file has no plan-store bytes"
+            "a checkout with no store directory has no plan-store bytes"
         );
 
-        let mut second = first;
-        second.extend_from_slice(b"{\"type\":\"plan_phase\",\"fqn\":\"proj/plan.phase-01\"}\n");
-        std::fs::write(&path, &second).unwrap();
-        assert_eq!(
-            WorktreeContent::plan_store_bytes(&apg_root, "proj"),
-            Some(second),
+        let added = Record::Task {
+            fqn: format!("{project}/plan.phase-01.task-4"),
+            title: "Added".to_string(),
+            status: "pending".to_string(),
+        };
+        records.push(added);
+        write_plan_store(&apg_root, project, &records);
+        let second = WorktreeContent::plan_store_bytes(&apg_root, project)
+            .expect("the fixture still carries a plan store");
+        assert_ne!(
+            second, first,
             "a changed store is re-read, never served from a stale copy"
+        );
+        assert_eq!(
+            second,
+            content_bytes(),
+            "the re-read buffer is the content files' bytes again"
         );
         testutil::remove(&repo);
     }
@@ -567,11 +616,12 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// The plan-name fold end to end: the fixture's real plan store is read
+    /// The plan-name fold end to end: the fixture's real split plan store is read
     /// through `plan_store_bytes` → `parse_plan_records` → the plan resolver, and
     /// each plan name's content sha moves for exactly the definition and
     /// touched-file changes that name covers — one working-tree edit at a time,
-    /// against the capture before it.
+    /// against the capture before it. A status-only `progress.jsonl` flip moves
+    /// none of them.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
     fn plan_name_fold_moves_definitions_and_touched_files_only() {
@@ -589,7 +639,7 @@ mod e2e {
         repo.write(sol, "component v1\n");
         repo.commit_all("plan-name fixture");
 
-        let apg_root = repo.apg_root();
+        let apg_root = plan_project(&repo, project);
         let mut records = fixture_plan_records(project);
         write_plan_store(&apg_root, project, &records);
 
@@ -727,8 +777,8 @@ mod e2e {
         );
         shas = after;
 
-        // Progress is cleared from the projection: a phase/task status flip and
-        // a recorded review move no plan name.
+        // Progress lives in `progress.jsonl`, which the store read excludes: a
+        // phase/task status flip and a recorded review move no plan name.
         for record in &mut records {
             match record {
                 Record::PlanPhase {
@@ -1039,7 +1089,7 @@ mod e2e {
         repo.write("apg/logs/changeset.log", "log\n");
         repo.commit_all("stamp-agrees fixture");
 
-        let apg_root = repo.apg_root();
+        let apg_root = plan_project(&repo, project);
         let mut records = fixture_plan_records(project);
         let task4 = format!("{project}/plan.phase-01.task-4");
         records.push(Record::Task {

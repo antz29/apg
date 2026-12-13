@@ -126,16 +126,30 @@ fn fire_projection_hook() -> anyhow::Result<()> {
 }
 
 /// Assembles the record set a re-ingest merges: the project's transient
-/// state — the plan store plus the five feedback tier mirrors (SPEC §5:
-/// `.trans/plans/<project>.jsonl` and `.trans/<tier>/<project>.jsonl`).
-/// Feedback on durable/code nodes lives in the mirrors, and every file shares
-/// the project's `<project>/feedback-<n>` namespace, so a re-ingest after ANY
-/// of them must merge ALL of them (the delta's delete set covers every changed
-/// or removed FQN; a write-through that forgot the other mirrors would silently
-/// erase their feedback from the DB). The committed spec/note
-/// durable halves are gone — spec data lives in the `apg/layers` tree,
-/// re-ingested separately. When `substitute` names one of the transient
-/// files, it contributes `records` instead of its on-disk content.
+/// state — the plan store, the plans-tier companion and the five feedback
+/// tier mirrors (SPEC §5) — as the **union** of the project's transient files
+/// on disk and the one path being written. Feedback on durable/code nodes
+/// lives in the mirrors, and every file shares the project's
+/// `<project>/feedback-<n>` namespace, so a re-ingest after ANY of them must
+/// merge ALL of them (the delta's delete set covers every changed or removed
+/// FQN; a write-through that forgot the other mirrors would silently erase
+/// their feedback from the DB). The committed spec/note durable halves are
+/// gone — spec data lives in the `apg/layers` tree, re-ingested separately.
+///
+/// [`specs::project_transient_files`] is a disk listing, so a store bucket
+/// that does not exist yet (`phase-1.jsonl` on a worktree's first plan write)
+/// is absent from it; the union is what lets that first write project its
+/// records instead of folding an empty delta. A listed file equal to
+/// `substitute` contributes `records` in place of its on-disk content, and a
+/// substitute path the listing does not name is appended after the loop —
+/// never on the `before` side, whose absence of that path is what makes the
+/// delta carry the new FQNs. Record order carries no meaning for the delta (it
+/// compares FQN sets), and the funnel needs no other change: its delta is
+/// guarded only by `has_db && path.starts_with(apg_root.join(specs::TRANS))`
+/// and is otherwise existence-agnostic, so `write_jsonl_and_reingest` keeps
+/// its signature, membership guard, refuse-on-stale gate, empty-set delete
+/// path, atomic temp+rename, durable auto-commit and single projection
+/// transaction byte-identical.
 pub(crate) fn assembled_records(
     apg_root: &Path,
     project: &str,
@@ -147,8 +161,12 @@ pub(crate) fn assembled_records(
     };
 
     let mut records: Vec<Record> = Vec::new();
+    let mut listed = false;
     for f in specs::project_transient_files(apg_root, project) {
         let sub_is_f = sub_path == Some(f.as_path());
+        if sub_is_f {
+            listed = true;
+        }
         if sub_is_f || f.exists() {
             if sub_is_f {
                 records.extend_from_slice(sub_records);
@@ -156,6 +174,9 @@ pub(crate) fn assembled_records(
                 records.extend(specs::read_jsonl(&f)?);
             }
         }
+    }
+    if !listed {
+        records.extend_from_slice(sub_records);
     }
     Ok(records)
 }

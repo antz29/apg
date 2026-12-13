@@ -362,6 +362,11 @@
       "kind": "is-role",
       "source": "solution.component.relevant-set-resolver",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.plan-store",
+      "properties": {}
     }
   ]
 }

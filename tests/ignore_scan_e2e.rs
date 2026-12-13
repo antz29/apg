@@ -551,18 +551,28 @@ mod e2e {
 
         // The branch graph must be fresh for verify.
         assert_ok(&scan(&wt, &[]), "branch scan");
+        // The plan is implicit: one phase is the store's first write (it
+        // creates the store), and its green review is what the verify half of
+        // `project merge` requires. The plan content stays incidental to this
+        // scenario's subject — the merge rebuild honouring the ignore list.
         let plan = ApgCommand::new(&[
             "plan",
             "add",
             "demo",
+            "phase",
+            "1",
             "--title",
-            "Ignore merge",
-            "--strategy",
-            "the main rebuild honours the committed ignore list",
+            "P",
+            "--deliverable",
+            "D",
         ])
         .cwd(&wt)
         .output();
-        assert_ok(&plan, "plan add");
+        assert_ok(&plan, "plan add phase");
+        let review = ApgCommand::new(&["plan", "review", "demo", "1"])
+            .cwd(&wt)
+            .output();
+        assert_ok(&review, "plan review");
 
         // Capture the default branch's pre-merge tip and the branch's tree
         // before the merge removes the worktree.

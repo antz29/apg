@@ -429,7 +429,7 @@ project prefix, the name IS the identity:
 | `solution` | `system`, `container` (kind app/service/db/queue), `component`, `person`, `role` (requires `applies-to` container/component/both), `constraint` |
 | `implementation` | `note`, `constraint` (attach-only — the real nodes are scanned code) |
 | `global` | `constraint` (the laws) |
-| `plans` (transient) | `PlanPhase`, `Task`, planned Implementation nodes — `.trans/plans/` only |
+| `plans` (transient) | `PlanPhase`, `Task`, planned Implementation nodes — `apg/.trans/plan/` under the project worktree (`phase-<n>.jsonl`, `tasks-<n>.jsonl`, `planned.jsonl`, `progress.jsonl`, the last carrying task statuses); `.trans/plans/<project>.jsonl` is the plans-tier transient feedback mirror alone, not the plan |
 Constraints are **prose**: the binary validates structure and references at write time;
 whether the prose holds is assessed by review, never executed. The **spine** threads the tiers:
 `Stakeholder/User —requires→ Requirement ←driven-by— Service ←realises— Component —implemented-by→ code`
@@ -549,9 +549,8 @@ requirements, domain, solution, or global node.
 ### Plan authoring (delegate — never author inline; orchestrate)
 When the user wants a phased plan from a spec, **orchestrate and delegate to `plan-writer`** via
 `subagent` — you never author a plan inline. These are stages 3–7:
-1. **Breakdown** (one `plan-writer`): `apg plan add` + every `PlanPhase` (title, deliverable) +
-   `Satisfies` + `Gates`/prereq + the **planned Implementation nodes** the delta adds — skeleton
-   only, no tasks.
+1. **Breakdown** (one `plan-writer`): the plan is implicit — one per project worktree, born with it, no plan-create verb — so authoring starts with `apg plan add <project> phase 1 …`: every `PlanPhase` (title, deliverable) +
+   `Satisfies` + `Gates`/prereq + the **planned Implementation nodes** the delta adds — skeleton only, no tasks.
 2. **Structural review #1** (one `plan-review`): the breakdown; feedback routes to the breakdown
    writer → fix → re-review until structurally green.
 3. **Parallel per-phase writing** (one `plan-writer` per phase): only that phase's `Task` nodes,

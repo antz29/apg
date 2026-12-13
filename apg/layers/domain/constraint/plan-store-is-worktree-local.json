@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "plan-store-is-worktree-local",
+  "body": "A plan store lives in exactly the project worktree whose branch owns it, so the default checkout holds no plan, no second plan store exists, and a plan dies with its worktree and branch.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

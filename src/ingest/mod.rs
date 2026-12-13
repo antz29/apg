@@ -1447,16 +1447,36 @@ fn ingest_records(
                     },
                     None,
                 ),
-                Record::Task { fqn, title, status } => insert_node(
-                    &mut graph,
-                    fqn,
-                    Node {
-                        title: Some(title),
-                        status: opt(status),
-                        ..spec_node(NodeKind::Task)
-                    },
-                    None,
-                ),
+                // The split plan store holds ONE Task FQN twice by design: its
+                // definition (`tasks-<n>.jsonl`, no status) and its
+                // status-bearing line (`progress.jsonl`, serialized last). Merge
+                // the repeat last-wins into the single location-less Task
+                // instead of tripping `insert_node`'s duplicate-FQN guard.
+                Record::Task { fqn, title, status } => {
+                    if let Some(existing) = graph
+                        .nodes
+                        .get_mut(&fqn)
+                        .filter(|n| n.kind == NodeKind::Task && n.location.is_none())
+                    {
+                        if !title.is_empty() {
+                            existing.title = Some(title);
+                        }
+                        if let Some(status) = opt(status) {
+                            existing.status = Some(status);
+                        }
+                        continue;
+                    }
+                    insert_node(
+                        &mut graph,
+                        fqn,
+                        Node {
+                            title: Some(title),
+                            status: opt(status),
+                            ..spec_node(NodeKind::Task)
+                        },
+                        None,
+                    );
+                }
                 // Task-edge records (SCHEMA.md) are spooled like every
                 // other edge by the catch-all below: their endpoints are
                 // canonical FQNs (a plan record carries no opaque id), so they

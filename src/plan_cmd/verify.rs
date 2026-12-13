@@ -10,7 +10,7 @@ use crate::artifacts::{self, parse_args};
 use crate::schema::Record;
 use crate::specs;
 
-use super::{load_plan, require_apg_root};
+use super::{load_plan, project_apg_root, require_apg_root};
 
 /// `apg plan verify <project>` (R5 — renamed from `apply`): the pre-merge
 /// coherence gate (PlanCompletion-SPEC.md). Runs against the branch's graph:
@@ -39,9 +39,12 @@ use super::{load_plan, require_apg_root};
 /// The gate is all this command checks — it performs NO merge and NO graph
 /// mutation. Guarded (R5): the verdict is only meaningful against the
 /// project's branch graph — outside the project context, or against a stale
-/// branch DB, verify refuses. On green it prints the merge handoff; the merge
-/// act itself is `apg project merge <project>` (git2-operated from the main
-/// checkout).
+/// branch DB, verify refuses. The named project's worktree root is resolved
+/// through [`project_apg_root`], so a run from the default checkout opens that
+/// worktree's branch DB and reads its split store; `plan_verify_at`'s own
+/// gate is unchanged for the in-worktree call from `apg project merge`. On
+/// green it prints the merge handoff; the merge act itself is
+/// `apg project merge <project>` (git2-operated from the main checkout).
 ///
 /// Invariants are deliberately NOT evaluated here (wont-fix, REVIEW.md): an
 /// invariant's body is free prose, so a mechanical pass could not check it,
@@ -53,7 +56,7 @@ pub(crate) fn plan_verify(args: &[String]) -> anyhow::Result<()> {
     let Some(project) = p.positional.first() else {
         anyhow::bail!("usage: apg plan verify <project>");
     };
-    let apg_root = require_apg_root()?;
+    let apg_root = project_apg_root(&require_apg_root()?, project)?;
     plan_verify_at(&apg_root, project)
 }
 

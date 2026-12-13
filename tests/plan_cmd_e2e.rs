@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 fn fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("plan-{name}"));
     let wt = repo.start_project("foo");
+    register_project(&repo, "foo");
     db_at(&wt);
     testutil::write_scan_meta(
         &wt.join(specs::LAYOUT),
@@ -37,15 +38,65 @@ fn fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
 }
 
 /// A project context for plan tests that never open the branch DB: a real
-/// git repo whose worktree `foo` on branch `foo` hosts the transient
-/// `.trans/plans` store, but with NO code DB — so every plan write takes
-/// the JSONL-only path (`write_jsonl_and_reingest` skips both the
-/// projection and the stale gate when `db.lbug` is absent). Returns
-/// `(wt_apg_root, repo, wt_root)`.
+/// git repo whose worktree `foo` on branch `foo` hosts the per-worktree plan
+/// store, but with NO code DB — so every plan write takes the JSONL-only path
+/// (`write_jsonl_and_reingest` skips both the projection and the stale gate
+/// when `db.lbug` is absent). Returns `(wt_apg_root, repo, wt_root)`.
 fn plan_store_fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("plan-{name}"));
     let wt = repo.start_project("foo");
+    register_project(&repo, "foo");
     (wt.join(specs::LAYOUT), repo, wt)
+}
+
+/// Registers `project` at its linked worktree on branch `project` in the main
+/// checkout's live project registry — the row `apg project start` writes, which
+/// every plan command's named-project store resolution (`project_apg_root`)
+/// requires. The raw git2 worktree fixture does not register itself.
+fn register_project(repo: &Repo, project: &str) {
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    entry.branch = Some(project.to_string());
+    registry.put(&entry).unwrap();
+}
+
+/// Byte snapshot of every file in the worktree's plan store, keyed by path —
+/// the store-directory form of the old raw-plan-file snapshot, for the
+/// untouched/atomic assertions.
+fn store_snapshot(apg_root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    specs::plan_files(apg_root)
+        .into_iter()
+        .map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+/// Whether the store's `progress.jsonl` bytes carry a line naming `task` with
+/// `status` — the status-apart invariant reads the raw progress file, never
+/// the folded `load_plan` view, so a status landing in a task definition cannot
+/// satisfy it.
+fn progress_has(bytes: &[u8], task: &str, status: &str) -> bool {
+    std::str::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .any(|line| line["fqn"] == task && line["status"] == status)
+}
+
+/// The projected `Task` row's `status` in the worktree's branch DB — the last
+/// line of the one-column query output, empty when the row is absent.
+fn db_task_status(apg_root: &Path, task: &str) -> String {
+    let db = artifacts::ArtifactDb::open(apg_root).unwrap();
+    let out = db
+        .q(&format!(
+            "MATCH (t:Task {{fqn: {}}}) RETURN t.status",
+            artifacts::lit(task)
+        ))
+        .unwrap();
+    out.lines().last().unwrap_or_default().trim().to_string()
 }
 
 /// The authored/transient DB labels a full tree re-projection detaches before
@@ -325,40 +376,27 @@ fn db_at(dir: &Path) {
     reproject_layers(&apg_root);
 }
 
-/// Writes a plan JSONL for `foo` with one phase containing one target-less
-/// task: its title+status record plus the phase `Contains` edge, through the
-/// shared [`task_recs`] builder.
+/// Writes a plan for `foo` into the split store with one phase containing one
+/// target-less task: its title+status record plus the phase `Contains` edge,
+/// through the shared [`task_recs`] builder. Returns the store directory.
 fn write_plan(apg_root: &Path) -> PathBuf {
-    let path = specs::plan_jsonl_path(apg_root, "foo");
-    let mut records = vec![
-        Record::Plan {
-            fqn: "foo/plan".to_string(),
-            title: "P".to_string(),
-            strategy: String::new(),
-        },
-        Record::PlanPhase {
-            fqn: "foo/plan.phase-01".to_string(),
-            number: 1,
-            title: "P1".to_string(),
-            deliverable: "D".to_string(),
-            status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
-        },
-        Record::Contains {
-            from: "foo/plan".to_string(),
-            to: "foo/plan.phase-01".to_string(),
-            properties: layers::NodeProperties::default(),
-        },
-    ];
+    let mut records = vec![Record::PlanPhase {
+        fqn: "foo/plan.phase-01".to_string(),
+        number: 1,
+        title: "P1".to_string(),
+        deliverable: "D".to_string(),
+        status: "pending".to_string(),
+        review_status: None,
+        reviewed_revision: None,
+    }];
     records.extend(task_recs("", "", "", ""));
     records.push(Record::Contains {
         from: "foo/plan.phase-01".to_string(),
         to: "foo/plan.phase-01.task-1".to_string(),
         properties: layers::NodeProperties::default(),
     });
-    write_plan_jsonl(apg_root, &path, "foo", &records).unwrap();
-    path
+    write_plan_jsonl(apg_root, "foo", &records).unwrap();
+    specs::plan_store_dir(apg_root)
 }
 
 /// Writes one requirement node file (`requirements.requirement.<name>`)
@@ -403,33 +441,20 @@ fn write_node_file(
     reproject_layers(apg_root);
 }
 
-/// A minimal green plan: Plan + phase-01 (no tasks, no planned nodes, no
-/// feedback) — the gates other than coverage are vacuous. Every phase carries
-/// a green review at its content revision (see [`green_reviewed`]), so the
-/// verify gate's early review check passes and coverage/realization are the
-/// subject.
+/// A minimal green plan: phase-01 (no tasks, no planned nodes, no feedback) —
+/// the gates other than coverage are vacuous. Every phase carries a green
+/// review at its content revision (see [`green_reviewed`]), so the verify
+/// gate's early review check passes and coverage/realization are the subject.
 fn bare_plan() -> Vec<Record> {
-    green_reviewed(&[
-        Record::Plan {
-            fqn: "foo/plan".to_string(),
-            title: "P".to_string(),
-            strategy: String::new(),
-        },
-        Record::PlanPhase {
-            fqn: "foo/plan.phase-01".to_string(),
-            number: 1,
-            title: "P1".to_string(),
-            deliverable: "D".to_string(),
-            status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
-        },
-        Record::Contains {
-            from: "foo/plan".to_string(),
-            to: "foo/plan.phase-01".to_string(),
-            properties: layers::NodeProperties::default(),
-        },
-    ])
+    green_reviewed(&[Record::PlanPhase {
+        fqn: "foo/plan.phase-01".to_string(),
+        number: 1,
+        title: "P1".to_string(),
+        deliverable: "D".to_string(),
+        status: "pending".to_string(),
+        review_status: None,
+        reviewed_revision: None,
+    }])
 }
 
 /// Records a green review of every `PlanPhase` in `records` at its current
@@ -465,15 +490,11 @@ fn green_reviewed(records: &[Record]) -> Vec<Record> {
     out
 }
 
-/// [`artifacts::write_jsonl_and_reingest`] with every phase green-reviewed
-/// (see [`green_reviewed`]) before the write.
-fn write_plan_jsonl(
-    apg_root: &Path,
-    path: &Path,
-    project: &str,
-    records: &[Record],
-) -> anyhow::Result<()> {
-    artifacts::write_jsonl_and_reingest(apg_root, path, project, &green_reviewed(records))
+/// [`store::save_store`] with every phase green-reviewed (see
+/// [`green_reviewed`]) before the write — the seeding helper of the split
+/// store.
+fn write_plan_jsonl(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
+    store::save_store(apg_root, project, &green_reviewed(records))
 }
 
 /// [`write_through`] with every phase green-reviewed (see [`green_reviewed`])
@@ -494,23 +515,6 @@ fn wt_head(wt: &Path) -> String {
         .unwrap()
         .id()
         .to_string()
-}
-
-/// The `foo` plan record's `(title, strategy)` pair, read back from the
-/// transient store.
-fn plan_fields(apg_root: &Path) -> (String, String) {
-    specs::read_jsonl(&specs::plan_jsonl_path(apg_root, "foo"))
-        .unwrap()
-        .iter()
-        .find_map(|r| match r {
-            Record::Plan {
-                fqn,
-                title,
-                strategy,
-            } if fqn == "foo/plan" => Some((title.clone(), strategy.clone())),
-            _ => None,
-        })
-        .unwrap()
 }
 
 /// No `Feedback`/`Note` record is orphaned (each still has its
@@ -574,18 +578,67 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_done_is_assertion_only_and_undone_reverses() {
+        const TASK: &str = "foo/plan.phase-01.task-1";
         let (apg_root, repo, _wt) = fixture("assertion-done");
         let _path = write_plan(&apg_root);
 
+        let tasks_path = specs::plan_store_dir(&apg_root).join("tasks-1.jsonl");
+        let progress_path = specs::plan_store_dir(&apg_root).join("progress.jsonl");
+        let before = store_snapshot(&apg_root);
+        assert!(
+            before.contains_key(&tasks_path) && before.contains_key(&progress_path),
+            "the split store seeds a task definition and a progress line: {:?}",
+            before.keys().collect::<Vec<_>>()
+        );
+
         // Mark the task done.
-        plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        plan_done_at(&apg_root, "foo", TASK).unwrap();
+
+        // The status-apart invariant, end to end on the raw split store:
+        // `tasks-1.jsonl` is byte-identical, every other file is untouched and
+        // `progress.jsonl` is the one that gained the `done` line.
+        let after_done = store_snapshot(&apg_root);
+        assert_eq!(
+            after_done.keys().collect::<Vec<_>>(),
+            before.keys().collect::<Vec<_>>(),
+            "a status transition must not add or remove a store file"
+        );
+        assert_eq!(
+            after_done[&tasks_path], before[&tasks_path],
+            "a status transition must not rewrite the task definition"
+        );
+        for (path, bytes) in &before {
+            if path != &progress_path {
+                assert_eq!(
+                    &after_done[path],
+                    bytes,
+                    "a status transition must touch only progress.jsonl: {}",
+                    path.display()
+                );
+            }
+        }
+        assert_ne!(
+            after_done[&progress_path], before[&progress_path],
+            "progress.jsonl must gain the done line"
+        );
+        assert!(
+            progress_has(&after_done[&progress_path], TASK, "done"),
+            "progress.jsonl must carry the task's done line: {}",
+            String::from_utf8_lossy(&after_done[&progress_path])
+        );
+        // The projection carried the folded status into the branch DB.
+        assert_eq!(
+            db_task_status(&apg_root, TASK),
+            "done",
+            "the projected Task row must read the folded status"
+        );
+
+        // The folded read still reports `done` (the load-bearing store read).
+        let recs = load_plan(&apg_root, "foo").unwrap();
         let status = recs
             .iter()
             .find_map(|r| match r {
-                Record::Task { fqn, status, .. } if fqn == "foo/plan.phase-01.task-1" => {
-                    Some(status.as_str())
-                }
+                Record::Task { fqn, status, .. } if fqn == TASK => Some(status.as_str()),
                 _ => None,
             })
             .unwrap();
@@ -594,19 +647,64 @@ mod e2e {
         // Assertion-only: no promotion side effects — the plan file still
         // carries only the task's status flip.
 
-        // undone reverses.
-        plan_undone_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        // undone reverses — again on `progress.jsonl` alone, with the task
+        // definition byte-identical and the projected row back to `pending`.
+        plan_undone_at(&apg_root, "foo", TASK).unwrap();
+        let after_undone = store_snapshot(&apg_root);
+        assert_eq!(
+            after_undone[&tasks_path], before[&tasks_path],
+            "undone must not rewrite the task definition"
+        );
+        assert!(
+            progress_has(&after_undone[&progress_path], TASK, "pending"),
+            "progress.jsonl must carry the task's pending line: {}",
+            String::from_utf8_lossy(&after_undone[&progress_path])
+        );
+        assert_eq!(
+            db_task_status(&apg_root, TASK),
+            "pending",
+            "the projected Task row must read the folded status after undone"
+        );
+        let recs = load_plan(&apg_root, "foo").unwrap();
         let status = recs
             .iter()
             .find_map(|r| match r {
-                Record::Task { fqn, status, .. } if fqn == "foo/plan.phase-01.task-1" => {
-                    Some(status.as_str())
-                }
+                Record::Task { fqn, status, .. } if fqn == TASK => Some(status.as_str()),
                 _ => None,
             })
             .unwrap();
         assert_eq!(status, "pending");
+
+        // The "progress last" write order is internal, so prove its observable
+        // consequence instead: one save that both edits the task definition and
+        // flips its status must leave `progress.jsonl` carrying the final status
+        // and the projected Task row reading it — the progress projection ran
+        // after the definition projection.
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        for r in &mut recs {
+            if let Record::Task { fqn, title, status } = r
+                && fqn == TASK
+            {
+                *title = "T2".to_string();
+                *status = "done".to_string();
+            }
+        }
+        store::save_store(&apg_root, "foo", &recs).unwrap();
+        let combined = store_snapshot(&apg_root);
+        assert_ne!(
+            combined[&tasks_path], before[&tasks_path],
+            "the task-definition edit must land in tasks-1.jsonl"
+        );
+        assert!(
+            progress_has(&combined[&progress_path], TASK, "done"),
+            "progress.jsonl must carry the final status: {}",
+            String::from_utf8_lossy(&combined[&progress_path])
+        );
+        assert_eq!(
+            db_task_status(&apg_root, TASK),
+            "done",
+            "the projected Task row must carry the final status"
+        );
 
         testutil::remove(&repo);
     }
@@ -624,54 +722,62 @@ mod e2e {
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         plan_complete_at(&apg_root, "foo", 1).unwrap();
 
-        // Milestone-only: the plan file survives (no retirement) — the phase's
-        // durable `status` flipped to done, nothing materialized elsewhere.
-        assert!(specs::plan_jsonl_path(&apg_root, "foo").exists());
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        // Milestone-only: the plan store survives (no retirement) — the phase's
+        // durable `status` in `phase-1.jsonl` flipped to done, nothing
+        // materialized elsewhere.
+        assert!(specs::plan_store_dir(&apg_root).exists());
+        let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(recs.iter().any(|r| matches!(r, Record::PlanPhase { .. })));
 
         testutil::remove(&repo);
     }
 
+    /// E2e (real plan store/db): a task note has no store home — `plan_note_at`
+    /// refuses with a named message and persists neither its `Note` nor its
+    /// `Details` edge: it never resolves or creates the plan store and the
+    /// branch DB never materializes a note.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_note_roundtrip_into_plan_jsonl() {
+    fn plan_note_has_no_store_home() {
         let (apg_root, repo, _wt) = fixture("task-note");
-        let _path = write_plan(&apg_root);
+        let store_dir = specs::plan_store_dir(&apg_root);
+        assert!(!store_dir.exists(), "fixture starts with no plan store");
 
-        plan_note_at(
+        let err = plan_note_at(
             &apg_root,
             "foo",
             "foo/plan.phase-01.task-1",
             "deviation: the Store uses a byte slice, not a file handle",
             "note",
         )
-        .unwrap();
+        .unwrap_err();
+        let msg = err.to_string();
+        // The named refusal precedes store resolution — not `no plan`.
+        assert!(msg.contains("plan note refused"), "{msg}");
+        assert!(msg.contains("no store home"), "{msg}");
+        assert!(msg.contains("never persisted"), "{msg}");
+        assert!(msg.contains("report to the coordinator"), "{msg}");
 
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
-        assert!(recs.iter().any(|r| matches!(
-            r,
-            Record::Note { fqn, body, .. }
-                if fqn == "foo/plan.note-1"
-                    && body.contains("deviation")
-        )));
-        assert!(recs.iter().any(|r| matches!(
-            r,
-            Record::Details { from, to, .. }
-                if from == "foo/plan.note-1" && to == "foo/plan.phase-01.task-1"
-        )));
+        // Never resolved, never created: no store directory, hence no store
+        // file and no `Note`/`Details` record anywhere.
+        assert!(
+            !store_dir.exists(),
+            "a refused plan note must not create the plan store: {}",
+            store_dir.display()
+        );
+        assert!(specs::plan_files(&apg_root).is_empty());
 
-        // The note + Details edge land in the live DB.
+        // ...and the note never lands in the live DB either.
         let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
         let out = db
             .conn()
             .unwrap()
-            .query("MATCH (:Note {fqn: 'foo/plan.note-1'})-[:Details]->(:Task) RETURN count(*)")
+            .query("MATCH (n:Note) RETURN count(*)")
             .unwrap()
             .to_string();
         assert!(
-            out.lines().last() == Some("1"),
-            "note→task Details edge: {out}"
+            out.lines().last() == Some("0"),
+            "a note must never be persisted: {out}"
         );
         drop(db);
 
@@ -685,13 +791,7 @@ mod e2e {
 
         // A plan whose task Builds a planned node whose FQN has NO real code
         // in the graph (the code was claimed-done but is missing).
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -713,7 +813,7 @@ mod e2e {
                 parent: String::new(),
             },
         ];
-        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // The gate rejects: the planned node does not resolve to real code.
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
@@ -729,13 +829,7 @@ mod e2e {
         let (apg_root, repo, _wt) = fixture("apply-gate-ok");
 
         // The planned node's FQN resolves to the fixture's real Struct.
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -767,7 +861,7 @@ mod e2e {
                 to: "foo/plan.phase-01".to_string(),
             },
         ];
-        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // Green: every planned node is realized, all feedback resolved.
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
@@ -907,24 +1001,21 @@ mod e2e {
 
         // A transient plan write is accepted by the stale gate and lands in the
         // branch DB (not refused with a spurious stale).
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
-        let mut records = specs::read_jsonl(&path).unwrap();
-        records.push(Record::Note {
-            fqn: "foo/note-1".to_string(),
-            body: "per-invocation transient write".to_string(),
-            kind: "background".to_string(),
-            properties: layers::NodeProperties::default(),
+        let mut records = load_plan(&apg_root, "foo").unwrap();
+        records.push(Record::PlanPhase {
+            fqn: "foo/plan.phase-02".to_string(),
+            number: 2,
+            title: "P2".to_string(),
+            deliverable: "the second phase".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
         });
-        records.push(Record::Details {
-            from: "foo/note-1".to_string(),
-            to: "foo/plan".to_string(),
-            properties: layers::NodeProperties::default(),
-        });
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_through(&apg_root, "foo", &records).unwrap();
         {
             let db = artifacts::ArtifactDb::open_read_only(&apg_root).unwrap();
             assert!(
-                db.has_node("foo/note-1"),
+                db.has_node("foo/plan.phase-02"),
                 "the transient plan write must be projected between writes"
             );
         }
@@ -940,13 +1031,7 @@ mod e2e {
         // Two planned nodes, only one built: the gate must block on the
         // unrealized one even though every Builds edge's target resolves (the
         // per-plan realization check, not a Builds-target check).
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -974,7 +1059,7 @@ mod e2e {
                 parent: String::new(),
             },
         ];
-        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         assert!(err.to_string().contains("github.com/x/y.Gateway"), "{err}");
@@ -988,13 +1073,7 @@ mod e2e {
         let (apg_root, repo, _wt) = fixture("apply-feedback");
 
         // Planned node realizes, but an open Feedback reviews the phase.
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -1026,7 +1105,7 @@ mod e2e {
                 to: "foo/plan.phase-01".to_string(),
             },
         ];
-        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         assert!(
@@ -1052,11 +1131,6 @@ mod e2e {
         write_requirement(&apg_root, "R3");
 
         let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "P".into(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
                 number: 1,
@@ -1074,11 +1148,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-01".into(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -1267,11 +1336,6 @@ mod e2e {
     fn plan_update_task_at_preserves_status_reviews_and_revalidates() {
         let (apg_root, repo, _wt) = fixture("update-task");
         let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "P".into(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
                 number: 1,
@@ -1280,11 +1344,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-01".into(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -1458,11 +1517,6 @@ mod e2e {
     fn plan_update_task_clears_target_to_targetless() {
         let (apg_root, repo, _wt) = fixture("clear-target");
         let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "P".into(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
                 number: 1,
@@ -1471,11 +1525,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-01".into(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -1613,11 +1662,6 @@ mod e2e {
     fn plan_update_planned_at_repoints_parent_and_preserves_other_edges() {
         let (apg_root, repo, _wt) = fixture("update-planned");
         let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "P".into(),
-                strategy: String::new(),
-            },
             Record::PlannedNode {
                 fqn: "/todo/app.ts".into(),
                 kind: "file".into(),
@@ -1707,27 +1751,15 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn task_verb_creates_accepts_absent_and_planned_targets() {
         let (apg_root, repo, _wt) = fixture("verb-creates");
-        let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-01".to_string(),
-                number: 1,
-                title: "P1".to_string(),
-                deliverable: "D".to_string(),
-                status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-        ];
+        let mut records = vec![Record::PlanPhase {
+            fqn: "foo/plan.phase-01".to_string(),
+            number: 1,
+            title: "P1".to_string(),
+            deliverable: "D".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
 
         // A `struct creates` edge against an FQN absent from the scanned graph —
         // and not yet declared anywhere — is accepted, and the task lands the
@@ -1908,27 +1940,15 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn task_verb_creates_refuses_real_scanned_code() {
         let (apg_root, repo, _wt) = fixture("verb-creates-real");
-        let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-01".to_string(),
-                number: 1,
-                title: "P1".to_string(),
-                deliverable: "D".to_string(),
-                status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-        ];
+        let mut records = vec![Record::PlanPhase {
+            fqn: "foo/plan.phase-01".to_string(),
+            number: 1,
+            title: "P1".to_string(),
+            deliverable: "D".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
 
         // `github.com/x/y.Store` is a real Struct in the fixture DB — a
         // creates against it is refused before any Task record lands.
@@ -1959,15 +1979,17 @@ mod e2e {
     }
 
     /// Strict-surface repro: the plan's own `status: planned` placeholder must
-    /// NOT be silently re-declared. Re-declaring the SAME FQN is refused
-    /// (naming `apg plan update`/`apg plan rm`); the parent correction the old
-    /// upsert performed now goes through `plan_update_planned_at`, which
-    /// repoints the parent `Contains` edge in place.
+    /// NOT be silently re-declared. Re-declaring the SAME FQN is refused,
+    /// naming the full follow-up commands (`apg plan update foo planned
+    /// /todo/app.ts` / `apg plan rm foo planned /todo/app.ts` — the project is
+    /// derived from the plan FQNs); the parent correction the old upsert
+    /// performed now goes through `plan_update_planned_at`, which repoints the
+    /// parent `Contains` edge in place.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_add_planned_redeclares_own_placeholder_with_corrected_parent() {
         let (apg_root, repo, _wt) = fixture("planned-redeclare");
-        let plan_path = write_plan(&apg_root);
+        write_plan(&apg_root);
         let mut records = load_plan(&apg_root, "foo").unwrap();
 
         // First declaration: a planned File whose parent is an UnresolvedTarget
@@ -1987,7 +2009,7 @@ mod e2e {
 
         // Re-declaring the SAME FQN is refused (no implicit upsert), naming the
         // update/rm follow-ups, and the on-disk store is byte-identical.
-        let before = std::fs::read_to_string(&plan_path).unwrap();
+        let before = store_snapshot(&apg_root);
         let err = plan_add_planned_at(
             &apg_root,
             &mut records,
@@ -2001,14 +2023,15 @@ mod e2e {
         assert!(msg.contains("already exists"), "{msg}");
         assert!(
             msg.contains("apg plan update foo planned /todo/app.ts"),
-            "{msg}"
+            "full update command with the derived project: {msg}"
         );
         assert!(
             msg.contains("apg plan rm foo planned /todo/app.ts"),
-            "{msg}"
+            "full rm command with the derived project: {msg}"
         );
+        assert!(!msg.contains("update  "), "no empty project segment: {msg}");
         assert_eq!(
-            std::fs::read_to_string(&plan_path).unwrap(),
+            store_snapshot(&apg_root),
             before,
             "a refused planned re-declaration must not touch the plan store"
         );
@@ -2029,7 +2052,7 @@ mod e2e {
         // Plan records: one PlannedNode at the FQN with the corrected parent,
         // and exactly one Contains record to it (the old parent edge was
         // repointed, not duplicated).
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
         let parents: Vec<&str> = recs
             .iter()
             .filter_map(|r| match r {
@@ -2151,27 +2174,15 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn task_verb_modifies_deletes_require_real_scanned_code() {
         let (apg_root, repo, _wt) = fixture("verb-modifies");
-        let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-01".to_string(),
-                number: 1,
-                title: "P1".to_string(),
-                deliverable: "D".to_string(),
-                status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-        ];
+        let mut records = vec![Record::PlanPhase {
+            fqn: "foo/plan.phase-01".to_string(),
+            number: 1,
+            title: "P1".to_string(),
+            deliverable: "D".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
 
         // modifies/deletes with an unresolvable (drift) FQN are refused.
         for verb in ["modifies", "deletes"] {
@@ -2285,27 +2296,15 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn task_verb_renames_moves_validate_source_and_new_fqn() {
         let (apg_root, repo, wt) = fixture("verb-rename");
-        let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-01".to_string(),
-                number: 1,
-                title: "P1".to_string(),
-                deliverable: "D".to_string(),
-                status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-        ];
+        let mut records = vec![Record::PlanPhase {
+            fqn: "foo/plan.phase-01".to_string(),
+            number: 1,
+            title: "P1".to_string(),
+            deliverable: "D".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
         let before = records.len();
 
         // A renames/moves source that does not resolve in the scanned graph is
@@ -2506,27 +2505,15 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn task_verb_invalid_verbs_and_flag_combinations_refused() {
         let (apg_root, repo, _wt) = fixture("verb-flags");
-        let mut records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-01".to_string(),
-                number: 1,
-                title: "P1".to_string(),
-                deliverable: "D".to_string(),
-                status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-        ];
+        let mut records = vec![Record::PlanPhase {
+            fqn: "foo/plan.phase-01".to_string(),
+            number: 1,
+            title: "P1".to_string(),
+            deliverable: "D".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
 
         // Unknown verb refused.
         let err = plan_add_task_at(
@@ -2636,9 +2623,9 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_add_task_rejects_nonexistent_phase() {
         let (apg_root, repo, _wt) = fixture("task-no-phase");
-        let _path = write_plan(&apg_root); // plan has phase-01 only
+        write_plan(&apg_root); // plan has phase-01 only
 
-        let mut records = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        let mut records = load_plan(&apg_root, "foo").unwrap();
         // A task under phase 02 (not authored) is rejected before any write.
         let err = plan_add_task_at(
             &apg_root,
@@ -2663,6 +2650,105 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// E2E: `plan add <project>` resolves the NAMED project's worktree root for
+    /// every side effect — the spec lock, the requirement-tier read and the
+    /// assignment/operation validation universes — not the cwd checkout's.
+    ///
+    /// Two worktrees: `foo` carries the only DB (with the `agent.implementer`
+    /// roster and the `github.com/x/y` code universes) and the only requirement
+    /// node file; `bar` carries neither. Authoring `foo`'s plan from inside
+    /// `bar`'s worktree must therefore succeed — under the old cwd-root
+    /// resolution the `--satisfies` target would miss bar's empty requirement
+    /// tier, the assignment would read bar's empty Agent roster as drift, and
+    /// the operation target would read bar's absent scanned graph as drift.
+    #[test]
+    #[ignore = "e2e tier: real I/O (two worktrees/plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn plan_add_validates_and_writes_the_named_projects_root_not_the_cwd() {
+        let repo = Repo::new("plan-add-named-root");
+        let foo_wt = repo.start_project("foo");
+        register_project(&repo, "foo");
+        let foo_apg = foo_wt.join(specs::LAYOUT);
+        db_at(&foo_wt);
+        write_requirement(&foo_apg, "demo");
+        testutil::write_scan_meta(
+            &foo_apg,
+            Some(&repo.head_sha()),
+            true,
+            "2026-09-07T00:00:00Z",
+        );
+        // A second, DB-less project worktree — the cwd the authoring runs from.
+        let bar_wt = repo.start_project("bar");
+        register_project(&repo, "bar");
+
+        // Requirements live in foo's layers only: `--satisfies demo` must
+        // resolve against the named project, never the cwd's empty tier.
+        let phase = testutil::spawn_apg(
+            &[
+                "plan",
+                "add",
+                "foo",
+                "phase",
+                "1",
+                "--title",
+                "P1",
+                "--deliverable",
+                "D",
+                "--satisfies",
+                "demo",
+            ],
+            &bar_wt,
+        );
+        assert!(
+            phase.status.success(),
+            "phase add must resolve foo's requirement tier from bar: {}",
+            String::from_utf8_lossy(&phase.stderr)
+        );
+
+        // The Agent roster and the operation target live in foo's DB only: from
+        // bar they must still resolve against the named project's graph.
+        let task = testutil::spawn_apg(
+            &[
+                "plan",
+                "add",
+                "foo",
+                "task",
+                "1",
+                "1",
+                "--title",
+                "T",
+                "--assigned-to",
+                "agent.implementer",
+                "--module-modify",
+                "github.com/x/y",
+            ],
+            &bar_wt,
+        );
+        assert!(
+            task.status.success(),
+            "task add must validate against foo's graph from bar: {}",
+            String::from_utf8_lossy(&task.stderr)
+        );
+
+        // The records landed in foo's store, not the cwd's.
+        assert!(
+            specs::plan_store_dir(&foo_apg).exists(),
+            "the named project's store must hold the authored plan"
+        );
+        let records = store::load_store(&foo_apg, "foo").unwrap();
+        assert!(
+            records.iter().any(
+                |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1")
+            ),
+            "the task must be in foo's store"
+        );
+        assert!(
+            !specs::plan_store_dir(&bar_wt.join(specs::LAYOUT)).exists(),
+            "the cwd project's store must stay untouched"
+        );
+
+        testutil::remove(&repo);
+    }
+
     /// `apg plan link` is retired along with `plan_link_at`; the set-semantics
     /// now live in `plan_update_phase_at`, which refuses an absent phase before
     /// any write — the plan store stays untouched.
@@ -2670,8 +2756,8 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_link_rejects_nonexistent_phase() {
         let (apg_root, repo, _wt) = fixture("link-no-phase");
-        let plan_path = write_plan(&apg_root); // plan has phase-01 only
-        let before = std::fs::read_to_string(&plan_path).unwrap();
+        write_plan(&apg_root); // plan has phase-01 only
+        let before = store_snapshot(&apg_root);
 
         let err = plan_update_phase_at(
             &apg_root,
@@ -2685,13 +2771,13 @@ mod e2e {
         )
         .unwrap_err();
         assert!(err.to_string().contains("not a phase of `foo`"), "{err}");
-        // The plan JSONL is untouched (no partial write).
+        // The store is untouched (no partial write).
         assert_eq!(
-            std::fs::read_to_string(&plan_path).unwrap(),
+            store_snapshot(&apg_root),
             before,
             "an absent-phase update must not touch the plan store"
         );
-        let recs = specs::read_jsonl(&plan_path).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(
             recs.iter().all(|r| !matches!(r, Record::Satisfies { .. })),
             "a rejected update must not write Satisfies"
@@ -2701,13 +2787,15 @@ mod e2e {
     }
 
     /// Int (fixture repo/branch DB): `plan add phase|task|planned` refuses an
-    /// existing entity (naming `update`/`rm`), leaving the existing
-    /// Contains/Reviews edges intact and the plan store untouched.
+    /// existing entity, naming the full follow-up commands (`apg plan update
+    /// foo planned /todo/app.ts` / `apg plan rm foo planned /todo/app.ts` for
+    /// the planned arm, whose project is derived from the plan FQNs), leaving
+    /// the existing Contains/Reviews edges intact and the plan store untouched.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_add_subentities_refuse_existing_and_preserve_edges() {
         let (apg_root, repo, _wt) = fixture("add-refuse-existing");
-        let plan_path = write_plan(&apg_root);
+        write_plan(&apg_root);
         let mut records = load_plan(&apg_root, "foo").unwrap();
         records.push(Record::PlannedNode {
             fqn: "/todo/app.ts".into(),
@@ -2724,8 +2812,8 @@ mod e2e {
             from: "foo/feedback-1".into(),
             to: "foo/plan.phase-01.task-1".into(),
         });
-        artifacts::write_jsonl_and_reingest(&apg_root, &plan_path, "foo", &records).unwrap();
-        let before = std::fs::read_to_string(&plan_path).unwrap();
+        write_through(&apg_root, "foo", &records).unwrap();
+        let before = store_snapshot(&apg_root);
 
         // Re-adding the existing phase is refused, naming update/rm.
         let err = plan_add_phase_at(
@@ -2746,7 +2834,7 @@ mod e2e {
             "{err}"
         );
         assert!(err.to_string().contains("apg plan rm foo phase 1"), "{err}");
-        assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), before);
+        assert_eq!(store_snapshot(&apg_root), before);
 
         // Re-adding the existing task is refused; its phase Contains edge and
         // incident Reviews edge survive.
@@ -2790,18 +2878,23 @@ mod e2e {
         )
         .unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
+        let msg = err.to_string();
         assert!(
-            err.to_string()
-                .contains("apg plan update foo planned /todo/app.ts"),
-            "{err}"
+            msg.contains("apg plan update foo planned /todo/app.ts"),
+            "full update command with the derived project: {msg}"
         );
+        assert!(
+            msg.contains("apg plan rm foo planned /todo/app.ts"),
+            "full rm command with the derived project: {msg}"
+        );
+        assert!(!msg.contains("update  "), "no empty project segment: {msg}");
         assert!(records.iter().any(|r| matches!(
             r,
             Record::Contains { from, to, .. }
                 if from == "github.com/x/y" && to == "/todo/app.ts"
         )));
         assert_eq!(
-            std::fs::read_to_string(&plan_path).unwrap(),
+            store_snapshot(&apg_root),
             before,
             "every refused add leaves the plan store untouched"
         );
@@ -2829,13 +2922,7 @@ mod e2e {
             false,
             "2026-09-07T00:00:00Z",
         );
-        let plan_path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "P".into(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
                 number: 1,
@@ -2862,11 +2949,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-01".into(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -2898,7 +2980,7 @@ mod e2e {
                 to: "requirements.requirement.R3".into(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &plan_path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // `apg plan link` is retired at dispatch: an unknown subcommand.
         let err = cmd_plan(&["link".to_string(), "foo".to_string(), "1".to_string()]).unwrap_err();
@@ -2923,7 +3005,7 @@ mod e2e {
         })
         .unwrap();
 
-        let recs = specs::read_jsonl(&plan_path).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
         let satisfies: Vec<&str> = recs
             .iter()
             .filter_map(|r| match r {
@@ -2977,7 +3059,7 @@ mod e2e {
         // Pending task → the phase-complete gate rejects (nothing written).
         let _path = write_plan(&apg_root);
         assert!(plan_complete_at(&apg_root, "foo", 1).is_err());
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
         let status = recs
             .iter()
             .find_map(|r| match r {
@@ -2997,7 +3079,7 @@ mod e2e {
 
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         plan_complete_at(&apg_root, "foo", 1).unwrap();
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
         let status = recs
             .iter()
             .find_map(|r| match r {
@@ -3031,13 +3113,7 @@ mod e2e {
 
         // The planned node's FQN matches an UnresolvedTarget node in the graph
         // (an unresolved reference, NOT real code) — the gate must block.
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -3060,7 +3136,7 @@ mod e2e {
                 disposition: String::new(),
             },
         ];
-        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         assert!(err.to_string().contains("not realized"), "{err}");
@@ -3147,13 +3223,7 @@ mod e2e {
             from: "foo/plan.phase-01.task-2".to_string(),
             to: "github.com/x/y.Gateway".to_string(),
         });
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // Every implemented-by FQN is touched -> the bridge is complete.
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
@@ -3216,13 +3286,7 @@ mod e2e {
             to: "foo/plan.phase-01.task-1".to_string(),
             properties: layers::NodeProperties::default(),
         });
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
@@ -3287,13 +3351,7 @@ mod e2e {
             to: "foo/plan.phase-01.task-1".to_string(),
             properties: layers::NodeProperties::default(),
         });
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
@@ -3346,13 +3404,7 @@ mod e2e {
             to: "foo/plan.phase-01.task-1".to_string(),
             properties: layers::NodeProperties::default(),
         });
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
@@ -3419,13 +3471,7 @@ mod e2e {
                 to: req.to_string(),
             });
         }
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
@@ -3470,6 +3516,7 @@ mod e2e {
         .unwrap();
         repo.commit_all("author the pre-existing valid model with an unchanged claim");
         let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
         db_at(&wt);
         let apg_root = wt.join(specs::LAYOUT);
 
@@ -3498,26 +3545,14 @@ mod e2e {
             properties: layers::NodeProperties::default(),
         });
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         // Claim refusal: drop the touching task -> the branch-added claim is a
         // gap, named with its solution node; the unchanged pre-existing claim is
         // still not named (it is outside the merge-base delta).
         let records = bare_plan();
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("coverage incomplete"), "{msg}");
@@ -3566,13 +3601,7 @@ mod e2e {
                 to: req.to_string(),
             });
         }
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // Positive (the subject): the sound branch clears the lint stage and
         // every later gate.
@@ -3659,6 +3688,7 @@ mod e2e {
         .unwrap();
         repo.commit_all("author the baseline solution node");
         let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
         db_at(&wt);
         let apg_root = wt.join(specs::LAYOUT);
 
@@ -3707,13 +3737,7 @@ mod e2e {
             properties: layers::NodeProperties::default(),
         });
         records.extend(task_recs("struct", "modifies", "github.com/x/y.Branch", ""));
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // The branch claim is covered and the post-cut `main`-only node is NOT
         // in the merge-base delta -> green.
@@ -3722,13 +3746,7 @@ mod e2e {
         // Sanity: drop the branch touch -> ONLY the branch claim is a gap; the
         // `main`-only node is never named, proving the base is the merge-base.
         let records = bare_plan();
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("solution.component.branch"), "{msg}");
@@ -3781,6 +3799,7 @@ mod e2e {
         base("component", "repointed", "github.com/x/y.OldCode");
         repo.commit_all("author the baseline solution nodes");
         let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
         db_at(&wt);
         let apg_root = wt.join(specs::LAYOUT);
 
@@ -3828,13 +3847,7 @@ mod e2e {
         // No task -> every removed/added claim is a gap; assert each lost FQN
         // and its owning solution node is named.
         let records = bare_plan();
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("coverage incomplete"), "{msg}");
@@ -3893,13 +3906,7 @@ mod e2e {
                 });
             }
         }
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         testutil::remove(&repo);
@@ -3983,13 +3990,7 @@ mod e2e {
             from: "foo/plan.phase-01.task-2".to_string(),
             to: "github.com/x/y.Gateway".to_string(),
         });
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // Every branch-delta solution node's every implemented-by FQN is
         // touched -> green.
@@ -4054,13 +4055,7 @@ mod e2e {
             to: "foo/plan.phase-01.task-1".to_string(),
             properties: layers::NodeProperties::default(),
         });
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
@@ -4120,6 +4115,7 @@ mod e2e {
         .unwrap();
         repo.commit_all("author the pre-existing solution node");
         let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
         db_at(&wt);
         let apg_root = wt.join(specs::LAYOUT);
         testutil::write_scan_meta(
@@ -4137,13 +4133,7 @@ mod e2e {
             properties: layers::NodeProperties::default(),
         });
         records.extend(task_recs("module", "deletes", "github.com/x/y", ""));
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
@@ -4187,6 +4177,7 @@ mod e2e {
         .unwrap();
         repo.commit_all("author the pre-existing solution node");
         let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
         db_at(&wt);
         let apg_root = wt.join(specs::LAYOUT);
 
@@ -4216,13 +4207,7 @@ mod e2e {
             properties: layers::NodeProperties::default(),
         });
         records.extend(task_recs("module", "deletes", "github.com/x/y", ""));
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
         testutil::remove(&repo);
 
@@ -4255,6 +4240,7 @@ mod e2e {
         .unwrap();
         repo.commit_all("author the pre-existing solution node");
         let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
         db_at(&wt);
         let apg_root = wt.join(specs::LAYOUT);
 
@@ -4300,13 +4286,7 @@ mod e2e {
             from: "foo/plan.phase-01.task-2".to_string(),
             to: "github.com/x/y.Store".to_string(),
         });
-        write_plan_jsonl(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &records,
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
         testutil::remove(&repo);
     }
@@ -4315,18 +4295,12 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn scoped_review_feedback_routes_and_gates_by_scope() {
         // Scoped-review routing (structural vs phase): feedback on the Plan
-        // node is the structural scope, feedback on a PlanPhase is the phase
+        // FQN is the structural scope, feedback on a PlanPhase is the phase
         // scope. The phase-complete gate only checks its phase's scope; the
         // apply gate checks every scope — so structural feedback does not
         // block a phase's completion milestone but blocks apply.
         let (apg_root, repo, _wt) = fixture("scoped-review");
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -4370,12 +4344,12 @@ mod e2e {
                 to: "foo/plan.phase-01".to_string(),
             },
         ];
-        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // Phase completion is blocked by the PHASE-scope feedback but NOT the
         // structural (Plan-scope) feedback — the milestone routes by scope.
         // So: resolve the phase feedback, leave the structural open.
-        let mut recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
         for r in &mut recs {
             if let Record::Feedback { fqn, status, .. } = r
                 && fqn == "foo/feedback-phase"
@@ -4383,7 +4357,7 @@ mod e2e {
                 *status = "resolved".to_string();
             }
         }
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &recs).unwrap();
+        write_through(&apg_root, "foo", &recs).unwrap();
         assert!(
             plan_complete_at(&apg_root, "foo", 1).is_ok(),
             "structural (Plan-scope) feedback must not block the phase milestone"
@@ -4424,15 +4398,9 @@ mod e2e {
     fn plan_verify_gates_feedback_in_tier_mirrors() {
         let (apg_root, repo, _wt) = fixture("verify-tiers");
 
-        // Plan store: a plan, a completed phase/task, and a realized planned
-        // node so verify has no blocker of its own.
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
+        // Plan store: a completed phase/task, and a realized planned node so
+        // verify has no blocker of its own.
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -4454,17 +4422,12 @@ mod e2e {
                 parent: String::new(),
             },
             Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-            Record::Contains {
                 from: "foo/plan.phase-01".to_string(),
                 to: "foo/plan.phase-01.task-1".to_string(),
                 properties: layers::NodeProperties::default(),
             },
         ];
-        write_plan_jsonl(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // A durable-node review lands in the requirements tier mirror — NOT the
         // plan store, so the old plan-store-only check never saw it.
@@ -4530,7 +4493,7 @@ mod e2e {
         // A plan-family review item dies with its target: the forced task
         // cascade removes the reviewed task, the Feedback that reviewed it and
         // that Feedback's Reviews edge — nothing is retained to keep blocking.
-        let mut recs = specs::read_jsonl(&path).unwrap();
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
         recs.push(Record::Feedback {
             fqn: "foo/feedback-orphan".to_string(),
             body: "plan issue".to_string(),
@@ -4541,13 +4504,13 @@ mod e2e {
             from: "foo/feedback-orphan".to_string(),
             to: "foo/plan.phase-01.task-1".to_string(),
         });
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &recs).unwrap();
+        write_through(&apg_root, "foo", &recs).unwrap();
 
         plan_rm_task_at(&apg_root, "foo", 1, 1, true).unwrap();
         // Removing the task changes the phase's content revision, so re-review
         // it; verify must then pass on the emptied cascade, not the stale gate.
         plan_review_at(&apg_root, "foo", 1).unwrap();
-        let recs = specs::read_jsonl(&path).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(
             !recs.iter().any(|r| matches!(r, Record::Task { .. })),
             "the reviewed task must be gone"
@@ -4575,7 +4538,7 @@ mod e2e {
         // item whose reviewed target the store does not hold (here a task the
         // store never held) still blocks verify while open or actioned, named by
         // FQN, and clears only when a reviewer resolves it.
-        let mut recs = specs::read_jsonl(&path).unwrap();
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
         recs.push(Record::Feedback {
             fqn: "foo/feedback-kept".to_string(),
             body: "crash-window issue".to_string(),
@@ -4586,7 +4549,7 @@ mod e2e {
             from: "foo/feedback-kept".to_string(),
             to: "foo/plan.phase-01.task-9".to_string(),
         });
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &recs).unwrap();
+        write_through(&apg_root, "foo", &recs).unwrap();
 
         for status in ["open", "actioned"] {
             apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-kept", "foo", status, None)
@@ -4609,27 +4572,51 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// E2e (real plan store/git/process): the plan is implicit — the
+    /// plan-record arm (`apg plan add <project>`) refuses naming the
+    /// sub-entity forms, while a sub-entity arm creates the store on first use
+    /// even with no requirement node files (the empty spec is a warning, never
+    /// a blocker). The legacy `apg/specs/` store is never created.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_init_works_and_warns_without_spec_jsonl() {
-        // The legacy spec-exists gate is gone: no `apg/specs/<project>.jsonl`
-        // (and no requirement node files yet) still allows init — the empty
-        // spec is surfaced by the caller, never a blocker. With a requirement
-        // in the layers store the gate resolves green.
-        let (apg_root, repo, _wt) = fixture("init-no-spec");
+        let (apg_root, repo, wt) = fixture("init-no-spec");
 
-        // No requirements yet: init works and reports the warning condition.
-        let has = plan_init_at(&apg_root, "foo", "Plan Foo", "S").unwrap();
-        assert!(!has, "no requirement node files -> the warning path");
+        // The plan-record arm refuses and writes no store.
+        let err = with_cwd(&wt, || cmd_plan(&av(&["add", "foo"]))).unwrap_err();
+        assert!(err.to_string().contains("a plan is implicit"), "{err}");
         assert!(
-            specs::plan_jsonl_path(&apg_root, "foo").exists(),
-            "init must create the plan store even without requirements"
+            err.to_string().contains("apg plan add foo phase <n>"),
+            "{err}"
         );
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        assert!(!specs::plan_store_dir(&apg_root).exists());
+
+        // No requirements yet: the phase arm creates the store on first use and
+        // surfaces the empty-spec warning (a warning, never a blocker).
+        with_cwd(&wt, || {
+            cmd_plan(&av(&[
+                "add",
+                "foo",
+                "phase",
+                "1",
+                "--title",
+                "P1",
+                "--deliverable",
+                "D",
+            ]))
+        })
+        .unwrap();
         assert!(
-            recs.iter()
-                .any(|r| matches!(r, Record::Plan { fqn, .. } if fqn == "foo/plan")),
-            "the Plan record must land in .trans/plans"
+            specs::plan_store_dir(&apg_root).exists(),
+            "the first phase must create the plan store"
+        );
+        let recs = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            recs.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
+            )),
+            "the phase must land in the split store"
         );
         // The legacy spec store is never created or referenced.
         assert!(
@@ -4637,9 +4624,10 @@ mod e2e {
             "apg/specs must never be written"
         );
 
-        // A requirement node file in the layers store satisfies the gate —
-        // under a second project context (init is a per-branch act).
+        // A second project context creates its own store (the plan is
+        // per-worktree), beside a requirement node file in the layers store.
         let wt2 = repo.start_project("bar");
+        register_project(&repo, "bar");
         let bar_apg = wt2.join(specs::LAYOUT);
         layers::write_node(
             &bar_apg,
@@ -4649,12 +4637,20 @@ mod e2e {
             },
         )
         .unwrap();
-        let has = plan_init_at(&bar_apg, "bar", "Plan Bar", "S2").unwrap();
-        assert!(
-            has,
-            "a requirement node file must satisfy the spec-exists gate"
-        );
-        assert!(specs::plan_jsonl_path(&bar_apg, "bar").exists());
+        with_cwd(&wt2, || {
+            cmd_plan(&av(&[
+                "add",
+                "bar",
+                "phase",
+                "1",
+                "--title",
+                "B1",
+                "--deliverable",
+                "D",
+            ]))
+        })
+        .unwrap();
+        assert!(specs::plan_store_dir(&bar_apg).exists());
         assert!(
             !bar_apg.join("specs").exists(),
             "apg/specs must never be written"
@@ -4663,54 +4659,71 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2e (real plan store/git/process): `apg plan add <project>` refuses only
-    /// on an existing Plan record — a store left holding feedback alone (the
-    /// shape a target removal leaves behind) accepts the new Plan and keeps
-    /// every transient item, while a store already holding a Plan still refuses
-    /// naming update/rm and leaves the store byte-identical.
+    /// E2e (real plan store/git/process): the plan is implicit — the
+    /// plan-record arm refuses, writing nothing and leaving a store that holds
+    /// feedback alone (the shape a target removal leaves behind) untouched;
+    /// the sub-entity arms create the store on first use beside that feedback,
+    /// which survives in the plans-tier companion.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/git/process); run via cargo test-e2e"]
     fn plan_add_refuses_only_on_a_plan_record_and_preserves_feedback() {
         let (apg_root, repo, wt) = plan_store_fixture("add-plan-record");
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
+        let companion = specs::plan_jsonl_path(&apg_root, "foo");
 
-        // Arm 1 — a feedback-only store is not a plan: one open Feedback plus
-        // its Reviews edge to a plan-family FQN the store does not hold.
-        specs::write_jsonl(
-            &path,
-            &[
-                Record::Feedback {
-                    fqn: "foo/feedback-1".into(),
-                    body: "retained".into(),
-                    status: "open".into(),
-                    disposition: String::new(),
-                },
-                Record::Reviews {
-                    from: "foo/feedback-1".into(),
-                    to: "foo/plan.phase-01.task-1".into(),
-                },
-            ],
-        )
-        .unwrap();
+        // The plans-tier companion holds one open Feedback plus its Reviews
+        // edge to a plan-family FQN the store does not hold.
+        let feedback = [
+            Record::Feedback {
+                fqn: "foo/feedback-1".into(),
+                body: "retained".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-1".into(),
+                to: "foo/plan.phase-01.task-1".into(),
+            },
+        ];
+        specs::write_jsonl(&companion, &feedback).unwrap();
 
-        let added = testutil::spawn_apg(
-            &["plan", "add", "foo", "--title", "P", "--strategy", "S"],
-            &wt,
+        // The plan-record arm refuses, naming the sub-entity forms, and writes
+        // nothing — no store directory appears, the companion is byte-identical.
+        let before = std::fs::read(&companion).unwrap();
+        let refused = testutil::spawn_apg(&["plan", "add", "foo"], &wt);
+        assert!(
+            !refused.status.success(),
+            "the plan-record arm must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
         );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("a plan is implicit"), "{stderr}");
+        assert!(stderr.contains("apg plan add foo phase <n>"), "{stderr}");
+        assert!(
+            !specs::plan_store_dir(&apg_root).exists(),
+            "a refused plan-record add must write no store"
+        );
+        assert_eq!(
+            std::fs::read(&companion).unwrap(),
+            before,
+            "a refused plan-record add must leave the companion byte-identical"
+        );
+
+        // A sub-entity arm creates the plan in the split store on first use and
+        // keeps the companion's feedback.
+        let added =
+            testutil::spawn_apg(&["plan", "add", "foo", "phase", "1", "--title", "P1"], &wt);
         assert!(
             added.status.success(),
-            "a feedback-only store must accept plan add: {}",
+            "a sub-entity arm must create the store: {}",
             String::from_utf8_lossy(&added.stderr)
         );
-
-        let records = specs::read_jsonl(&path).unwrap();
+        let records = store::load_store(&apg_root, "foo").unwrap();
         assert!(
             records.iter().any(|r| matches!(
                 r,
-                Record::Plan { fqn, title, strategy }
-                    if fqn == "foo/plan" && title == "P" && strategy == "S"
+                Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
             )),
-            "the new Plan record must land in the store: {records:?}"
+            "the phase must land in the split store: {records:?}"
         );
         assert!(
             records.iter().any(|r| matches!(
@@ -4732,26 +4745,150 @@ mod e2e {
             "the seeded Reviews edge must survive the store write: {records:?}"
         );
 
-        // Arm 2 — the store now holds a Plan, so a second add refuses, naming
-        // the existing plan with its update/rm fixes, and touches nothing.
-        let before = std::fs::read(&path).unwrap();
-        let refused = testutil::spawn_apg(
-            &["plan", "add", "foo", "--title", "P2", "--strategy", "S2"],
-            &wt,
+        testutil::remove(&repo);
+    }
+
+    /// E2e (real plan store/git/process): the store write is fail-closed against
+    /// a plans-tier companion that still holds a legacy single-file plan. The
+    /// store never migrates and cannot tell a legacy plan from feedback, so an
+    /// empty companion bucket (the deleting case) and a feedback-carrying one
+    /// (the overwriting case) both refuse — naming the companion and the store
+    /// dir and leaving the legacy file byte-identical. The unaffected
+    /// feedback-only companion is covered by the sibling
+    /// `plan_add_refuses_only_on_a_plan_record_and_preserves_feedback` test.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/git/process); run via cargo test-e2e"]
+    fn save_store_refuses_to_overwrite_a_legacy_single_file_plan() {
+        let (apg_root, repo, _wt) = plan_store_fixture("legacy-companion");
+        let companion = specs::plan_jsonl_path(&apg_root, "foo");
+        let store_dir = specs::plan_store_dir(&apg_root);
+
+        let phase = Record::PlanPhase {
+            fqn: "foo/plan.phase-01".to_string(),
+            number: 1,
+            title: "P1".to_string(),
+            deliverable: "D".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+        };
+
+        // The record set the save is asked to write: one phase, its task and the
+        // phase→task containment — what a split-store save would hold.
+        let mut records = vec![phase.clone()];
+        records.extend(task_recs("", "", "", ""));
+        records.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-1".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+
+        // (a) The companion is still an installed-binary plan: a plan-level
+        // `Plan`, its phase, a `Satisfies`, the task, and both the plan-level
+        // and the phase→task `Contains` records.
+        let mut legacy = vec![
+            Record::Plan {
+                fqn: "foo/plan".to_string(),
+                title: "Legacy".to_string(),
+                strategy: "the old single file".to_string(),
+            },
+            phase.clone(),
+            Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: "requirements.requirement.r".to_string(),
+            },
+        ];
+        legacy.extend(task_recs("", "", "", ""));
+        legacy.push(Record::Contains {
+            from: "foo/plan".to_string(),
+            to: "foo/plan.phase-01".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        legacy.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-1".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        specs::write_jsonl(&companion, &legacy).unwrap();
+
+        let before = std::fs::read(&companion).unwrap();
+        let err = store::save_store(&apg_root, "foo", &records)
+            .expect_err("a legacy companion must refuse the save");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains(companion.to_str().unwrap()),
+            "the refusal must name the companion: {message}"
         );
         assert!(
-            !refused.status.success(),
-            "a store already holding a Plan must refuse: {}",
-            String::from_utf8_lossy(&refused.stdout)
+            message.contains("legacy single-file plan"),
+            "the refusal must say what the file holds: {message}"
         );
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert!(stderr.contains("already exists"), "{stderr}");
-        assert!(stderr.contains("apg plan update foo"), "{stderr}");
-        assert!(stderr.contains("apg plan rm foo"), "{stderr}");
+        assert!(
+            message.contains("never migrates or deletes"),
+            "the refusal must state the store's posture: {message}"
+        );
         assert_eq!(
-            std::fs::read(&path).unwrap(),
+            std::fs::read(&companion).unwrap(),
             before,
-            "a refused add must leave the plan store byte-identical"
+            "a refused save must leave the legacy plan byte-identical"
+        );
+        assert!(
+            !store_dir.exists(),
+            "a refused save must create no store directory"
+        );
+
+        // (b) The same legacy plan beside one open `Feedback` and its `Reviews`
+        // edge. The save is seeded from `load_store`, which drops the legacy
+        // records on read, so the incoming companion bucket is NON-empty — the
+        // overwriting case, proving the guard reads the file and not the bucket.
+        let mut with_feedback = legacy.clone();
+        with_feedback.push(Record::Feedback {
+            fqn: "foo/feedback-1".to_string(),
+            body: "retained".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        });
+        with_feedback.push(Record::Reviews {
+            from: "foo/feedback-1".to_string(),
+            to: "foo/plan.phase-01.task-1".to_string(),
+        });
+        specs::write_jsonl(&companion, &with_feedback).unwrap();
+        let before = std::fs::read(&companion).unwrap();
+
+        let loaded = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            loaded
+                .iter()
+                .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-1")),
+            "the read must carry the companion's feedback: {loaded:?}"
+        );
+        assert!(
+            !loaded.iter().any(|r| matches!(r, Record::Plan { .. })),
+            "the read must drop the legacy plan: {loaded:?}"
+        );
+        let err = store::save_store(&apg_root, "foo", &loaded)
+            .expect_err("a legacy plan beside feedback must still refuse the save");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains(companion.to_str().unwrap()),
+            "the refusal must name the companion: {message}"
+        );
+        assert!(
+            message.contains("legacy single-file plan"),
+            "the refusal must say what the file holds: {message}"
+        );
+        assert!(
+            message.contains("never migrates or deletes"),
+            "the refusal must state the store's posture: {message}"
+        );
+        assert_eq!(
+            std::fs::read(&companion).unwrap(),
+            before,
+            "a refused save must leave the legacy plan byte-identical"
+        );
+        assert!(
+            !store_dir.exists(),
+            "a refused save must create no store directory"
         );
 
         testutil::remove(&repo);
@@ -4761,15 +4898,17 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_mutations_never_commit() {
         // Transience (SPEC §4.2/§5): plan mutations write the gitignored
-        // `.trans/plans/` store and NEVER auto-commit — the branch HEAD does
-        // not move and the tree stays clean through add/done/note mutations.
-        let (apg_root, repo, _wt) = fixture("never-commit");
-        let _path = write_plan(&apg_root);
+        // `.trans/plan/` store and NEVER auto-commit — the project branch HEAD,
+        // the main HEAD and the tree stay untouched through add/done/note
+        // mutations.
+        let (apg_root, repo, wt) = fixture("never-commit");
+        write_plan(&apg_root);
         let head_before = repo.head_sha();
+        let branch_head_before = wt_head(&wt);
 
-        // plan add (a phase), plan done (assertion), plan note — three
-        // mutations through the central funnel.
-        let mut records = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        // plan add (a phase), plan done (assertion), plan note (a refusal) —
+        // three mutations through the central funnel.
+        let mut records = load_plan(&apg_root, "foo").unwrap();
         let plan_fqn = "foo/plan".to_string();
         plan_add_phase_at(
             &apg_root,
@@ -4785,30 +4924,46 @@ mod e2e {
         .unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        plan_note_at(
+        let err = plan_note_at(
             &apg_root,
             "foo",
             "foo/plan.phase-01.task-1",
             "concern noted",
             "note",
         )
-        .unwrap();
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("plan note refused"), "{msg}");
+        assert!(msg.contains("no store home"), "{msg}");
 
         // The plan state landed in the transient store...
-        let recs = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "foo")).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(recs.iter().any(|r| matches!(
             r,
             Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-02"
         )));
-        assert!(recs.iter().any(|r| matches!(
-            r,
-            Record::Note { fqn, .. } if fqn == "foo/plan.note-1"
-        )));
+        // ...and the note has no store home: never a plan-store file, never a
+        // store directory entry.
+        for path in specs::plan_files(&apg_root) {
+            let recs: Vec<Record> = specs::read_jsonl(&path).unwrap();
+            assert!(
+                !recs
+                    .iter()
+                    .any(|r| matches!(r, Record::Note { .. } | Record::Details { .. })),
+                "a note must never be persisted: {}",
+                path.display()
+            );
+        }
         // ...and nothing was committed: `.trans` is gitignored and transient.
         assert_eq!(
             repo.head_sha(),
             head_before,
-            "plan mutations must never auto-commit"
+            "plan mutations must never move the main HEAD"
+        );
+        assert_eq!(
+            wt_head(&wt),
+            branch_head_before,
+            "plan mutations must never auto-commit on the project branch"
         );
         assert!(
             repo.is_clean(),
@@ -4823,25 +4978,21 @@ mod e2e {
     fn plan_remaining_mutation_paths_never_commit() {
         // Transience surface completion (SPEC §4.2/§5):
         // `plan_mutations_never_commit` covers add-phase/done/note; this
-        // closes the rest of the mutation surface: init, task add (an
-        // accepted creates through the write-through funnel, and a refused
-        // modifies leaving the on-disk store byte-identical), planned-node
-        // declaration, phase update (the retired link's successor), complete
-        // (the durable milestone), and undone.
-        // Every mutation writes only the gitignored `.trans/plans/` store:
+        // closes the rest of the mutation surface: task add (an accepted
+        // creates through the write-through funnel, and a refused modifies
+        // leaving the on-disk store byte-identical), planned-node declaration,
+        // phase update (the retired link's successor), complete (the durable
+        // milestone), and undone.
+        // Every mutation writes only the gitignored `.trans/plan/` store:
         // the project branch HEAD (where an auto-commit would land), the main
         // HEAD, and the tree all stay untouched.
         let (apg_root, repo, wt) = fixture("never-commit-rest");
         let head_before = repo.head_sha();
         let branch_head_before = wt_head(&wt);
 
-        // init writes the Plan record into the transient store.
-        let has = plan_init_at(&apg_root, "foo", "P", "S").unwrap();
-        assert!(!has, "no requirement node files -> the warning path");
-        let plan_path = specs::plan_jsonl_path(&apg_root, "foo");
-
-        // A phase add through the write-through funnel.
-        let mut records = specs::read_jsonl(&plan_path).unwrap();
+        // The plan is implicit: the first phase creates the store on an empty
+        // store (no plan-record create step).
+        let mut records = Vec::new();
         plan_add_phase_at(
             &apg_root,
             "foo",
@@ -4858,7 +5009,7 @@ mod e2e {
 
         // A refused modifies (unresolvable FQN) leaves the on-disk store
         // byte-identical — no partial Task record, no write, no commit.
-        let before_file = std::fs::read_to_string(&plan_path).unwrap();
+        let before_store = store_snapshot(&apg_root);
         let err = plan_add_task_at(
             &apg_root,
             "foo",
@@ -4877,8 +5028,8 @@ mod e2e {
             "{err}"
         );
         assert_eq!(
-            std::fs::read_to_string(&plan_path).unwrap(),
-            before_file,
+            store_snapshot(&apg_root),
+            before_store,
             "a refused task add must not touch the plan store"
         );
 
@@ -4926,7 +5077,7 @@ mod e2e {
 
         // The state landed in the transient store: the milestone, the task
         // (undone) with its verb + target, and the planned node.
-        let recs = specs::read_jsonl(&plan_path).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(recs.iter().any(|r| matches!(
             r,
             Record::PlanPhase { fqn, status, .. }
@@ -4962,121 +5113,12 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Unit: `plan_update_at` MERGEs title/strategy independently and preserves
-    /// every phase/task/planned record and every plan edge
-    /// (`Contains`/`Gates`/`Satisfies`/`Reviews`); an absent plan is refused.
-    #[test]
-    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_update_at_merges_and_preserves_every_record_and_edge() {
-        let (apg_root, repo, _wt) = fixture("plan-update-merge");
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
-        let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: "S0".to_string(),
-            },
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-01".to_string(),
-                number: 1,
-                title: "P1".to_string(),
-                deliverable: "D".to_string(),
-                status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-            Record::Task {
-                fqn: "foo/plan.phase-01.task-1".to_string(),
-                title: "T".to_string(),
-
-                status: "pending".to_string(),
-            },
-            Record::Contains {
-                from: "foo/plan.phase-01".to_string(),
-                to: "foo/plan.phase-01.task-1".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-            Record::PlannedNode {
-                fqn: "github.com/x/y.Gateway".to_string(),
-                kind: "struct".to_string(),
-                name: "Gateway".to_string(),
-                parent: String::new(),
-            },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: "requirements.requirement.r1".to_string(),
-            },
-            Record::Gates {
-                from: "foo/plan.phase-01".to_string(),
-                to: "foo/plan.phase-00".to_string(),
-            },
-            Record::Reviews {
-                from: "foo/feedback-1".to_string(),
-                to: "foo/plan.phase-01.task-1".to_string(),
-            },
-            Record::Feedback {
-                fqn: "foo/feedback-1".to_string(),
-                body: "b".to_string(),
-                status: "open".to_string(),
-                disposition: String::new(),
-            },
-        ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
-
-        // Every non-Plan record, serialized — must be byte-identical before
-        // and after each update (phase/task/planned records + all plan edges).
-        let others = |recs: &[Record]| -> Vec<String> {
-            recs.iter()
-                .filter(|r| !matches!(r, Record::Plan { .. }))
-                .map(|r| serde_json::to_string(r).unwrap())
-                .collect()
-        };
-        let others_before = others(&records);
-
-        // `--title` alone: strategy unchanged.
-        plan_update_at(&apg_root, "foo", Some("New"), None).unwrap();
-        assert_eq!(
-            plan_fields(&apg_root),
-            ("New".to_string(), "S0".to_string())
-        );
-        assert_eq!(
-            others(&specs::read_jsonl(&path).unwrap()),
-            others_before,
-            "a title-only update must preserve every record and edge"
-        );
-
-        // `--strategy` alone: title unchanged.
-        plan_update_at(&apg_root, "foo", None, Some("S2")).unwrap();
-        assert_eq!(
-            plan_fields(&apg_root),
-            ("New".to_string(), "S2".to_string())
-        );
-        assert_eq!(
-            others(&specs::read_jsonl(&path).unwrap()),
-            others_before,
-            "a strategy-only update must preserve every record and edge"
-        );
-
-        // Both flags merge together.
-        plan_update_at(&apg_root, "foo", Some("T3"), Some("S3")).unwrap();
-        assert_eq!(plan_fields(&apg_root), ("T3".to_string(), "S3".to_string()));
-
-        // An absent plan is refused, naming `apg plan add`.
-        let err = plan_update_at(&apg_root, "ghost", Some("X"), None).unwrap_err();
-        assert!(err.to_string().contains("apg plan add ghost"), "{err}");
-
-        testutil::remove(&repo);
-    }
-
-    /// Int (fixture repo/branch DB): the plan-record CLI surface — `apg plan
-    /// add <project>` creates and refuses an existing plan; `apg plan update`
-    /// MERGEs title/strategy independently and refuses an absent plan; the
-    /// retired `apg plan init` is an unknown subcommand.
+    /// Int (fixture repo/branch DB): the retired `apg plan init` is an unknown
+    /// subcommand, and every plan-level `add`/`update`/`rm` form — with and
+    /// without `--title`/`--strategy`, with and without `--force` — exits
+    /// non-zero with the one implicit-plan message and writes nothing: no store
+    /// file or directory appears, and an existing store stays byte-identical.
+    /// The sub-entity forms still create the plan and remove a phase.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_add_update_cli_and_init_retirement() {
@@ -5091,61 +5133,90 @@ mod e2e {
             "{err}"
         );
 
-        // `apg plan add <project>` (no second positional) creates the plan.
-        with_cwd(&wt, || {
-            cmd_plan(&[
-                "add".to_string(),
-                "foo".to_string(),
-                "--title".to_string(),
-                "T1".to_string(),
-                "--strategy".to_string(),
-                "S1".to_string(),
-            ])
-        })
-        .unwrap();
-        assert_eq!(plan_fields(&apg_root), ("T1".to_string(), "S1".to_string()));
+        // Every plan-level form refuses at dispatch with the one message, before
+        // any project or store resolution, and writes nothing at all.
+        for argv in [
+            &["plan", "add", "foo"][..],
+            &["plan", "add", "foo", "--title", "T"],
+            &["plan", "add", "foo", "--title", "T", "--strategy", "S"],
+            &["plan", "update", "foo"],
+            &["plan", "update", "foo", "--title", "T"],
+            &["plan", "update", "foo", "--title", "T", "--strategy", "S"],
+            &["plan", "rm", "foo"],
+            &["plan", "rm", "foo", "--force"],
+        ] {
+            let out = testutil::spawn_apg(argv, &wt);
+            assert!(
+                !out.status.success(),
+                "{argv:?} must exit non-zero: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("a plan is implicit"), "{argv:?}: {stderr}");
+            assert!(
+                stderr.contains("no plan-create, plan-remove"),
+                "{argv:?}: {stderr}"
+            );
+            assert!(
+                stderr.contains("apg plan add foo phase <n>"),
+                "{argv:?}: {stderr}"
+            );
+            assert!(
+                !specs::plan_store_dir(&apg_root).exists(),
+                "{argv:?} must write no store"
+            );
+        }
 
-        // `apg plan add <project>` refuses when the plan already exists.
-        let err = with_cwd(&wt, || {
-            cmd_plan(&["add".to_string(), "foo".to_string()]).unwrap_err()
-        });
-        assert!(err.to_string().contains("already exists"), "{err}");
+        // The sub-entity form still creates the plan in the split store...
+        assert!(
+            testutil::spawn_apg(&["plan", "add", "foo", "phase", "1", "--title", "P1"], &wt)
+                .status
+                .success()
+        );
+        let records = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
+            )),
+            "the phase must land in the split store: {records:?}"
+        );
 
-        // `apg plan update`: `--title` alone preserves strategy.
-        with_cwd(&wt, || {
-            cmd_plan(&[
-                "update".to_string(),
-                "foo".to_string(),
-                "--title".to_string(),
-                "T2".to_string(),
-            ])
-        })
-        .unwrap();
-        assert_eq!(plan_fields(&apg_root), ("T2".to_string(), "S1".to_string()));
+        // ...an existing store survives every plan-level refusal byte-identical...
+        let before = store_snapshot(&apg_root);
+        for argv in [
+            &["plan", "update", "foo", "--title", "T", "--strategy", "S"][..],
+            &["plan", "rm", "foo"],
+            &["plan", "rm", "foo", "--force"],
+        ] {
+            let out = testutil::spawn_apg(argv, &wt);
+            assert!(!out.status.success(), "{argv:?} must exit non-zero");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("a plan is implicit"),
+                "{argv:?} must refuse with the implicit-plan message"
+            );
+            assert_eq!(
+                store_snapshot(&apg_root),
+                before,
+                "{argv:?} must leave the store byte-identical"
+            );
+        }
 
-        // `--strategy` alone preserves title.
-        with_cwd(&wt, || {
-            cmd_plan(&[
-                "update".to_string(),
-                "foo".to_string(),
-                "--strategy".to_string(),
-                "S2".to_string(),
-            ])
-        })
-        .unwrap();
-        assert_eq!(plan_fields(&apg_root), ("T2".to_string(), "S2".to_string()));
-
-        // Updating an absent plan is refused, naming `apg plan add`.
-        let err = with_cwd(&wt, || {
-            cmd_plan(&[
-                "update".to_string(),
-                "ghost".to_string(),
-                "--title".to_string(),
-                "X".to_string(),
-            ])
-            .unwrap_err()
-        });
-        assert!(err.to_string().contains("apg plan add ghost"), "{err}");
+        // ...and `rm <project> phase <n>` still removes that phase.
+        let removed = testutil::spawn_apg(&["plan", "rm", "foo", "phase", "1"], &wt);
+        assert!(
+            removed.status.success(),
+            "a sub-entity rm must still remove the phase: {}",
+            String::from_utf8_lossy(&removed.stderr)
+        );
+        let records = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            !records.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
+            )),
+            "the removed phase must be gone: {records:?}"
+        );
 
         testutil::remove(&repo);
     }
@@ -5154,18 +5225,12 @@ mod e2e {
     /// has a dependent (plan-with-phases, phase-with-tasks, `done` or
     /// feedback-bearing task, creates-targeted planned node), naming the
     /// dependent plus the `--force` escape; a non-existent entity is a hard
-    /// error; every refusal leaves the on-disk JSONL byte-identical.
+    /// error; every refusal leaves the on-disk store byte-identical.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_rm_refusals_name_dependents_and_leave_the_store_intact() {
-        let (apg_root, repo, _wt) = fixture("rm-refusal");
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
+        let (apg_root, repo, wt) = fixture("rm-refusal");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -5174,11 +5239,6 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -5207,14 +5267,19 @@ mod e2e {
                 properties: layers::NodeProperties::default(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
-        let before = std::fs::read_to_string(&path).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+        let before = store_snapshot(&apg_root);
 
-        // A plan with a phase refuses, naming the phase + --force.
-        let err = plan_rm_at(&apg_root, "foo", false).unwrap_err().to_string();
-        assert!(err.contains("foo/plan.phase-01"), "{err}");
-        assert!(err.contains("--force"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // The plan-level form refuses at dispatch — a plan is implicit, never
+        // removed by a verb — naming the sub-entity forms that do exist, and
+        // writes nothing.
+        let err = with_cwd(&wt, || cmd_plan(&av(&["rm", "foo"])))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("a plan is implicit"), "{err}");
+        assert!(err.contains("no plan-create, plan-remove"), "{err}");
+        assert!(err.contains("apg plan add foo phase <n>"), "{err}");
+        assert_eq!(store_snapshot(&apg_root), before);
 
         // A phase with a task refuses, naming the task + --force.
         let err = plan_rm_phase_at(&apg_root, "foo", 1, false)
@@ -5222,21 +5287,21 @@ mod e2e {
             .to_string();
         assert!(err.contains("foo/plan.phase-01.task-1"), "{err}");
         assert!(err.contains("--force"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(store_snapshot(&apg_root), before);
 
         // A done task refuses, naming the status + --force.
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        let before_done = std::fs::read_to_string(&path).unwrap();
+        let before_done = store_snapshot(&apg_root);
         let err = plan_rm_task_at(&apg_root, "foo", 1, 1, false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("done"), "{err}");
         assert!(err.contains("--force"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before_done);
+        assert_eq!(store_snapshot(&apg_root), before_done);
 
         // A pending task with incident feedback refuses, naming the feedback.
         plan_undone_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        let mut recs = specs::read_jsonl(&path).unwrap();
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
         recs.push(Record::Feedback {
             fqn: "foo/feedback-1".to_string(),
             body: "b".to_string(),
@@ -5247,14 +5312,14 @@ mod e2e {
             from: "foo/feedback-1".to_string(),
             to: "foo/plan.phase-01.task-1".to_string(),
         });
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &recs).unwrap();
-        let before_fb = std::fs::read_to_string(&path).unwrap();
+        write_through(&apg_root, "foo", &recs).unwrap();
+        let before_fb = store_snapshot(&apg_root);
         let err = plan_rm_task_at(&apg_root, "foo", 1, 1, false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("foo/feedback-1"), "{err}");
         assert!(err.contains("--force"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before_fb);
+        assert_eq!(store_snapshot(&apg_root), before_fb);
 
         // A creates-targeted planned node refuses, naming the task + --force.
         let err = plan_rm_planned_at(&apg_root, "foo", "github.com/x/y.Gateway", false)
@@ -5262,51 +5327,38 @@ mod e2e {
             .to_string();
         assert!(err.contains("foo/plan.phase-01.task-1"), "{err}");
         assert!(err.contains("--force"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before_fb);
+        assert_eq!(store_snapshot(&apg_root), before_fb);
 
-        // Non-existent entities are hard errors, never a silent no-op.
-        assert!(plan_rm_at(&apg_root, "ghost", true).is_err());
+        // Non-existent sub-entities are hard errors, never a silent no-op, and
+        // the plan-level form for an absent plan is the same implicit-plan
+        // refusal — the dispatch never looks the plan up.
+        let err = with_cwd(&wt, || cmd_plan(&av(&["rm", "ghost"])))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("a plan is implicit"), "{err}");
+        assert!(err.contains("`apg plan rm ghost`"), "{err}");
         assert!(plan_rm_phase_at(&apg_root, "foo", 9, false).is_err());
         assert!(plan_rm_task_at(&apg_root, "foo", 1, 9, false).is_err());
         assert!(plan_rm_planned_at(&apg_root, "foo", "github.com/x/y.Nope", false).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before_fb);
+        assert_eq!(store_snapshot(&apg_root), before_fb);
 
         testutil::remove(&repo);
     }
 
     /// Unit: cascade removals leave no orphan records — no task without its
-    /// phase, no edge to a removed plan/phase/task/planned record or Note.
-    /// Feedback follows its target: a cascade deletes every `Feedback` whose
-    /// `Reviews` target it removes, together with that edge — in the plan store
-    /// and in the tier mirrors (a planned node's reviewer lives in
+    /// phase, no edge to a removed phase/task/planned record. Feedback follows
+    /// its target: a cascade deletes every `Feedback` whose `Reviews` target it
+    /// removes, together with that edge — in the store's companion and in the
+    /// tier mirrors (a planned node's reviewer lives in
     /// `.trans/implementation/`) — and each rm arm prints the removed count. A
-    /// phase whose only dependents are Feedback/Note is removable WITHOUT
-    /// `--force` (its orphaned Note is garbage-collected too). A plan `--force`
-    /// cascade removes every plan-family record and its feedback, emptying the
-    /// store so its file is deleted.
+    /// phase whose only dependents are Feedback is removable WITHOUT `--force`.
+    /// The plan-level form refuses — a plan is implicit, removed only by its
+    /// branch's merge or delete — and leaves the store byte-identical.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_rm_cascades_leave_no_orphan_records() {
         let (apg_root, repo, wt) = fixture("rm-cascade");
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "P".to_string(),
-                strategy: String::new(),
-            },
-            // Plan-level (structural) feedback: its Reviews target is removed
-            // only by the plan rm.
-            Record::Feedback {
-                fqn: "foo/feedback-plan".to_string(),
-                body: "structural".to_string(),
-                status: "open".to_string(),
-                disposition: String::new(),
-            },
-            Record::Reviews {
-                from: "foo/feedback-plan".to_string(),
-                to: "foo/plan".to_string(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -5324,16 +5376,6 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-02".to_string(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Gates {
                 from: "foo/plan.phase-02".to_string(),
@@ -5380,8 +5422,7 @@ mod e2e {
                 from: "foo/feedback-task".to_string(),
                 to: "foo/plan.phase-01.task-1".to_string(),
             },
-            // Phase-level feedback dies with the phase; the task note GC's when
-            // its phase Details edge goes.
+            // Phase-level feedback dies with the phase.
             Record::Feedback {
                 fqn: "foo/feedback-1".to_string(),
                 body: "phase issue".to_string(),
@@ -5392,22 +5433,11 @@ mod e2e {
                 from: "foo/feedback-1".to_string(),
                 to: "foo/plan.phase-01".to_string(),
             },
-            Record::Note {
-                fqn: "foo/plan.note-1".to_string(),
-                body: "note".to_string(),
-                kind: "note".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
-            Record::Details {
-                from: "foo/plan.note-1".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // A planned node's reviewer lands in the implementation tier mirror, not
-        // the plan store: the planned-node cascade must sweep it there too.
+        // the store: the planned-node cascade must sweep it there too.
         let mirror_path =
             specs::transient_feedback_path(&apg_root, "foo", layers::Layer::Implementation);
         let mirror_feedback = vec![
@@ -5426,7 +5456,7 @@ mod e2e {
             .unwrap();
 
         // Every rm arm reports how many feedback records its cascade deleted.
-        let rm = |args: &[&str]| -> String {
+        let rm = |args: &[&str], deleted: usize| -> String {
             let out = testutil::spawn_apg(args, &wt);
             assert!(
                 out.status.success(),
@@ -5434,11 +5464,10 @@ mod e2e {
                 String::from_utf8_lossy(&out.stderr)
             );
             let stdout = String::from_utf8(out.stdout).expect("utf-8 plan rm output");
+            let line = format!("Deleted {deleted} feedback record(s) reviewing removed plan nodes");
             assert!(
-                stdout.lines().any(
-                    |l| l.trim() == "Deleted 1 feedback record(s) reviewing removed plan nodes"
-                ),
-                "expected the deleted-feedback count on stdout, got: {stdout}"
+                stdout.lines().any(|l| l.trim() == line),
+                "expected `{line}` on stdout, got: {stdout}"
             );
             stdout
         };
@@ -5447,15 +5476,18 @@ mod e2e {
         // removes it plus its parent Contains edge, and deletes the
         // implementation-tier feedback reviewing it with that Reviews edge.
         assert!(plan_rm_planned_at(&apg_root, "foo", "github.com/x/y.Gateway", false).is_err());
-        rm(&[
-            "plan",
-            "rm",
-            "foo",
-            "planned",
-            "github.com/x/y.Gateway",
-            "--force",
-        ]);
-        let recs = specs::read_jsonl(&path).unwrap();
+        rm(
+            &[
+                "plan",
+                "rm",
+                "foo",
+                "planned",
+                "github.com/x/y.Gateway",
+                "--force",
+            ],
+            1,
+        );
+        let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(!recs.iter().any(
             |r| matches!(r, Record::PlannedNode { fqn, .. } if fqn == "github.com/x/y.Gateway")
         ));
@@ -5465,7 +5497,14 @@ mod e2e {
             )
         );
         assert_no_orphans(&recs);
-        let mirror = specs::read_jsonl(&mirror_path).unwrap();
+        // The emptied mirror bucket is deleted by the write funnel (an empty
+        // slice detaches its nodes and removes its file), so absence is the
+        // strongest form of "the feedback is gone".
+        let mirror = if mirror_path.exists() {
+            specs::read_jsonl(&mirror_path).unwrap()
+        } else {
+            Vec::new()
+        };
         assert!(
             !mirror
                 .iter()
@@ -5484,8 +5523,8 @@ mod e2e {
         // task and its phase Contains edge, and deletes its Feedback with that
         // Reviews edge.
         assert!(plan_rm_task_at(&apg_root, "foo", 1, 1, false).is_err());
-        rm(&["plan", "rm", "foo", "task", "1", "1", "--force"]);
-        let recs = specs::read_jsonl(&path).unwrap();
+        rm(&["plan", "rm", "foo", "task", "1", "1", "--force"], 1);
+        let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(
             !recs.iter().any(|r| matches!(r, Record::Task { .. })),
             "no task may survive its phase's task cascade"
@@ -5504,11 +5543,11 @@ mod e2e {
         );
         assert_no_orphans(&recs);
 
-        // A phase whose only dependents are Feedback/Note is removable WITHOUT
-        // --force: its incident edges go with it, the Feedback dies with its
-        // Reviews edge, and the orphaned Note is GC'd.
-        rm(&["plan", "rm", "foo", "phase", "1"]);
-        let recs = specs::read_jsonl(&path).unwrap();
+        // A phase whose only dependents are Feedback is removable WITHOUT
+        // --force: its incident edges go with it and the Feedback dies with its
+        // Reviews edge.
+        rm(&["plan", "rm", "foo", "phase", "1"], 1);
+        let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(
             !recs
                 .iter()
@@ -5526,12 +5565,17 @@ mod e2e {
                 .any(|r| matches!(r, Record::Reviews { from, .. } if from == "foo/feedback-1")),
             "the removed feedback's Reviews edge goes with it"
         );
-        assert!(
-            !recs
-                .iter()
-                .any(|r| matches!(r, Record::Note { fqn, .. } if fqn == "foo/plan.note-1")),
-            "an orphaned Note is garbage-collected"
-        );
+        // A note has no store home: no store file ever carries one.
+        for path in specs::plan_files(&apg_root) {
+            let recs: Vec<Record> = specs::read_jsonl(&path).unwrap();
+            assert!(
+                !recs
+                    .iter()
+                    .any(|r| matches!(r, Record::Note { .. } | Record::Details { .. })),
+                "a note must never be persisted: {}",
+                path.display()
+            );
+        }
         assert!(
             !recs
                 .iter()
@@ -5540,29 +5584,41 @@ mod e2e {
         );
         assert_no_orphans(&recs);
 
-        // The plan still carries phase-02, so a plain plan rm refuses...
-        assert!(plan_rm_at(&apg_root, "foo", false).is_err());
-
-        // ...and a plan --force cascade removes every plan-family record and the
-        // plan-level feedback reviewing it, emptying the store — persist_rm then
-        // deletes the file.
-        rm(&["plan", "rm", "foo", "--force"]);
-        assert!(
-            !path.exists(),
-            "an emptied plan store must be deleted, not left as an empty file"
+        // The plan still carries phase-02, so the plan-level form refuses —
+        // the plan is implicit, removed only by its branch's merge or delete —
+        // with and without `--force`, leaving the store byte-identical with
+        // phase-02 intact. Emptying a fully removed plan's store is the
+        // sub-entity cascades' business, never a plan-level verb's.
+        let phase_two_before = store_snapshot(&apg_root);
+        for argv in [av(&["rm", "foo"]), av(&["rm", "foo", "--force"])] {
+            let err = with_cwd(&wt, || cmd_plan(&argv)).unwrap_err().to_string();
+            assert!(err.contains("a plan is implicit"), "{argv:?}: {err}");
+        }
+        assert_eq!(
+            store_snapshot(&apg_root),
+            phase_two_before,
+            "a refused plan-level rm must leave the store byte-identical"
         );
+        let recs = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            recs.iter()
+                .any(|r| matches!(r, Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-02")),
+            "the surviving phase must stay: {recs:?}"
+        );
+        assert_no_orphans(&recs);
 
         testutil::remove(&repo);
     }
 
-    /// Unit: an error mid-cascade leaves the original plan file exactly as it
-    /// was — the whole-record rewrite is atomic, never a half-deleted plan.
+    /// Unit: an error mid-cascade leaves the original store files exactly as
+    /// they were — the whole-record rewrite is atomic, never a half-deleted
+    /// plan.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_rm_error_mid_cascade_leaves_the_store_untouched() {
         let (apg_root, repo, _wt) = fixture("rm-atomic");
-        let path = write_plan(&apg_root);
-        let before = std::fs::read(&path).unwrap();
+        write_plan(&apg_root);
+        let before = store_snapshot(&apg_root);
 
         // Force the single write-through to fail: record a scan_meta whose
         // content-identity key does not match the live tree, so the stale gate
@@ -5577,10 +5633,10 @@ mod e2e {
             Some("0000000000000000"),
         );
 
-        let err = plan_rm_at(&apg_root, "foo", true).unwrap_err();
+        let err = plan_rm_phase_at(&apg_root, "foo", 1, true).unwrap_err();
         assert!(err.to_string().contains("stale"), "{err}");
         assert_eq!(
-            std::fs::read(&path).unwrap(),
+            store_snapshot(&apg_root),
             before,
             "a mid-cascade failure must leave the plan store byte-identical"
         );
@@ -5589,25 +5645,48 @@ mod e2e {
     }
 
     /// Int (fixture repo/branch DB): the `apg plan rm` CLI surface — a
-    /// dependent-bearing plan/phase refuses (non-zero, naming the dependent
+    /// dependent-bearing phase/task refuses (non-zero, naming the dependent
     /// plus the `--force` escape), the same rm with `--force` cascades, an
-    /// absent entity is a hard error, and `rm plan --force` deletes the JSONL
-    /// so a following `apg plan add` recreates it (rm→add round-trip).
+    /// absent sub-entity is a hard error, and the plan-level `rm` form refuses
+    /// with the implicit-plan message (no plan-remove step) while the
+    /// plan-record `add` arm refuses and never recreates the store.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_rm_cli_refusal_force_and_rm_add_roundtrip() {
         let (apg_root, repo, wt) = plan_store_fixture("rm-cli");
-        let path = write_plan(&apg_root);
+        write_plan(&apg_root);
+        let store = specs::plan_store_dir(&apg_root);
+        // A second, task-less phase keeps the plan alive once phase 1 is
+        // removed, so the surviving-store assertions exercise a non-empty store.
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        plan_add_phase_at(
+            &apg_root,
+            "foo",
+            &mut recs,
+            "foo/plan",
+            2,
+            "P2",
+            "D2",
+            &[],
+            &[],
+        )
+        .unwrap();
+        write_through(&apg_root, "foo", &recs).unwrap();
 
         // One cwd hold for the whole surface: `cmd_plan` resolves `apg/` by
         // walking up from cwd, so the DB-free path fits every command under
         // a single `CWD_LOCK` acquisition instead of one per command.
         with_cwd(&wt, || {
-            // A plan with a phase refuses, naming the phase + --force.
+            // The plan-level form refuses at dispatch — the plan is implicit,
+            // never removed by a verb — naming the sub-entity forms, and the
+            // store is untouched.
             let err = cmd_plan(&["rm".to_string(), "foo".to_string()]).unwrap_err();
-            assert!(err.to_string().contains("foo/plan.phase-01"), "{err}");
-            assert!(err.to_string().contains("--force"), "{err}");
-            assert!(path.exists());
+            assert!(err.to_string().contains("a plan is implicit"), "{err}");
+            assert!(
+                err.to_string().contains("no plan-create, plan-remove"),
+                "{err}"
+            );
+            assert!(store.exists());
 
             // A phase with a task refuses, naming the task + --force.
             let err = cmd_plan(&[
@@ -5643,10 +5722,11 @@ mod e2e {
                 "--force".to_string(),
             ])
             .unwrap();
-            let recs = specs::read_jsonl(&path).unwrap();
+            let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(!recs.iter().any(|r| matches!(r, Record::Task { .. })));
 
-            // A phase with no tasks removes without --force.
+            // A phase with no tasks removes without --force; the other phase
+            // and its store file survive.
             cmd_plan(&[
                 "rm".to_string(),
                 "foo".to_string(),
@@ -5654,25 +5734,26 @@ mod e2e {
                 "1".to_string(),
             ])
             .unwrap();
+            let recs = store::load_store(&apg_root, "foo").unwrap();
             assert!(
-                !specs::read_jsonl(&path)
-                    .unwrap()
-                    .iter()
-                    .any(|r| matches!(r, Record::PlanPhase { .. }))
+                !recs.iter().any(|r| matches!(
+                    r,
+                    Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
+                )),
+                "the removed phase must be gone: {recs:?}"
+            );
+            assert!(
+                recs.iter().any(|r| matches!(
+                    r,
+                    Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-02"
+                )),
+                "the surviving phase must stay: {recs:?}"
             );
 
-            // `rm foo --force` deletes the whole plan JSONL...
-            cmd_plan(&["rm".to_string(), "foo".to_string(), "--force".to_string()]).unwrap();
-            assert!(
-                !path.exists(),
-                "a plan --force rm must delete the plan JSONL"
-            );
-
-            // ...so the following `apg plan add foo` recreates it (rm→add).
-            cmd_plan(&["add".to_string(), "foo".to_string()]).unwrap();
-            assert!(path.exists(), "apg plan add must recreate the removed plan");
-
-            // A non-existent entity is a hard error.
+            // A non-existent sub-entity is a hard error — while the plan still
+            // exists, so the phase lookup is what refuses. The plan-level form
+            // for an absent project is the same implicit-plan refusal: the
+            // dispatch never resolves a plan.
             let err = cmd_plan(&[
                 "rm".to_string(),
                 "foo".to_string(),
@@ -5682,9 +5763,28 @@ mod e2e {
             .unwrap_err();
             assert!(err.to_string().contains("no phase 9"), "{err}");
             let err = cmd_plan(&["rm".to_string(), "ghost".to_string()]).unwrap_err();
+            assert!(err.to_string().contains("a plan is implicit"), "{err}");
+            assert!(err.to_string().contains("`apg plan rm ghost`"), "{err}");
+
+            // `rm foo --force` refuses like every plan-level rm and leaves the
+            // surviving phase's store untouched...
+            let before = store_snapshot(&apg_root);
+            let err = cmd_plan(&["rm".to_string(), "foo".to_string(), "--force".to_string()])
+                .unwrap_err();
+            assert!(err.to_string().contains("a plan is implicit"), "{err}");
+            assert_eq!(
+                store_snapshot(&apg_root),
+                before,
+                "a refused plan-level rm must leave the store byte-identical"
+            );
+
+            // ...and the plan-record `add` arm never recreates it: the plan is
+            // implicit, so the only way back is a sub-entity arm.
+            let err = cmd_plan(&["add".to_string(), "foo".to_string()]).unwrap_err();
+            assert!(err.to_string().contains("a plan is implicit"), "{err}");
             assert!(
-                err.to_string().contains("no plan for project `ghost`"),
-                "{err}"
+                store_snapshot(&apg_root) == before,
+                "a refused plan-record add must not touch the store"
             );
         });
 
@@ -5711,13 +5811,7 @@ mod e2e {
             false,
             "2026-09-07T00:00:00Z",
         );
-        let plan_path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "P".into(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
                 number: 1,
@@ -5744,11 +5838,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-01".into(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -5808,7 +5897,7 @@ mod e2e {
                 to: "/todo/app.ts".into(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &plan_path, "foo", &records).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let task_contains = |recs: &[Record]| {
             recs.iter().any(|r| {
@@ -5839,7 +5928,7 @@ mod e2e {
                 "D1b",
             ]))
             .unwrap();
-            let recs = specs::read_jsonl(&plan_path).unwrap();
+            let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(
                 recs.iter().any(|r| matches!(
                     r,
@@ -5876,7 +5965,7 @@ mod e2e {
                 "2",
             ]))
             .unwrap();
-            let recs = specs::read_jsonl(&plan_path).unwrap();
+            let recs = load_plan(&apg_root, "foo").unwrap();
             let sat: Vec<&str> = recs
                 .iter()
                 .filter_map(|r| match r {
@@ -5917,18 +6006,18 @@ mod e2e {
 
             // A cycle-forming gate is refused before any write (phase-02 gating
             // phase-01 closes the phase-01 → phase-02 → phase-01 loop).
-            let before = std::fs::read_to_string(&plan_path).unwrap();
+            let before = store_snapshot(&apg_root);
             let err = cmd_plan(&av(&["update", "foo", "phase", "2", "--prereq", "1"])).unwrap_err();
             assert!(
                 err.to_string().to_lowercase().contains("cycle")
                     || err.to_string().to_lowercase().contains("gate"),
                 "{err}"
             );
-            assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), before);
+            assert_eq!(store_snapshot(&apg_root), before);
 
             // A task update (title only) keeps status: done and the Reviews edge.
             cmd_plan(&av(&["update", "foo", "task", "1", "1", "--title", "T2"])).unwrap();
-            let recs = specs::read_jsonl(&plan_path).unwrap();
+            let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(
                 recs.iter().any(|r| matches!(
                     r,
@@ -5945,7 +6034,7 @@ mod e2e {
 
             // Re-validation: a `--target` with no renames/moves operation edge and a
             // creates-over-real-code are both refused before any write.
-            let before = std::fs::read_to_string(&plan_path).unwrap();
+            let before = store_snapshot(&apg_root);
             let err = cmd_plan(&av(&[
                 "update",
                 "foo",
@@ -5968,7 +6057,7 @@ mod e2e {
             ]))
             .unwrap_err();
             assert!(!err.to_string().is_empty(), "{err}");
-            assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), before);
+            assert_eq!(store_snapshot(&apg_root), before);
 
             // A planned update repoints the parent Contains edge and preserves the
             // unrelated Reviews edge.
@@ -5985,7 +6074,7 @@ mod e2e {
                 "github.com/x/y.Store",
             ]))
             .unwrap();
-            let recs = specs::read_jsonl(&plan_path).unwrap();
+            let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(
             recs.iter().any(|r| matches!(
                 r,
@@ -6022,13 +6111,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn strict_plan_rm_refusal_and_force_cascade_through_dispatch() {
         let (apg_root, repo, wt) = plan_store_fixture("dispatch-rm");
-        let plan_path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "P".into(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
                 number: 1,
@@ -6038,10 +6121,14 @@ mod e2e {
                 review_status: None,
                 reviewed_revision: None,
             },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-01".into(),
-                properties: layers::NodeProperties::default(),
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".into(),
+                number: 2,
+                title: "P2".into(),
+                deliverable: "D2".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -6069,8 +6156,8 @@ mod e2e {
                 properties: layers::NodeProperties::default(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &plan_path, "foo", &records).unwrap();
-        let before = std::fs::read_to_string(&plan_path).unwrap();
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+        let before = store_snapshot(&apg_root);
 
         // The two forced cascades drive the real CLI so the printed
         // deleted-feedback count is captured (`persist_rm` prints to stdout;
@@ -6089,11 +6176,16 @@ mod e2e {
         // walking up from cwd, so the DB-free path fits every command under
         // a single `CWD_LOCK` acquisition instead of one per command.
         with_cwd(&wt, || {
-            // A plan with a phase refuses, naming the phase + --force.
+            // The plan-level form refuses at dispatch — a plan is implicit,
+            // never removed by a verb — naming the sub-entity forms, and
+            // writes nothing.
             let err = cmd_plan(&av(&["rm", "foo"])).unwrap_err();
-            assert!(err.to_string().contains("foo/plan.phase-01"), "{err}");
-            assert!(err.to_string().contains("--force"), "{err}");
-            assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), before);
+            assert!(err.to_string().contains("a plan is implicit"), "{err}");
+            assert!(
+                err.to_string().contains("no plan-create, plan-remove"),
+                "{err}"
+            );
+            assert_eq!(store_snapshot(&apg_root), before);
 
             // A phase with a task refuses, naming the task + --force.
             let err = cmd_plan(&av(&["rm", "foo", "phase", "1"])).unwrap_err();
@@ -6102,19 +6194,19 @@ mod e2e {
                 "{err}"
             );
             assert!(err.to_string().contains("--force"), "{err}");
-            assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), before);
+            assert_eq!(store_snapshot(&apg_root), before);
 
             // A `done` task refuses, naming the status + --force.
             plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-            let done_before = std::fs::read_to_string(&plan_path).unwrap();
+            let done_before = store_snapshot(&apg_root);
             let err = cmd_plan(&av(&["rm", "foo", "task", "1", "1"])).unwrap_err();
             assert!(err.to_string().contains("done"), "{err}");
             assert!(err.to_string().contains("--force"), "{err}");
-            assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), done_before);
+            assert_eq!(store_snapshot(&apg_root), done_before);
 
             // A pending task with incident Feedback refuses, naming the feedback.
             plan_undone_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-            let mut recs = specs::read_jsonl(&plan_path).unwrap();
+            let mut recs = load_plan(&apg_root, "foo").unwrap();
             recs.push(Record::Feedback {
                 fqn: "foo/feedback-1".into(),
                 body: "b".into(),
@@ -6125,12 +6217,12 @@ mod e2e {
                 from: "foo/feedback-1".into(),
                 to: "foo/plan.phase-01.task-1".into(),
             });
-            artifacts::write_jsonl_and_reingest(&apg_root, &plan_path, "foo", &recs).unwrap();
-            let fb_before = std::fs::read_to_string(&plan_path).unwrap();
+            write_through(&apg_root, "foo", &recs).unwrap();
+            let fb_before = store_snapshot(&apg_root);
             let err = cmd_plan(&av(&["rm", "foo", "task", "1", "1"])).unwrap_err();
             assert!(err.to_string().contains("foo/feedback-1"), "{err}");
             assert!(err.to_string().contains("--force"), "{err}");
-            assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), fb_before);
+            assert_eq!(store_snapshot(&apg_root), fb_before);
 
             // A creates-targeted planned node refuses, naming the task + --force.
             let err =
@@ -6140,7 +6232,7 @@ mod e2e {
                 "{err}"
             );
             assert!(err.to_string().contains("--force"), "{err}");
-            assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), fb_before);
+            assert_eq!(store_snapshot(&apg_root), fb_before);
 
             // The forced planned cascade removes the node + its parent Contains.
             cmd_plan(&av(&[
@@ -6151,7 +6243,7 @@ mod e2e {
                 "--force",
             ]))
             .unwrap();
-            let recs = specs::read_jsonl(&plan_path).unwrap();
+            let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(
                 !recs.iter().any(|r| matches!(r, Record::PlannedNode { .. })),
                 "the planned node is gone"
@@ -6167,7 +6259,7 @@ mod e2e {
                 "Deleted 1 feedback record(s) reviewing removed plan nodes",
                 "the task cascade must report its one deleted feedback item"
             );
-            let recs = specs::read_jsonl(&plan_path).unwrap();
+            let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(!recs.iter().any(|r| matches!(r, Record::Task { .. })));
             assert!(
                 !recs
@@ -6183,57 +6275,56 @@ mod e2e {
             );
             assert_no_orphans(&recs);
 
-            // The phase now has no tasks: a plain (no --force) rm removes it.
+            // The phase now has no tasks: a plain (no --force) rm removes it,
+            // and the surviving phase keeps the plan alive.
             cmd_plan(&av(&["rm", "foo", "phase", "1"])).unwrap();
+            let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(
-                !specs::read_jsonl(&plan_path)
-                    .unwrap()
-                    .iter()
-                    .any(|r| matches!(r, Record::PlanPhase { .. }))
+                !recs.iter().any(
+                    |r| matches!(r, Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01")
+                ),
+                "the removed phase must be gone: {recs:?}"
+            );
+            assert!(
+                recs.iter().any(
+                    |r| matches!(r, Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-02")
+                ),
+                "the surviving phase must stay: {recs:?}"
             );
 
-            // Seed a plan-level item reviewing the plan so the final cascade
-            // has one feedback to delete with the plan it reviews.
-            let mut recs = specs::read_jsonl(&plan_path).unwrap();
-            recs.push(Record::Feedback {
-                fqn: "foo/feedback-plan".into(),
-                body: "b".into(),
-                status: "open".into(),
-                disposition: String::new(),
-            });
-            recs.push(Record::Reviews {
-                from: "foo/feedback-plan".into(),
-                to: "foo/plan".into(),
-            });
-            artifacts::write_jsonl_and_reingest(&apg_root, &plan_path, "foo", &recs).unwrap();
-
-            // `rm foo --force` cascades every plan-family record and deletes
-            // the feedback reviewing the plan with it; the emptied store is
-            // then deleted, so it is gone — never re-read.
-            let out = cascade(&["plan", "rm", "foo", "--force"]);
+            // `rm foo --force` refuses like every plan-level rm: the plan is
+            // implicit and dies with its branch, so the surviving phase's store
+            // stays byte-identical — no plan-level cascade exists to empty it.
+            let surviving = store_snapshot(&apg_root);
+            let err = cmd_plan(&av(&["rm", "foo", "--force"])).unwrap_err();
+            assert!(err.to_string().contains("a plan is implicit"), "{err}");
             assert_eq!(
-                String::from_utf8_lossy(&out.stdout).trim_end(),
-                "Deleted 1 feedback record(s) reviewing removed plan nodes",
-                "the plan cascade must report its one deleted feedback item"
+                store_snapshot(&apg_root),
+                surviving,
+                "a refused plan-level rm must leave the store byte-identical"
             );
+            let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(
-                !plan_path.exists(),
-                "an emptied store is deleted, never left behind"
+                recs.iter().any(
+                    |r| matches!(r, Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-02")
+                ),
+                "the surviving phase must stay: {recs:?}"
             );
+            assert_no_orphans(&recs);
         });
 
         testutil::remove(&repo);
     }
 
-    /// E2E, top-level dispatch: a mid-cascade failure during
-    /// `apg plan rm --force` leaves the on-disk plan file byte-identical — the
-    /// whole-record rewrite is atomic, never a half-deleted plan.
+    /// E2E, top-level dispatch: a mid-cascade failure during a forced `apg plan
+    /// rm <project> phase <n> --force` leaves the on-disk store byte-identical —
+    /// the whole-record rewrite is atomic, never a half-deleted plan.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn strict_plan_rm_mid_cascade_error_leaves_store_intact_through_dispatch() {
         let (apg_root, repo, wt) = fixture("dispatch-rm-atomic");
-        let plan_path = write_plan(&apg_root);
-        let before = std::fs::read(&plan_path).unwrap();
+        write_plan(&apg_root);
+        let before = store_snapshot(&apg_root);
 
         // Force the single write-through to fail: record a scan_meta whose
         // content-identity key does not match the live tree, so the stale gate
@@ -6249,11 +6340,11 @@ mod e2e {
         );
 
         let err = with_cwd(&wt, || {
-            cmd_plan(&av(&["rm", "foo", "--force"])).unwrap_err()
+            cmd_plan(&av(&["rm", "foo", "phase", "1", "--force"])).unwrap_err()
         });
         assert!(err.to_string().contains("stale"), "{err}");
         assert_eq!(
-            std::fs::read(&plan_path).unwrap(),
+            store_snapshot(&apg_root),
             before,
             "a mid-cascade failure must leave the plan store byte-identical"
         );
@@ -6273,9 +6364,9 @@ mod e2e {
     fn plan_mutations_refuse_context_before_store_resolution_on_main() {
         let repo = Repo::new("plan-guard-main");
         let ghost_task = "ghost/plan.phase-01.task-1";
-        // The invoked project is absent from main's own store — the refusal
-        // below must not be that absence.
-        assert!(!specs::plan_jsonl_path(&repo.apg_root(), "ghost").exists());
+        // The main checkout carries no plan store; the refusal below must not
+        // be an absent store.
+        assert!(!specs::plan_store_dir(&repo.apg_root()).exists());
 
         for argv in [
             vec!["plan", "add", "ghost"],
@@ -6304,14 +6395,12 @@ mod e2e {
             );
         }
 
-        // A read is never a mutation place: `render` of a plan that IS seeded
-        // in main's own store succeeds, unguarded. Seeded with the plain JSONL
-        // primitive — `write_jsonl_and_reingest` refuses on main by design.
-        specs::write_jsonl(
-            &specs::plan_jsonl_path(&repo.apg_root(), "foo"),
-            &bare_plan(),
-        )
-        .unwrap();
+        // A read is never a mutation place: `render` from the default checkout
+        // reads the NAMED project's worktree store, unguarded.
+        let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
+        let wt_apg = wt.join(specs::LAYOUT);
+        write_plan(&wt_apg);
         let rendered = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
         assert!(
             rendered.status.success(),
@@ -6319,15 +6408,29 @@ mod e2e {
             String::from_utf8_lossy(&rendered.stderr)
         );
         assert!(
-            String::from_utf8_lossy(&rendered.stdout).contains("# Plan — P"),
-            "render must print the seeded plan"
+            String::from_utf8_lossy(&rendered.stdout).contains("# Plan — foo"),
+            "render must print the named project's plan"
+        );
+        assert!(
+            !specs::plan_store_dir(&repo.apg_root()).exists(),
+            "a plan read must never create the main checkout's store"
         );
 
         // The same verb the main checkout refuses runs happily inside a real
-        // project worktree (the guard admits the project context).
-        let wt = repo.start_project("foo");
+        // project worktree (the guard admits the project context). The plan is
+        // implicit, so the mutating verb authors a phase, not a plan record.
         let added = testutil::spawn_apg(
-            &["plan", "add", "foo", "--title", "W", "--strategy", "S"],
+            &[
+                "plan",
+                "add",
+                "foo",
+                "phase",
+                "2",
+                "--title",
+                "W",
+                "--deliverable",
+                "D",
+            ],
             &wt,
         );
         assert!(
@@ -6340,33 +6443,28 @@ mod e2e {
             "the worktree context must not be refused"
         );
         assert!(
-            specs::plan_jsonl_path(&wt.join(specs::LAYOUT), "foo").exists(),
-            "the worktree store must hold the created plan"
+            specs::plan_store_dir(&wt_apg).exists(),
+            "the worktree store must hold the created phase"
         );
 
         testutil::remove(&repo);
     }
 
-    /// E2E: on the MAIN checkout `apg plan render <project>
-    /// --out -` reads MAIN's own `.trans/plans` store and prints its content —
-    /// the strategy, the phase-table row (with the `Review`/`Stage` columns),
-    /// the phase heading and its review marker, the phase section's
-    /// `review:`/`stage:` lines and the grouped task line — the content
-    /// remainder beyond the earlier main-checkout exit-0 read control. Seeded
-    /// with the plain JSONL primitive (`write_jsonl_and_reingest` refuses on
-    /// main by design); no `mutation refused` text.
+    /// E2E: `apg plan render <project> --out -` from the default checkout reads
+    /// the NAMED project's worktree store and prints its content — the phase
+    /// table row (with the `Review`/`Stage` columns), the phase heading and its
+    /// review marker, the phase section's `review:`/`stage:` lines and the
+    /// grouped task line. `main` itself carries no plan store; no `mutation
+    /// refused` text.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
-    fn plan_render_on_main_prints_main_store_content() {
+    fn plan_render_on_main_prints_the_named_project_store_content() {
         let repo = Repo::new("plan-render-main");
+        let _wt = repo.start_project("foo");
+        register_project(&repo, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "main/plan".to_string(),
-                title: "Main plan".to_string(),
-                strategy: "read the store".to_string(),
-            },
             Record::PlanPhase {
-                fqn: "main/plan.phase-01".to_string(),
+                fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
                 title: "P1".to_string(),
                 deliverable: "the read".to_string(),
@@ -6374,51 +6472,49 @@ mod e2e {
                 review_status: None,
                 reviewed_revision: None,
             },
-            Record::Contains {
-                from: "main/plan".to_string(),
-                to: "main/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
             Record::Task {
-                fqn: "main/plan.phase-01.task-1".to_string(),
+                fqn: "foo/plan.phase-01.task-1".to_string(),
                 title: "Read the store".to_string(),
 
                 status: "done".to_string(),
             },
             Record::Contains {
-                from: "main/plan.phase-01".to_string(),
-                to: "main/plan.phase-01.task-1".to_string(),
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
                 properties: layers::NodeProperties::default(),
             },
             Record::ModuleModify {
-                from: "main/plan.phase-01.task-1".to_string(),
+                from: "foo/plan.phase-01.task-1".to_string(),
                 to: "github.com/x/y".to_string(),
             },
         ];
-        specs::write_jsonl(&specs::plan_jsonl_path(&repo.apg_root(), "main"), &records).unwrap();
+        store::save_store(&repo.apg_root(), "foo", &records).unwrap();
+        assert!(
+            !specs::plan_store_dir(&repo.apg_root()).exists(),
+            "main itself carries no plan store"
+        );
 
-        let out = testutil::spawn_apg(&["plan", "render", "main", "--out", "-"], &repo.root);
+        let out = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
         assert!(
             out.status.success(),
-            "render must stay legal on main: {}",
+            "render must read the named project's store from main: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(!stderr.contains("mutation refused"), "{stderr}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         for needle in [
-            "# Plan — Main plan",
-            "## Strategy\nread the store",
+            "# Plan — foo",
             "| 1 | done | none | plan | the read |  |  |",
             "## Phase 1 (complete) [unreviewed]",
             "review: none",
             "stage: plan — 1/1 tasks done, 0 outstanding feedback",
-            "- [x] `main/plan.phase-01.task-1` — Read the store",
+            "- [x] `foo/plan.phase-01.task-1` — Read the store",
             "  - module modify `github.com/x/y`",
         ] {
             assert!(
                 stdout.contains(needle),
-                "main's plan store content must render (`{needle}`):\n{stdout}"
+                "the named project's store content must render (`{needle}`):\n{stdout}"
             );
         }
 
@@ -6437,14 +6533,11 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
     fn plan_render_prints_review_and_stage_columns_and_lines() {
         let repo = Repo::new("plan-render-review-stage");
+        let _wt = repo.start_project("foo");
+        register_project(&repo, "foo");
         let records = green_reviewed(&[
-            Record::Plan {
-                fqn: "main/plan".to_string(),
-                title: "Main plan".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
-                fqn: "main/plan.phase-01".to_string(),
+                fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
                 title: "P1".to_string(),
                 deliverable: "the feature".to_string(),
@@ -6452,29 +6545,24 @@ mod e2e {
                 review_status: None,
                 reviewed_revision: None,
             },
-            Record::Contains {
-                from: "main/plan".to_string(),
-                to: "main/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
-            },
             Record::Task {
-                fqn: "main/plan.phase-01.task-1".to_string(),
+                fqn: "foo/plan.phase-01.task-1".to_string(),
                 title: "Done task".to_string(),
                 status: "done".to_string(),
             },
             Record::Contains {
-                from: "main/plan.phase-01".to_string(),
-                to: "main/plan.phase-01.task-1".to_string(),
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
                 properties: layers::NodeProperties::default(),
             },
             Record::Task {
-                fqn: "main/plan.phase-01.task-2".to_string(),
+                fqn: "foo/plan.phase-01.task-2".to_string(),
                 title: "Pending task".to_string(),
                 status: "pending".to_string(),
             },
             Record::Contains {
-                from: "main/plan.phase-01".to_string(),
-                to: "main/plan.phase-01.task-2".to_string(),
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-2".to_string(),
                 properties: layers::NodeProperties::default(),
             },
         ]);
@@ -6488,9 +6576,9 @@ mod e2e {
             })
             .unwrap();
         let short: String = revision.chars().take(8).collect();
-        specs::write_jsonl(&specs::plan_jsonl_path(&repo.apg_root(), "main"), &records).unwrap();
+        store::save_store(&repo.apg_root(), "foo", &records).unwrap();
 
-        let out = testutil::spawn_apg(&["plan", "render", "main", "--out", "-"], &repo.root);
+        let out = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
         assert!(
             out.status.success(),
             "render must succeed: {}",
@@ -6535,13 +6623,11 @@ mod e2e {
         const TASK_SEED: [u32; 12] = [10, 2, 1, 9, 12, 3, 11, 4, 8, 5, 7, 6];
 
         let repo = Repo::new("plan-render-numeric-order");
-        let mut records = vec![Record::Plan {
-            fqn: "main/plan".to_string(),
-            title: "Numeric order".to_string(),
-            strategy: String::new(),
-        }];
+        let _wt = repo.start_project("foo");
+        register_project(&repo, "foo");
+        let mut records = Vec::new();
         for n in PHASE_SEED {
-            let phase = format!("main/plan.phase-{n:02}");
+            let phase = format!("foo/plan.phase-{n:02}");
             records.push(Record::PlanPhase {
                 fqn: phase.clone(),
                 number: n,
@@ -6551,13 +6637,8 @@ mod e2e {
                 review_status: None,
                 reviewed_revision: None,
             });
-            records.push(Record::Contains {
-                from: "main/plan".to_string(),
-                to: phase.clone(),
-                properties: layers::NodeProperties::default(),
-            });
             for k in TASK_SEED {
-                let task = format!("main/plan.phase-{n:02}.task-{k}");
+                let task = format!("foo/plan.phase-{n:02}.task-{k}");
                 records.push(Record::Task {
                     fqn: task.clone(),
                     title: format!("P{n} task {k}"),
@@ -6570,11 +6651,10 @@ mod e2e {
                 });
             }
         }
-        let store = specs::plan_jsonl_path(&repo.apg_root(), "main");
-        specs::write_jsonl(&store, &records).unwrap();
+        store::save_store(&repo.apg_root(), "foo", &records).unwrap();
 
         let render = || {
-            let out = testutil::spawn_apg(&["plan", "render", "main", "--out", "-"], &repo.root);
+            let out = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
             assert!(
                 out.status.success(),
                 "render must succeed: {}",
@@ -6619,7 +6699,7 @@ mod e2e {
         let expected_phases: Vec<u32> = (1..=12u32).collect();
         let expected_table: Vec<String> = expected_phases.iter().map(u32::to_string).collect();
         let expected_tasks: Vec<String> = (1..=12u32)
-            .flat_map(|n| (1..=12u32).map(move |k| format!("main/plan.phase-{n:02}.task-{k}")))
+            .flat_map(|n| (1..=12u32).map(move |k| format!("foo/plan.phase-{n:02}.task-{k}")))
             .collect();
 
         let first = render();
@@ -6647,17 +6727,17 @@ mod e2e {
                     title,
                     deliverable,
                     ..
-                } if fqn.as_str() == "main/plan.phase-03" => {
+                } if fqn.as_str() == "foo/plan.phase-03" => {
                     *title = "P3 phase (updated)".to_string();
                     *deliverable = "Phase 3 deliverable (updated)".to_string();
                 }
-                Record::Task { fqn, title, .. } if fqn.as_str() == "main/plan.phase-03.task-3" => {
+                Record::Task { fqn, title, .. } if fqn.as_str() == "foo/plan.phase-03.task-3" => {
                     *title = "P3 task 3 (updated)".to_string();
                 }
                 _ => {}
             }
         }
-        specs::write_jsonl(&store, &records).unwrap();
+        store::save_store(&repo.apg_root(), "foo", &records).unwrap();
 
         let after = render();
         assert_eq!(
@@ -6677,7 +6757,7 @@ mod e2e {
         );
         for needle in [
             "| 3 | pending | none | plan | Phase 3 deliverable (updated) |  |  |",
-            "- [ ] `main/plan.phase-03.task-3` — P3 task 3 (updated)",
+            "- [ ] `foo/plan.phase-03.task-3` — P3 task 3 (updated)",
         ] {
             assert!(
                 after.contains(needle),
@@ -6688,30 +6768,47 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2E, half (a): `apg plan verify` stays branch-scoped —
-    /// on the main checkout it refuses through the `require_membership` inside
-    /// `plan_verify_at` (which precedes `load_plan`), naming the branch framing
-    /// and never `no plan for project`.
+    /// E2E, half (a): `apg plan verify <project>` from the default checkout is a
+    /// NAMED-project read — the wrapper resolves the project's worktree root,
+    /// so a registered project whose store holds no phase refuses through the
+    /// store's `no plan` message (never a membership refusal), while an
+    /// unregistered name refuses through the registry naming `apg project
+    /// start`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/process); run via cargo test-e2e"]
     fn plan_verify_on_main_refuses_via_membership_not_missing_plan() {
         let repo = Repo::new("plan-verify-main");
-        assert!(!specs::plan_jsonl_path(&repo.apg_root(), "ghost").exists());
+        let _wt = repo.start_project("ghost");
+        register_project(&repo, "ghost");
 
-        let out = testutil::spawn_apg(&["plan", "verify", "ghost"], &repo.root);
+        // An unregistered name refuses through the registry.
+        let out = testutil::spawn_apg(&["plan", "verify", "other"], &repo.root);
         assert!(
             !out.status.success(),
-            "verify must refuse outside the project's branch"
+            "verify must refuse an unknown project"
         );
         let msg = String::from_utf8_lossy(&out.stderr);
-        let refusal = msg.strip_prefix("apg: ").unwrap_or(&msg);
-        assert!(refusal.starts_with("mutation refused — "), "{msg}");
-        assert!(msg.contains("branch `main`"), "{msg}");
-        assert!(msg.contains("default branch"), "{msg}");
-        assert!(msg.contains("apg project start ghost"), "{msg}");
+        assert!(msg.contains("project `other` is not registered"), "{msg}");
+        assert!(msg.contains("apg project start other"), "{msg}");
+
+        // A registered project with an empty store is a read of THAT store: it
+        // refuses with the store's `no plan` message, not a membership refusal.
+        let out = testutil::spawn_apg(&["plan", "verify", "ghost"], &repo.root);
+        assert!(!out.status.success(), "verify must refuse an empty store");
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(msg.contains("no plan for project `ghost`"), "{msg}");
         assert!(
-            !msg.contains("no plan for project"),
-            "membership must refuse before the plan store is resolved: {msg}"
+            msg.contains(
+                &specs::plan_store_dir(&repo.project_apg_root("ghost"))
+                    .display()
+                    .to_string()
+            ),
+            "the refusal must name the worktree's store: {msg}"
+        );
+        assert!(!msg.contains("mutation refused"), "{msg}");
+        assert!(
+            !specs::plan_store_dir(&repo.apg_root()).exists(),
+            "main itself carries no plan store"
         );
 
         testutil::remove(&repo);
@@ -6728,34 +6825,22 @@ mod e2e {
     fn merge_refuses_unresolved_plan_feedback_and_leaves_everything_untouched() {
         let (apg_root, repo, wt) = fixture("merge-feedback");
 
-        // An OPEN feedback in the worktree's plan store — the transient record
-        // files are the gate's source of truth. Written through the re-ingesting
-        // funnel so the branch DB's authored/transient digest agrees with the
-        // tree (a bare JSONL write would read as a stale branch graph).
-        let plan_path = specs::plan_jsonl_path(&apg_root, "foo");
-        artifacts::write_jsonl_and_reingest(
-            &apg_root,
-            &plan_path,
-            "foo",
-            &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "P".to_string(),
-                    strategy: String::new(),
-                },
-                Record::Feedback {
-                    fqn: "foo/feedback-1".to_string(),
-                    body: "open".to_string(),
-                    status: "open".to_string(),
-                    disposition: String::new(),
-                },
-                Record::Reviews {
-                    from: "foo/feedback-1".to_string(),
-                    to: "foo/plan".to_string(),
-                },
-            ],
-        )
-        .unwrap();
+        // An OPEN feedback reviewing the plan's structural identity — the
+        // transient store files are the gate's source of truth. Written through
+        // the store so the branch DB's authored/transient digest agrees with
+        // the tree (a bare JSONL write would read as a stale branch graph).
+        let mut records = bare_plan();
+        records.push(Record::Feedback {
+            fqn: "foo/feedback-1".to_string(),
+            body: "open".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        });
+        records.push(Record::Reviews {
+            from: "foo/feedback-1".to_string(),
+            to: "foo/plan".to_string(),
+        });
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         let main_tip_before = main_repo.head().unwrap().peel_to_commit().unwrap().id();
@@ -6888,6 +6973,7 @@ mod e2e {
         repo.commit_all("root crate + nested agentfrontend package");
 
         let wt = repo.start_project("demo");
+        register_project(&repo, "demo");
         let apg_root = wt.join(specs::LAYOUT);
         let run = |dir: &Path, args: &[&str]| -> std::process::Output {
             let out = testutil::spawn_apg(args, dir);
@@ -6901,11 +6987,8 @@ mod e2e {
             out
         };
 
-        // Author the plan + the planned nodes BEFORE any code exists.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
+        // Author the plan (implicit — the first phase creates the store) and
+        // the planned nodes BEFORE any code exists.
         run(
             &wt,
             &[
@@ -7020,7 +7103,7 @@ mod e2e {
         // so an EXACT-FQN match could not satisfy it — only
         // `realization_candidates`' `<root>.<identity>` variant can. This is
         // what makes the green below attributable rather than vacuous.
-        let plan_records = specs::read_jsonl(&specs::plan_jsonl_path(&apg_root, "demo")).unwrap();
+        let plan_records = load_plan(&apg_root, "demo").unwrap();
         assert!(
             plan_records
                 .iter()
@@ -7099,13 +7182,7 @@ mod e2e {
 
         // FRESH ARM: the fixture's recorded scan row matches the clean worktree
         // HEAD, so a green plan verifies instead of being refused.
-        artifacts::write_jsonl_and_reingest(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &bare_plan(),
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
         assert!(
             matches!(
                 apg::git::freshness_snapshot(&apg_root),
@@ -7178,15 +7255,9 @@ mod e2e {
         const PHASE2_TASK: &str = "demo/plan.phase-02.task-1";
 
         /// The record set the licensing legs rebuild from: two phases, the
-        /// parentless planned File (as the apply-gate fixtures declare it),
-        /// and the plan/phase Contains edges.
+        /// parentless planned File (as the apply-gate fixtures declare it).
         fn base_plan() -> Vec<Record> {
             vec![
-                Record::Plan {
-                    fqn: "demo/plan".to_string(),
-                    title: "Demo".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "demo/plan.phase-01".to_string(),
                     number: 1,
@@ -7205,16 +7276,6 @@ mod e2e {
                     review_status: None,
                     reviewed_revision: None,
                 },
-                Record::Contains {
-                    from: "demo/plan".to_string(),
-                    to: "demo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
-                },
-                Record::Contains {
-                    from: "demo/plan".to_string(),
-                    to: "demo/plan.phase-02".to_string(),
-                    properties: layers::NodeProperties::default(),
-                },
                 Record::PlannedNode {
                     fqn: PLANNED.to_string(),
                     kind: "file".to_string(),
@@ -7230,6 +7291,7 @@ mod e2e {
         repo.commit_all("agent roster");
 
         let wt = repo.start_project("demo");
+        register_project(&repo, "demo");
         let apg_root = wt.join(specs::LAYOUT);
         let run = |dir: &Path, args: &[&str]| -> std::process::Output {
             let out = testutil::spawn_apg(args, dir);
@@ -7243,11 +7305,8 @@ mod e2e {
             out
         };
 
-        // Author the plan and the planned File BEFORE any code exists.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
+        // Author the plan (implicit — the first phase creates the store) and
+        // the planned File BEFORE any code exists.
         run(
             &wt,
             &[
@@ -7446,13 +7505,7 @@ mod e2e {
     fn plan_verify_opens_read_only_and_refuses_a_contended_database() {
         let (apg_root, repo, _wt) = fixture("verify-readonly-contended");
 
-        artifacts::write_jsonl_and_reingest(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &bare_plan(),
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
 
         // READ-ONLY PROOF: hold a read-only handle in this process, then verify.
         // Verify's own branch handle must be the read-only class and coexist
@@ -7551,13 +7604,7 @@ mod e2e {
         // rendezvous included) still stops and joins the reader and removes the
         // fixture.
         let mut guard = ScratchGuard::new(repo);
-        artifacts::write_jsonl_and_reingest(
-            &apg_root,
-            &specs::plan_jsonl_path(&apg_root, "foo"),
-            "foo",
-            &bare_plan(),
-        )
-        .unwrap();
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
         assert!(
             matches!(
                 apg::git::freshness_snapshot(&apg_root),
@@ -7709,32 +7756,18 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_review_records_green_and_verify_refuses_unreviewed_and_stale() {
         let (apg_root, repo, wt) = fixture("phase-review");
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
-        artifacts::write_jsonl_and_reingest(
+        store::save_store(
             &apg_root,
-            &path,
             "foo",
-            &[
-                Record::Plan {
-                    fqn: "foo/plan".into(),
-                    title: "P".into(),
-                    strategy: String::new(),
-                },
-                Record::PlanPhase {
-                    fqn: "foo/plan.phase-01".into(),
-                    number: 1,
-                    title: "P1".into(),
-                    deliverable: "D".into(),
-                    status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".into(),
-                    to: "foo/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
-                },
-            ],
+            &[Record::PlanPhase {
+                fqn: "foo/plan.phase-01".into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            }],
         )
         .unwrap();
 
@@ -7770,7 +7803,7 @@ mod e2e {
             stdout.contains("Recorded green review of phase 1 of plan foo (reviewed revision "),
             "{stdout}"
         );
-        let reviewed = specs::read_jsonl(&path).unwrap();
+        let reviewed = load_plan(&apg_root, "foo").unwrap();
         let (status, revision) = reviewed
             .iter()
             .find_map(|r| match r {
@@ -7801,7 +7834,7 @@ mod e2e {
 
         // 3. Mutate the reviewed phase (title): its recomputed revision no longer
         //    matches the recorded one, so verify refuses it as stale.
-        let mut records = specs::read_jsonl(&path).unwrap();
+        let mut records = load_plan(&apg_root, "foo").unwrap();
         plan_update_phase_at(
             &apg_root,
             "foo",
@@ -7813,7 +7846,7 @@ mod e2e {
             None,
         )
         .unwrap();
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        write_through(&apg_root, "foo", &records).unwrap();
         let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
         assert!(!out.status.success(), "verify must refuse a stale review");
         assert!(
@@ -7839,6 +7872,819 @@ mod e2e {
             String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
             "{}",
             String::from_utf8_lossy(&out.stdout)
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E, phase-4 parity: the per-worktree split store holds exactly the
+    /// phase/task/progress files of the plan and one plan-wide `planned.jsonl`
+    /// once a planned node is authored — never a `plan.jsonl`, a
+    /// `plans/<project>/` directory, a note store file, or a persisted
+    /// plan-level record. A `Record::Plan` and a plan-level `Contains` handed
+    /// to the writer are dropped, so the implicit plan leaves no plan-level
+    /// record behind.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store); run via cargo test-e2e"]
+    fn split_store_layout_is_exactly_phase_task_progress_and_planned_files() {
+        let (apg_root, repo, _wt) = plan_store_fixture("split-layout");
+        let store_dir = specs::plan_store_dir(&apg_root);
+
+        // Two phases, each with one task, plus a plan-level record and a
+        // plan-level Contains the store has no bucket for.
+        let mut records = vec![
+            Record::Plan {
+                fqn: "foo/plan".to_string(),
+                title: "implicit".to_string(),
+                strategy: "no plan-level record".to_string(),
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D1".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".to_string(),
+                number: 2,
+                title: "P2".to_string(),
+                deliverable: "D2".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".to_string(),
+                title: "T1".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-02.task-1".to_string(),
+                title: "T2".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-02".to_string(),
+                to: "foo/plan.phase-02.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Contains {
+                from: "foo/plan".to_string(),
+                to: "foo/plan.phase-01".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        store::save_store(&apg_root, "foo", &records).unwrap();
+
+        let names = |root: &Path| -> BTreeSet<String> {
+            specs::plan_files(root)
+                .into_iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        let expected: BTreeSet<String> = [
+            "phase-1.jsonl",
+            "phase-2.jsonl",
+            "tasks-1.jsonl",
+            "tasks-2.jsonl",
+            "progress.jsonl",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        assert_eq!(
+            names(&apg_root),
+            expected,
+            "the store is exactly the phase/task/progress files"
+        );
+        assert!(
+            !store_dir.join("plan.jsonl").exists(),
+            "the store never holds a plan.jsonl"
+        );
+        assert!(
+            !apg_root
+                .join(specs::TRANS)
+                .join("plans")
+                .join("foo")
+                .exists(),
+            "the store never holds a plans/<project>/ directory"
+        );
+        assert!(
+            !names(&apg_root)
+                .iter()
+                .any(|n| n.to_lowercase().contains("note")),
+            "a note has no store file"
+        );
+        assert!(
+            !load_plan(&apg_root, "foo")
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r, Record::Plan { .. })),
+            "a plan-level record is never persisted"
+        );
+
+        // Authoring a planned node adds the one plan-wide planned.jsonl bucket.
+        records.push(Record::PlannedNode {
+            fqn: "github.com/x/y.Gateway".to_string(),
+            kind: "module".to_string(),
+            name: "Gateway".to_string(),
+            parent: "github.com/x/y".to_string(),
+        });
+        records.push(Record::Contains {
+            from: "github.com/x/y".to_string(),
+            to: "github.com/x/y.Gateway".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        store::save_store(&apg_root, "foo", &records).unwrap();
+        let mut expected_planned = expected;
+        expected_planned.insert("planned.jsonl".to_string());
+        assert_eq!(
+            names(&apg_root),
+            expected_planned,
+            "a planned node adds planned.jsonl and nothing else"
+        );
+        assert!(
+            load_plan(&apg_root, "foo").unwrap().iter().any(
+                |r| matches!(r, Record::PlannedNode { fqn, .. } if fqn == "github.com/x/y.Gateway")
+            ),
+            "the planned node lands in the store"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E, phase-4 parity: the status split holds end to end through the CLI —
+    /// `apg plan done` rewrites `progress.jsonl` alone (every other file's bytes
+    /// and mtime unchanged), `apg plan undone` reverses it on `progress.jsonl`
+    /// alone, and an operation-edge definition edit rewrites only that phase's
+    /// `tasks-<n>.jsonl`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store/db.lbug/process); run via cargo test-e2e"]
+    fn split_store_status_transition_touches_progress_only_and_definition_edit_one_task_file() {
+        const TASK: &str = "foo/plan.phase-01.task-1";
+        let (apg_root, repo, wt) = fixture("split-status");
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D1".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: TASK.to_string(),
+                title: "T1".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::AssignedTo {
+                from: TASK.to_string(),
+                to: "agent.implementer".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: TASK.to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".to_string(),
+                number: 2,
+                title: "P2".to_string(),
+                deliverable: "D2".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-02.task-1".to_string(),
+                title: "T2".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-02".to_string(),
+                to: "foo/plan.phase-02.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        store::save_store(&apg_root, "foo", &records).unwrap();
+
+        let progress_path = specs::plan_store_dir(&apg_root).join("progress.jsonl");
+        let tasks_path = specs::plan_store_dir(&apg_root).join("tasks-1.jsonl");
+        let snap = |root: &Path| -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+            specs::plan_files(root)
+                .into_iter()
+                .map(|p| {
+                    let bytes = std::fs::read(&p).unwrap();
+                    let mtime = std::fs::metadata(&p).unwrap().modified().unwrap();
+                    (p, (bytes, mtime))
+                })
+                .collect()
+        };
+
+        let before = snap(&apg_root);
+
+        // `done` rewrites progress.jsonl alone.
+        let out = testutil::spawn_apg(&["plan", "done", "foo", TASK], &wt);
+        assert!(
+            out.status.success(),
+            "plan done: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after_done = snap(&apg_root);
+        for (path, (bytes, mtime)) in &before {
+            if path == &progress_path {
+                continue;
+            }
+            assert_eq!(
+                &after_done[path].0,
+                bytes,
+                "done must not rewrite {}",
+                path.display()
+            );
+            assert_eq!(
+                &after_done[path].1,
+                mtime,
+                "done must not touch {}",
+                path.display()
+            );
+        }
+        assert_ne!(
+            after_done[&progress_path].0, before[&progress_path].0,
+            "done must rewrite progress.jsonl"
+        );
+        assert!(
+            progress_has(&after_done[&progress_path].0, TASK, "done"),
+            "progress.jsonl must carry the done line: {}",
+            String::from_utf8_lossy(&after_done[&progress_path].0)
+        );
+
+        // `undone` reverses it on progress.jsonl alone.
+        let out = testutil::spawn_apg(&["plan", "undone", "foo", TASK], &wt);
+        assert!(
+            out.status.success(),
+            "plan undone: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after_undone = snap(&apg_root);
+        for (path, (bytes, mtime)) in &after_done {
+            if path == &progress_path {
+                continue;
+            }
+            assert_eq!(
+                &after_undone[path].0,
+                bytes,
+                "undone must not rewrite {}",
+                path.display()
+            );
+            assert_eq!(
+                &after_undone[path].1,
+                mtime,
+                "undone must not touch {}",
+                path.display()
+            );
+        }
+        assert!(
+            progress_has(&after_undone[&progress_path].0, TASK, "pending"),
+            "progress.jsonl must carry the pending line: {}",
+            String::from_utf8_lossy(&after_undone[&progress_path].0)
+        );
+
+        // An operation-edge definition edit rewrites only tasks-1.jsonl; the
+        // progress line keeps its fqn/title/status and stays byte- and
+        // mtime-identical.
+        let out = testutil::spawn_apg(
+            &[
+                "plan",
+                "update",
+                "foo",
+                "task",
+                "1",
+                "1",
+                "--module-modify",
+                "github.com/x/y",
+            ],
+            &wt,
+        );
+        assert!(
+            out.status.success(),
+            "task definition edit: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after_edit = snap(&apg_root);
+        for (path, (bytes, mtime)) in &after_undone {
+            if path == &tasks_path {
+                continue;
+            }
+            assert_eq!(
+                &after_edit[path].0,
+                bytes,
+                "a definition edit must not rewrite {}",
+                path.display()
+            );
+            assert_eq!(
+                &after_edit[path].1,
+                mtime,
+                "a definition edit must not touch {}",
+                path.display()
+            );
+        }
+        assert_ne!(
+            &after_edit[&tasks_path].0, &after_undone[&tasks_path].0,
+            "the definition edit must land in tasks-1.jsonl"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E, phase-4 parity: a `done` recorded after `apg plan review` leaves the
+    /// phase's `reviewed_revision` valid — a task status is not plan-review
+    /// content — so `verify` still passes, while a task-title edit (plan
+    /// content) invalidates the review and makes `verify` refuse it as stale.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store/db.lbug/process); run via cargo test-e2e"]
+    fn split_store_review_survives_status_but_not_a_task_title_edit() {
+        const TASK: &str = "foo/plan.phase-01.task-1";
+        let (apg_root, repo, wt) = fixture("split-review-status");
+        store::save_store(
+            &apg_root,
+            "foo",
+            &[
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".to_string(),
+                    number: 1,
+                    title: "P1".to_string(),
+                    deliverable: "D".to_string(),
+                    status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Task {
+                    fqn: TASK.to_string(),
+                    title: "T1".to_string(),
+                    status: "pending".to_string(),
+                },
+                Record::AssignedTo {
+                    from: TASK.to_string(),
+                    to: "agent.implementer".to_string(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".to_string(),
+                    to: TASK.to_string(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let out = testutil::spawn_apg(&["plan", "review", "foo", "1"], &wt);
+        assert!(
+            out.status.success(),
+            "plan review: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let reviewed = load_plan(&apg_root, "foo").unwrap();
+        let recorded = reviewed
+            .iter()
+            .find_map(|r| match r {
+                Record::PlanPhase {
+                    reviewed_revision, ..
+                } => reviewed_revision.clone(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(phase_review_revision(&reviewed, 1), recorded);
+
+        // A `done` after the review leaves the revision valid.
+        let out = testutil::spawn_apg(&["plan", "done", "foo", TASK], &wt);
+        assert!(
+            out.status.success(),
+            "plan done: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after_done = load_plan(&apg_root, "foo").unwrap();
+        assert_eq!(
+            phase_review_revision(&after_done, 1),
+            recorded,
+            "a task status must not move the reviewed revision"
+        );
+        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
+        assert!(
+            out.status.success(),
+            "verify after done: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+
+        // A task-title edit is plan content: it invalidates the review.
+        let out = testutil::spawn_apg(
+            &[
+                "plan",
+                "update",
+                "foo",
+                "task",
+                "1",
+                "1",
+                "--title",
+                "T1 (edited)",
+            ],
+            &wt,
+        );
+        assert!(
+            out.status.success(),
+            "task title edit: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after_edit = load_plan(&apg_root, "foo").unwrap();
+        assert_ne!(
+            phase_review_revision(&after_edit, 1),
+            recorded,
+            "a task-title edit must move the reviewed revision"
+        );
+        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
+        assert!(
+            !out.status.success(),
+            "verify must refuse a stale review: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("review is stale"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E, phase-4 parity: `apg plan rm <p> phase 2 --force` leaves no
+    /// `phase-2.jsonl`/`tasks-2.jsonl`, the surviving phases still load, and
+    /// emptying every phase removes the store directory itself — the CLI-level
+    /// counterpart of the funnel's emptied-bucket test.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store/git/process); run via cargo test-e2e"]
+    fn split_store_rm_phase_leaves_no_phantom_and_empty_plan_removes_the_store_dir() {
+        let (apg_root, repo, wt) = plan_store_fixture("split-no-phantom");
+        let store_dir = specs::plan_store_dir(&apg_root);
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D1".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".to_string(),
+                title: "T1".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".to_string(),
+                number: 2,
+                title: "P2".to_string(),
+                deliverable: "D2".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-02.task-1".to_string(),
+                title: "T2".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-02".to_string(),
+                to: "foo/plan.phase-02.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        store::save_store(&apg_root, "foo", &records).unwrap();
+        assert!(
+            store_dir.join("phase-2.jsonl").exists() && store_dir.join("tasks-2.jsonl").exists(),
+            "the second phase starts with both files"
+        );
+
+        let out = testutil::spawn_apg(&["plan", "rm", "foo", "phase", "2", "--force"], &wt);
+        assert!(
+            out.status.success(),
+            "rm phase: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after = store_snapshot(&apg_root);
+        assert!(
+            !after.contains_key(&store_dir.join("phase-2.jsonl")),
+            "the removed phase leaves no phase-2.jsonl phantom"
+        );
+        assert!(
+            !after.contains_key(&store_dir.join("tasks-2.jsonl")),
+            "the removed phase leaves no tasks-2.jsonl phantom"
+        );
+        assert!(
+            !String::from_utf8_lossy(&after[&store_dir.join("progress.jsonl")])
+                .contains("phase-02"),
+            "the removed phase leaves no progress line"
+        );
+        let recs = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            recs.iter()
+                .any(|r| matches!(r, Record::PlanPhase { number: 1, .. })),
+            "the surviving phase still loads"
+        );
+        assert!(
+            !recs
+                .iter()
+                .any(|r| matches!(r, Record::PlanPhase { number: 2, .. })),
+            "the removed phase is gone"
+        );
+        assert!(
+            recs.iter().any(
+                |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1")
+            ),
+            "the surviving phase's task still loads"
+        );
+
+        // Emptying the last phase removes the store directory.
+        let out = testutil::spawn_apg(&["plan", "rm", "foo", "phase", "1", "--force"], &wt);
+        assert!(
+            out.status.success(),
+            "rm last phase: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !store_dir.exists(),
+            "a fully emptied plan leaves no store directory"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E, phase-4 parity: a plan with phases 1, 2 and 10 and tasks 1, 2 and 10
+    /// renders and lists in numeric order — never 1, 10, 2 — and an edit to the
+    /// middle phase never reorders anything.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
+    fn split_store_renders_numeric_phase_and_task_order_past_ten() {
+        let (apg_root, repo, _wt) = plan_store_fixture("split-order");
+        let mut records = Vec::new();
+        for n in [10u32, 1, 2] {
+            records.push(Record::PlanPhase {
+                fqn: format!("foo/plan.phase-{n:02}"),
+                number: n,
+                title: format!("P{n}"),
+                deliverable: format!("D{n}"),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            });
+        }
+        // Tasks 1, 2 and 10 under phase 1, seeded out of order.
+        for k in [10u32, 1, 2] {
+            let task = format!("foo/plan.phase-01.task-{k}");
+            records.push(Record::Task {
+                fqn: task.clone(),
+                title: format!("T{k}"),
+                status: "pending".to_string(),
+            });
+            records.push(Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: task,
+                properties: layers::NodeProperties::default(),
+            });
+        }
+        store::save_store(&apg_root, "foo", &records).unwrap();
+
+        let render = || {
+            let out = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
+            assert!(
+                out.status.success(),
+                "render must succeed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let section_order = |stdout: &str| -> Vec<u32> {
+            let mut positioned: Vec<(usize, u32)> = [1u32, 2, 10]
+                .iter()
+                .map(|n| {
+                    let needle = format!("## Phase {n} [unreviewed]");
+                    let at = stdout.find(needle.as_str()).unwrap_or_else(|| {
+                        panic!("render must carry the `{needle}` section:\n{stdout}")
+                    });
+                    (at, *n)
+                })
+                .collect();
+            positioned.sort_unstable_by_key(|(at, _)| *at);
+            positioned.into_iter().map(|(_, n)| n).collect()
+        };
+        let table_phase_order = |stdout: &str| -> Vec<String> {
+            stdout
+                .lines()
+                .filter(|l| l.starts_with("| "))
+                .skip(1)
+                .filter_map(|l| l.split('|').nth(1))
+                .map(|cell| cell.trim().to_string())
+                .collect()
+        };
+        let task_fqns = |stdout: &str| -> Vec<String> {
+            stdout
+                .lines()
+                .filter_map(|l| l.strip_prefix("- [ ] `"))
+                .filter_map(|rest| rest.split('`').next().map(str::to_string))
+                .collect()
+        };
+
+        let first = render();
+        assert_eq!(
+            section_order(&first),
+            vec![1, 2, 10],
+            "phase sections must follow numeric order (Phase 10 after Phase 2):\n{first}"
+        );
+        assert_eq!(
+            table_phase_order(&first),
+            vec!["1", "2", "10"],
+            "the phase table must follow numeric order:\n{first}"
+        );
+        assert_eq!(
+            task_fqns(&first),
+            vec![
+                "foo/plan.phase-01.task-1".to_string(),
+                "foo/plan.phase-01.task-2".to_string(),
+                "foo/plan.phase-01.task-10".to_string(),
+            ],
+            "tasks must follow numeric order (task-10 after task-2):\n{first}"
+        );
+        let listed: Vec<u32> = load_plan(&apg_root, "foo")
+            .unwrap()
+            .iter()
+            .filter_map(|r| match r {
+                Record::PlanPhase { number, .. } => Some(*number),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(listed, vec![1, 2, 10], "the store lists phases numerically");
+
+        // Editing the middle phase renders in place and never reorders.
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        for r in &mut recs {
+            if let Record::PlanPhase {
+                number: 2,
+                title,
+                deliverable,
+                ..
+            } = r
+            {
+                *title = "P2 (edited)".to_string();
+                *deliverable = "D2 (edited)".to_string();
+            }
+        }
+        store::save_store(&apg_root, "foo", &recs).unwrap();
+        let after = render();
+        assert_eq!(
+            section_order(&after),
+            vec![1, 2, 10],
+            "an edit to the middle phase must not reorder the sections:\n{after}"
+        );
+        assert_eq!(
+            table_phase_order(&after),
+            vec!["1", "2", "10"],
+            "an edit to the middle phase must not reorder the table:\n{after}"
+        );
+        assert!(
+            after.contains("| 2 | pending | none | plan | D2 (edited) |  |  |"),
+            "the edited middle phase renders in place:\n{after}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E, phase-4 parity: one plan per worktree — two projects' worktrees each
+    /// read their own store, the default checkout carries none, and a task
+    /// authored in one worktree is absent from the other's store.
+    #[test]
+    #[ignore = "e2e tier: real I/O (two scratch worktrees/plan store/process); run via cargo test-e2e"]
+    fn split_store_is_one_plan_per_worktree() {
+        let repo = Repo::new("split-one-plan-per-wt");
+        let foo_wt = repo.start_project("foo");
+        register_project(&repo, "foo");
+        let bar_wt = repo.start_project("bar");
+        register_project(&repo, "bar");
+
+        let seed = |project: &str, label: &str| -> Vec<Record> {
+            let phase = format!("{project}/plan.phase-01");
+            let task = format!("{project}/plan.phase-01.task-1");
+            vec![
+                Record::PlanPhase {
+                    fqn: phase.clone(),
+                    number: 1,
+                    title: "P1".to_string(),
+                    deliverable: label.to_string(),
+                    status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Task {
+                    fqn: task.clone(),
+                    title: format!("{label} task"),
+                    status: "pending".to_string(),
+                },
+                Record::Contains {
+                    from: phase,
+                    to: task,
+                    properties: layers::NodeProperties::default(),
+                },
+            ]
+        };
+        let foo_records = seed("foo", "foo deliverable");
+        let bar_records = seed("bar", "bar deliverable");
+        store::save_store(&repo.apg_root(), "foo", &foo_records).unwrap();
+        store::save_store(&repo.apg_root(), "bar", &bar_records).unwrap();
+
+        assert!(
+            specs::plan_store_dir(&foo_wt.join(specs::LAYOUT)).exists(),
+            "foo's store lives in foo's worktree"
+        );
+        assert!(
+            specs::plan_store_dir(&bar_wt.join(specs::LAYOUT)).exists(),
+            "bar's store lives in bar's worktree"
+        );
+        assert!(
+            !specs::plan_store_dir(&repo.apg_root()).exists(),
+            "the default checkout carries no plan store"
+        );
+
+        // Each worktree renders its own store's content.
+        let foo_out = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &foo_wt);
+        assert!(
+            foo_out.status.success(),
+            "render foo: {}",
+            String::from_utf8_lossy(&foo_out.stderr)
+        );
+        let foo_stdout = String::from_utf8_lossy(&foo_out.stdout);
+        assert!(foo_stdout.contains("foo deliverable"), "{foo_stdout}");
+        assert!(!foo_stdout.contains("bar deliverable"), "{foo_stdout}");
+        let bar_out = testutil::spawn_apg(&["plan", "render", "bar", "--out", "-"], &bar_wt);
+        assert!(
+            bar_out.status.success(),
+            "render bar: {}",
+            String::from_utf8_lossy(&bar_out.stderr)
+        );
+        let bar_stdout = String::from_utf8_lossy(&bar_out.stdout);
+        assert!(bar_stdout.contains("bar deliverable"), "{bar_stdout}");
+        assert!(!bar_stdout.contains("foo deliverable"), "{bar_stdout}");
+
+        // A task added in foo is absent from bar's store.
+        let mut foo_records = foo_records;
+        foo_records.push(Record::Task {
+            fqn: "foo/plan.phase-01.task-2".to_string(),
+            title: "second".to_string(),
+            status: "pending".to_string(),
+        });
+        foo_records.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-2".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        store::save_store(&repo.apg_root(), "foo", &foo_records).unwrap();
+        let foo_loaded = store::load_store(&repo.apg_root(), "foo").unwrap();
+        assert!(
+            foo_loaded.iter().any(
+                |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-2")
+            ),
+            "foo carries its second task"
+        );
+        let bar_loaded = store::load_store(&repo.apg_root(), "bar").unwrap();
+        assert!(
+            !bar_loaded
+                .iter()
+                .any(|r| matches!(r, Record::Task { fqn, .. } if fqn.starts_with("foo/"))),
+            "bar's store carries no foo task"
+        );
+        assert_eq!(
+            bar_loaded
+                .iter()
+                .filter(|r| matches!(r, Record::Task { .. }))
+                .count(),
+            1,
+            "bar keeps only its own task"
         );
 
         testutil::remove(&repo);

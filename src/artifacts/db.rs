@@ -128,8 +128,11 @@ pub fn acquire_spec_lock(apg_root: &Path) -> anyhow::Result<SpecLockGuard> {
 /// what let the authoring agents believe writes had landed when they had not.
 ///
 /// This is the **central mutation funnel** for the project's transient
-/// bookkeeping — the plan store (`.trans/plans/<project>.jsonl`) and the five
-/// feedback tier mirrors — plus the shared `_invariants.jsonl` ledger. Durable
+/// bookkeeping — the per-worktree plan store's bucket files
+/// (`.trans/plan/phase-<n>.jsonl`, `tasks-<n>.jsonl`, `planned.jsonl`,
+/// `progress.jsonl`) and its plans-tier companion
+/// (`.trans/plans/<project>.jsonl`), one call per changed file — and the five
+/// feedback tier mirrors, plus the shared `_invariants.jsonl` ledger. Durable
 /// `apg node` / `apg edge` mutations do NOT route through here: they are
 /// node-file writes owned by
 /// [`layers::write_project`](crate::layers::write_project). The funnel is
@@ -173,8 +176,13 @@ pub fn acquire_spec_lock(apg_root: &Path) -> anyhow::Result<SpecLockGuard> {
 /// sources of vanished edges ([`transient_delta`]), never a `<project>/` prefix.
 /// A crash between the write and the projection is reproduced by the next
 /// rebuild as the committed state, never the uncommitted projection. The rename
-/// is still atomic (a sibling temp swapped over `path`), so a crash mid-write
-/// never leaves half a JSONL.
+/// is still atomic (a sibling temp swapped over `path`) for a non-empty set, so
+/// a crash mid-write never leaves half a JSONL.
+///
+/// An **empty** record set removes `path` instead: no parent directory is
+/// created, no temp is written and nothing is renamed (a missing `path` is a
+/// successful no-op), and the projection still runs, so an emptied bucket
+/// deletes its file and its nodes fall out of the branch graph.
 pub fn write_jsonl_and_reingest(
     apg_root: &Path,
     path: &Path,
@@ -210,12 +218,18 @@ pub fn write_jsonl_and_reingest(
         None
     };
 
-    // 1. Durable file write (the commit): atomic temp + rename.
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    specs::write_jsonl(&tmp, records)?;
-    std::fs::rename(&tmp, path)?;
+    // 1. Durable file write (the commit): atomic temp + rename for a non-empty
+    //    set; an empty bucket removes its file (no parent dir, no temp, no
+    //    rename) and an absent path is a no-op.
+    if records.is_empty() {
+        specs::write_jsonl(path, records)?;
+    } else {
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        specs::write_jsonl(&tmp, records)?;
+        std::fs::rename(&tmp, path)?;
+    }
 
     // 2. Auto-commit durable targets, then re-anchor the database's own `Scan`
     //    row. The re-anchor itself lands the post-commit git state on that row,

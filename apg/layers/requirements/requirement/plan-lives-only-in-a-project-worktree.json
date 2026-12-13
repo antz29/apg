@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-lives-only-in-a-project-worktree",
+  "body": "A project's plan is implicit: it is born with the worktree and dies with the branch at merge or `apg project delete`, so the default checkout carries no plan and no plan-create or plan-remove step exists.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

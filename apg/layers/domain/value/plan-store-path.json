@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "plan-store-path",
+  "body": "The plan store's location: the `<worktree>/apg/.trans/plan/` directory of the one project worktree whose branch owns the plan.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.plan-store",
+      "properties": {}
+    }
+  ]
+}

@@ -1,44 +1,26 @@
-//! The `apg plan render` arm: PLAN.md-style markdown with the strategy, the
-//! phase table, and each phase's tasks as a checkable list.
+//! The `apg plan render` arm: PLAN.md-style markdown with the phase table and
+//! each phase's tasks as a checkable list.
 
 use crate::artifacts::parse_args;
 use crate::schema::Record;
 use crate::specs;
 
-use super::{load_plan, require_apg_root};
+use super::envelope::{load_plan, project_apg_root, require_apg_root};
 
 /// `apg plan render <project> [--out <path>|-]` — PLAN.md-style markdown with
-/// the strategy, the phase table, and each phase's tasks as a checkable list.
-/// With `APG_PROJECT` present the read renders the registered worktree's plan
-/// store; with the binding absent it renders the cwd-resolved checkout.
+/// the phase table and each phase's tasks as a checkable list. The named
+/// project's worktree root is resolved through [`project_apg_root`], so the
+/// read renders that project's plan store from any checkout and the default
+/// `--out` path follows the resolved root.
 pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
         anyhow::bail!("usage: apg plan render <project> [--out <path>|-]");
     };
-    let apg_root = require_apg_root()?;
-    // The env-gated project binding: a bound read renders the
-    // registered project's own plan store, so `APG_PROJECT` present redirects
-    // the store root (and the default `--out` path) to the row's worktree.
-    // With the binding absent the cwd-resolved checkout is unchanged.
-    let apg_root = match crate::registry::require_project(&apg_root)? {
-        Some(row) => row.worktree.join(specs::LAYOUT),
-        None => apg_root,
-    };
+    let apg_root = project_apg_root(&require_apg_root()?, project)?;
     let records = load_plan(&apg_root, project)?;
-    let Some((title, strategy)) = records.iter().find_map(|r| match r {
-        Record::Plan {
-            title, strategy, ..
-        } => Some((title, strategy)),
-        _ => None,
-    }) else {
-        anyhow::bail!("plan `{project}` has no plan node");
-    };
     let mut out = String::new();
-    out.push_str(&format!("# Plan — {title}\n\n"));
-    if !strategy.is_empty() {
-        out.push_str(&format!("## Strategy\n{strategy}\n\n"));
-    }
+    out.push_str(&format!("# Plan — {project}\n\n"));
     let mut phases: Vec<(u32, &str)> = records
         .iter()
         .filter_map(|r| match r {

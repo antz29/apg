@@ -644,6 +644,11 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-listings-and-render-order-numerically",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-lives-only-in-a-project-worktree",
+      "properties": {}
     }
   ],
   "in": []

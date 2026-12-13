@@ -62,16 +62,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.plan-add-refuses-only-on-a-plan-record",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.plan-rm-leaves-a-clean-store",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.rename-prunes-feedback-on-the-old-fqn",
       "properties": {}
     },

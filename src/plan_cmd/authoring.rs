@@ -1,4 +1,4 @@
-//! The `apg plan` authoring surface: the record/phase/task/planned
+//! The `apg plan` authoring surface: the phase/task/planned
 //! `add`/`update`/`rm` arms, the task verb/target validation, and the phase
 //! `Gates`/`Satisfies` edge machinery.
 
@@ -10,93 +10,10 @@ use crate::layers::NodeProperties;
 use crate::schema::Record;
 use crate::specs;
 
-use super::{load_plan, plan_project, require_apg_root, spec_has_requirement, write_through};
+use super::{
+    load_plan, plan_project, require_apg_root, spec_has_requirement, store, write_through,
+};
 
-/// Core of the plan-record `add` arm (`apg plan add <project>` — no second
-/// positional): writes the Plan record into the transient plan store
-/// (`.trans/plans/<project>.jsonl`) and refuses only when that store already
-/// holds a Plan record — a store carrying transient feedback items alone is
-/// not a plan, so the new Plan record is appended to it and those items
-/// survive. The plan is the tier-4 bridge for a project whose requirements
-/// live in the layers store (`apg/layers/requirements/`, SPEC §5). The legacy
-/// spec-exists gate (the old `apg/specs/<project>.jsonl` and `apg spec init`)
-/// is gone: a plan without any requirement node files yet is allowed, but the
-/// empty spec is surfaced as a warning — phases added with `--satisfies`
-/// validate against the layers store and will refuse until the requirement
-/// tier exists. Returns whether the layers store holds any requirement node
-/// file; the CLI wrapper surfaces the warning when none exists yet (a
-/// warning, never a blocker).
-pub fn plan_init_at(
-    apg_root: &Path,
-    project: &str,
-    title: &str,
-    strategy: &str,
-) -> anyhow::Result<bool> {
-    let path = specs::plan_jsonl_path(apg_root, project);
-    let mut records = if path.exists() {
-        specs::read_jsonl(&path)?
-    } else {
-        Vec::new()
-    };
-    if records.iter().any(|r| matches!(r, Record::Plan { .. })) {
-        anyhow::bail!(
-            "plan for `{project}` already exists at {} — use `apg plan update {project}` to change it or `apg plan rm {project}` to remove it",
-            path.display()
-        );
-    }
-    let has_requirements = crate::layers::read_existing_nodes(apg_root)?
-        .iter()
-        .any(|n| n.layer == "requirements" && n.node_type == "requirement");
-    records.push(Record::Plan {
-        fqn: format!("{project}/plan"),
-        title: title.to_string(),
-        strategy: strategy.to_string(),
-    });
-    write_through(apg_root, project, &records)?;
-    Ok(has_requirements)
-}
-
-/// Core of the plan-record `update` arm: MERGE the plan's `--title`/
-/// `--strategy` in place. An omitted flag leaves that field unchanged; an
-/// absent plan is refused (creation is `apg plan add <project>`). Only the
-/// `Record::Plan`'s two text fields change — every phase/task/planned record
-/// and every plan edge (`Contains`/`Gates`/`Satisfies`/`Reviews`) is
-/// preserved byte-for-byte through the whole-record rewrite.
-pub fn plan_update_at(
-    apg_root: &Path,
-    project: &str,
-    title: Option<&str>,
-    strategy: Option<&str>,
-) -> anyhow::Result<()> {
-    let mut records = load_plan(apg_root, project)?;
-    let plan_fqn = format!("{project}/plan");
-    let mut found = false;
-    for r in records.iter_mut() {
-        if let Record::Plan {
-            fqn,
-            title: rec_title,
-            strategy: rec_strategy,
-        } = r
-            && fqn == &plan_fqn
-        {
-            if let Some(new_title) = title {
-                *rec_title = new_title.to_string();
-            }
-            if let Some(new_strategy) = strategy {
-                *rec_strategy = new_strategy.to_string();
-            }
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        anyhow::bail!("no plan for project `{project}` — run `apg plan add {project}` first");
-    }
-    write_through(apg_root, project, &records)?;
-    Ok(())
-}
-
-/// `apg plan update <project> [--title T] [--strategy S]` /
 /// `apg plan update <project> phase <n> [--title …] [--deliverable …]
 /// [--prereq <n>]* [--satisfies <req>]*` /
 /// `apg plan update <project> task <phase> <k> [--title …]
@@ -104,36 +21,41 @@ pub fn plan_update_at(
 /// [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target …]` /
 /// `apg plan update <project> planned <fqn> [--kind …] [--name …] [--parent …]`.
 ///
-/// A missing flag leaves that dimension unchanged: the plan-record arm MERGEs
-/// title/strategy, the phase/task arms update in place (every phase/task and
-/// every edge survives — except the phase's replaced Satisfies/Gates sets and
-/// the task's replaced assignment/operation edges), and the planned arm
-/// repoints the parent `Contains` edge. Every arm refuses an absent target. On
-/// the task arm a supplied `--assigned-to`/`--implements`/operation flag set
-/// replaces that edge dimension (an omitted one leaves the existing edges
-/// untouched); a renames/moves operation edge takes its destination from
-/// `--target`. `apg plan link` is retired: its bridge set-semantics live here
-/// (`phase` + `--satisfies`/`--prereq`).
+/// The plan itself is implicit — born with the worktree, one per branch — so
+/// there is no plan-level record: the bare `apg plan update <project>` form
+/// (with or without `--title`/`--strategy`) is a named refusal naming the three
+/// sub-entity forms (a phase's or task's own title is edited there). The
+/// wrapper resolves the named project's worktree root through
+/// [`super::envelope::project_apg_root`], so the store read/write and the spec
+/// lock all live in that project's worktree rather than the cwd checkout's.
+///
+/// A missing flag leaves that dimension unchanged: the phase/task arms update in
+/// place (every phase/task and every edge survives — except the phase's replaced
+/// Satisfies/Gates sets and the task's replaced assignment/operation edges), and
+/// the planned arm repoints the parent `Contains` edge. Every arm refuses an
+/// absent target. On the task arm a supplied
+/// `--assigned-to`/`--implements`/operation flag set replaces that edge
+/// dimension (an omitted one leaves the existing edges untouched); a
+/// renames/moves operation edge takes its destination from `--target`.
+/// `apg plan link` is retired: its bridge set-semantics live here (`phase` +
+/// `--satisfies`/`--prereq`).
 pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
         anyhow::bail!(
-            "usage: apg plan update <project> [phase <n>|task <phase> <k>|planned <fqn>] [--title T] [--strategy S] …"
+            "usage: apg plan update <project> [phase <n>|task <phase> <k>|planned <fqn>] …"
         );
     };
-    let apg_root = require_apg_root()?;
-    let _lock = artifacts::acquire_spec_lock(&apg_root)?;
     let Some(kind) = p.positional.get(1).map(|s| s.as_str()) else {
-        // The plan-record arm: no second positional means "the plan itself".
-        plan_update_at(
-            &apg_root,
-            project,
-            p.get("title").as_deref(),
-            p.get("strategy").as_deref(),
-        )?;
-        println!("Updated plan {project}");
-        return Ok(());
+        // No second positional means "the plan itself" — which no longer exists.
+        // Refuse before any project/store resolution so the message is the same
+        // whatever the project's registration state.
+        anyhow::bail!(
+            "a plan is implicit — born with the worktree, one per branch — so `apg plan update {project}` has no plan-level title or strategy to merge. Update a plan entity with `apg plan update {project} phase <n> …`, `apg plan update {project} task <phase> <k> …`, or `apg plan update {project} planned <fqn> …`; a phase's or task's own title is edited there"
+        );
     };
+    let apg_root = super::envelope::project_apg_root(&require_apg_root()?, project)?;
+    let _lock = artifacts::acquire_spec_lock(&apg_root)?;
     let mut records = load_plan(&apg_root, project)?;
     match kind {
         "phase" => {
@@ -474,17 +396,24 @@ pub fn plan_update_planned_at(
 }
 
 /// `apg plan rm <project> [phase <n>|task <phase> <k>|planned <fqn>] [--force]`
-/// — the remove arm of the strict add/update/rm plan surface. A missing second
-/// positional removes the plan itself; `phase`/`task`/`planned` remove one
-/// sub-entity. Without `--force` a remove refuses while the entity still has
-/// dependents (a plan with phases/tasks/planned nodes, a phase with tasks, a
-/// `done` or feedback-bearing task, a `planned` node targeted by a `creates`
-/// task), naming the dependent and the `--force` escape; `--force` cascades the
-/// entity and its dependents. A non-existent entity is a hard error, never a
-/// silent no-op. Every arm rewrites the whole-record JSONL exactly once (never
-/// a half-deleted plan) — the core functions do the load → in-memory cascade →
-/// single write-through, so a refusal or a mid-cascade failure leaves the store
-/// byte-identical.
+/// — the remove arm of the strict add/update/rm plan surface. A plan is
+/// implicit — born with the worktree, one per branch, dying with it at
+/// `apg project merge` or `apg project delete` — so a missing second positional
+/// has no plan-remove step: that arm keeps a defensive refusal naming the three
+/// sub-entity forms (the dispatch refuses the same form first). `phase`/`task`/
+/// `planned` remove one sub-entity. Without `--force` a remove refuses while the
+/// entity still has dependents (a phase with tasks, a `done` or feedback-bearing
+/// task, a `planned` node targeted by a `creates` task), naming the dependent and
+/// the `--force` escape; `--force` cascades the entity and its dependents. A
+/// non-existent entity is a hard error, never a silent no-op. Every arm rewrites
+/// the whole-record JSONL exactly once (never a half-deleted plan) — the core
+/// functions do the load → in-memory cascade → single write-through, so a
+/// refusal or a mid-cascade failure leaves the store byte-identical.
+///
+/// The wrapper resolves the named project's worktree root through
+/// [`super::envelope::project_apg_root`] before dispatching, so every arm
+/// loads, cascades and writes that project's own store and takes the spec lock
+/// in its worktree rather than the cwd checkout's.
 pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
@@ -493,16 +422,20 @@ pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
         );
     };
     let force = p.has("force");
-    let apg_root = require_apg_root()?;
-    match p.positional.get(1).map(|s| s.as_str()) {
-        None => plan_rm_at(&apg_root, project, force),
-        Some("phase") => {
+    let Some(kind) = p.positional.get(1).map(|s| s.as_str()) else {
+        anyhow::bail!(
+            "a plan is implicit — born with the worktree, one per branch, dying with it at `apg project merge` or `apg project delete` — so `apg plan rm {project}` has no plan-remove step. Remove a plan entity with `apg plan rm {project} phase <n> …`, `apg plan rm {project} task <phase> <k> …`, or `apg plan rm {project} planned <fqn> …`"
+        );
+    };
+    let apg_root = super::envelope::project_apg_root(&require_apg_root()?, project)?;
+    match kind {
+        "phase" => {
             let Some(n) = p.positional.get(2).and_then(|s| s.parse::<u32>().ok()) else {
                 anyhow::bail!("usage: apg plan rm <project> phase <n> [--force]");
             };
             plan_rm_phase_at(&apg_root, project, n, force)
         }
-        Some("task") => {
+        "task" => {
             let (Some(phase), Some(k)) = (
                 p.positional.get(2).and_then(|s| s.parse::<u32>().ok()),
                 p.positional.get(3).and_then(|s| s.parse::<u32>().ok()),
@@ -511,13 +444,13 @@ pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
             };
             plan_rm_task_at(&apg_root, project, phase, k, force)
         }
-        Some("planned") => {
+        "planned" => {
             let Some(fqn) = p.positional.get(2) else {
                 anyhow::bail!("usage: apg plan rm <project> planned <fqn> [--force]");
             };
             plan_rm_planned_at(&apg_root, project, fqn, force)
         }
-        Some(other) => anyhow::bail!("unknown plan rm kind `{other}` — phase|task|planned"),
+        other => anyhow::bail!("unknown plan rm kind `{other}` — phase|task|planned"),
     }
 }
 
@@ -556,21 +489,27 @@ pub(crate) fn cascade_remove(records: &mut Vec<Record>, fqns: &[String]) {
     records.retain(|r| !matches!(r, Record::Note { fqn, .. } if !detailed.contains(fqn.as_str())));
 }
 
-/// Commit one rm: a single whole-record write-through of `records`. An emptied
-/// store (a plan-level cascade removed every record) is DELETED rather than
-/// left as an empty file — an empty `<project>.jsonl` would make the next
-/// `apg plan add <project>` refuse as already-existing. The empty set is still
-/// re-ingested first so the branch DB drops the removed `<project>/…` nodes.
+/// Commit one rm: a single whole-record write-through of `records`, the store's
+/// one write. The cascade is in memory only, so any failure before that write
+/// leaves the store byte-identical; `save_store` deletes an emptied bucket and
+/// the store directory itself once no file is left, so an emptied plan leaves
+/// nothing behind.
+///
+/// The pre-cascade baseline is the project's [`store::load_store`] record set —
+/// the same set the cascade loaded from, an absent store reading as empty — and
+/// never a raw single-file plan.
 ///
 /// Feedback dies with its target (`feedback-follows-its-target`): before that
-/// write, the still-on-disk pre-cascade plan store is diffed against `records`
-/// to derive the removed plan-family FQNs, and every `Feedback` whose `Reviews`
-/// edge targets one of them is dropped — with that edge — from each tier
-/// mirror, rewriting through [`artifacts::write_jsonl_and_reingest`] only a
-/// mirror that lost records. The count removed (plan store + mirrors) is
-/// reported here, the one point all four `rm` arms share.
+/// write, the pre-cascade set is diffed against `records` to derive the removed
+/// plan-family FQNs, and every `Feedback` whose `Reviews` edge targets one of
+/// them is dropped — with that edge — from each of the five non-plans tier
+/// mirrors, rewriting through [`artifacts::write_jsonl_and_reingest`] only a
+/// mirror that lost records. The store's own files and the plans-tier companion
+/// are skipped: the write-through below owns them. The count removed (store +
+/// mirrors) is reported here, the one point all four `rm` arms share.
 fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
-    let plan_path = specs::plan_jsonl_path(apg_root, project);
+    let store_dir = specs::plan_store_dir(apg_root);
+    let companion = specs::plan_jsonl_path(apg_root, project);
     fn plan_family(r: &Record) -> Option<&str> {
         match r {
             Record::Plan { fqn, .. }
@@ -588,14 +527,10 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
     }
 
     // Every caller holds the spec lock and the cascade is in memory only, so
-    // the file still holds the pre-cascade store: the exact baseline the
+    // the store still holds the pre-cascade records: the exact baseline the
     // write-through below replaces. Derive its removed plan-family FQNs and the
-    // plan-store feedback the cascade deleted.
-    let before = if plan_path.exists() {
-        specs::read_jsonl(&plan_path)?
-    } else {
-        Vec::new()
-    };
+    // feedback the cascade deleted.
+    let before = store::load_store(apg_root, project)?;
     let surviving_plan: BTreeSet<&str> = records.iter().filter_map(plan_family).collect();
     let removed: BTreeSet<&str> = before
         .iter()
@@ -609,13 +544,13 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
         .filter(|fqn| !surviving_feedback.contains(fqn))
         .count();
 
-    // Sweep the five tier mirrors (`project_transient_files` also lists the
-    // plan store, which the write-through below owns): a Feedback whose Reviews
-    // target was removed dies with it, together with that edge. Only a mirror
-    // that lost records is rewritten, and only through the re-ingest funnel so
-    // the branch graph drops them too.
+    // Sweep the five non-plans tier mirrors (`project_transient_files` also
+    // lists the store's own files and the plans-tier companion): a Feedback
+    // whose Reviews target was removed dies with it, together with that edge.
+    // Only a mirror that lost records is rewritten, and only through the
+    // re-ingest funnel so the branch graph drops them too.
     for mirror in specs::project_transient_files(apg_root, project) {
-        if mirror == plan_path || !mirror.exists() {
+        if mirror.starts_with(&store_dir) || mirror == companion || !mirror.exists() {
             continue;
         }
         let stored = specs::read_jsonl(&mirror)?;
@@ -648,54 +583,7 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
     println!("Deleted {deleted} feedback record(s) reviewing removed plan nodes");
 
     write_through(apg_root, project, records)?;
-    if records.is_empty() && plan_path.exists() {
-        std::fs::remove_file(&plan_path)?;
-    }
     Ok(())
-}
-
-/// Core of the plan-level `rm` (`apg plan rm <project>`): refuse while the plan
-/// still carries any phase/task/planned node (naming every dependent and the
-/// `--force` escape); `--force` cascades the WHOLE plan — the Plan record,
-/// every phase, task and planned node, every incident edge, and every Note
-/// orphaned by the removal — in one in-memory pass. Feedback dies with its
-/// target: the cascade deletes each Feedback whose `Reviews` target was
-/// removed, together with that `Reviews` edge, and [`persist_rm`] reports the
-/// count; it deletes the store when the cascade left it empty, while a store
-/// still holding a record that survived the removal persists and refuses the
-/// next `apg plan add <project>`. An absent plan is an error and the
-/// stored file is left untouched (nothing is written before the whole cascade
-/// is computed).
-pub fn plan_rm_at(apg_root: &Path, project: &str, force: bool) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
-    let mut records = load_plan(apg_root, project)?;
-    let dependents: Vec<String> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::PlanPhase { fqn, .. }
-            | Record::Task { fqn, .. }
-            | Record::PlannedNode { fqn, .. } => Some(fqn.clone()),
-            _ => None,
-        })
-        .collect();
-    if !dependents.is_empty() && !force {
-        anyhow::bail!(
-            "plan `{project}` still has dependent nodes: {} — pass --force to cascade the whole plan (phases, tasks, planned nodes, and every dependent feedback/note)",
-            dependents.join(", ")
-        );
-    }
-    let plan_nodes: Vec<String> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::Plan { fqn, .. }
-            | Record::PlanPhase { fqn, .. }
-            | Record::Task { fqn, .. }
-            | Record::PlannedNode { fqn, .. } => Some(fqn.clone()),
-            _ => None,
-        })
-        .collect();
-    cascade_remove(&mut records, &plan_nodes);
-    persist_rm(apg_root, project, &records)
 }
 
 /// Core of the `rm phase` arm: refuse while the phase still has any task
@@ -900,39 +788,40 @@ fn task_operations_supplied(p: &artifacts::ParsedArgs) -> bool {
     p.has("target") || TASK_OPERATION_FLAGS.iter().any(|(flag, _, _)| p.has(flag))
 }
 
-/// `apg plan add <project>` (the plan itself — no second positional) /
 /// `apg plan add <project> phase <n> …` / `task <phase> <k> …` /
-/// `planned <kind> <fqn> …` (R23). The create arm refuses when the
-/// plan already exists and warns when the requirement tier is empty.
+/// `planned <kind> <fqn> …` (R23).
+///
+/// The plan itself is implicit — born with the worktree, one per branch — so
+/// the bare `apg plan add <project>` form (no second positional) is a named
+/// refusal naming the three sub-entity forms; there is no plan record to
+/// create. The wrapper resolves the named project's worktree root through
+/// [`super::envelope::project_apg_root`] before locking, so the spec lock, the
+/// requirement-tier read, the assignment/operation validation universes and the
+/// save all live in that project's worktree rather than the cwd checkout's. The
+/// sub-entity arms read the project's split store through
+/// [`super::store::load_store`], where an empty store is the valid starting
+/// point (the first phase creates the plan), keep every existing refusal, and
+/// warn when the requirement tier is empty.
 pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
         anyhow::bail!("usage: apg plan add <project> [phase|task|planned] …");
     };
-    let apg_root = require_apg_root()?;
-    let _lock = artifacts::acquire_spec_lock(&apg_root)?;
+    // The kind positional is required and a missing one is refused before any
+    // project or store resolution, so the arm stays correct when called
+    // directly (the dispatch refuses the same form first).
     let Some(kind) = p.positional.get(1).map(|s| s.as_str()) else {
-        // The plan-record create arm: `apg plan add <project>` (no second
-        // positional) creates the plan itself. It refuses when the plan
-        // already exists.
-        let has_requirements = plan_init_at(
-            &apg_root,
-            project,
-            &p.get("title")
-                .unwrap_or_else(|| format!("Plan for {project}")),
-            &p.get("strategy").unwrap_or_default(),
-        )?;
-        if !has_requirements {
-            eprintln!(
-                "apg: warning: no requirements under apg/layers/requirements/ — the plan for `{project}` has nothing to satisfy yet; author the requirement tier before adding phases with --satisfies"
-            );
-        }
-        let path = specs::plan_jsonl_path(&apg_root, project);
-        println!("Added plan {project} at {}", path.display());
-        return Ok(());
+        anyhow::bail!(
+            "a plan is implicit — born with the worktree, one per branch — so `apg plan add {project}` has no plan record to create. Add a plan entity with `apg plan add {project} phase <n> …`, `apg plan add {project} task <phase> <k> …`, or `apg plan add {project} planned <kind> <fqn> …`"
+        );
     };
-    let mut records = load_plan(&apg_root, project)?;
+    let apg_root = super::envelope::project_apg_root(&require_apg_root()?, project)?;
+    let _lock = artifacts::acquire_spec_lock(&apg_root)?;
+    let mut records = super::store::load_store(&apg_root, project)?;
     let plan_fqn = format!("{project}/plan");
+    let has_requirements = crate::layers::read_existing_nodes(&apg_root)?
+        .iter()
+        .any(|n| n.layer == "requirements" && n.node_type == "requirement");
     match kind {
         "planned" => {
             let (Some(node_kind), Some(fqn)) =
@@ -1015,6 +904,11 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
             println!("Added task {k} to plan.phase-{phase} of {project}");
         }
         other => anyhow::bail!("unknown plan add kind `{other}` — phase|task|planned"),
+    }
+    if !has_requirements {
+        eprintln!(
+            "apg: warning: no requirements under apg/layers/requirements/ — the plan for `{project}` has nothing to satisfy yet; author the requirement tier before adding phases with --satisfies"
+        );
     }
     Ok(())
 }

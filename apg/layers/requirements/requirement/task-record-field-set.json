@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "task-record-field-set",
-  "body": "A plan task's own properties are its title and its status; its assigned Agent, the Component it implements, and the code it touches are edges rather than fields.",
+  "body": "A plan task's definition carries its title; its status lives in the store's progress records, and its assigned Agent, the Component it implements, and the code it touches are edges rather than fields.",
   "properties": {
     "feature": "task-assignment"
   },

@@ -685,8 +685,6 @@ test.skipIf(!enabled || !binary)(
       // The coherence gate `sync` re-runs after a rebase needs a plan; author a
       // minimal one inside the worktree (transient `.trans`, never committed),
       // with a phase that `Satisfies` the branch-added requirement.
-      const plan = run(["plan", "add", project, "--title", "Sync", "--strategy", "e2e"], worktree)
-      if (plan.exitCode !== 0) throw new Error(`plan add failed: ${plan.stderr.toString()}`)
       const phase = run(
         [
           "plan",

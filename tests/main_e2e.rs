@@ -66,6 +66,7 @@ fn argv(args: &[&str]) -> Vec<String> {
 fn strict_surface_fixture(tag: &str) -> (PathBuf, testutil::Repo, PathBuf) {
     let repo = testutil::Repo::new(&format!("strict-{tag}"));
     let wt = repo.start_project("foo");
+    register_fixture_projects(&repo, "foo");
     let seed = wt.join("code/seed.scan.jsonl");
     std::fs::create_dir_all(seed.parent().unwrap()).unwrap();
     // Carry the assigned-Agent roster in the scanned payload: a task names
@@ -89,6 +90,41 @@ fn strict_surface_fixture(tag: &str) -> (PathBuf, testutil::Repo, PathBuf) {
     }
     testutil::scan_checkout(&wt).unwrap();
     (wt.join(specs::LAYOUT), repo, wt)
+}
+
+/// Registers the fixture checkout's built-in `main` row and the `project` row
+/// that [`testutil::Repo::start_project`]'s raw-git2 worktree never writes — the
+/// rows a real `apg init` + `apg project start` would have written. Every plan
+/// verb resolves its named project through `plan_cmd::envelope::project_apg_root`
+/// (the registry), so a fixture that authors a plan through the CLI needs both.
+fn register_fixture_projects(repo: &testutil::Repo, project: &str) {
+    let registry = registry::Registry::open(&registry::registry_path(&repo.root))
+        .expect("open the fixture project registry");
+    let mut main = registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
+    main.branch = Some("main".to_string());
+    registry.put(&main).expect("register the fixture main row");
+    let mut row = registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    row.branch = Some(project.to_string());
+    registry
+        .put(&row)
+        .expect("register the fixture project row");
+}
+
+/// Every file directly under `dir` (file name → bytes), so a refused or
+/// status-only plan mutation can be proven to leave the store byte-identical
+/// file by file. An absent directory is the empty map.
+fn store_snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                files.insert(name, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
 }
 
 /// Initializes a bare scratch git repo at `dir` (branch `main`) with the
@@ -6577,20 +6613,27 @@ mod e2e {
                 .any(|e| e.kind == "requires" && e.source == "requirements.stakeholder.owner"),
             "r2's `requires` in-half from the seeded Stakeholder must survive"
         );
-        with_cwd(&wt, || plan_cmd::cmd_plan(&argv(&["add", "foo"]))).unwrap();
-        let plan_path = specs::plan_jsonl_path(&apg_root, "foo");
-        let plan_before = std::fs::read_to_string(&plan_path).unwrap();
+        // --- plan add (the plan itself) refuses: a plan is implicit ---
+        // The plan-level arm is a named refusal before any project or store
+        // resolution, so the store does not exist yet; the surviving
+        // `plan add foo phase 1 …` below is the scenario's first authoring act
+        // and creates the split store on first use.
+        let store_dir = specs::plan_store_dir(&apg_root);
+        assert!(
+            !store_dir.exists(),
+            "the worktree's plan store does not exist before the first authoring act"
+        );
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&["add", "foo"])).unwrap_err()
         });
         let msg = err.to_string();
-        assert!(msg.contains("already exists"), "{msg}");
-        assert!(msg.contains("apg plan update foo"), "{msg}");
-        assert!(msg.contains("apg plan rm foo"), "{msg}");
-        assert_eq!(
-            std::fs::read_to_string(&plan_path).unwrap(),
-            plan_before,
-            "a refused plan re-add must leave the store untouched"
+        assert!(msg.contains("a plan is implicit"), "{msg}");
+        assert!(msg.contains("apg plan add foo phase"), "{msg}");
+        assert!(msg.contains("apg plan update"), "{msg}");
+        assert!(msg.contains("apg plan rm"), "{msg}");
+        assert!(
+            !store_dir.exists(),
+            "a refused plan-level add must leave the plan store untouched"
         );
 
         // --- plan add phase refuses an existing phase, naming update/rm ---
@@ -6607,7 +6650,7 @@ mod e2e {
             ]))
         })
         .unwrap();
-        let phase_before = std::fs::read_to_string(&plan_path).unwrap();
+        let phase_before = store_snapshot(&store_dir);
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
                 "add",
@@ -6625,7 +6668,11 @@ mod e2e {
         assert!(msg.contains("already exists"), "{msg}");
         assert!(msg.contains("apg plan update foo phase 1"), "{msg}");
         assert!(msg.contains("apg plan rm foo phase 1"), "{msg}");
-        assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), phase_before);
+        assert_eq!(
+            store_snapshot(&store_dir),
+            phase_before,
+            "a refused phase re-add must leave the store untouched"
+        );
 
         // --- plan add task refuses an existing task, naming update/rm ---
         with_cwd(&wt, || {
@@ -6644,7 +6691,7 @@ mod e2e {
             ]))
         })
         .unwrap();
-        let task_before = std::fs::read_to_string(&plan_path).unwrap();
+        let task_before = store_snapshot(&store_dir);
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
                 "add",
@@ -6665,7 +6712,11 @@ mod e2e {
         assert!(msg.contains("already exists"), "{msg}");
         assert!(msg.contains("apg plan update foo task 1 1"), "{msg}");
         assert!(msg.contains("apg plan rm foo task 1 1"), "{msg}");
-        assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), task_before);
+        assert_eq!(
+            store_snapshot(&store_dir),
+            task_before,
+            "a refused task re-add must leave the store untouched"
+        );
 
         // --- plan add planned refuses an existing planned node, naming update/rm ---
         with_cwd(&wt, || {
@@ -6682,7 +6733,7 @@ mod e2e {
             ]))
         })
         .unwrap();
-        let planned_before = std::fs::read_to_string(&plan_path).unwrap();
+        let planned_before = store_snapshot(&store_dir);
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
                 "add",
@@ -6707,18 +6758,26 @@ mod e2e {
             msg.contains("apg plan rm foo planned /todo/new.ts"),
             "{msg}"
         );
-        assert_eq!(std::fs::read_to_string(&plan_path).unwrap(), planned_before);
+        assert_eq!(
+            store_snapshot(&store_dir),
+            planned_before,
+            "a refused planned re-add must leave the store untouched"
+        );
 
         // --- rm on absent plan entities is non-zero ---
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&["rm", "foo", "phase", "9"])).unwrap_err()
         });
         assert!(err.to_string().contains("no phase 9"), "{err}");
+        // The plan-level `rm` is the implicit-plan refusal: there is no plan to
+        // remove, so `rm ghost` is non-zero (never a silent no-op), naming the
+        // sub-entity forms for the named project.
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&["rm", "ghost"])).unwrap_err()
         });
+        assert!(err.to_string().contains("a plan is implicit"), "{err}");
         assert!(
-            err.to_string().contains("no plan for project `ghost`"),
+            err.to_string().contains("apg plan add ghost phase"),
             "{err}"
         );
 
@@ -6983,6 +7042,9 @@ mod e2e {
         use std::os::unix::fs::MetadataExt;
 
         let (repo, wt, wt_apg) = testutil::project_with_db("no-rescan");
+        // The plan verbs resolve `foo` through the project registry; the raw
+        // git2 fixture wrote the worktree but not the row.
+        register_fixture_projects(&repo, "foo");
         let home = repo.root.join("home");
 
         // Seed the assigned-Agent roster into the scanned payload and re-scan,
@@ -7211,12 +7273,9 @@ mod e2e {
         );
 
         // --- transient plan: phase/task/planned add + rm (each its own
-        // per-invocation write; still immediately queryable without a scan) ---
-        mutate(&["plan", "add", "foo", "--title", "F", "--strategy", "S"]);
-        assert_eq!(
-            query("MATCH (p:Plan {fqn: 'foo/plan'}) RETURN count(p)"),
-            "1"
-        );
+        // per-invocation write; still immediately queryable without a scan).
+        // The plan is implicit: the phase add below creates the split store on
+        // first use, so there is no plan-level record to add or assert. ---
         mutate(&[
             "plan",
             "add",
@@ -12121,11 +12180,8 @@ mod e2e {
         assert!(wt.is_dir(), "the project worktree must exist");
 
         // The task's `--assigned-to` resolves against the branch graph's Agent
-        // roster and lands in the transient plan store the scan projects.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
+        // roster and lands in the transient plan store the scan projects; the
+        // phase add below creates the implicit store on first use.
         run(
             &wt,
             &[
@@ -12995,11 +13051,8 @@ mod e2e {
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
 
-        // A green plan in the worktree: the plan store is branch-local.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
+        // A green plan in the worktree: the plan store is branch-local, and the
+        // phase add below creates the implicit store on first use.
         run(
             &wt,
             &[
@@ -13308,11 +13361,8 @@ mod e2e {
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
         assert!(wt.is_dir(), "the project worktree must exist");
 
-        // The plan and its target exist before the mutation under test.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
+        // The plan and its target exist before the mutation under test; the
+        // phase add below creates the implicit store on first use.
         run(
             &wt,
             &[
@@ -13380,10 +13430,21 @@ mod e2e {
             stdout_of(&review)
         );
 
-        // (2) a second immediate non-session mutation agrees.
+        // (2) a second immediate non-session mutation agrees. The surviving
+        // edge-preserving form: a task's own title is edited in place (the plan
+        // has no plan-level title to merge).
         let update = run(
             &wt,
-            &["plan", "update", "demo", "--title", "Demo after scan"],
+            &[
+                "plan",
+                "update",
+                "demo",
+                "task",
+                "1",
+                "1",
+                "--title",
+                "T1 after scan",
+            ],
         );
         assert!(
             !stderr_of(&update).contains(STALE),
@@ -13549,11 +13610,9 @@ mod e2e {
         let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
 
         // Declare the four planned nodes through the real authoring surface —
-        // exactly the records a scan reads out of `.trans/plans/<project>.jsonl`.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
+        // exactly the records a scan reads out of the worktree's split plan
+        // store (`apg/.trans/plan/`). The first `plan add … planned` below
+        // creates that store on first use.
         for (kind, fqn, name) in [
             ("module", MODULE_FQN, "planned-realize"),
             ("file", FILE_FQN, "lib.rs"),
@@ -13830,11 +13889,8 @@ mod e2e {
 
         // Declare the delta through the real authoring surface: the separate
         // crate's Module + File + Struct + Function, and the root crate's
-        // control Function.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
+        // control Function. The first `plan add … planned` creates the implicit
+        // store on first use.
         for (kind, fqn, name) in [
             ("module", MODULE_FQN, "agentfrontend"),
             ("file", FILE_FQN, "lib.rs"),
@@ -14228,10 +14284,7 @@ mod e2e {
 
         // Author the planned Function at its ROOTED FQN while no code exists
         // there (the branch DB is main's seed), so this is a plan of the delta.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
+        // The `plan add … planned` below creates the implicit store on first use.
         run(
             &wt,
             &[
@@ -16821,5 +16874,478 @@ mod e2e {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The per-worktree split plan store is the one plan a scan re-ingests: a
+    /// plan authored through the real CLI (so the store's bucketing is the
+    /// writer's own) lands in the branch graph with its phase order, task
+    /// statuses and the Satisfies/Gates/assigned-to/implements/operation edges —
+    /// exactly the rows `apg_plan_phases` and `apg_plan_tasks` query, so the
+    /// suite's listings project the split store with statuses. A status
+    /// transition moves `progress.jsonl` alone and, re-ingested, changes only
+    /// that Task's status. The default checkout renders the NAMED project's
+    /// worktree plan while `main` itself carries none. Scratch repo, candidate
+    /// binary only.
+    #[test]
+    #[ignore = "e2e tier: real I/O (repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn plan_store_reingests_through_a_scan_with_edges_and_statuses() {
+        let (repo, wt, wt_apg) = testutil::project_with_db("plan-reingest");
+        register_fixture_projects(&repo, "foo");
+
+        // The spec entities the phase's Satisfies and the task's Implements edge
+        // name: a requirement and a component, written through the layer store
+        // while the branch DB is still fresh.
+        let mut requirement = testutil::node("requirements", "requirement", "reingest-req");
+        requirement.body = "the requirement the phase satisfies".to_string();
+        let component = testutil::node("solution", "component", "reingest-cmp");
+        layers::write_project(&wt_apg, &[requirement, component], &[]).unwrap();
+
+        // The branch graph's Agent roster the task's `--assigned-to` resolves
+        // against: an Agent record in the scanned payload (the agent frontend's
+        // shape), committed so the scan's content key covers it.
+        let seed = wt.join("code/seed.scan.jsonl");
+        let mut payload = std::fs::read_to_string(&seed).unwrap();
+        payload.push_str(
+            "{\"type\":\"agent\",\"name\":\"implementer\",\"path\":\".opencode/agents/implementer.md\",\"start_line\":1,\"end_line\":1}\n",
+        );
+        std::fs::write(&seed, payload).unwrap();
+        testutil::wt_commit(&wt, &["code/seed.scan.jsonl"], "seed agent");
+
+        // The branch graph the plan authoring validates against (the Agent
+        // roster and the scanned-code universe).
+        testutil::scan_checkout(&wt).unwrap();
+
+        // Author the plan through the real CLI: the first phase add creates the
+        // implicit store, and every later add/status verb is the store's own
+        // writer.
+        let run = |args: &[&str]| -> std::process::Output { testutil::spawn_apg(args, &wt) };
+        let ok = |out: &std::process::Output, what: &str| {
+            assert!(
+                out.status.success(),
+                "{what}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        ok(
+            &run(&[
+                "plan",
+                "add",
+                "foo",
+                "phase",
+                "2",
+                "--title",
+                "P2",
+                "--deliverable",
+                "D2",
+            ]),
+            "add phase 2",
+        );
+        ok(
+            &run(&[
+                "plan",
+                "add",
+                "foo",
+                "phase",
+                "1",
+                "--title",
+                "P1",
+                "--deliverable",
+                "D1",
+                "--prereq",
+                "2",
+                "--satisfies",
+                "reingest-req",
+            ]),
+            "add phase 1",
+        );
+        ok(
+            &run(&[
+                "plan",
+                "add",
+                "foo",
+                "planned",
+                "file",
+                "/todo/new.ts",
+                "--name",
+                "new.ts",
+                "--parent",
+                "fixture.mod",
+            ]),
+            "add planned file",
+        );
+        ok(
+            &run(&[
+                "plan",
+                "add",
+                "foo",
+                "task",
+                "1",
+                "1",
+                "--title",
+                "T1",
+                "--assigned-to",
+                "agent.implementer",
+                "--implements",
+                "solution.component.reingest-cmp",
+                "--file-create",
+                "/todo/new.ts",
+            ]),
+            "add task 1",
+        );
+        ok(
+            &run(&[
+                "plan",
+                "add",
+                "foo",
+                "task",
+                "1",
+                "2",
+                "--title",
+                "T2",
+                "--assigned-to",
+                "agent.implementer",
+            ]),
+            "add task 2",
+        );
+        ok(
+            &run(&["plan", "done", "foo", "foo/plan.phase-01.task-1"]),
+            "plan done task 1",
+        );
+
+        // A real re-ingest: the scan reads the store's files (plus the
+        // plans-tier companion) as the branch's transient record set.
+        testutil::scan_checkout(&wt).unwrap();
+
+        let rows = |query: &str| -> Vec<String> {
+            db_query(&wt, query)
+                .iter()
+                .map(|row| row.join(","))
+                .collect()
+        };
+
+        // (1) Phases in numeric order (this engine has no implicit row order, so
+        // the listing orders by the phase number), with titles and deliverables.
+        assert_eq!(
+            rows(
+                "MATCH (pp:PlanPhase) RETURN pp.fqn, pp.number, pp.title, pp.deliverable ORDER BY pp.number"
+            ),
+            vec![
+                "foo/plan.phase-01,1,P1,D1".to_string(),
+                "foo/plan.phase-02,2,P2,D2".to_string(),
+            ]
+        );
+        // Each task with the status `progress.jsonl` carries, the phase→task
+        // `Contains` edge, and its assignment/implementation/operation edges.
+        assert_eq!(
+            rows(
+                "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) RETURN pp.fqn, t.fqn, t.title, t.status ORDER BY t.fqn"
+            ),
+            vec![
+                "foo/plan.phase-01,foo/plan.phase-01.task-1,T1,done".to_string(),
+                "foo/plan.phase-01,foo/plan.phase-01.task-2,T2,pending".to_string(),
+            ]
+        );
+        assert_eq!(
+            rows("MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) RETURN pp.fqn, r.fqn"),
+            vec!["foo/plan.phase-01,requirements.requirement.reingest-req".to_string()]
+        );
+        assert_eq!(
+            rows("MATCH (a:PlanPhase)-[:Gates]->(b:PlanPhase) RETURN a.fqn, b.fqn"),
+            vec!["foo/plan.phase-01,foo/plan.phase-02".to_string()]
+        );
+        assert_eq!(
+            rows("MATCH (t:Task)-[:AssignedTo]->(a:Agent) RETURN t.fqn, a.fqn ORDER BY t.fqn"),
+            vec![
+                "foo/plan.phase-01.task-1,agent.implementer".to_string(),
+                "foo/plan.phase-01.task-2,agent.implementer".to_string(),
+            ]
+        );
+        assert_eq!(
+            rows("MATCH (t:Task)-[:Implements]->(c:Component) RETURN t.fqn, c.fqn"),
+            vec!["foo/plan.phase-01.task-1,solution.component.reingest-cmp".to_string()]
+        );
+        assert_eq!(
+            rows("MATCH (t:Task)-[:FileCreate]->(f) RETURN t.fqn, f.fqn"),
+            vec!["foo/plan.phase-01.task-1,/todo/new.ts".to_string()]
+        );
+        assert_eq!(
+            rows("MATCH (f:File {fqn: '/todo/new.ts'}) RETURN f.status"),
+            vec!["planned".to_string()]
+        );
+
+        // Exactly the rows the suite's own listing queries return, so
+        // `apg_plan_phases` / `apg_plan_tasks` project the split store.
+        let mut suite_phases = rows(
+            "MATCH (pp:PlanPhase) WHERE pp.fqn STARTS WITH 'foo/plan.phase-' RETURN pp.fqn, pp.number, pp.title",
+        );
+        suite_phases.sort();
+        assert_eq!(
+            suite_phases,
+            vec![
+                "foo/plan.phase-01,1,P1".to_string(),
+                "foo/plan.phase-02,2,P2".to_string(),
+            ]
+        );
+        let mut suite_tasks = rows(
+            "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) WHERE pp.fqn STARTS WITH 'foo/plan.' RETURN pp.fqn, t.fqn, t.status",
+        );
+        suite_tasks.sort();
+        assert_eq!(
+            suite_tasks,
+            vec![
+                "foo/plan.phase-01,foo/plan.phase-01.task-1,done".to_string(),
+                "foo/plan.phase-01,foo/plan.phase-01.task-2,pending".to_string(),
+            ]
+        );
+
+        // (2) A status transition writes `progress.jsonl` alone...
+        let store_dir = specs::plan_store_dir(&wt_apg);
+        let before = store_snapshot(&store_dir);
+        ok(
+            &run(&["plan", "done", "foo", "foo/plan.phase-01.task-2"]),
+            "plan done task 2",
+        );
+        let after = store_snapshot(&store_dir);
+        let changed: Vec<&str> = after
+            .iter()
+            .filter(|(name, bytes)| before.get(*name) != Some(*bytes))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            changed,
+            vec!["progress.jsonl"],
+            "a status flip must touch progress.jsonl alone"
+        );
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "a status flip must add no store file"
+        );
+        // ...and, re-ingested, moves only that Task's status.
+        testutil::scan_checkout(&wt).unwrap();
+        assert_eq!(
+            rows(
+                "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) RETURN pp.fqn, t.fqn, t.title, t.status ORDER BY t.fqn"
+            ),
+            vec![
+                "foo/plan.phase-01,foo/plan.phase-01.task-1,T1,done".to_string(),
+                "foo/plan.phase-01,foo/plan.phase-01.task-2,T2,done".to_string(),
+            ]
+        );
+        assert_eq!(
+            rows(
+                "MATCH (pp:PlanPhase) RETURN pp.fqn, pp.number, pp.title, pp.deliverable ORDER BY pp.number"
+            ),
+            vec![
+                "foo/plan.phase-01,1,P1,D1".to_string(),
+                "foo/plan.phase-02,2,P2,D2".to_string(),
+            ]
+        );
+
+        // (4) The default checkout renders the NAMED project's worktree plan.
+        let rendered = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
+        assert!(
+            rendered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        let text = String::from_utf8_lossy(&rendered.stdout);
+        for want in [
+            "# Plan — foo",
+            "## Phases",
+            "## Phase 1 [unreviewed]",
+            "## Phase 2 [unreviewed]",
+            "D1",
+            "D2",
+            "- [x] `foo/plan.phase-01.task-1` — T1",
+            "- [x] `foo/plan.phase-01.task-2` — T2",
+        ] {
+            assert!(text.contains(want), "render must carry `{want}`:\n{text}");
+        }
+        // `main` itself carries no plan: the refusal, nothing rendered.
+        let main_render =
+            testutil::spawn_apg(&["plan", "render", "main", "--out", "-"], &repo.root);
+        assert!(
+            !main_render.status.success(),
+            "main carries no plan to render"
+        );
+        let err = String::from_utf8_lossy(&main_render.stderr);
+        assert!(err.contains("no plan for project `main`"), "{err}");
+        assert!(err.contains("no plan phases under"), "{err}");
+
+        testutil::remove(&repo);
+    }
+
+    /// Narrowed dual-read claim: the plan COMMAND SURFACE never reads a legacy
+    /// single-file `.trans/plans/<project>.jsonl` as a plan — render/verify
+    /// refuse with the store's `no plan phases under <store dir>` message, the
+    /// legacy file stays byte-identical and no `apg/.trans/plan/` is created —
+    /// while a `scan` still projects that file's records wholesale. The
+    /// plans-tier mirror is the transitional tier-mirror input, so the legacy
+    /// plan's phase/task rows and its Feedback/Reviews pair appear in the branch
+    /// graph and in the suite's own listing queries even though the command
+    /// surface refuses. The scan leg is asserted as *present*, never as absent:
+    /// no ingest filter exists and none is added. Scratch repo, candidate binary
+    /// only.
+    #[test]
+    #[ignore = "e2e tier: real I/O (repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn plan_command_surface_refuses_a_legacy_plan_while_scan_still_projects_it() {
+        let repo = testutil::Repo::new("plan-legacy");
+        let wt = repo.start_project("foo");
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // The worktree's only plan is the legacy single-file plan in the
+        // plans-tier companion; the split store does not exist.
+        let legacy = vec![
+            schema::Record::Plan {
+                fqn: "foo/plan".to_string(),
+                title: "Legacy plan".to_string(),
+                strategy: "legacy".to_string(),
+            },
+            schema::Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "L1".to_string(),
+                deliverable: "LD".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            schema::Record::Contains {
+                from: "foo/plan".to_string(),
+                to: "foo/plan.phase-01".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            schema::Record::Task {
+                fqn: "foo/plan.phase-01.task-9".to_string(),
+                title: "LT".to_string(),
+                status: "done".to_string(),
+            },
+            schema::Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-9".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            schema::Record::Feedback {
+                fqn: "foo/feedback-1".to_string(),
+                body: "legacy review".to_string(),
+                status: "open".to_string(),
+                disposition: String::new(),
+            },
+            schema::Record::Reviews {
+                from: "foo/feedback-1".to_string(),
+                to: "foo/plan.phase-01.task-9".to_string(),
+            },
+        ];
+        let legacy_path = specs::plan_jsonl_path(&wt_apg, "foo");
+        specs::write_jsonl(&legacy_path, &legacy).unwrap();
+        let legacy_bytes = std::fs::read(&legacy_path).unwrap();
+        let store_dir = specs::plan_store_dir(&wt_apg);
+        assert!(!store_dir.exists(), "the split store does not exist");
+
+        // Scan the branch with the legacy file present: the authored digest a
+        // real scan records covers the plans-tier file, so verify reaches the
+        // store read instead of refusing a stale graph. The scan projects the
+        // residue (asserted below) and the command surface still refuses it.
+        testutil::scan_checkout(&wt).unwrap();
+        register_fixture_projects(&repo, "foo");
+
+        // (3a) The plan command surface never reads that file as a plan.
+        let rendered = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
+        assert!(
+            !rendered.status.success(),
+            "render must refuse a legacy-only worktree"
+        );
+        let err = String::from_utf8_lossy(&rendered.stderr);
+        assert!(err.contains("no plan for project `foo`"), "{err}");
+        assert!(err.contains("no plan phases under"), "{err}");
+        assert!(err.contains(&store_dir.display().to_string()), "{err}");
+        assert_eq!(
+            std::fs::read(&legacy_path).unwrap(),
+            legacy_bytes,
+            "render must leave the legacy file byte-identical"
+        );
+        assert!(
+            !store_dir.exists(),
+            "render must not create the split store"
+        );
+
+        let verified = testutil::spawn_apg(&["plan", "verify", "foo"], &repo.root);
+        assert!(
+            !verified.status.success(),
+            "verify must refuse a legacy-only worktree"
+        );
+        let err = String::from_utf8_lossy(&verified.stderr);
+        assert!(err.contains("no plan for project `foo`"), "{err}");
+        assert!(err.contains("no plan phases under"), "{err}");
+        assert_eq!(
+            std::fs::read(&legacy_path).unwrap(),
+            legacy_bytes,
+            "verify must leave the legacy file byte-identical"
+        );
+        assert!(
+            !store_dir.exists(),
+            "verify must not create the split store"
+        );
+
+        // (3b) The scan still projected that file's records wholesale — the
+        // plans-tier mirror is the transitional tier-mirror input.
+        let rows = |query: &str| -> Vec<String> {
+            db_query(&wt, query)
+                .iter()
+                .map(|row| row.join(","))
+                .collect()
+        };
+        assert_eq!(
+            rows("MATCH (p:PlanPhase) RETURN p.fqn, p.number, p.title, p.deliverable"),
+            vec!["foo/plan.phase-01,1,L1,LD".to_string()]
+        );
+        assert_eq!(
+            rows(
+                "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) RETURN pp.fqn, t.fqn, t.title, t.status"
+            ),
+            vec!["foo/plan.phase-01,foo/plan.phase-01.task-9,LT,done".to_string()]
+        );
+        assert_eq!(
+            rows("MATCH (f:Feedback)-[:Reviews]->(n) RETURN f.fqn, f.status, n.fqn"),
+            vec!["foo/feedback-1,open,foo/plan.phase-01.task-9".to_string()]
+        );
+        // Exactly the rows `apg_plan_phases` / `apg_plan_tasks` query: the
+        // scan-projected residue is what the listings show, even though the
+        // command surface refuses.
+        assert_eq!(
+            rows(
+                "MATCH (pp:PlanPhase) WHERE pp.fqn STARTS WITH 'foo/plan.phase-' RETURN pp.fqn, pp.number, pp.title"
+            ),
+            vec!["foo/plan.phase-01,1,L1".to_string()]
+        );
+        assert_eq!(
+            rows(
+                "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) WHERE pp.fqn STARTS WITH 'foo/plan.' RETURN pp.fqn, t.fqn, t.status"
+            ),
+            vec!["foo/plan.phase-01,foo/plan.phase-01.task-9,done".to_string()]
+        );
+        // The command surface still refuses, and the scan wrote neither the
+        // legacy file nor a store.
+        let rendered = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
+        assert!(
+            !rendered.status.success(),
+            "render must still refuse after the scan projected the residue"
+        );
+        assert!(
+            String::from_utf8_lossy(&rendered.stderr).contains("no plan phases under"),
+            "render must still name the empty store"
+        );
+        assert_eq!(
+            std::fs::read(&legacy_path).unwrap(),
+            legacy_bytes,
+            "the scan must leave the legacy file byte-identical"
+        );
+        assert!(
+            !store_dir.exists(),
+            "the scan must not create the split store"
+        );
+
+        testutil::remove(&repo);
     }
 }

@@ -649,8 +649,11 @@ pub fn branch_code_paths(db: &ArtifactDb) -> anyhow::Result<BTreeMap<String, Vec
 /// - [`StampName::Implementation`] folds [`resolve_implementation_set`]'s.
 /// - [`StampName::PlanSkeleton`], [`StampName::PlanPhase`] and
 ///   [`StampName::PlanHolistic`] are the plan store's sole composed read: the
-///   store's bytes come from [`WorktreeContent::plan_store_bytes`], decode as
-///   UTF-8 and parse through [`parse_plan_records`] into the records handed to
+///   store's content files come back as one buffer from
+///   [`WorktreeContent::plan_store_bytes`] — every `phase-<n>.jsonl`, then every
+///   `tasks-<n>.jsonl`, then `planned.jsonl`, with `progress.jsonl` excluded
+///   because a status is not plan content — which decode as UTF-8 and parse
+///   through [`parse_plan_records`] into the records handed to
 ///   [`resolve_plan_relevant_set`] — so no caller supplies a record slice it
 ///   cannot verify came from that store, and [`parse_plan_records`] stays the
 ///   only parse into [`Record`].
@@ -673,7 +676,7 @@ pub fn stamp_sha(
         }
         StampName::Implementation => Ok(content_sha(&resolve_implementation_set(content))),
         StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {
-            let store = crate::specs::plan_jsonl_path(apg_root, project);
+            let store = crate::specs::plan_store_dir(apg_root);
             let bytes = WorktreeContent::plan_store_bytes(apg_root, project).ok_or_else(|| {
                 anyhow::anyhow!(
                     "stamp: no plan store for project `{project}` at `{}`",

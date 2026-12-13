@@ -3709,10 +3709,6 @@ mod e2e {
         // of the delta may declare them; authoring projects them into the
         // branch DB as `planned` code rows (the seed state the splice must
         // realize).
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
         for (kind, fqn, name) in [
             ("module", MODULE_FQN, "widget"),
             ("file", FILE_FQN, "widget.rs"),
@@ -4027,10 +4023,6 @@ mod e2e {
         // operation whose `--target` destination is that same FQN. Authoring
         // projects the transient rows into the branch DB (read-your-writes), so
         // the placeholder + family edges are the seed state the splice sees.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
         run(
             &wt,
             &[
@@ -4513,10 +4505,6 @@ mod e2e {
         // is the still-planned node both build paths must leave verbatim. Its
         // two planned child Files are the Module's OUTGOING Contains. The
         // second FQN is a LOCATED kind whose declaration lands in the splice.
-        run(
-            &wt,
-            &["plan", "add", "demo", "--title", "Demo", "--strategy", "s"],
-        );
         run(
             &wt,
             &[
@@ -8248,7 +8236,7 @@ mod e2e {
     /// digest, the TREE digest (an `Err` names the lost code ref), the
     /// freshness verdict, then a `--force` rebuild's digest and ROW SET, and
     /// prints the diverging authored/transient rows (the digest functions fold
-    /// only a value) plus the fallback DB's plan rows against the plan JSONL.
+    /// only a value) plus the fallback DB's plan rows against the plan store.
     /// The oracle fails on an assembly gap in the fallback and passes once the
     /// fallback assembly carries the tree's authored/transient rows.
     ///
@@ -8305,6 +8293,18 @@ mod e2e {
         // The project worktree (`apg/.worktrees/<project>` on branch `<project>`)
         // is what gives `apg plan done` its membership context.
         let wt = repo.start_project(PROJECT);
+        // The raw git2 worktree fixture skips `apg project start`, whose registry
+        // row every named-project store resolution (`project_apg_root`) reads.
+        // The handle is scoped so it releases the registry DB before the store
+        // write reopens it.
+        {
+            let registry =
+                apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+            let mut entry =
+                apg::registry::RegistryEntry::new(PROJECT, repo.project_worktree_dir(PROJECT));
+            entry.branch = Some(PROJECT.to_string());
+            registry.put(&entry).unwrap();
+        }
         let apg_root = repo.project_apg_root(PROJECT);
         let home = sibling_home(&repo, "authored-digest-fallback");
         let home_s = home.to_str().unwrap().to_string();
@@ -8411,19 +8411,9 @@ mod e2e {
                 to: PLANNED.into(),
             },
         ];
-        let plan_path = apg_root
-            .join(".trans")
-            .join("plans")
-            .join(format!("{PROJECT}.jsonl"));
-        std::fs::create_dir_all(plan_path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &plan_path,
-            plan_records
-                .iter()
-                .map(|r| serde_json::to_string(r).unwrap() + "\n")
-                .collect::<String>(),
-        )
-        .unwrap();
+        // Seeded through the store's one writer: it buckets the records into the
+        // phase/task/planned files and the status-bearing `progress.jsonl`.
+        apg::plan_cmd::store::save_store(&apg_root, PROJECT, &plan_records).unwrap();
 
         wt_commit_paths(&wt, &["."], "fixture: source, spec and the branch plan");
 
@@ -8499,9 +8489,9 @@ mod e2e {
 
         let diverging = row_diff(&fallback_rows, &force_rows, "fallback", "--force");
         // H1/H2 falsifier: the plan rows the fallback PUBLISHED vs the rows the
-        // plan JSONL (the tree) carries.
+        // plan store (the tree) carries.
         let mut tree_plan_rows: BTreeSet<String> = BTreeSet::new();
-        for record in apg::specs::read_jsonl(&plan_path).expect("plan jsonl") {
+        for record in apg::plan_cmd::store::load_store(&apg_root, PROJECT).expect("plan store") {
             match record {
                 Record::Plan {
                     fqn,
@@ -8541,7 +8531,7 @@ mod e2e {
             &published_plan_rows,
             &tree_plan_rows,
             "published fallback DB",
-            "plan JSONL (tree)",
+            "plan store (tree)",
         );
 
         let diff_report = format!(
@@ -8549,7 +8539,7 @@ mod e2e {
              --force db digest {force_digest}, --force tree digest {force_tree:?}\n\
              refusal: {refusal:?}\n\
              diverging authored/transient rows (fallback vs --force):\n{}\n\
-             plan rows (published fallback DB vs plan JSONL):\n{}",
+             plan rows (published fallback DB vs plan store):\n{}",
             if diverging.is_empty() {
                 "(none)".to_string()
             } else {

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "plan-mutations-guard-before-store-resolution",
-  "body": "The plan verbs add, update, rm, done, undone, note, and complete report the project-context refusal outside a project worktree before they read or resolve the project's plan store.",
+  "body": "Every plan verb reports the project-context refusal outside a project worktree before it reads or resolves the project's plan store.",
   "properties": {
     "feature": "project-context-guard"
   },

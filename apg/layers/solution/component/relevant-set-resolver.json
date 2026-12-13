@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "relevant-set-resolver",
-  "body": "The name-to-path resolver: it maps each stamp name to its ordered relevant file set — the cumulative spec layers, the plan store and its tasks' touched files, or every tracked path — in the one place a plan-store re-layout re-points.",
+  "body": "The name-to-path resolver maps each stamp name to its relevant file set — the cumulative spec layers, the plan store, the touched files, or every tracked path — with the store's file layout mapping to paths in that one place.",
   "properties": {},
   "out": [
     {

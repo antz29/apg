@@ -6,6 +6,7 @@ use crate::testutil::{nf, task_recs};
 /// rendering, edge linking, coverage semantics).
 mod unit {
     use super::*;
+    use crate::plan_cmd::store::{ProgressRecord, bucket_records, fold_progress};
 
     /// The whole-branch-delta fixture adapter: with no pre-existing spec the
     /// branch spec IS the delta (law clause 5), so every solution node's
@@ -1623,8 +1624,9 @@ mod unit {
     }
 
     /// Every input the revision covers — the phase's own fields, its
-    /// `Satisfies`/`Gates` edges, and each task's title/status/operation edges —
-    /// moves it.
+    /// `Satisfies`/`Gates` edges, and each task's title, assignment edges and
+    /// operation edges — moves it. A task's status does not: it lives in
+    /// `progress.jsonl` (see `phase_review_revision_ignores_task_status`).
     #[test]
     fn phase_review_revision_tracks_phase_and_task_changes() {
         let base = review_fixture();
@@ -1669,16 +1671,23 @@ mod unit {
             });
         });
 
-        // Task title / status.
+        // Task title, and its assignment/implements edges.
         assert_flipped(&base, &rev, |r| {
             if let Record::Task { title, .. } = &mut r[t1] {
                 *title = "T1 changed".into();
             }
         });
         assert_flipped(&base, &rev, |r| {
-            if let Record::Task { status, .. } = &mut r[t1] {
-                *status = "done".into();
-            }
+            r.push(Record::AssignedTo {
+                from: "foo/plan.phase-01.task-1".into(),
+                to: "agent.other".into(),
+            });
+        });
+        assert_flipped(&base, &rev, |r| {
+            r.push(Record::Implements {
+                from: "foo/plan.phase-01.task-1".into(),
+                to: "solution.component.other".into(),
+            });
         });
 
         // A changed operation-edge target and an added operation edge.
@@ -1694,6 +1703,64 @@ mod unit {
                 to: "src/c.rs".into(),
             });
         });
+    }
+
+    /// A task's status lives in `progress.jsonl`, not in the plan definition:
+    /// flipping it moves no revision, while editing the task's title does. A
+    /// sibling phase's records never touch this phase's revision.
+    #[test]
+    fn phase_review_revision_ignores_task_status() {
+        let base = review_fixture();
+        let rev = phase_review_revision(&base, 1);
+        let t1 = find(
+            &base,
+            |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"),
+        );
+
+        // Both transition directions leave the revision identical.
+        for status in ["done", "pending"] {
+            let mut records = base.clone();
+            if let Record::Task { status: s, .. } = &mut records[t1] {
+                *s = status.into();
+            }
+            assert_eq!(phase_review_revision(&records, 1), rev);
+        }
+
+        // Editing the task definition still moves it.
+        assert_flipped(&base, &rev, |r| {
+            if let Record::Task { title, .. } = &mut r[t1] {
+                *title = "T1 changed".into();
+            }
+        });
+
+        // Adding another phase's full record set changes nothing here.
+        let mut with_third = base.clone();
+        with_third.extend([
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-03".into(),
+                number: 3,
+                title: "P3".into(),
+                deliverable: "D3".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Satisfies {
+                from: "foo/plan.phase-03".into(),
+                to: "requirements.requirement.R3".into(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-03".into(),
+                to: "foo/plan.phase-03.task-1".into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-03.task-1".into(),
+                title: "T3".into(),
+                status: "pending".into(),
+            },
+        ]);
+        assert_eq!(phase_review_revision(&with_third, 1), rev);
     }
 
     /// `green_review_gate` is empty only when every phase is green at its current
@@ -1750,14 +1817,21 @@ mod unit {
         }
         assert_eq!(green_review_gate(&stale), (Vec::new(), vec![1]));
 
-        // Editing one of the phase's tasks after its review makes it stale too.
-        let mut edited = records.clone();
+        // A status-only flip after its review leaves it green (status is not
+        // plan content), while editing a task definition makes it stale.
         let t1 = find(
-            &edited,
+            &records,
             |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"),
         );
-        if let Record::Task { status, .. } = &mut edited[t1] {
+        let mut flipped = records.clone();
+        if let Record::Task { status, .. } = &mut flipped[t1] {
             *status = "done".into();
+        }
+        assert_eq!(green_review_gate(&flipped), (Vec::new(), Vec::new()));
+
+        let mut edited = records.clone();
+        if let Record::Task { title, .. } = &mut edited[t1] {
+            *title = "T1 changed".into();
         }
         assert_eq!(green_review_gate(&edited), (Vec::new(), vec![1]));
     }
@@ -1831,5 +1905,191 @@ mod unit {
             spec_lint_refusal_text(vec!["only violation".into()]),
             Some("the branch's durable spec does not pass `apg spec lint`: only violation".into())
         );
+    }
+
+    /// `ProgressRecord` round-trips through serde unchanged.
+    #[test]
+    fn progress_record_serde_round_trips_fqn_and_status() {
+        let rec = ProgressRecord {
+            fqn: "foo/plan.phase-01.task-1".into(),
+            status: "done".into(),
+        };
+        let json = serde_json::to_string(&rec).unwrap();
+        assert_eq!(serde_json::from_str::<ProgressRecord>(&json).unwrap(), rec);
+    }
+
+    /// The serialized form carries exactly the two keys, in declaration order.
+    #[test]
+    fn progress_record_serializes_exact_keys() {
+        let rec = ProgressRecord {
+            fqn: "foo/plan.phase-01.task-1".into(),
+            status: "pending".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&rec).unwrap(),
+            r#"{"fqn":"foo/plan.phase-01.task-1","status":"pending"}"#
+        );
+    }
+
+    /// A full status-bearing task line reads down to `(fqn, status)`; the
+    /// `type` and `title` fields are ignored (no `deny_unknown_fields`).
+    #[test]
+    fn progress_record_reads_a_full_task_line() {
+        let rec: ProgressRecord = serde_json::from_str(
+            r#"{"type":"task","fqn":"foo/plan.phase-01.task-1","title":"Do the thing","status":"done"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            rec,
+            ProgressRecord {
+                fqn: "foo/plan.phase-01.task-1".into(),
+                status: "done".into(),
+            }
+        );
+    }
+
+    /// Folding progress lines keeps the last line per FQN, and a task with no
+    /// line stays absent (the store reads it as `pending`).
+    #[test]
+    fn progress_record_fold_is_last_wins_per_fqn() {
+        let statuses = fold_progress(vec![
+            ProgressRecord {
+                fqn: "foo/plan.phase-01.task-1".into(),
+                status: "pending".into(),
+            },
+            ProgressRecord {
+                fqn: "foo/plan.phase-01.task-1".into(),
+                status: "done".into(),
+            },
+        ]);
+        assert_eq!(
+            statuses.get("foo/plan.phase-01.task-1").map(String::as_str),
+            Some("done")
+        );
+        assert!(!statuses.contains_key("foo/plan.phase-01.task-2"));
+    }
+
+    /// The store write splits a flat record set by owning file: a phase's
+    /// metadata and edges, a task's definition and edges (status emptied) plus
+    /// its progress line, the plan-wide planned bucket, and the companion's
+    /// feedback — while a note, the plan record and a plan-level `Contains`
+    /// have no store home.
+    #[test]
+    fn bucket_records_splits_the_store_and_drops_notes_and_plan_level_records() {
+        let phase = "foo/plan.phase-01";
+        let task = "foo/plan.phase-01.task-2";
+        let records = vec![
+            Record::Plan {
+                fqn: "foo/plan".into(),
+                title: "P".into(),
+                strategy: "S".into(),
+            },
+            Record::PlanPhase {
+                fqn: phase.into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Satisfies {
+                from: phase.into(),
+                to: "requirements.requirement.r".into(),
+            },
+            Record::Gates {
+                from: phase.into(),
+                to: "foo/plan.phase-02".into(),
+            },
+            Record::Contains {
+                from: "foo/plan".into(),
+                to: phase.into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Task {
+                fqn: task.into(),
+                title: "T".into(),
+                status: "done".into(),
+            },
+            Record::AssignedTo {
+                from: task.into(),
+                to: "agent.implementer".into(),
+            },
+            Record::Contains {
+                from: phase.into(),
+                to: task.into(),
+                properties: NodeProperties::default(),
+            },
+            Record::PlannedNode {
+                fqn: "rust.apg.cache".into(),
+                kind: "module".into(),
+                name: "cache".into(),
+                parent: "rust.apg".into(),
+            },
+            Record::Contains {
+                from: "rust.apg".into(),
+                to: "rust.apg.cache".into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Feedback {
+                fqn: "foo/feedback-1".into(),
+                body: "b".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-1".into(),
+                to: phase.into(),
+            },
+            Record::Note {
+                fqn: "foo/plan.note-1".into(),
+                body: "b".into(),
+                kind: String::new(),
+                properties: NodeProperties::default(),
+            },
+            Record::Details {
+                from: "foo/plan.note-1".into(),
+                to: "rust.apg.cache".into(),
+                properties: NodeProperties::default(),
+            },
+        ];
+
+        let buckets = bucket_records("foo", &records);
+
+        // Phase file: PlanPhase + Satisfies + Gates + the phase→task Contains.
+        let phase_bucket = &buckets.phases[&1];
+        assert_eq!(phase_bucket.len(), 4);
+        assert!(matches!(phase_bucket[0], Record::PlanPhase { .. }));
+        assert_eq!(buckets.phases.len(), 1);
+
+        // Task file: the Task definition with its status emptied, plus its
+        // assigned-to edge.
+        let task_bucket = &buckets.tasks[&1];
+        assert_eq!(task_bucket.len(), 2);
+        assert!(matches!(
+            &task_bucket[0],
+            Record::Task { status, .. } if status.is_empty()
+        ));
+        assert!(matches!(&task_bucket[1], Record::AssignedTo { .. }));
+
+        // Progress: one status-bearing task record, title repeated.
+        assert_eq!(buckets.progress.len(), 1);
+        match &buckets.progress[0] {
+            Record::Task { fqn, title, status } => {
+                assert_eq!(fqn, task);
+                assert_eq!(title, "T");
+                assert_eq!(status, "done");
+            }
+            other => panic!("unexpected progress record {other:?}"),
+        }
+
+        // Planned: the node plus its containment Contains only.
+        assert_eq!(buckets.planned.len(), 2);
+        assert!(matches!(buckets.planned[0], Record::PlannedNode { .. }));
+
+        // Companion: Feedback + Reviews only.
+        assert_eq!(buckets.companion.len(), 2);
+        assert!(matches!(buckets.companion[0], Record::Feedback { .. }));
+        assert!(matches!(buckets.companion[1], Record::Reviews { .. }));
     }
 }

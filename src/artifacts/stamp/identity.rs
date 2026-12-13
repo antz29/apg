@@ -4,8 +4,8 @@
 //! repository it was captured from: the collection supplies the index paths and
 //! the working-tree bytes the capture already read, and the repository supplies
 //! the HEAD tree entries. Both are borrowed, so nothing here opens a repository,
-//! walks status a second time, or reads a scanned file; the one file read is the
-//! project's transient plan store, through
+//! walks status a second time, or reads a scanned file; the one set of files read
+//! is the transient plan store's content files, through
 //! [`WorktreeContent::plan_store_bytes`].
 
 use std::path::Path;
@@ -196,27 +196,53 @@ impl WorktreeContent<'_> {
         Some(blob.content().to_vec())
     }
 
-    /// The raw bytes of `project`'s transient plan store — the real
-    /// `apg/.trans/plans/<project>.jsonl` under `apg_root`, resolved through
-    /// [`crate::specs::plan_jsonl_path`], the one plan store and never a second
-    /// copy.
+    /// The raw bytes of `project`'s transient plan store — the content files of
+    /// [`crate::specs::plan_store_dir`] under `apg_root`, read through
+    /// [`crate::specs::plan_files`] in projection order: every
+    /// `phase-<n>.jsonl`, then every `tasks-<n>.jsonl`, then `planned.jsonl`,
+    /// concatenated verbatim.
     ///
-    /// An associated function, not a method: it reads the path it is handed, not
-    /// anything about this checkout. The bytes come back unparsed — reading the
-    /// store is this function's whole job; decoding it into records belongs to
-    /// the resolver.
+    /// `progress.jsonl` is excluded: a task's status is runtime progress, never
+    /// plan content, so a status-only flip must move no plan name's content
+    /// identity. What remains is the plan's definitions alone, which is exactly
+    /// what [`crate::artifacts::stamp::relevant_set::parse_plan_records`] parses.
     ///
-    /// `None` when no store exists at that path. Any other read failure —
-    /// permissions, an I/O error, a path component that is not a directory —
-    /// panics with a named message rather than folding into "no store", exactly
-    /// as [`Self::head_entry`] does: reporting a broken read as an absent store
-    /// would let a plan name stamp against nothing.
-    pub fn plan_store_bytes(apg_root: &Path, project: &str) -> Option<Vec<u8>> {
-        let path = crate::specs::plan_jsonl_path(apg_root, project);
-        match std::fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => panic!("stamp: plan store `{}` unreadable: {e}", path.display()),
+    /// An associated function, not a method: it reads the paths it is handed, not
+    /// anything about this checkout. `project` is inert — a worktree holds exactly
+    /// one plan, so the store directory is per-worktree — and is kept for the
+    /// caller's identity to stay visible at the call site. The bytes come back
+    /// unparsed: reading the store is this function's whole job; decoding it into
+    /// records belongs to the resolver.
+    ///
+    /// `None` when the store directory is absent. Any other read failure —
+    /// permissions, an I/O error, a path that is not a directory — panics with a
+    /// named message rather than folding into "no store", exactly as
+    /// [`Self::head_entry`] does: reporting a broken read as an absent store would
+    /// let a plan name stamp against nothing.
+    pub fn plan_store_bytes(apg_root: &Path, _project: &str) -> Option<Vec<u8>> {
+        let dir = crate::specs::plan_store_dir(apg_root);
+        match std::fs::metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => panic!("stamp: plan store `{}` is not a directory", dir.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => panic!("stamp: plan store `{}` unreadable: {e}", dir.display()),
         }
+        let mut bytes = Vec::new();
+        for path in crate::specs::plan_files(apg_root) {
+            if path
+                .file_name()
+                .is_some_and(|name| name == "progress.jsonl")
+            {
+                continue;
+            }
+            match std::fs::read(&path) {
+                Ok(file) => bytes.extend_from_slice(&file),
+                Err(e) => panic!(
+                    "stamp: plan store file `{}` unreadable: {e}",
+                    path.display()
+                ),
+            }
+        }
+        Some(bytes)
     }
 }

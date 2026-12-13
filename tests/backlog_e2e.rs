@@ -1,6 +1,5 @@
 mod common;
 
-use apg::artifacts;
 use apg::backlog::{
     self, BacklogIndex, BacklogItem, BacklogLock, BacklogReason, BacklogState, LintFinding,
     index_path, lint_from_disk, load_dir, move_item, open_fresh, ordered, unfinished_depends_on,
@@ -492,15 +491,9 @@ fn write_merge_spec(apg_root: &Path, implemented_by: &str) {
 /// verifies and lands. `.trans` never commits, so the branch carries only the
 /// spec commit.
 fn merge_plan(project: &str) -> Vec<Record> {
-    let plan = format!("{project}/plan");
     let phase = format!("{project}/plan.phase-01");
     let task = format!("{project}/plan.phase-01.task-1");
     let mut records = vec![
-        Record::Plan {
-            fqn: plan.clone(),
-            title: "Life plan".into(),
-            strategy: String::new(),
-        },
         Record::PlanPhase {
             fqn: phase.clone(),
             number: 1,
@@ -509,11 +502,6 @@ fn merge_plan(project: &str) -> Vec<Record> {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
-        },
-        Record::Contains {
-            from: plan,
-            to: phase.clone(),
-            properties: layers::NodeProperties::default(),
         },
         Record::Satisfies {
             from: phase.clone(),
@@ -3337,9 +3325,7 @@ mod e2e {
         // (one spec commit; `.trans` never commits), then merge from main.
         let wt_apg = repo.project_worktree_dir("life").join(specs::LAYOUT);
         write_merge_spec(&wt_apg, "go.scratch/a.A");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("life.jsonl");
-        artifacts::write_jsonl_and_reingest(&wt_apg, &plan_path, "life", &merge_plan("life"))
-            .unwrap();
+        apg::plan_cmd::store::save_store(&wt_apg, "life", &merge_plan("life")).unwrap();
         assert_eq!(
             item_at(&git, &branch_tip, "life").state,
             BacklogState::Doing,

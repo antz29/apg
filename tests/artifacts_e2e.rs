@@ -31,6 +31,20 @@ fn project_fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     (wt.join(specs::LAYOUT), repo, wt)
 }
 
+/// Registers `project` at its linked worktree in the main checkout's live
+/// project registry — the row `apg project start` writes, which the plan
+/// store's named-project resolution (`plan_cmd::envelope::project_apg_root`,
+/// read by `store::save_store`/`load_store`) requires. The raw git2 worktree
+/// fixture does not register itself; the artifacts funnel takes an `apg` root
+/// directly, so only the store tests need the row.
+fn register_project(repo: &Repo, project: &str) {
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    entry.branch = Some(project.to_string());
+    registry.put(&entry).unwrap();
+}
+
 /// Builds a real DB + load files under `dir/apg` (used by `project_fixture`
 /// — the git-aware fixtures init the repo around the worktree first). The
 /// schema half is the process [`testutil::schema_db_at`] template; only the
@@ -561,7 +575,7 @@ mod e2e {
         write_jsonl_and_reingest(&apg_root, &path, "foo", &mutated).unwrap();
 
         // The JSONL committed (the note record is durable truth).
-        assert_eq!(specs::read_jsonl(&path).unwrap(), mutated);
+        assert_eq!(specs::read_jsonl::<Record>(&path).unwrap(), mutated);
         // No temp residue next to the committed JSONL.
         let leftovers: Vec<_> = specs::jsonl_files(&apg_root.join(specs::TRANS).join("plans"))
             .into_iter()
@@ -607,7 +621,7 @@ mod e2e {
 
         // The JSONL matches the new records (a first write lands in the DB too,
         // even though the file did not exist before this call).
-        assert_eq!(specs::read_jsonl(&path).unwrap(), recs);
+        assert_eq!(specs::read_jsonl::<Record>(&path).unwrap(), recs);
         let db = ArtifactDb::open(&apg_root).unwrap();
         assert!(db.has_node("foo/plan"));
         assert!(db.has_node("foo/plan.phase-01"));
@@ -620,6 +634,313 @@ mod e2e {
             .unwrap()
             .to_string();
         assert!(out.contains("foo/plan"), "details edge: {out}");
+        drop(db);
+
+        testutil::remove(&repo);
+    }
+
+    /// An emptied transient file is deleted, not left as a zero-line JSONL: the
+    /// funnel's empty-set path removes the file (no temp, no rename) and the
+    /// projection still runs, so the branch DB no longer carries the rows the
+    /// file used to contribute. A second empty call on the now-absent path is a
+    /// successful no-op.
+    #[test]
+    #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
+    fn empty_record_set_removes_the_transient_file_and_detaches_its_rows() {
+        let (apg_root, repo, _wt) = project_fixture("empty-delete");
+        let path = specs::plan_jsonl_path(&apg_root, "foo");
+        write_jsonl_and_reingest(&apg_root, &path, "foo", &baseline_records()).unwrap();
+        {
+            let db = ArtifactDb::open(&apg_root).unwrap();
+            assert!(db.has_node("foo/plan"));
+            assert!(db.has_node("foo/note-1"));
+        }
+
+        write_jsonl_and_reingest(&apg_root, &path, "foo", &[]).unwrap();
+
+        assert!(!path.exists(), "an emptied set must remove its file");
+        let leftovers: Vec<_> = specs::jsonl_files(&apg_root.join(specs::TRANS).join("plans"))
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp residue: {leftovers:?}");
+        let db = ArtifactDb::open(&apg_root).unwrap();
+        assert!(!db.has_node("foo/plan"), "the plan row must be detached");
+        assert!(!db.has_node("foo/plan.phase-01"));
+        assert!(!db.has_node("foo/note-1"));
+        drop(db);
+
+        // An absent path with an empty set is a successful no-op.
+        write_jsonl_and_reingest(&apg_root, &path, "foo", &[]).unwrap();
+        assert!(!path.exists());
+
+        testutil::remove(&repo);
+    }
+
+    /// An empty set creates no parent directory and no temp: the store
+    /// directory does not exist until a record set is actually written.
+    #[test]
+    #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
+    fn empty_record_set_creates_no_parent_directory() {
+        let (apg_root, repo, _wt) = project_fixture("empty-nodir");
+        let store_dir = specs::plan_store_dir(&apg_root);
+        assert!(!store_dir.exists());
+
+        write_jsonl_and_reingest(&apg_root, &store_dir.join("phase-1.jsonl"), "foo", &[]).unwrap();
+
+        assert!(
+            !store_dir.exists(),
+            "an empty set must create no parent directory"
+        );
+        testutil::remove(&repo);
+    }
+
+    /// Defect A end to end: a store bucket that does not exist yet projects its
+    /// rows on its FIRST funnel write (the assembled set unions in the path
+    /// being written), so the phase is queryable in the branch DB — and the
+    /// next bucket's write through the same funnel does not refuse
+    /// `graph is stale`, the exact failure `save_store` hit after its first
+    /// bucket.
+    #[test]
+    #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
+    fn first_write_of_an_absent_bucket_projects() {
+        let (apg_root, repo, _wt) = project_fixture("first-write");
+        let store_dir = specs::plan_store_dir(&apg_root);
+        assert!(!store_dir.exists());
+
+        let phase_records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".into(),
+                to: "foo/plan.phase-01.task-1".into(),
+                properties: NodeProperties::default(),
+            },
+            Record::Satisfies {
+                from: "foo/plan.phase-01".into(),
+                to: "requirements.requirement.req-1".into(),
+            },
+            Record::Gates {
+                from: "foo/plan.phase-01".into(),
+                to: "foo/plan.phase-02".into(),
+            },
+        ];
+        write_jsonl_and_reingest(
+            &apg_root,
+            &store_dir.join("phase-1.jsonl"),
+            "foo",
+            &phase_records,
+        )
+        .unwrap();
+
+        let phase_path = store_dir.join("phase-1.jsonl");
+        assert!(phase_path.exists(), "the first write must land its file");
+        {
+            // The file alone is not the assertion — the projection is.
+            let db = ArtifactDb::open(&apg_root).unwrap();
+            assert!(
+                db.has_node("foo/plan.phase-01"),
+                "the first write of an absent bucket must project its rows"
+            );
+        }
+
+        // A second bucket through the same funnel: `Ok`, never the
+        // `graph is stale` refusal, and its rows queryable.
+        let task_records = vec![
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".into(),
+                title: "T1".into(),
+                status: "pending".into(),
+            },
+            Record::AssignedTo {
+                from: "foo/plan.phase-01.task-1".into(),
+                to: "agent.go-frontend-implementer".into(),
+            },
+        ];
+        let second = write_jsonl_and_reingest(
+            &apg_root,
+            &store_dir.join("tasks-1.jsonl"),
+            "foo",
+            &task_records,
+        );
+        assert!(
+            second.is_ok(),
+            "the second bucket write must not refuse: {second:?}"
+        );
+        let db = ArtifactDb::open(&apg_root).unwrap();
+        assert!(db.has_node("foo/plan.phase-01.task-1"));
+        assert!(db.has_node("foo/plan.phase-01"));
+        drop(db);
+
+        testutil::remove(&repo);
+    }
+
+    /// Defect B end to end: `save_store` reconciles the store directory against
+    /// the bucket map, so a phase removed from the record set has its
+    /// `phase-<n>.jsonl` and `tasks-<n>.jsonl` emptied through the funnel (the
+    /// files deleted, their rows detached), while the surviving buckets stay on
+    /// disk and load.
+    #[test]
+    #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
+    fn emptied_store_bucket_leaves_no_phantom() {
+        let (apg_root, repo, _wt) = project_fixture("empty-bucket");
+        register_project(&repo, "foo");
+        let store_dir = specs::plan_store_dir(&apg_root);
+
+        let phase_one = Record::PlanPhase {
+            fqn: "foo/plan.phase-01".into(),
+            number: 1,
+            title: "P1".into(),
+            deliverable: "D".into(),
+            status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
+        };
+        let phase_two = Record::PlanPhase {
+            fqn: "foo/plan.phase-02".into(),
+            number: 2,
+            title: "P2".into(),
+            deliverable: "D".into(),
+            status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
+        };
+        let task_one = Record::Task {
+            fqn: "foo/plan.phase-01.task-1".into(),
+            title: "T1".into(),
+            status: "pending".into(),
+        };
+        let task_two = Record::Task {
+            fqn: "foo/plan.phase-02.task-1".into(),
+            title: "T2".into(),
+            status: "pending".into(),
+        };
+        let assign_one = Record::AssignedTo {
+            from: "foo/plan.phase-01.task-1".into(),
+            to: "agent.go-frontend-implementer".into(),
+        };
+        let assign_two = Record::AssignedTo {
+            from: "foo/plan.phase-02.task-1".into(),
+            to: "agent.go-frontend-implementer".into(),
+        };
+
+        // Seed both phases' buckets through the funnel (each a first write of
+        // an absent bucket, so this also leans on defect A's fix).
+        write_jsonl_and_reingest(
+            &apg_root,
+            &store_dir.join("phase-1.jsonl"),
+            "foo",
+            std::slice::from_ref(&phase_one),
+        )
+        .unwrap();
+        write_jsonl_and_reingest(
+            &apg_root,
+            &store_dir.join("tasks-1.jsonl"),
+            "foo",
+            &[task_one.clone(), assign_one.clone()],
+        )
+        .unwrap();
+        write_jsonl_and_reingest(
+            &apg_root,
+            &store_dir.join("phase-2.jsonl"),
+            "foo",
+            &[phase_two],
+        )
+        .unwrap();
+        write_jsonl_and_reingest(
+            &apg_root,
+            &store_dir.join("tasks-2.jsonl"),
+            "foo",
+            &[task_two.clone(), assign_two],
+        )
+        .unwrap();
+        write_jsonl_and_reingest(
+            &apg_root,
+            &store_dir.join("progress.jsonl"),
+            "foo",
+            &[task_one.clone(), task_two],
+        )
+        .unwrap();
+
+        {
+            let db = ArtifactDb::open(&apg_root).unwrap();
+            assert!(
+                db.has_node("foo/plan.phase-02"),
+                "the seeded phase must project"
+            );
+            assert!(
+                db.has_node("foo/plan.phase-02.task-1"),
+                "the seeded task must project"
+            );
+            assert!(db.has_node("foo/plan.phase-01"));
+            assert!(db.has_node("foo/plan.phase-01.task-1"));
+        }
+
+        // The same plan minus phase 2: phase-2 and tasks-2 become empty funnel
+        // calls whose files are deleted and whose rows are detached.
+        apg::plan_cmd::store::save_store(&apg_root, "foo", &[phase_one, task_one, assign_one])
+            .unwrap();
+
+        assert!(
+            !store_dir.join("phase-2.jsonl").exists(),
+            "a removed phase must leave no phase file"
+        );
+        assert!(
+            !store_dir.join("tasks-2.jsonl").exists(),
+            "a removed phase must leave no task file"
+        );
+
+        // The surviving buckets are still on disk and load.
+        let surviving = specs::read_jsonl::<Record>(&store_dir.join("phase-1.jsonl")).unwrap();
+        assert!(
+            surviving
+                .iter()
+                .any(|r| matches!(r, Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"))
+        );
+        let loaded = apg::plan_cmd::store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            loaded
+                .iter()
+                .any(|r| matches!(r, Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"))
+        );
+        assert!(loaded.iter().any(|r| matches!(
+            r,
+            Record::Task { fqn, status, .. }
+                if fqn == "foo/plan.phase-01.task-1" && status == "pending"
+        )));
+        assert!(
+            !loaded.iter().any(|r| match r {
+                Record::PlanPhase { fqn, .. } | Record::Task { fqn, .. } =>
+                    fqn == "foo/plan.phase-02" || fqn == "foo/plan.phase-02.task-1",
+                _ => false,
+            }),
+            "the removed phase and task must not load"
+        );
+
+        let db = ArtifactDb::open(&apg_root).unwrap();
+        assert!(
+            !db.has_node("foo/plan.phase-02"),
+            "the removed phase row must be detached"
+        );
+        assert!(
+            !db.has_node("foo/plan.phase-02.task-1"),
+            "the removed task row must be detached"
+        );
+        assert!(
+            db.has_node("foo/plan.phase-01"),
+            "the surviving phase row must stay"
+        );
+        assert!(
+            db.has_node("foo/plan.phase-01.task-1"),
+            "the surviving task row must stay"
+        );
         drop(db);
 
         testutil::remove(&repo);
@@ -944,7 +1265,7 @@ mod e2e {
 
         // No scan yet: the JSONL is the durable form; no re-ingest is attempted.
         write_jsonl_and_reingest(&apg_root, &path, "foo", &recs).unwrap();
-        assert_eq!(specs::read_jsonl(&path).unwrap(), recs);
+        assert_eq!(specs::read_jsonl::<Record>(&path).unwrap(), recs);
         assert!(!path.as_os_str().to_string_lossy().ends_with(".tmp"));
 
         testutil::remove(&repo);
@@ -991,7 +1312,7 @@ mod e2e {
         write_jsonl_and_reingest(&apg_root, &path, "foo", &recs).unwrap();
 
         // The write-through landed in both the durable JSONL and the live DB.
-        assert_eq!(specs::read_jsonl(&path).unwrap(), recs);
+        assert_eq!(specs::read_jsonl::<Record>(&path).unwrap(), recs);
         let db = ArtifactDb::open(&apg_root).unwrap();
         assert!(db.has_node("foo/plan"));
         assert!(db.has_node("foo/note-1"));
@@ -1635,7 +1956,7 @@ mod e2e {
             assert_eq!(orphan_notes(&db), 0);
         }
         // The durable write landed FIRST: the committed JSONL is the new state.
-        assert_eq!(specs::read_jsonl(&path).unwrap(), mutated);
+        assert_eq!(specs::read_jsonl::<Record>(&path).unwrap(), mutated);
         let leftovers: Vec<_> = specs::jsonl_files(&apg_root.join(specs::TRANS).join("plans"))
             .into_iter()
             .filter(|p| p.extension().is_some_and(|e| e == "tmp"))

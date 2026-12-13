@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "plan-tooling",
-  "body": "The plan-tooling subdomain: the transient plan's phase and task records and the suite tools that read them with the durable spec to report plan health to the writer and reviewer agents.",
+  "body": "The plan-tooling subdomain: the per-worktree plan store's phase, task, plan-wide planned-node and progress files and the suite tools that read them with the durable spec to report plan health to the writer and reviewer agents.",
   "properties": {
     "attribute": "supporting"
   },
@@ -25,6 +25,11 @@
     {
       "kind": "contains",
       "target": "domain.entity.agent-assignment",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.plan-store",
       "properties": {}
     }
   ],

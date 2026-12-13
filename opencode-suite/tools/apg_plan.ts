@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { runCypher, lit, csvToRows, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
+import { runCypher, csvToRows, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 /** The per-kind operation rel tables (SCHEMA.md task tier) with the kind and
  *  verb each one carries, in the projection's table order. */
@@ -42,7 +42,7 @@ export default Plugin.define({
         name: "apg_plan",
         options: { codemode: false },
         description:
-          "Plan overview: each plan project with its strategy, phase table (number, title, deliverable, satisfied requirements), and per-phase task progress (done/total) plus its targets — derived from each task's assigned Agent, implements Component and per-kind operation edges. Plans are transient — they live under apg/.trans/plans/<project>.jsonl and never commit.",
+          "Plan overview: the project's one implicit plan — its phase table (number, title, deliverable, satisfied requirements) and per-phase task progress (done/total) plus its targets — derived from each task's assigned Agent, implements Component and per-kind operation edges. A plan is born with the project worktree and lives transiently under apg/.trans/plan/ (phase-<n>.jsonl, tasks-<n>.jsonl, planned.jsonl, progress.jsonl), never committed — a store holding phases is the plan, so there is no plan-create step.",
         input: {
           type: "object",
           properties: {
@@ -66,14 +66,11 @@ export default Plugin.define({
           }
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)
-          const where = ` WHERE p.fqn = ${lit(`${input.project}/plan`)}`
-          let plans: string[][]
           let phases: string[][]
           let sat: string[][]
           let tasks: string[][]
           let edges: string[][]
           try {
-            plans = csvToRows(await runCypher(merged, `MATCH (p:Plan)${where} RETURN p.fqn, p.title, p.strategy ORDER BY p.fqn`))
             phases = csvToRows(await runCypher(merged, phasesQuery()))
             sat = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) RETURN pp.fqn, r.fqn"))
             tasks = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) RETURN pp.fqn, t.fqn, t.status"))
@@ -83,11 +80,18 @@ export default Plugin.define({
             // opaque crash when the guard rejects a result.
             return { content: e instanceof Error ? e.message : String(e) }
           }
-          if (plans.length <= 1) {
-            return { content: "No plans found. Author one with `apg plan add <project> --strategy ...` (or the apg_plan_add tool)." }
+          const project = input.project
+          // The plan is implicit: a store holding phases IS the plan, so there
+          // is no plan-level record to read — the project's phases carry its
+          // identity.
+          const rows = phases.slice(1).filter(([pfqn]) => pfqn.startsWith(`${project}/plan.phase-`))
+          if (rows.length === 0) {
+            return {
+              content: `No plan for \`${project}\`: the plan is implicit — born with the project worktree, transient under apg/.trans/plan/, with no plan-create step. Author its first phase with \`apg plan add ${project} phase 1 --title ... --deliverable ...\`.`,
+            }
           }
 
-          const out: string[] = []
+          const out: string[] = [`# Plan — ${project}`]
           const ops = new Map<string, [string, string, string][]>()
           const dest = new Map<string, string>()
           for (const [fqn, kind, verb, target] of edges.slice(1)) {
@@ -99,31 +103,25 @@ export default Plugin.define({
             list.push([kind, verb, target])
             ops.set(fqn, list)
           }
-          for (const [planFqn, title, strategy] of plans.slice(1)) {
-            const project = planFqn.replace("/plan", "")
-            out.push(`## ${planFqn}\t${title}`)
-            if (strategy) out.push(`  strategy: ${strategy.replace(/\n/g, " ")}`)
-            for (const [pfqn, number, ptitle, deliverable] of phases.slice(1)) {
-              if (!pfqn.startsWith(`${project}/plan.phase-`)) continue
-              const satReqs = sat
-                .filter((r) => r[0] === pfqn)
-                .map((r) => r[1].replace("requirements.requirement.", ""))
-                .join(",")
-              const phaseTasks = tasks.filter((r) => r[0] === pfqn)
-              const done = phaseTasks.filter((r) => r[2] === "done").length
-              const targets = phaseTasks
-                .flatMap((r) =>
-                  (ops.get(r[1]) ?? []).map(([kind, verb, target]) => {
-                    const to = dest.get(r[1])
-                    const arrow = to && (verb === "rename" || verb === "move") ? ` -> ${to}` : ""
-                    return verb ? `${kind} ${verb} ${target}${arrow}` : `${kind} ${target}`
-                  }),
-                )
-                .join(",")
-              out.push(
-                `  Phase ${number} — ${ptitle}${deliverable ? ` (${deliverable})` : ""} | satisfies: ${satReqs || "-"} | tasks: ${done}/${phaseTasks.length} done | targets: ${targets || "-"}`,
+          for (const [pfqn, number, ptitle, deliverable] of rows) {
+            const satReqs = sat
+              .filter((r) => r[0] === pfqn)
+              .map((r) => r[1].replace("requirements.requirement.", ""))
+              .join(",")
+            const phaseTasks = tasks.filter((r) => r[0] === pfqn)
+            const done = phaseTasks.filter((r) => r[2] === "done").length
+            const targets = phaseTasks
+              .flatMap((r) =>
+                (ops.get(r[1]) ?? []).map(([kind, verb, target]) => {
+                  const to = dest.get(r[1])
+                  const arrow = to && (verb === "rename" || verb === "move") ? ` -> ${to}` : ""
+                  return verb ? `${kind} ${verb} ${target}${arrow}` : `${kind} ${target}`
+                }),
               )
-            }
+              .join(",")
+            out.push(
+              `  Phase ${number} — ${ptitle}${deliverable ? ` (${deliverable})` : ""} | satisfies: ${satReqs || "-"} | tasks: ${done}/${phaseTasks.length} done | targets: ${targets || "-"}`,
+            )
           }
           return { content: out.join("\n") }
         },

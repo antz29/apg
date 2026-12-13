@@ -441,18 +441,21 @@ The project builds a single `apg` binary (package `apg`):
   writes its node file, makes exactly one git commit and projects into the
   worktree database inside the blocking critical section of that one invocation
   — see *Sessions: per-invocation, read-only by default* below.
-- `apg plan <sub> …` — the phased execution plan (transient, serialized to
-  `apg/.trans/plans/<project>.jsonl`, branch-local): `add`
-  (`add <project>` creates the plan, refusing when it exists; then
-  `phase`/`task`/`planned` refuse an existing entity), `update` (`<project>
-  [--title] [--strategy]`, or `phase <n>`/`task <phase> <k>`/`planned <fqn>`;
-  edge-preserving, and sets/replaces a phase's `Satisfies`/`Gates` via
-  `--satisfies`/`--prereq`), `rm`
-  (`<project>|phase|task|planned [--force]`; refuses while dependents exist),
-  `done`/`undone` (assertion-only), `note` (task notes — **banned**, see
-  *Plan notes are banned* below), `complete`
-  (milestone-only), `render`, `verify` (the pre-merge coherence gate; the
-  binary applies nothing). A task's edge set is set with
+- `apg plan <sub> …` — the phased execution plan (transient, branch-local):
+  one implicit plan per worktree, born with the worktree and dying with its
+  branch, held in the per-worktree split store under `apg/.trans/plan/` —
+  `phase-<n>.jsonl` phase metadata, `tasks-<n>.jsonl` each phase's task
+  definitions, `planned.jsonl` plan-wide planned Implementation nodes and
+  `progress.jsonl` task statuses — beside the feedback-only companion
+  `.trans/plans/<project>.jsonl`. `add` and `rm` take only the `phase`/`task`/
+  `planned` sub-entities (refusing an existing entity, and refusing while
+  dependents remain on `rm`), and the plan-level forms refuse — a plan is not
+  created or removed, it is implicit. `update` (`phase <n>`/`task <phase> <k>`/
+  `planned <fqn>`; edge-preserving, and sets/replaces a phase's
+  `Satisfies`/`Gates` via `--satisfies`/`--prereq`), `done`/`undone`
+  (assertion-only), `note` (task notes — **banned**, see *Plan notes are
+  banned* below), `complete` (milestone-only), `render`, `verify` (the pre-merge
+  coherence gate; the binary applies nothing). A task's edge set is set with
   `--assigned-to <agent-fqn>` (exactly one Agent from the branch graph's
   roster), `--implements <component-fqn>`, and one repeated
   `--<kind>-<verb> <fqn>` flag per operation (`kind` is
@@ -1033,8 +1036,7 @@ FQN rendering. See *The installed binary is the contract* above.
    "$BIN" node add domain service demo-svc --body "…"
    "$BIN" edge add driven-by domain.service.demo-svc requirements.requirement.demo-req
    "$BIN" node add requirements requirement demo-req --body dup  # must refuse (use update/rm)
-   "$BIN" plan add demo --title Demo --strategy "…"
-   "$BIN" plan add demo phase 1 --title P1 --deliverable "…" --satisfies demo-req
+   "$BIN" plan add demo phase 1 --title P1 --deliverable "…" --satisfies demo-req  # the plan is implicit: this first phase creates it
    "$BIN" plan verify demo                   # pre-merge coherence gate
    cd ../..
    "$BIN" project merge demo                 # verify → merge → main rebuild → self-clean
@@ -1044,7 +1046,8 @@ FQN rendering. See *The installed binary is the contract* above.
    was touched.
 
 Traps the gate enforces that surprise first-timers: `project merge` refuses with
-*"no plan for project …"* until `apg plan add <project>` has run; durable
+*"no plan for project …"* until the project has at least one plan phase
+(`apg plan add <project> phase <n> …`); durable
 `node`/`edge` mutations refuse on the default branch (author **inside** the
 worktree); and a refused merge leaves the worktree and branch untouched, while a
 merge that fails **after** landing is unlanded the same way — a rebuild that
@@ -1389,7 +1392,7 @@ matching in in the target's); a pairing mismatch fails at scan. The six layers:
 | `solution` | `system`, `container` (kind app/service/db/queue), `component`, `person`, `role` (requires `applies-to` container/component/both), `constraint` |
 | `implementation` | `note`, `constraint` (attach-only — the real nodes are scanned code) |
 | `global` | `constraint` (the laws) |
-| `plans` (transient) | `PlanPhase`, `Task`, planned Implementation nodes — `.trans/plans/` only |
+| `plans` (transient) | `PlanPhase`, `Task`, planned Implementation nodes — the per-worktree split store at `apg/.trans/plan/` (`phase-<n>.jsonl`, `tasks-<n>.jsonl`, `planned.jsonl`, `progress.jsonl`); `.trans/plans/<project>.jsonl` is the feedback-only companion |
 
 **Constraints are prose**: the binary validates structure + references at write
 time; whether the prose holds is assessed by review, never executed. A
@@ -1478,22 +1481,21 @@ asserted by the binary.
 **Never call `apg_plan_note`** (and never create a plan `Note` by any other
 route).
 
-- **The mechanism.** `apg plan note` stores a plan note in the graph under a
-  **project-prefixed** FQN (e.g. `typed-records/plan.note-1`), but every durable
-  spec write (`apg_node` / `apg_edge add|update|rm`) validates **all** `Note`
-  nodes against the spec FQN form `<layer>.<type>.<name>` — and
-  `typed-records/plan.note-1` does not match that form. The write refuses with:
+- **The mechanism.** The plan-note refusal **is** the mechanism: `apg plan
+  note`/`apg_plan_note` refuses unconditionally at `plan_note_at`, before the
+  store is resolved or locked, because the split store holds no note file —
+  `bucket_records` has no `Note` or `Details` bucket and `save_store` never
+  writes one. A note is therefore never persisted anywhere, and no spec write
+  is ever poisoned by one. The ban is enforced by the refusal, not merely by
+  convention.
 
-  ```
-  apg: Note `typed-records/plan.note-1`: `typed-records/plan.note-1` is not a
-  node FQN of the form <layer>.<type>.<name>
-  ```
-
-- **Why it is catastrophic, not cosmetic.** The validation is **not scoped to
-  the note's target**. Once a single plan note exists, every spec mutation in the
-  worktree is refused, whatever node it targets — one plan note poisons the
-  entire durable-spec write surface for that worktree, so spec-writer,
-  plan-writer, and any other authoring agent all become unable to write.
+- **Why it is banned.** A plan note has no store home: the split store's
+  `bucket_records` has no `Note`/`Details` bucket, so `save_store` can never
+  write one, and `apg plan note` refuses up front (see *The mechanism* above)
+  before any store work. The old FQN-form poisoning is historical — it applied
+  only while `apg plan note` could persist a project-prefixed record that every
+  later `apg_node`/`apg_edge` write then rejected for not matching
+  `<layer>.<type>.<name>`.
 - **The rules.**
   - **NEVER** call `apg_plan_note`, and never create a plan `Note` by any other
     route.
@@ -1505,16 +1507,18 @@ route).
   - If a plan note already exists and spec writes are refused with that message —
     **stop and tell the coordinator**; don't work around it.
 - **Recovery** (coordinator/builder only). Plan files are transient and
-  gitignored, so recovery changes no commit: delete every `"type":"note"` record
-  and every `"type":"details"` record whose `from` contains `.note-` from
-  `apg/.trans/plans/<project>.jsonl` (back it up first), then run `apg_scan` for
-  that project.
-- **Current state.** The graph has no plan notes right now — nor any spec
-  `Note` at all: under `global.constraint.note-implementation-only` a note lives
-  only in the implementation layer (attach-only). The failure condition
-  (`MATCH (n:Note) WHERE n.fqn STARTS WITH '<project>/'` non-zero) is not
-  present — the ban is simply respected proactively, which is the intended
-  posture.
+  gitignored, so recovery changes no commit: back up the store's files under
+  `apg/.trans/plan/` (`phase-<n>.jsonl`, `tasks-<n>.jsonl`, `planned.jsonl`,
+  `progress.jsonl`) and the feedback-only companion
+  `apg/.trans/plans/<project>.jsonl`, delete every `"type":"note"` record and
+  every `"type":"details"` record whose `from` contains `.note-`, then run
+  `apg_scan` for that project.
+- **Current state.** The graph has no plan notes right now. The failure
+  condition (`MATCH (n:Note) WHERE n.fqn STARTS WITH '<project>/'` non-zero) is
+  not present, and the refusal enforces the ban — `apg plan note`/`apg_plan_note`
+  refuses unconditionally at `plan_note_at` before the store is resolved or
+  locked, and the store holds no `Note`/`Details` bucket, so a note is never
+  persisted — which is the intended posture.
 
 ### `Struct.code_type` / `Function.code_type`
 

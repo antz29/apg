@@ -54,6 +54,16 @@
       "kind": "requires",
       "target": "requirements.requirement.stamp-plan-holistic-covers-every-phase",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-progress-is-stored-apart",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-tools-read-the-projects-worktree-store",
+      "properties": {}
     }
   ],
   "in": []

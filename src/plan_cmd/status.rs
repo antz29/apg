@@ -4,15 +4,17 @@
 use std::path::Path;
 
 use crate::artifacts::{self, parse_args};
-use crate::layers::NodeProperties;
 use crate::schema::Record;
 
-use super::{load_plan, require_apg_root, write_through};
+use super::{load_plan, project_apg_root, require_apg_root, write_through};
 
 /// A deterministic content revision of the named phase's record state: its
 /// `number`/`title`/`deliverable`/`status`, its `Satisfies`/`Gates` targets,
-/// and its tasks' `title`/`status` plus their plan-encoded operation edges (a
-/// renames/moves `target` destination included). Every field is length-prefixed
+/// and each task's `title`, its `assigned-to`/`implements` names and its
+/// plan-encoded operation edges (a renames/moves `target` destination
+/// included). A task's `status` is deliberately NOT covered: it lives in
+/// `progress.jsonl`, so a status transition moves no review hash while a
+/// definition, edge or phase edit still does. Every field is length-prefixed
 /// into a canonical stream and every set (edges, tasks, operations) is sorted,
 /// so record/storage order never affects the result and an unrelated sibling
 /// phase leaves this revision unchanged. Pure — no filesystem, database, git or
@@ -126,6 +128,8 @@ pub fn phase_review_revision(records: &[Record], phase_number: u32) -> String {
             FunctionMove { from, to } => ("function", "moves", from, to),
             FunctionRename { from, to } => ("function", "renames", from, to),
             Target { from, to } => ("", "target", from, to),
+            AssignedTo { from, to } => ("", "assigned-to", from, to),
+            Implements { from, to } => ("", "implements", from, to),
             _ => return None,
         };
         (from == task).then(|| format!("{kind}\t{verb}\t{to}"))
@@ -134,12 +138,11 @@ pub fn phase_review_revision(records: &[Record], phase_number: u32) -> String {
     for task in tasks {
         push(&mut buf, "task");
         push(&mut buf, task);
-        if let Some(Record::Task { title, status, .. }) = records
+        if let Some(Record::Task { title, .. }) = records
             .iter()
             .find(|r| matches!(r, Record::Task { fqn, .. } if fqn.as_str() == task))
         {
             push(&mut buf, title);
-            push(&mut buf, status);
         }
         let mut ops: Vec<String> = records.iter().filter_map(|r| op_row(r, task)).collect();
         ops.sort_unstable();
@@ -162,7 +165,7 @@ pub(crate) fn plan_done(args: &[String]) -> anyhow::Result<()> {
     let (Some(project), Some(task_fqn)) = (p.positional.first(), p.positional.get(1)) else {
         anyhow::bail!("usage: apg plan done <project> <task-fqn>");
     };
-    let apg_root = require_apg_root()?;
+    let apg_root = project_apg_root(&require_apg_root()?, project)?;
     plan_done_at(&apg_root, project, task_fqn)
 }
 
@@ -196,7 +199,7 @@ pub(crate) fn plan_undone(args: &[String]) -> anyhow::Result<()> {
     let (Some(project), Some(task_fqn)) = (p.positional.first(), p.positional.get(1)) else {
         anyhow::bail!("usage: apg plan undone <project> <task-fqn>");
     };
-    let apg_root = require_apg_root()?;
+    let apg_root = project_apg_root(&require_apg_root()?, project)?;
     plan_undone_at(&apg_root, project, task_fqn)
 }
 
@@ -222,12 +225,8 @@ pub fn plan_undone_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow:
     Ok(())
 }
 
-/// `apg plan note <project> <task-fqn> --body … [--kind …]` — an
-/// implementer attaches a note to a task for a concern or deviation that arose
-/// during execution (PlanExecution-SPEC.md). `Task` is an allowable `Details`
-/// target. The note serializes into the transient plan JSONL (branch-local,
-/// survives until apply), not the durable spec JSONL — task notes are
-/// execution context, surfaced to the human at the apply gate.
+/// `apg plan note <project> <task-fqn> --body …` — refused: a task note has no
+/// store home under the split plan store (see [`plan_note_at`]).
 pub(crate) fn plan_note(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let (Some(project), Some(task_fqn)) = (p.positional.first(), p.positional.get(1)) else {
@@ -242,54 +241,26 @@ pub(crate) fn plan_note(args: &[String]) -> anyhow::Result<()> {
             "plan note kind must be `note` (task notes are implementation annotations) — got `{kind}`"
         );
     }
-    let apg_root = require_apg_root()?;
+    let apg_root = project_apg_root(&require_apg_root()?, project)?;
     plan_note_at(&apg_root, project, task_fqn, &body, &kind)
 }
 
-/// Core of `plan_note`: appends a `Note` + `Details` edge to the transient plan
-/// JSONL (branch-local). A task note documents a concern/deivation during
-/// implementation; it survives with the plan until apply.
+/// Core of `plan_note`: always refuses. The split plan store holds no note
+/// file — `bucket_records` drops `Note`/`Details` and `save_store` never
+/// writes them — so persisting a note would report success while discarding
+/// it. A deviation or decision belongs in the implementing agent's report to
+/// the coordinator, never the plan. The refusal fires before the store is
+/// resolved or locked, like every other guarded `apg plan` arm.
 pub fn plan_note_at(
-    apg_root: &Path,
+    _apg_root: &Path,
     project: &str,
     task_fqn: &str,
-    body: &str,
-    kind: &str,
+    _body: &str,
+    _kind: &str,
 ) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
-    let mut records = load_plan(apg_root, project)?;
-    if !records
-        .iter()
-        .any(|r| matches!(r, Record::Task { fqn, .. } if fqn == task_fqn))
-    {
-        anyhow::bail!("task `{task_fqn}` not found in plan `{project}`");
-    }
-    let n = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::Note { fqn, .. } if fqn.starts_with(&format!("{project}/plan.note-")) => fqn
-                .rsplit_once("-")
-                .and_then(|(_, s)| s.parse::<u64>().ok()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let fqn = format!("{project}/plan.note-{n}");
-    records.push(Record::Note {
-        fqn: fqn.clone(),
-        body: body.to_string(),
-        kind: kind.to_string(),
-        properties: NodeProperties::default(),
-    });
-    records.push(Record::Details {
-        from: fqn.clone(),
-        to: task_fqn.to_string(),
-        properties: NodeProperties::default(),
-    });
-    write_through(apg_root, project, &records)?;
-    println!("Added task note `{fqn}` on `{task_fqn}`");
-    Ok(())
+    anyhow::bail!(
+        "plan note refused — a plan note has no store home: the split plan store holds no note file, so a note on `{project}` `{task_fqn}` is never persisted. Record the deviation or decision in the agent's report to the coordinator instead"
+    )
 }
 
 /// `apg plan complete <project> <phase-n>` — a milestone only.
@@ -307,7 +278,7 @@ pub(crate) fn plan_complete(args: &[String]) -> anyhow::Result<()> {
     ) else {
         anyhow::bail!("usage: apg plan complete <project> <phase-n>");
     };
-    let apg_root = require_apg_root()?;
+    let apg_root = project_apg_root(&require_apg_root()?, project)?;
     plan_complete_at(&apg_root, project, phase)
 }
 
@@ -411,7 +382,7 @@ pub(crate) fn plan_review(args: &[String]) -> anyhow::Result<()> {
     ) else {
         anyhow::bail!("usage: apg plan review <project> <phase-n>");
     };
-    let apg_root = require_apg_root()?;
+    let apg_root = project_apg_root(&require_apg_root()?, project)?;
     let revision = plan_review_at(&apg_root, project, phase)?;
     println!(
         "Recorded green review of phase {phase} of plan {project} (reviewed revision {revision})"

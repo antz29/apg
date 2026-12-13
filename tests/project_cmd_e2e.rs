@@ -245,27 +245,30 @@ fn green_reviewed(records: &[Record]) -> Vec<Record> {
     out
 }
 
-/// `artifacts::write_jsonl_and_reingest` with every phase green-reviewed (see
-/// [`green_reviewed`]) before the write, so the stored transient plan clears
-/// the verify gate's early review check.
-fn write_plan(
-    apg_root: &Path,
-    plan_path: &Path,
-    project: &str,
-    records: &[Record],
-) -> anyhow::Result<()> {
-    artifacts::write_jsonl_and_reingest(apg_root, plan_path, project, &green_reviewed(records))
+/// The split store's one write for `project` — every phase green-reviewed (see
+/// [`green_reviewed`]) first, so the stored plan clears the verify gate's early
+/// review check. The store's bucketing drops the `Record::Plan` and the
+/// plan-level `Contains`, so each scenario's record set carries only the phases,
+/// tasks, planned nodes and (where asserted) the `Feedback`/`Reviews` pair its
+/// subject needs.
+fn write_plan(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
+    plan_cmd::store::save_store(apg_root, project, &green_reviewed(records))
 }
 
-/// A minimal renderable plan store for `project`: one `Plan` record carrying
-/// `title`, written with the plain JSONL primitive (no re-ingest, no database).
-/// The rendered first line is `# Plan — <title>`, so a binding test can tell
-/// which checkout's store a bound read actually touched.
-fn plan_with_title(project: &str, title: &str) -> Vec<Record> {
-    vec![Record::Plan {
-        fqn: format!("{project}/plan"),
-        title: title.to_string(),
-        strategy: String::new(),
+/// A minimal renderable plan store content for `project`: one `PlanPhase`
+/// carrying `deliverable`. The rendered `## Phases` table's Deliverable cell
+/// carries that text, so a binding test can tell which checkout's store a bound
+/// read actually touched (the `# Plan — <project>` header is identical for
+/// both).
+fn plan_with_deliverable(project: &str, deliverable: &str) -> Vec<Record> {
+    vec![Record::PlanPhase {
+        fqn: format!("{project}/plan.phase-01"),
+        number: 1,
+        title: "P1".to_string(),
+        deliverable: deliverable.to_string(),
+        status: "pending".to_string(),
+        review_status: None,
+        reviewed_revision: None,
     }]
 }
 
@@ -2327,8 +2330,7 @@ mod e2e {
             "the write invocation must land exactly one commit"
         );
 
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
-        write_plan(&wt_apg, &plan_path, "foo", &plan_records(true)).unwrap();
+        write_plan(&wt_apg, "foo", &plan_records(true)).unwrap();
         // The write invocation's commit holds the spec node file; the plan
         // mutation committed nothing (R8 — .trans never commits).
         let wt_repo = git2::Repository::open(&wt).unwrap();
@@ -2345,9 +2347,9 @@ mod e2e {
             foo_tip
                 .tree()
                 .unwrap()
-                .get_path(Path::new("apg/.trans/plans/foo.jsonl"))
+                .get_path(Path::new("apg/.trans/plan"))
                 .is_err(),
-            "plan JSONL must never be committed (.trans is transient)"
+            "the plan store must never be committed (.trans is transient)"
         );
 
         // verify rejects: unrealized planned node (dangling — no code at its
@@ -2370,7 +2372,7 @@ mod e2e {
             from: "foo/feedback-1".into(),
             to: "foo/plan.phase-01.task-1".into(),
         });
-        write_plan(&wt_apg, &plan_path, "foo", &recs).unwrap();
+        write_plan(&wt_apg, "foo", &recs).unwrap();
 
         // realize the planned node: the implementer's code lands on the
         // branch (payload gains Widget), is committed, and the branch DB is
@@ -2616,21 +2618,21 @@ mod e2e {
         // 2c. author the re-materialized dogfood tiers (task-1 builder reused)
         // + the transient plan (task-1 builder, project name parametrized).
         layers::write_project(&resolved, &apg_projects_tier_nodes(), &[]).unwrap();
-        let plan_path = resolved
-            .join(specs::TRANS)
-            .join("plans")
-            .join("round-trip.jsonl");
         let tip_before_plan = wt_repo.head().unwrap().peel_to_commit().unwrap().id();
         write_plan(
             &resolved,
-            &plan_path,
             "round-trip",
             &apg_projects_plan_records("round-trip"),
         )
         .unwrap();
         // The plan mutation commits nothing (.trans is transient — R8): the
-        // branch tip is unchanged and the plan JSONL never enters a commit.
-        assert!(plan_path.exists(), "the plan JSONL lands under .trans");
+        // branch tip is unchanged and the plan store never enters a commit.
+        assert!(
+            specs::plan_store_dir(&resolved)
+                .join("phase-1.jsonl")
+                .exists(),
+            "the plan store lands under .trans"
+        );
         let wt_tip = wt_repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(
             wt_tip.id(),
@@ -2641,9 +2643,9 @@ mod e2e {
             wt_tip
                 .tree()
                 .unwrap()
-                .get_path(Path::new("apg/.trans/plans/round-trip.jsonl"))
+                .get_path(Path::new("apg/.trans/plan"))
                 .is_err(),
-            "the plan JSONL must never be committed"
+            "the plan store must never be committed"
         );
 
         // 2d. the MAIN checkout's apg/ is untouched by all of it: its db.lbug
@@ -2678,7 +2680,6 @@ mod e2e {
         }
         assert!(db.has_node("implementation.note.dogfood-log"));
         for f in [
-            "round-trip/plan",
             "round-trip/plan.phase-01",
             "round-trip/plan.phase-01.task-1",
             "round-trip/plan.phase-01.task-5",
@@ -2878,13 +2879,8 @@ mod e2e {
 
         // A minimal plan whose single phase is green-reviewed, clearing the
         // review gate so the lint stage is the first blocker.
-        let plan_path = wt_apg
-            .join(specs::TRANS)
-            .join("plans")
-            .join("spec-lint.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "spec-lint",
             &[
                 Record::Plan {
@@ -3082,13 +3078,8 @@ mod e2e {
 
         // A minimal plan whose single phase is green-reviewed, clearing the
         // review gate so the lint stage is the first blocker.
-        let plan_path = wt_apg
-            .join(specs::TRANS)
-            .join("plans")
-            .join("lint-once.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "lint-once",
             &[
                 Record::Plan {
@@ -3348,13 +3339,8 @@ mod e2e {
         // possible claims — a `creates` of the planned-only FQN and a `modifies`
         // of the real scanned code — so derived coverage holds in every
         // variant (coverage is verb- and status-agnostic).
-        let plan_path = wt_apg
-            .join(specs::TRANS)
-            .join("plans")
-            .join("strength.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "strength",
             &[
                 Record::Plan {
@@ -3568,10 +3554,8 @@ mod e2e {
         // A transient plan carrying an unrealized planned node makes the
         // verify gate refuse (`fixture.mod.Widget` never becomes real code —
         // the fixture payload only has `Store`).
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("fail.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "fail",
             &[
                 Record::Plan {
@@ -3644,10 +3628,8 @@ mod e2e {
         let wt = project_start_at(&repo.apg_root(), "test").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("test.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "test",
             &[
                 Record::Plan {
@@ -3818,10 +3800,8 @@ mod e2e {
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -4026,10 +4006,8 @@ mod e2e {
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -4252,10 +4230,8 @@ mod e2e {
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -4479,10 +4455,8 @@ mod e2e {
         // code + a verify-passing plan (no planned node, no feedback) so the
         // merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -4714,10 +4688,8 @@ mod e2e {
         // code + a verify-passing plan (no planned node, no feedback) so the
         // merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -4979,10 +4951,8 @@ mod e2e {
         // code + a verify-passing plan (no planned node, no feedback) so the
         // merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -5230,10 +5200,8 @@ mod e2e {
         // code + a verify-passing plan (no planned node, no feedback) so the
         // merge reaches the rebuild.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -5515,10 +5483,8 @@ mod e2e {
         // author the verify-passing plan (a no-op plan: an empty change-set
         // delta has nothing to cover).
         start_scan_locked(&wt).unwrap();
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -6339,11 +6305,7 @@ mod e2e {
                 properties: layers::NodeProperties::default(),
             },
         ];
-        let plan_path = wt_apg
-            .join(specs::TRANS)
-            .join("plans")
-            .join("spec-only.jsonl");
-        write_plan(&wt_apg, &plan_path, "spec-only", &plan_records).unwrap();
+        write_plan(&wt_apg, "spec-only", &plan_records).unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "spec-only").unwrap();
 
         // Snapshot the branch's durable authored model BEFORE the merge — the
@@ -6560,10 +6522,8 @@ mod e2e {
         // The verify-passing plan: one phase Satisfies'ing the authored
         // requirement, one `modifies` task touching the implemented-by target.
         // The transient store never commits.
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "mini",
             &[
                 Record::Plan {
@@ -6750,10 +6710,8 @@ mod e2e {
         // A minimal verify-passing plan, authored in the branch's transient
         // store (`.trans` never commits) — the same plan shape the merge e2e
         // fixtures write; the sync's re-verify runs this plan's gate.
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "mini",
             &[
                 Record::Plan {
@@ -7248,10 +7206,8 @@ mod e2e {
         // The minimal verify-passing plan (an empty change-set delta has
         // nothing to cover), authored in the branch's transient store — the
         // same plan shape the merge fixtures write.
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "mini",
             &[
                 Record::Plan {
@@ -7451,10 +7407,8 @@ mod e2e {
 
         // The minimal verify-passing plan (an empty change-set delta has nothing
         // to cover) — the same plan shape the merge fixtures write.
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("mini.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "mini",
             &[
                 Record::Plan {
@@ -7766,10 +7720,8 @@ mod e2e {
         // requirement, one `modifies` task covering that claim with a File
         // modify edge — never a create (the File is already real, so a planned
         // node at its FQN would be realize-dead).
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("agents.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "agents",
             &[
                 Record::Plan {
@@ -8571,13 +8523,8 @@ mod e2e {
         let wt = project_start_at(&repo.apg_root(), "reg-merge").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         layers::write_project(&wt_apg, &apg_projects_tier_nodes(), &[]).unwrap();
-        let plan_path = wt_apg
-            .join(specs::TRANS)
-            .join("plans")
-            .join("reg-merge.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "reg-merge",
             &apg_projects_plan_records("reg-merge"),
         )
@@ -8844,15 +8791,15 @@ mod e2e {
         let repo = Repo::new("bind-valid");
         let wt = repo.start_project("alpha");
 
-        // Distinct titles prove which store the bound read touched.
+        // Distinct deliverables prove which store the bound read touched.
         specs::write_jsonl(
-            &specs::plan_jsonl_path(&repo.apg_root(), "alpha"),
-            &plan_with_title("alpha", "Main alpha plan"),
+            &specs::plan_store_dir(&repo.apg_root()).join("phase-1.jsonl"),
+            &plan_with_deliverable("alpha", "Main alpha plan"),
         )
         .unwrap();
         specs::write_jsonl(
-            &specs::plan_jsonl_path(&repo.project_apg_root("alpha"), "alpha"),
-            &plan_with_title("alpha", "Worktree alpha plan"),
+            &specs::plan_store_dir(&repo.project_apg_root("alpha")).join("phase-1.jsonl"),
+            &plan_with_deliverable("alpha", "Worktree alpha plan"),
         )
         .unwrap();
 
@@ -8876,7 +8823,7 @@ mod e2e {
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.contains("# Plan — Worktree alpha plan"),
+            stdout.contains("# Plan — alpha") && stdout.contains("| Worktree alpha plan |"),
             "the bound read must render the registered worktree's store: {stdout}"
         );
         assert!(
@@ -8963,18 +8910,16 @@ mod e2e {
         let repo = Repo::new("bind-lost-registry");
         // Main holds a renderable plan; a fallback would print it.
         specs::write_jsonl(
-            &specs::plan_jsonl_path(&repo.apg_root(), "main"),
-            &plan_with_title("main", "Main fallback plan"),
+            &specs::plan_store_dir(&repo.apg_root()).join("phase-1.jsonl"),
+            &plan_with_deliverable("main", "Main fallback plan"),
         )
         .unwrap();
         let reg_path = registry_path_of(&repo);
         {
             let reg = registry::Registry::open(&reg_path).unwrap();
-            reg.put(&registry::RegistryEntry::new(
-                "main",
-                repo.root.canonicalize().unwrap(),
-            ))
-            .unwrap();
+            let mut row = registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
+            row.branch = Some("main".to_string());
+            reg.put(&row).unwrap();
         }
         std::fs::remove_file(&reg_path).unwrap();
         assert!(!reg_path.exists(), "the registry file must be gone");
@@ -9049,8 +8994,8 @@ mod e2e {
         let repo = Repo::new("bind-main-readable");
         let wt = repo.start_project("alpha");
         specs::write_jsonl(
-            &specs::plan_jsonl_path(&repo.apg_root(), "main"),
-            &plan_with_title("main", "Main home plan"),
+            &specs::plan_store_dir(&repo.apg_root()).join("phase-1.jsonl"),
+            &plan_with_deliverable("main", "Main home plan"),
         )
         .unwrap();
         {
@@ -9078,7 +9023,7 @@ mod e2e {
             );
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert!(
-                stdout.contains("# Plan — Main home plan"),
+                stdout.contains("# Plan — main") && stdout.contains("| Main home plan |"),
                 "main's store must render from inside the worktree for {session:?}: {stdout}"
             );
         }
@@ -9232,15 +9177,15 @@ mod e2e {
     fn project_claim_ends_the_previous_owners_authorisation() {
         let repo = Repo::new("claim-authorisation");
         let wt = repo.start_project("alpha");
-        // Distinct titles prove which store an authorised read touched.
+        // Distinct deliverables prove which store an authorised read touched.
         specs::write_jsonl(
-            &specs::plan_jsonl_path(&repo.apg_root(), "alpha"),
-            &plan_with_title("alpha", "Main alpha plan"),
+            &specs::plan_store_dir(&repo.apg_root()).join("phase-1.jsonl"),
+            &plan_with_deliverable("alpha", "Main alpha plan"),
         )
         .unwrap();
         specs::write_jsonl(
-            &specs::plan_jsonl_path(&repo.project_apg_root("alpha"), "alpha"),
-            &plan_with_title("alpha", "Worktree alpha plan"),
+            &specs::plan_store_dir(&repo.project_apg_root("alpha")).join("phase-1.jsonl"),
+            &plan_with_deliverable("alpha", "Worktree alpha plan"),
         )
         .unwrap();
         {
@@ -9295,7 +9240,7 @@ mod e2e {
         );
         let stdout = String::from_utf8_lossy(&allowed.stdout);
         assert!(
-            stdout.contains("# Plan — Worktree alpha plan"),
+            stdout.contains("# Plan — alpha") && stdout.contains("| Worktree alpha plan |"),
             "the authorised read must render the registered worktree's store: {stdout}"
         );
         assert!(
@@ -9425,10 +9370,19 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg); run via cargo test-e2e"]
     fn project_context_refusal_plan_add_on_default_branch_names_main_and_start() {
         let repo = Repo::new("refusal-plan-add-main");
-        let out =
-            testutil::ApgCommand::new(&["plan", "add", "demo", "--title", "T", "--strategy", "S"])
-                .cwd(&repo.root)
-                .output();
+        let out = testutil::ApgCommand::new(&[
+            "plan",
+            "add",
+            "demo",
+            "phase",
+            "1",
+            "--title",
+            "P",
+            "--deliverable",
+            "D",
+        ])
+        .cwd(&repo.root)
+        .output();
         assert!(
             !out.status.success(),
             "a plan mutation on the default branch must refuse"
@@ -9509,12 +9463,21 @@ mod e2e {
             reg.put(&row).unwrap();
         }
 
-        let out =
-            testutil::ApgCommand::new(&["plan", "add", "alpha", "--title", "T", "--strategy", "S"])
-                .cwd(&repo.root)
-                .env("APG_PROJECT", "alpha")
-                .env("APG_CALLER_SESSION", "session-a")
-                .output();
+        let out = testutil::ApgCommand::new(&[
+            "plan",
+            "add",
+            "alpha",
+            "phase",
+            "1",
+            "--title",
+            "P",
+            "--deliverable",
+            "D",
+        ])
+        .cwd(&repo.root)
+        .env("APG_PROJECT", "alpha")
+        .env("APG_CALLER_SESSION", "session-a")
+        .output();
         assert!(
             !out.status.success(),
             "a bound mutation from outside the row's worktree must refuse"
@@ -9612,10 +9575,19 @@ mod e2e {
         git2::Repository::init_opts(&root, &opts).unwrap();
         std::fs::create_dir_all(root.join(specs::LAYOUT).join(specs::TRANS)).unwrap();
 
-        let out =
-            testutil::ApgCommand::new(&["plan", "add", "demo", "--title", "T", "--strategy", "S"])
-                .cwd(&root)
-                .output();
+        let out = testutil::ApgCommand::new(&[
+            "plan",
+            "add",
+            "demo",
+            "phase",
+            "1",
+            "--title",
+            "P",
+            "--deliverable",
+            "D",
+        ])
+        .cwd(&root)
+        .output();
         assert!(
             !out.status.success(),
             "a mutation on an unborn HEAD must refuse"
@@ -9813,10 +9785,8 @@ mod e2e {
         // plan (one Satisfies'd phase, one task over the implemented-by
         // target) — exactly the merge fixture the CLI round trip uses.
         write_spec_node(&wt_apg, "go.scratch/a.A");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("blife.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "blife",
             &[
                 Record::Plan {
@@ -9943,7 +9913,6 @@ mod e2e {
         // main's HEAD, and the plan store is gitignored, so the layers write is
         // what keeps the landing off "nothing to merge".
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         // A task `modifies` the claimed real code (derived coverage) and the
         // phase `Satisfies` the added requirement; `gap` adds an unrealized
         // planned node so verify fails while every other check is clean.
@@ -10041,7 +10010,7 @@ mod e2e {
         // (a) Precedence: the item is not `doing` AND the plan does not verify,
         // so verify's refusal reports first — the item guard never preempts it.
         std::fs::write(&item_path, item_markdown("now", Some("now"))).unwrap();
-        write_plan(&wt_apg, &plan_path, "foo", &plan(true)).unwrap();
+        write_plan(&wt_apg, "foo", &plan(true)).unwrap();
         let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
@@ -10057,7 +10026,7 @@ mod e2e {
         // (b) Restore a verify-passing plan; the item is still `now`, so the
         // guard refuses, names the state and both re-claim commands, and
         // nothing lands.
-        write_plan(&wt_apg, &plan_path, "foo", &plan(false)).unwrap();
+        write_plan(&wt_apg, "foo", &plan(false)).unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
         let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
@@ -10148,10 +10117,8 @@ mod e2e {
         // A real branch commit (the plan store is gitignored): the layers write
         // plus a verify-passing plan over the claimed scanned code.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -10299,10 +10266,8 @@ mod e2e {
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -10437,10 +10402,8 @@ mod e2e {
         // node, no feedback): verify and merge-strength pass, so the kind gate
         // is the refusal each case below actually reaches.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -10559,10 +10522,8 @@ mod e2e {
         // gate (step 1) and then by the no-longer-`doing` item (step 4) — never
         // by those earlier gates.
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        let plan_path = wt_apg.join(specs::TRANS).join("plans").join("foo.jsonl");
         write_plan(
             &wt_apg,
-            &plan_path,
             "foo",
             &[
                 Record::Plan {
@@ -10672,6 +10633,254 @@ mod e2e {
             "{msg}"
         );
         assert_untouched(&main_tip);
+
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // plan-store lifecycle (e2e): the plan is implicit — born with the
+    // worktree, dying with its branch. `apg project start` creates no store,
+    // authoring writes it in the worktree alone, a mutation from the default
+    // checkout refuses before any store resolution, a read from the default
+    // checkout reaches the worktree's store, and both the abandon and the
+    // merge path leave nothing behind.
+    // ------------------------------------------------------------------
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/worktree/registry/merge/rebuild); run via cargo test-e2e"]
+    fn plan_store_is_born_with_the_worktree_and_dies_with_the_branch() {
+        // Fold every scan (main pre-scans + the merge rebuild) into ONE
+        // CWD_LOCK hold.
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("plan-lifecycle");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "life");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "life").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+        let store = specs::plan_store_dir(&wt_apg);
+        let main_store = specs::plan_store_dir(&repo.apg_root());
+        assert!(
+            !store.exists(),
+            "a started project's plan store is born empty: start creates no store"
+        );
+        assert!(
+            !main_store.exists(),
+            "the main checkout never carries a plan store"
+        );
+
+        // A store with no phase refuses at verify with its own `no plan`
+        // message — the fix names the phase form, never a plan-create step.
+        let verify = testutil::ApgCommand::new(&["plan", "verify", "life"])
+            .cwd(&wt)
+            .output();
+        assert!(
+            !verify.status.success(),
+            "a store with no phase must refuse at verify"
+        );
+        let stderr = String::from_utf8_lossy(&verify.stderr);
+        assert!(stderr.contains("no plan phases under"), "{stderr}");
+        assert!(
+            stderr.contains(".trans/plan"),
+            "the refusal names the store directory: {stderr}"
+        );
+        assert!(stderr.contains("apg plan add life phase"), "{stderr}");
+
+        // Authoring from inside the worktree writes the split store there and
+        // nowhere else: a phase and a planned node.
+        for argv in [
+            vec![
+                "plan",
+                "add",
+                "life",
+                "phase",
+                "1",
+                "--title",
+                "P1",
+                "--deliverable",
+                "the split store",
+            ],
+            vec![
+                "plan",
+                "add",
+                "life",
+                "planned",
+                "struct",
+                "go.fixture.mod.Widget",
+            ],
+        ] {
+            let out = testutil::ApgCommand::new(&argv).cwd(&wt).output();
+            assert!(
+                out.status.success(),
+                "{argv:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert!(
+            store.join("phase-1.jsonl").exists() && store.join("planned.jsonl").exists(),
+            "a plan entity authored in the worktree lands in its split store"
+        );
+        assert!(
+            !main_store.exists(),
+            "the main checkout's store stays absent while the worktree authors"
+        );
+
+        // A task definition lands in that phase's task file and its status in
+        // `progress.jsonl`; the store then holds exactly its four bucket files.
+        write_plan(
+            &wt_apg,
+            "life",
+            &[
+                Record::PlanPhase {
+                    fqn: "life/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the split store".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Task {
+                    fqn: "life/plan.phase-01.task-1".into(),
+                    title: "touch the store".into(),
+                    status: "pending".into(),
+                },
+                Record::Contains {
+                    from: "life/plan.phase-01".into(),
+                    to: "life/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::PlannedNode {
+                    fqn: "go.fixture.mod.Widget".into(),
+                    kind: "struct".into(),
+                    name: String::new(),
+                    parent: String::new(),
+                },
+            ],
+        )
+        .unwrap();
+        let mut files: Vec<String> = specs::jsonl_files(&store)
+            .into_iter()
+            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "phase-1.jsonl",
+                "planned.jsonl",
+                "progress.jsonl",
+                "tasks-1.jsonl"
+            ],
+            "the store holds exactly its four bucket files"
+        );
+
+        // A plan mutation from the default checkout refuses at the project
+        // context guard, before any store resolution or write.
+        let refused = testutil::ApgCommand::new(&[
+            "plan",
+            "add",
+            "life",
+            "phase",
+            "2",
+            "--title",
+            "P2",
+            "--deliverable",
+            "D",
+        ])
+        .cwd(&repo.root)
+        .output();
+        assert!(
+            !refused.status.success(),
+            "a plan mutation from the default checkout must refuse"
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("the default branch is never a mutation place"),
+            "the refusal must be the project-context arm: {stderr}"
+        );
+        assert!(stderr.contains("apg project start"), "{stderr}");
+        assert!(
+            !store.join("phase-2.jsonl").exists(),
+            "a refused mutation from main writes nothing into the worktree store"
+        );
+
+        // A read from the default checkout reaches the worktree's store.
+        let rendered = testutil::ApgCommand::new(&["plan", "render", "life", "--out", "-"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            rendered.status.success(),
+            "a read from the default checkout reaches the project's store: {}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&rendered.stdout);
+        assert!(stdout.contains("# Plan — life"), "{stdout}");
+        assert!(stdout.contains("| the split store |"), "{stdout}");
+
+        // The abandon path: delete removes the worktree and branch and leaves
+        // no plan behind, on main or anywhere else.
+        project_delete_at(&repo.apg_root(), "life").unwrap();
+        assert_project_gone(&repo, "life");
+        assert!(!wt.exists(), "delete removes the abandoned worktree");
+        assert!(!main_store.exists(), "delete leaves no plan on main");
+
+        // The merge path leaves no plan on main either: a verify-passing plan
+        // lands its change-set and the store dies with its branch.
+        seed_start_item(&repo, "landed");
+        start_scan_locked(&repo.root).unwrap();
+        let landed = project_start_at(&repo.apg_root(), "landed").unwrap();
+        let landed_apg = landed.join(specs::LAYOUT);
+        write_spec_node(&landed_apg, "go.fixture.mod.Store");
+        write_plan(
+            &landed_apg,
+            "landed",
+            &[
+                Record::PlanPhase {
+                    fqn: "landed/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the landed spec".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Satisfies {
+                    from: "landed/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
+                Record::Task {
+                    fqn: "landed/plan.phase-01.task-1".into(),
+                    title: "touch go.fixture.mod.Store".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "landed/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Store".into(),
+                },
+                Record::Contains {
+                    from: "landed/plan.phase-01".into(),
+                    to: "landed/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        plan_cmd::plan_verify_at(&landed_apg, "landed").unwrap();
+        project_merge_at(&repo.apg_root(), "landed", Some(&start_scan_locked)).unwrap();
+        assert!(
+            !main_store.exists(),
+            "the merge path leaves no plan store on main"
+        );
+        assert!(!landed_apg.join(specs::TRANS).join("plan").exists());
+        assert_project_gone(&repo, "landed");
 
         testutil::remove(&repo);
     }

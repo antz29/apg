@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "plan-store",
+  "body": "A project worktree's plan store: the `apg/.trans/plan/` directory holding each phase's metadata and tasks, the plan-wide planned Implementation nodes, and the task progress records, born and removed with the worktree.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.plan-store-path",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

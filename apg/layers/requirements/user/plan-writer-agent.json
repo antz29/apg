@@ -9,6 +9,16 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-phase-bridge-sets-clearable",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-is-per-worktree",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-store-file-set",
+      "properties": {}
     }
   ],
   "in": []

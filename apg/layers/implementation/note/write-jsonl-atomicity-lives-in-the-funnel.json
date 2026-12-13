@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "write-jsonl-atomicity-lives-in-the-funnel",
+  "body": "write_jsonl writes in place, so the atomic sibling-temp-plus-rename lives in artifacts::db::write_jsonl_and_reingest, which writes <path>.tmp through write_jsonl and then renames it into place. Upgrade if a direct write_jsonl caller ever needs atomicity without the funnel.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.specs.write_jsonl",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

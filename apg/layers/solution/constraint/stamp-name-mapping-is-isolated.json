@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "constraint",
   "name": "stamp-name-mapping-is-isolated",
-  "body": "A plan-store re-layout from the single `<project>.jsonl` to `phase-<n>`, `tasks-<n>` and `progress` files re-points one name-to-path mapping in the resolver and leaves the hashing core unchanged.",
+  "body": "The plan store's file layout is isolated to one name-to-path mapping in the resolver, so the hashing core is unchanged by which files the store holds.",
   "properties": {},
   "out": [],
   "in": []

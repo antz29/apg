@@ -34,6 +34,43 @@ fn fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     (wt.join(specs::LAYOUT), repo, wt)
 }
 
+/// A temp repo with a project context for `foo` whose branch DB carries the
+/// minimal code graph alone — no durable `apg/layers/**` rows — so the
+/// whole-model spec lint is clean and `apg plan verify` reaches its feedback
+/// gate. The registry row is the one the plan commands' named-project store
+/// resolution reads.
+fn plan_fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
+    let repo = Repo::new(&format!("review-{name}"));
+    let wt = repo.start_project("foo");
+    register_project(&repo, "foo");
+    code_db_at(&wt);
+    let apg_root = wt.join(specs::LAYOUT);
+    // Seed the DB's authored digest to the (empty) durable tree, exactly as
+    // `db_at` does for its layer-bearing sibling.
+    let (scanned, planned) = artifacts::code_universes(&apg_root).unwrap();
+    let records = layers::ingest_tree(&apg_root, &scanned, &planned).unwrap();
+    artifacts::reingest_layers(&apg_root, &std::collections::BTreeSet::new(), &records).unwrap();
+    testutil::write_scan_meta(
+        &apg_root,
+        Some(&repo.head_sha()),
+        true,
+        "2026-09-07T00:00:00Z",
+    );
+    (apg_root, repo, wt)
+}
+
+/// Registers `project` at its linked worktree on branch `project` in this
+/// checkout's registry — the row `apg project start` writes, which every plan
+/// command's named-project resolution requires. The raw git2 worktree fixture
+/// does not register itself.
+fn register_project(repo: &Repo, project: &str) {
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    entry.branch = Some(project.to_string());
+    registry.put(&entry).unwrap();
+}
+
 /// Write one durable `apg/layers/**` node file with the given identity and body
 /// (the raw file write the review fixtures use; the production node/edge path is
 /// exercised by layers' own tests). The file is the durable identity a review
@@ -58,9 +95,11 @@ fn write_layer_node(
     layers::write_node(apg_root, &node).unwrap();
 }
 
-/// Builds the fixture's database at `dir/apg/.trans/db.lbug` from its load
-/// files, then projects the authored node files into it (used by `fixture`).
-fn db_at(dir: &Path) {
+/// Builds the fixture's code-only database at `dir/apg/.trans/db.lbug` from its
+/// load files: a minimal code graph plus the Agent the plan fixtures assign a
+/// task to. The durable-layer projection is `db_at`'s half; a plan fixture needs
+/// the graph without any durable rows so the whole-model spec lint is clean.
+fn code_db_at(dir: &Path) {
     let mut g = Graph::default();
     g.nodes.insert(
         "github.com/x/y".to_string(),
@@ -105,6 +144,22 @@ fn db_at(dir: &Path) {
         "/abs/store.go".to_string(),
         "github.com/x/y.Store".to_string(),
     ));
+    // The Agent roster a plan task's `--assigned-to` validates against.
+    g.nodes.insert(
+        "agent.implementer".to_string(),
+        Node {
+            kind: NodeKind::Agent,
+            location: Some(Location {
+                path: ".opencode/agents/implementer.md".into(),
+                start: 0,
+                end: 10,
+                start_line: 1,
+                end_line: 10,
+            }),
+            code_type: "docs".to_string(),
+            ..Node::default()
+        },
+    );
 
     let ldir = dir.join("apg").join(specs::TRANS).join("load");
     std::fs::create_dir_all(&ldir).unwrap();
@@ -114,6 +169,12 @@ fn db_at(dir: &Path) {
     load::copy_from(&conn, &ldir).unwrap();
     drop(conn);
     drop(db);
+}
+
+/// Builds the fixture's database at `dir/apg/.trans/db.lbug` from its load
+/// files, then projects the authored node files into it (used by `fixture`).
+fn db_at(dir: &Path) {
+    code_db_at(dir);
 
     // The durable layer nodes the review fixtures resolve against are REAL
     // `apg/layers/**` node files, not DB-only graph rows: the DB must carry the
@@ -567,6 +628,409 @@ mod e2e {
                     if from == "foo/feedback-1" && to == "implementation.note.design"
             )),
             "the note review must land in the implementation tier mirror"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// Feedback on a plan phase and on a task lives in the plans-tier companion
+    /// `.trans/plans/<project>.jsonl` — never in the split store's bucket files
+    /// — and survives the store's own rewrites: it loads back through
+    /// `load_store` beside the phases and tasks, a store write leaves the
+    /// companion byte-identical (change-only) with no duplicate, the verify gate
+    /// still reports it unresolved, and `apg plan rm phase` deletes the item
+    /// whose target departed while the surviving phase's item stays. A review
+    /// recorded before a task status flip stays valid (the phase revision
+    /// covers no task status) and is invalidated by a task-definition edit.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn plan_feedback_lives_in_the_companion_across_store_writes() {
+        use apg::plan_cmd::status::{phase_review_revision, plan_review_at};
+        use apg::plan_cmd::store::{load_store, save_store};
+        use apg::plan_cmd::verify::plan_verify_at;
+
+        let (apg_root, repo, wt) = plan_fixture("plan-feedback");
+
+        // Two phases with a task each: phase 1 is the target that departs, phase
+        // 2 survives. The store write projects them so a review resolves.
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D1".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".to_string(),
+                title: "T1".to_string(),
+                status: String::new(),
+            },
+            Record::AssignedTo {
+                from: "foo/plan.phase-01.task-1".to_string(),
+                to: "agent.implementer".to_string(),
+            },
+            Record::ModuleModify {
+                from: "foo/plan.phase-01.task-1".to_string(),
+                to: "github.com/x/y".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".to_string(),
+                number: 2,
+                title: "P2".to_string(),
+                deliverable: "D2".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-02.task-1".to_string(),
+                title: "T2".to_string(),
+                status: String::new(),
+            },
+            Record::AssignedTo {
+                from: "foo/plan.phase-02.task-1".to_string(),
+                to: "agent.implementer".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-02".to_string(),
+                to: "foo/plan.phase-02.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        save_store(&apg_root, "foo", &records).unwrap();
+
+        let store_dir = specs::plan_store_dir(&apg_root);
+        let companion = specs::plan_jsonl_path(&apg_root, "foo");
+        assert!(
+            store_dir.join("phase-1.jsonl").exists(),
+            "the phase bucket must exist"
+        );
+        assert!(
+            store_dir.join("tasks-1.jsonl").exists(),
+            "the task bucket must exist"
+        );
+        assert!(!companion.exists(), "the plans-tier companion starts empty");
+
+        // One review per target: phase 1, its task, and the surviving phase 2.
+        for (target, body) in [
+            ("foo/plan.phase-01", "phase-one review"),
+            ("foo/plan.phase-01.task-1", "task review"),
+            ("foo/plan.phase-02", "phase-two review"),
+        ] {
+            let p = parse_args(&[target.to_string(), "--body".to_string(), body.to_string()]);
+            apply_review_add(&apg_root, &p).unwrap();
+        }
+
+        // Every Feedback + Reviews pair lands in the plans-tier companion, and
+        // the store's bucket files carry neither half.
+        let companion_recs = specs::read_jsonl::<Record>(&companion).unwrap();
+        for (feedback, target) in [
+            ("foo/feedback-1", "foo/plan.phase-01"),
+            ("foo/feedback-2", "foo/plan.phase-01.task-1"),
+            ("foo/feedback-3", "foo/plan.phase-02"),
+        ] {
+            assert!(
+                companion_recs.iter().any(|r| matches!(
+                    r,
+                    Record::Feedback { fqn, .. } if fqn == feedback
+                )),
+                "{feedback} must land in the plans-tier companion"
+            );
+            assert!(
+                companion_recs.iter().any(|r| matches!(
+                    r,
+                    Record::Reviews { from, to } if from == feedback && to == target
+                )),
+                "{feedback}'s Reviews edge to {target} must land beside it"
+            );
+        }
+        for path in specs::jsonl_files(&store_dir) {
+            let bucket = specs::read_jsonl::<Record>(&path).unwrap();
+            assert!(
+                !bucket
+                    .iter()
+                    .any(|r| matches!(r, Record::Feedback { .. } | Record::Reviews { .. })),
+                "the store bucket {} must never carry plan feedback",
+                path.display()
+            );
+        }
+
+        // `load_store` returns the feedback beside the store's phases and tasks.
+        let loaded = load_store(&apg_root, "foo").unwrap();
+        for phase in [1u32, 2] {
+            assert!(
+                loaded
+                    .iter()
+                    .any(|r| matches!(r, Record::PlanPhase { number, .. } if *number == phase)),
+                "phase {phase} must load from the store"
+            );
+        }
+        for (task, title) in [
+            ("foo/plan.phase-01.task-1", "T1"),
+            ("foo/plan.phase-02.task-1", "T2"),
+        ] {
+            assert!(
+                loaded.iter().any(|r| matches!(
+                    r,
+                    Record::Task { fqn, title: t, status, .. }
+                        if fqn == task && t == title && status == "pending"
+                )),
+                "task {task} must load from the store with its definition"
+            );
+        }
+        assert_eq!(
+            loaded
+                .iter()
+                .filter(|r| matches!(r, Record::Feedback { .. }))
+                .count(),
+            3,
+            "all three Feedback records must load beside the store"
+        );
+        assert_eq!(
+            loaded
+                .iter()
+                .filter(|r| matches!(r, Record::Reviews { .. }))
+                .count(),
+            3,
+            "all three Reviews edges must load beside the store"
+        );
+
+        // Each Reviews edge resolves to its plan target in the branch DB.
+        {
+            let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+            for (feedback, target) in [
+                ("foo/feedback-1", "foo/plan.phase-01"),
+                ("foo/feedback-2", "foo/plan.phase-01.task-1"),
+                ("foo/feedback-3", "foo/plan.phase-02"),
+            ] {
+                let out = db
+                    .conn()
+                    .unwrap()
+                    .query(&format!(
+                        "MATCH (:Feedback {{fqn: '{feedback}'}})-[:Reviews]->(n) RETURN n.fqn"
+                    ))
+                    .unwrap()
+                    .to_string();
+                assert!(
+                    out.contains(target),
+                    "{feedback}'s Reviews edge must resolve to {target}: {out}"
+                );
+            }
+        }
+
+        // A store rewrite — a second task added to phase 1 through `apg plan
+        // add` — leaves the companion byte-identical and repeats no record.
+        let companion_bytes = std::fs::read(&companion).unwrap();
+        let added = spawn_apg(
+            &[
+                "plan",
+                "add",
+                "foo",
+                "task",
+                "1",
+                "2",
+                "--title",
+                "T1b",
+                "--assigned-to",
+                "agent.implementer",
+            ],
+            &wt,
+        );
+        assert!(
+            added.status.success(),
+            "{}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        assert_eq!(
+            std::fs::read(&companion).unwrap(),
+            companion_bytes,
+            "an unrelated store write must leave the companion byte-identical"
+        );
+        let reloaded = load_store(&apg_root, "foo").unwrap();
+        assert_eq!(
+            reloaded
+                .iter()
+                .filter(|r| matches!(r, Record::Feedback { .. }))
+                .count(),
+            3,
+            "the store rewrite must not duplicate the companion's Feedback records"
+        );
+        assert_eq!(
+            reloaded
+                .iter()
+                .filter(|r| matches!(r, Record::Reviews { .. }))
+                .count(),
+            3,
+            "the store rewrite must not duplicate the companion's Reviews edges"
+        );
+        assert!(
+            reloaded.iter().any(|r| matches!(
+                r,
+                Record::Task { fqn, title, .. }
+                    if fqn == "foo/plan.phase-01.task-2" && title == "T1b"
+            )),
+            "the added task must land in the store"
+        );
+
+        // The verify gate still sees all three as unresolved feedback.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
+        plan_review_at(&apg_root, "foo", 2).unwrap();
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err().to_string();
+        assert!(
+            err.contains(
+                "unresolved review feedback: foo/feedback-1, foo/feedback-2, foo/feedback-3"
+            ),
+            "the verify gate must see the companion's unresolved feedback: {err}"
+        );
+
+        // Removing phase 1 cascades its tasks and deletes the feedback whose
+        // target departed; the item on the surviving phase stays.
+        let removed = spawn_apg(&["plan", "rm", "foo", "phase", "1", "--force"], &wt);
+        assert!(
+            removed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&removed.stderr)
+        );
+        assert!(
+            !store_dir.join("phase-1.jsonl").exists(),
+            "the removed phase's file must be deleted"
+        );
+        assert!(
+            !store_dir.join("tasks-1.jsonl").exists(),
+            "the removed phase's task file must be deleted"
+        );
+        assert!(
+            store_dir.join("phase-2.jsonl").exists(),
+            "the surviving phase's file must stay"
+        );
+        let companion_recs = specs::read_jsonl::<Record>(&companion).unwrap();
+        assert!(
+            !companion_recs.iter().any(|r| matches!(
+                r,
+                Record::Feedback { fqn, .. }
+                    if fqn == "foo/feedback-1" || fqn == "foo/feedback-2"
+            )),
+            "feedback on the departed phase and its task must be deleted"
+        );
+        assert!(
+            companion_recs.iter().any(|r| matches!(
+                r,
+                Record::Feedback { fqn, .. } if fqn == "foo/feedback-3"
+            )),
+            "feedback on the surviving phase must stay"
+        );
+        assert!(
+            companion_recs.iter().any(|r| matches!(
+                r,
+                Record::Reviews { from, to }
+                    if from == "foo/feedback-3" && to == "foo/plan.phase-02"
+            )),
+            "the surviving feedback keeps its Reviews edge"
+        );
+        let surviving = load_store(&apg_root, "foo").unwrap();
+        assert!(
+            !surviving.iter().any(|r| matches!(
+                r,
+                Record::Task { fqn, .. }
+                    if fqn == "foo/plan.phase-01.task-1" || fqn == "foo/plan.phase-01.task-2"
+            )),
+            "the departed phase's tasks must be gone from the store read"
+        );
+        assert!(
+            !surviving.iter().any(|r| matches!(
+                r,
+                Record::Feedback { fqn, .. }
+                    if fqn == "foo/feedback-1" || fqn == "foo/feedback-2"
+            )),
+            "the departed feedback must be gone from the store read"
+        );
+
+        // A review recorded before a task status flip stays valid: the phase
+        // revision covers no task status, so only a definition edit moves it.
+        let revision = plan_review_at(&apg_root, "foo", 2).unwrap();
+        assert_eq!(
+            phase_review_revision(&load_store(&apg_root, "foo").unwrap(), 2),
+            revision,
+            "the recorded revision must be the one the phase's records derive"
+        );
+        let done = spawn_apg(&["plan", "done", "foo", "foo/plan.phase-02.task-1"], &wt);
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        let flipped = load_store(&apg_root, "foo").unwrap();
+        assert!(
+            flipped.iter().any(|r| matches!(
+                r,
+                Record::Task { fqn, status, .. }
+                    if fqn == "foo/plan.phase-02.task-1" && status == "done"
+            )),
+            "the status flip must land in progress.jsonl's fold"
+        );
+        assert_eq!(
+            phase_review_revision(&flipped, 2),
+            revision,
+            "a task status flip must not move the phase review revision"
+        );
+        assert!(
+            flipped.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase { number: 2, reviewed_revision, .. }
+                    if reviewed_revision.as_deref() == Some(revision.as_str())
+            )),
+            "the recorded green review stays at its revision"
+        );
+        let companion_before_edits = std::fs::read(&companion).unwrap();
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err().to_string();
+        assert!(
+            err.contains("unresolved review feedback: foo/feedback-3"),
+            "the status flip must not stale the phase review: {err}"
+        );
+        assert!(
+            !err.contains("review is stale"),
+            "the status flip must not stale the phase review: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&companion).unwrap(),
+            companion_before_edits,
+            "a status flip must not touch the companion"
+        );
+
+        // A task-definition edit moves the revision: the recorded review is
+        // stale, while the companion stays untouched by the store write.
+        let retitled = spawn_apg(
+            &["plan", "update", "foo", "task", "2", "1", "--title", "T2b"],
+            &wt,
+        );
+        assert!(
+            retitled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&retitled.stderr)
+        );
+        let edited = load_store(&apg_root, "foo").unwrap();
+        assert_ne!(
+            phase_review_revision(&edited, 2),
+            revision,
+            "a task-definition edit must move the phase review revision"
+        );
+        assert_eq!(
+            std::fs::read(&companion).unwrap(),
+            companion_before_edits,
+            "a definition edit must not touch the companion either"
+        );
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err().to_string();
+        assert!(
+            err.contains("phase 2's review is stale"),
+            "a task-definition edit must invalidate the recorded review: {err}"
         );
 
         testutil::remove(&repo);

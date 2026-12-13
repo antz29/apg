@@ -654,7 +654,7 @@ project prefix. Six layers:
 | `solution` | `system`, `container` (app/service/db/queue), `component`, `person`, `role` (requires `applies-to` container/component/both), `constraint` |
 | `implementation` | `note`, `constraint` (attach-only — a note attaches only to implementation-layer code and its `details` edge names exactly one code FQN) |
 | `global` | `constraint` (the laws) |
-| `plans` (transient) | `PlanPhase`, `Task`, planned Implementation nodes — `.trans/plans/` only |
+| `plans` (transient) | `PlanPhase`, `Task`, planned Implementation nodes — split across `apg/.trans/plan/` (`phase-<n>.jsonl`, `tasks-<n>.jsonl`, `planned.jsonl`, `progress.jsonl`); `.trans/plans/<project>.jsonl` is the feedback-only companion |
 
 Node files carry both halves of every edge (the out half in the source's file,
 the matching in half in the target's). Constraints are **prose** — the binary
@@ -746,8 +746,13 @@ node is real code, and the spine resolves straight through to it.
 
 ### Plans & feedback (transient)
 
-The plan serializes to the gitignored, branch-local
-`apg/.trans/plans/<project>.jsonl`; feedback lives in the `.trans/<tier>/`
+The plan lives in the gitignored, branch-local split store at
+`apg/.trans/plan/` — one per worktree, holding `phase-<n>.jsonl`,
+`tasks-<n>.jsonl`, `planned.jsonl` and `progress.jsonl`; its companion
+`.trans/plans/<project>.jsonl` carries feedback on plan targets only and is
+never the plan. A plan is implicit: born with the worktree and dead with its
+branch, with no plan-level `apg plan add` create and no plan-level
+`apg plan rm` removal. Feedback lives in the `.trans/<tier>/`
 mirrors (in the tier dir of the attached node). Both die with the branch —
 nothing is committed. A task's own properties are **title** and **status**;
 everything else about it is edges: exactly one **assigned-to** Agent, an

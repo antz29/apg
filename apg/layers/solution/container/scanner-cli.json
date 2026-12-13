@@ -361,6 +361,11 @@
       "kind": "contains",
       "target": "solution.component.worktree-content-identity",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.plan-store",
+      "properties": {}
     }
   ],
   "in": [

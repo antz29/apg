@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "plan-task",
-  "body": "One unit of plan work: the transient record whose properties are its title and status, bound to one Agent by assigned-to, to at most one Component by implements, and to the code it touches by per-kind operation edges.",
+  "body": "One unit of plan work: the record whose title is its definition and whose status is a progress record, bound to one Agent by assigned-to, one Component by implements, and the code it touches by per-kind operation edges.",
   "properties": {
     "kind": "entity"
   },

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "plan-task-field-set",
-  "body": "The property set of one plan task record: its title and its status alone, with the assigned Agent, the implemented Component, and every code target carried as edges.",
+  "body": "The property set of one plan task definition: its title alone, with its status carried by the progress records and its assigned Agent, implemented Component and code targets carried as edges.",
   "properties": {},
   "out": [],
   "in": [
