@@ -6,13 +6,15 @@
 //! [`fold`] is the pure deterministic fold that derives the audit state (valid
 //! stamps and open feedback) from the seq-ordered events, so there is no stored
 //! current-state record — the state is always recomputed from the log;
-//! [`serialise`] renders the log itself as JSONL for its durable record.
+//! [`gate`] is the verify gate: the required stamp-name set and the read-only sha
+//! comparison; [`serialise`] renders the log itself as JSONL for its durable record.
 //! [`identity::WorktreeContent`] is the worktree snapshot — the scan's one
 //! status collection plus its repository — a stamp's relevant set resolves
 //! against.
 
 pub mod event;
 pub mod fold;
+pub mod gate;
 pub mod grant;
 pub mod identity;
 pub mod issue;

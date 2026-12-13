@@ -291,11 +291,11 @@ fn db_at(dir: &Path) {
         },
     );
     g.nodes.insert(
-        "/abs/store.go".to_string(),
+        "src/store.go".to_string(),
         Node {
             kind: NodeKind::File,
             location: Some(Location {
-                path: "/abs/store.go".into(),
+                path: "src/store.go".into(),
                 start: 0,
                 end: 0,
                 start_line: 1,
@@ -310,7 +310,7 @@ fn db_at(dir: &Path) {
         Node {
             kind: NodeKind::Struct,
             location: Some(Location {
-                path: "/abs/store.go".into(),
+                path: "src/store.go".into(),
                 start: 0,
                 end: 40,
                 start_line: 1,
@@ -321,9 +321,9 @@ fn db_at(dir: &Path) {
         },
     );
     g.contains
-        .insert(("github.com/x/y".to_string(), "/abs/store.go".to_string()));
+        .insert(("github.com/x/y".to_string(), "src/store.go".to_string()));
     g.contains.insert((
-        "/abs/store.go".to_string(),
+        "src/store.go".to_string(),
         "github.com/x/y.Store".to_string(),
     ));
 
@@ -864,6 +864,7 @@ mod e2e {
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // Green: every planned node is realized, all feedback resolved.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         testutil::remove(&repo);
@@ -997,6 +998,7 @@ mod e2e {
         );
 
         // `plan verify` runs between writes against the committed database.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         plan_verify_at(&apg_root, "foo").unwrap();
 
         // A transient plan write is accepted by the stale gate and lands in the
@@ -2352,7 +2354,7 @@ mod e2e {
         // any record lands — both against another real node and against the
         // source itself.
         for (verb, to) in [
-            ("renames", "/abs/store.go"),
+            ("renames", "src/store.go"),
             ("moves", "github.com/x/y.Store"),
         ] {
             let err = plan_add_task_at(
@@ -3226,6 +3228,7 @@ mod e2e {
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // Every implemented-by FQN is touched -> the bridge is complete.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         testutil::remove(&repo);
@@ -3353,6 +3356,7 @@ mod e2e {
         });
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         testutil::remove(&repo);
@@ -3428,6 +3432,7 @@ mod e2e {
         // empty — is the delta.)
         let (apg_root, repo, _wt) = fixture("coverage-empty");
         let _path = write_plan(&apg_root);
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
         testutil::remove(&repo);
     }
@@ -3472,6 +3477,8 @@ mod e2e {
             });
         }
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
@@ -3546,6 +3553,7 @@ mod e2e {
         });
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         // Claim refusal: drop the touching task -> the branch-added claim is a
@@ -3566,21 +3574,25 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
-    // The whole-model durable-spec lint stage of plan verify: a branch whose
-    // durable model is genuinely lint-clean passes, while one cardinality gap
-    // in that same model refuses, naming `apg spec lint`.
+    // The stamp gate of plan verify: the aggregate required stamp-name set
+    // (each tier's lint/review pair, the global review when the branch's global
+    // delta is touched, and the plan boundary while a phase is open) must hold
+    // a present, current stamp. A branch carrying the cardinality-valid spine
+    // still refuses naming every missing name, passes once the aggregate stamps
+    // are issued, and refuses naming a name stale once the spec moves under it
+    // — the read-only gate that replaced the retired live spec-lint stage.
     // ------------------------------------------------------------------
 
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn verify_passes_a_clean_branch_under_the_spec_lint_gate() {
-        // The positive control for `plan_verify_at`'s whole-model lint stage:
+        // The positive control for `plan_verify_at`'s stamp gate:
         // `testutil::valid_model()` is the cardinality-valid spine the layers
         // unit tier pins, so a branch carrying it — plus the Satisfies records
-        // the change-set gate demands for its added requirements — passes. A
-        // single element flipped out of that same model (the Requirement's only
-        // Service `driven-by`) is refused naming `apg spec lint`, and restoring
-        // the model passes again.
+        // the change-set gate demands for its added requirements and the
+        // aggregate stamps `issue_plan_stamps` issues — passes. A spec edit
+        // after stamping moves the `lint:<tier>` content sha, so the same call
+        // refuses naming it stale until it is re-issued.
         let (apg_root, repo, wt) = fixture("verify-spec-lint");
         for node in testutil::valid_model() {
             layers::write_node(&apg_root, &node).unwrap();
@@ -3603,25 +3615,26 @@ mod e2e {
         }
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
-        // Positive (the subject): the sound branch clears the lint stage and
-        // every later gate.
+        // No `lint:<tier>` stamp exists yet: verify refuses, naming the tier
+        // among the missing required names with the issue hint.
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("required stamp evidence is incomplete"),
+            "{msg}"
+        );
+        assert!(msg.contains("missing:"), "{msg}");
+        assert!(msg.contains("lint:requirements"), "{msg}");
+
+        // The aggregate stamps clear the gate — the positive subject.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
-        // Minimal negative: drop refund's only Service `driven-by` from the same
-        // model — one whole-model cardinality gap, refused by the lint stage.
+        // Move the spec under its `lint:requirements` stamp: the recorded sha no
+        // longer recomputes, so verify names it stale with the re-issue hint.
         for mut node in testutil::valid_model() {
-            if node.layer == "domain" && node.node_type == "service" {
-                node.out.retain(|e| {
-                    !(e.kind == "driven-by" && e.target == "requirements.requirement.refund")
-                });
-            }
-            if node.layer == "requirements"
-                && node.node_type == "requirement"
-                && node.name == "refund"
-            {
-                node.in_edges.retain(|e| {
-                    !(e.kind == "driven-by" && e.source == "domain.service.place-order")
-                });
+            if node.layer == "requirements" && node.node_type == "requirement" {
+                node.body.push_str(" (edited after stamping)");
             }
             layers::write_node(&apg_root, &node).unwrap();
         }
@@ -3629,18 +3642,237 @@ mod e2e {
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
         let msg = format!("{err:#}");
-        assert!(msg.contains("apg spec lint"), "{msg}");
-        assert!(msg.contains("requirements.requirement.refund"), "{msg}");
-        assert!(msg.contains("driven-by"), "{msg}");
+        assert!(
+            msg.contains("stale (the content changed since the stamp was issued):"),
+            "{msg}"
+        );
+        assert!(msg.contains("lint:requirements"), "{msg}");
+        assert!(msg.contains("a stale stamp must be re-issued"), "{msg}");
 
-        // Restore: byte-identical to the committed branch again, so the same
-        // call passes — the flipped element alone caused the refusal.
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn verify_refuses_a_missing_required_stamp_naming_it() {
+        // No stamp has ever been issued: the one refusal names every missing
+        // required name, the plan boundary's own included, beside the hint.
+        let (apg_root, repo, _wt) = fixture("stamp-missing");
+        let _path = write_plan(&apg_root);
+
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("required stamp evidence is incomplete"),
+            "{msg}"
+        );
+        assert!(msg.contains("missing:"), "{msg}");
+        assert!(msg.contains("lint:requirements"), "{msg}");
+        assert!(msg.contains("review:plan-phase-1"), "{msg}");
+        assert!(
+            msg.contains("issue each required stamp with `apg stamp foo <name>`"),
+            "{msg}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn verify_refuses_a_stale_required_stamp_with_the_reissue_hint() {
+        // Correct stamps pass; a spec edit after they are issued leaves the
+        // recorded shas behind the working tree, so the refusal names the moved
+        // required name stale — never missing — and carries the re-issue hint.
+        let (apg_root, repo, wt) = fixture("stamp-stale");
         for node in testutil::valid_model() {
             layers::write_node(&apg_root, &node).unwrap();
         }
         reproject_layers(&apg_root);
+        let sha = wt_commit_paths(&wt, &["apg/layers"], "author the model");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
+
+        let mut records = bare_plan();
+        for req in [
+            "requirements.requirement.place-order",
+            "requirements.requirement.refund",
+        ] {
+            records.push(Record::Satisfies {
+                from: "foo/plan.phase-01".to_string(),
+                to: req.to_string(),
+            });
+        }
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
+
+        // Rewrite a domain node's body under its stamp: the domain tier's sha
+        // moves while every required name stays issued.
+        for mut node in testutil::valid_model() {
+            if node.layer == "domain" && node.node_type == "entity" {
+                node.body.push_str(" (edited after stamping)");
+            }
+            layers::write_node(&apg_root, &node).unwrap();
+        }
+        reproject_layers(&apg_root);
+        testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
+
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("stale (the content changed since the stamp was issued):"),
+            "{msg}"
+        );
+        assert!(msg.contains("review:domain"), "{msg}");
+        assert!(msg.contains("a stale stamp must be re-issued"), "{msg}");
+        assert!(!msg.contains("missing:"), "{msg}");
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn verify_drops_a_completed_phases_plan_stamp_from_the_required_set() {
+        // Two phases; complete phase 1. The required set the gate derives drops
+        // its `review:plan-phase-1` while the still-pending phase 2 keeps its own
+        // per-phase name beside the plan boundary's names.
+        let (apg_root, repo, _wt) = fixture("stamp-complete-drop");
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D1".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".to_string(),
+                number: 2,
+                title: "P2".to_string(),
+                deliverable: "D2".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".to_string(),
+                title: "T1".to_string(),
+                status: "pending".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+
+        plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
+        plan_complete_at(&apg_root, "foo", 1).unwrap();
+        // Completing the phase flips its durable status, so its recorded review
+        // is stale; re-review it before verify.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
+
+        // The helper derives the set through the gate's own
+        // `required_stamp_names`: exactly the reduced set is issued.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let store = apg::artifacts::stamp::store::StampStore::open(&apg_root)
+            .unwrap()
+            .expect("the helper must create the stamp log");
+        let names: Vec<String> = store
+            .events::<apg::artifacts::stamp::event::StampEvent>()
+            .unwrap()
+            .into_iter()
+            .filter_map(|(_, event)| match event {
+                apg::artifacts::stamp::event::StampEvent::StampIssued { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !names.iter().any(|name| name == "review:plan-phase-1"),
+            "a completed phase contributes no per-phase name: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "review:plan-phase-2"),
+            "the remaining phase keeps its live name: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "review:plan-skeleton"),
+            "the plan boundary stays required while a phase is open: {names:?}"
+        );
+
+        // The reduced set is sufficient: verify is green.
+        assert!(plan_verify_at(&apg_root, "foo").is_ok());
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn verify_appends_no_stamp_event_and_leaves_open_feedback_untouched() {
+        let (apg_root, repo, _wt) = fixture("stamp-read-only");
+        let _path = write_plan(&apg_root);
+
+        let event_count = |apg_root: &Path| -> usize {
+            apg::artifacts::stamp::store::StampStore::open(apg_root)
+                .unwrap()
+                .map(|store| {
+                    store
+                        .events::<apg::artifacts::stamp::event::StampEvent>()
+                        .unwrap()
+                        .len()
+                })
+                .unwrap_or(0)
+        };
+
+        // A refusing verify (no stamp issued yet) appends no stamp event.
+        let before_refusal = event_count(&apg_root);
+        assert!(plan_verify_at(&apg_root, "foo").is_err());
+        assert_eq!(event_count(&apg_root), before_refusal);
+
+        // The aggregate stamps are the fixture's one write; a passing verify
+        // appends no event either.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let before_pass = event_count(&apg_root);
+        assert!(plan_verify_at(&apg_root, "foo").is_ok());
+        assert_eq!(event_count(&apg_root), before_pass);
+
+        // An open Feedback refuses verify, and the refusal leaves the item open
+        // and the plan store byte-identical.
+        let mut records = load_plan(&apg_root, "foo").unwrap();
+        records.push(Record::Feedback {
+            fqn: "foo/feedback-1".to_string(),
+            body: "open".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        });
+        records.push(Record::Reviews {
+            from: "foo/feedback-1".to_string(),
+            to: "foo/plan.phase-01".to_string(),
+        });
+        write_through(&apg_root, "foo", &records).unwrap();
+        let snapshot = store_snapshot(&apg_root);
+        let before_open_refusal = event_count(&apg_root);
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("unresolved review feedback"), "{msg}");
+        assert!(msg.contains("foo/feedback-1"), "{msg}");
+        assert_eq!(event_count(&apg_root), before_open_refusal);
+        assert_eq!(
+            store_snapshot(&apg_root),
+            snapshot,
+            "verify must not rewrite the plan store"
+        );
+        let after = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            after.iter().any(|r| matches!(
+                r,
+                Record::Feedback { fqn, status, .. } if fqn == "foo/feedback-1" && status == "open"
+            )),
+            "verify must leave the open Feedback state unchanged"
+        );
 
         testutil::remove(&repo);
     }
@@ -3741,6 +3973,7 @@ mod e2e {
 
         // The branch claim is covered and the post-cut `main`-only node is NOT
         // in the merge-base delta -> green.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         // Sanity: drop the branch touch -> ONLY the branch claim is a gap; the
@@ -3907,6 +4140,7 @@ mod e2e {
             }
         }
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         testutil::remove(&repo);
@@ -3994,6 +4228,7 @@ mod e2e {
 
         // Every branch-delta solution node's every implemented-by FQN is
         // touched -> green.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
 
         testutil::remove(&repo);
@@ -4208,6 +4443,7 @@ mod e2e {
         });
         records.extend(task_recs("module", "deletes", "github.com/x/y", ""));
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
         testutil::remove(&repo);
 
@@ -4287,6 +4523,7 @@ mod e2e {
             to: "github.com/x/y.Store".to_string(),
         });
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
         testutil::remove(&repo);
     }
@@ -4485,6 +4722,7 @@ mod e2e {
             })
             .collect();
         artifacts::write_jsonl_and_reingest(&apg_root, &mirror, "foo", &resolved).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(
             plan_verify_at(&apg_root, "foo").is_ok(),
             "verify must pass once every tier-mirror Feedback is resolved"
@@ -4529,6 +4767,7 @@ mod e2e {
             )),
             "the deleted feedback's Reviews edge must be gone too"
         );
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(
             plan_verify_at(&apg_root, "foo").is_ok(),
             "verify must pass once the cascade left no feedback outstanding"
@@ -4564,6 +4803,7 @@ mod e2e {
 
         apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-kept", "foo", "resolved", None)
             .unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(
             plan_verify_at(&apg_root, "foo").is_ok(),
             "verify must pass once the retained item is resolved"
@@ -7126,6 +7366,7 @@ mod e2e {
 
         // GREEN: the bare authored planned node is satisfied by the rooted
         // scanned node (`realization_candidates`' `<root>.<identity>` variant).
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
         assert!(
             plan_verify_at(&apg_root, "demo").is_ok(),
             "the gate must realize the separate crate's planned function"
@@ -7190,6 +7431,7 @@ mod e2e {
             ),
             "the fixture records a fresh scan"
         );
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(
             plan_verify_at(&apg_root, "foo").is_ok(),
             "a fresh branch graph is not refused"
@@ -7485,6 +7727,7 @@ mod e2e {
         );
         drop(db);
 
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
         assert!(
             plan_verify_at(&apg_root, "demo").is_ok(),
             "a licensed planned-node modify passes once the planned node is realized"
@@ -7506,6 +7749,7 @@ mod e2e {
         let (apg_root, repo, _wt) = fixture("verify-readonly-contended");
 
         write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         // READ-ONLY PROOF: hold a read-only handle in this process, then verify.
         // Verify's own branch handle must be the read-only class and coexist
@@ -7605,6 +7849,9 @@ mod e2e {
         // fixture.
         let mut guard = ScratchGuard::new(repo);
         write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
+        // The plan does not move during the soak: one issuance covers every
+        // round's verify.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(
             matches!(
                 apg::git::freshness_snapshot(&apg_root),
@@ -7819,7 +8066,9 @@ mod e2e {
         assert_eq!(status.as_deref(), Some("green"));
         assert_eq!(revision, Some(phase_review_revision(&reviewed, 1)));
 
-        // Every phase green for its current revision: verify passes end to end.
+        // Every phase green for its current revision: the aggregate stamps
+        // clear the stamp gate and verify passes end to end.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
         assert!(
             out.status.success(),
@@ -7862,6 +8111,8 @@ mod e2e {
             "re-review: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        // The re-review moved the plan store under the plan stamps.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
         assert!(
             out.status.success(),
@@ -8276,6 +8527,9 @@ mod e2e {
             recorded,
             "a task status must not move the reviewed revision"
         );
+        // A status flip moves `progress.jsonl` only, not plan content, so the
+        // plan stamps issued for the review stay current.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
         assert!(
             out.status.success(),

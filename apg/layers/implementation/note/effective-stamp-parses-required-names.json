@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "effective-stamp-parses-required-names",
+  "body": "The effective-stamp lookup parses every required rendered name, so a required-name key outside `parse_name`'s vocabulary would hard-error the gate rather than report that name missing. Every name is built by `required_stamp_names`, so the parse cannot fail today; revisit if the required set ever gains an externally supplied spelling.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.gate.effective_stamp",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

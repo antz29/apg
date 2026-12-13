@@ -1,0 +1,46 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "stamp-gate",
+  "body": "The deterministic boundary gate derives a boundary's required stamp-name set from the plan's phase states and the branch delta and refuses on any missing or stale name or open Feedback.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-gate-passes-on-valid-required-stamps",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-gate-requires-the-plan-boundary-names",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-gate-requires-a-remaining-phases-plan-names",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-gate-requires-the-spec-tier-names",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-gate-refuses-through-both-entry-points",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.plan-verification",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.stamp-gate",
+      "properties": {}
+    }
+  ]
+}

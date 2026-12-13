@@ -366,6 +366,11 @@
       "kind": "contains",
       "target": "solution.component.plan-store",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.stamp-gate",
+      "properties": {}
     }
   ],
   "in": [

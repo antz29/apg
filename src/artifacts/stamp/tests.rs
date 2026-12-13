@@ -118,9 +118,11 @@ mod unit {
 
     use crate::layers::Layer;
 
+    use super::super::fold::fold_events;
+    use super::super::gate::{effective_stamp, required_stamp_names};
     use super::super::identity::merge_tracked_paths;
     use super::super::relevant_set::{
-        StampName, layers, plan_definition_text, plan_touched_files, relevant_paths,
+        StampName, layers, parse_name, plan_definition_text, plan_touched_files, relevant_paths,
         relevant_prefixes,
     };
     use super::super::sha::content_sha;
@@ -522,6 +524,213 @@ mod unit {
         assert_eq!(
             keys, reviewers,
             "the grant table's signers and the shipped reviewer agents diverged"
+        );
+    }
+
+    /// While any phase is not `done`, the required set is the six tier names plus
+    /// the whole plan boundary: skeleton, holistic and one name per phase.
+    #[test]
+    fn required_names_list_every_tier_and_plan_boundary_while_phases_remain() {
+        let records = [
+            phase("demo", 1, "pending", None),
+            phase("demo", 2, "pending", None),
+            phase("demo", 3, "pending", None),
+        ];
+
+        let names = required_stamp_names(&records, false);
+
+        assert_eq!(
+            names.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "lint:domain",
+                "lint:requirements",
+                "lint:solution",
+                "review:domain",
+                "review:plan-holistic",
+                "review:plan-phase-1",
+                "review:plan-phase-2",
+                "review:plan-phase-3",
+                "review:plan-skeleton",
+                "review:requirements",
+                "review:solution",
+            ]
+        );
+    }
+
+    /// A `done` phase contributes no per-phase name while the remaining phases
+    /// and both whole-plan names still do.
+    #[test]
+    fn a_completed_phase_drops_only_its_own_per_phase_name() {
+        let records = [
+            phase("demo", 1, "done", None),
+            phase("demo", 2, "pending", None),
+            phase("demo", 3, "pending", None),
+        ];
+
+        let names = required_stamp_names(&records, false);
+
+        assert!(!names.contains_key("review:plan-phase-1"));
+        for rendered in [
+            "review:plan-phase-2",
+            "review:plan-phase-3",
+            "review:plan-holistic",
+            "review:plan-skeleton",
+        ] {
+            assert!(names.contains_key(rendered), "{rendered} dropped");
+        }
+    }
+
+    /// Once every phase is `done` the whole plan boundary drops out, leaving the
+    /// six tier names alone.
+    #[test]
+    fn every_phase_done_leaves_only_the_tier_names() {
+        let records = [
+            phase("demo", 1, "done", None),
+            phase("demo", 2, "done", None),
+        ];
+
+        let names = required_stamp_names(&records, false);
+
+        assert_eq!(
+            names.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "lint:domain",
+                "lint:requirements",
+                "lint:solution",
+                "review:domain",
+                "review:requirements",
+                "review:solution",
+            ]
+        );
+    }
+
+    /// `review:global` tracks the flag exactly — present when the global layer
+    /// moved, absent when it did not — in both a live and a complete plan.
+    #[test]
+    fn review_global_is_exactly_the_global_touched_flag() {
+        let live = [phase("demo", 1, "pending", None)];
+        let complete = [phase("demo", 1, "done", None)];
+
+        for records in [live.as_slice(), complete.as_slice()] {
+            assert!(
+                required_stamp_names(records, true).contains_key("review:global"),
+                "touched plan omitted review:global"
+            );
+            assert!(
+                !required_stamp_names(records, false).contains_key("review:global"),
+                "untouched plan required review:global"
+            );
+        }
+    }
+
+    /// With no phase records there is no plan boundary at all: only the six tier
+    /// names, plus `review:global` when the flag is set.
+    #[test]
+    fn no_phase_records_yields_only_the_tier_names() {
+        let names = required_stamp_names(&[], false);
+
+        assert_eq!(
+            names.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "lint:domain",
+                "lint:requirements",
+                "lint:solution",
+                "review:domain",
+                "review:requirements",
+                "review:solution",
+            ]
+        );
+        assert!(!names.keys().any(|name| name.starts_with("review:plan-")));
+
+        let touched = required_stamp_names(&[], true);
+        assert!(touched.contains_key("review:global"));
+        assert_eq!(touched.len(), names.len() + 1);
+    }
+
+    /// The map is deterministic and self-consistent: iteration is ascending
+    /// rendered order, every key is the exact spelling `parse_name` accepts, and
+    /// the value it carries is the `StampName` `parse_name` yields for that key.
+    #[test]
+    fn required_names_are_sorted_parseable_and_round_trip_through_parse_name() {
+        let records = [
+            phase("demo", 10, "pending", None),
+            phase("demo", 2, "pending", None),
+        ];
+
+        let names = required_stamp_names(&records, true);
+        let rendered: Vec<&str> = names.keys().map(String::as_str).collect();
+
+        let mut sorted = rendered.clone();
+        sorted.sort_unstable();
+        assert_eq!(rendered, sorted, "the map iterates out of rendered order");
+
+        for (name, stamp) in &names {
+            let (parsed, kind) = parse_name(name)
+                .unwrap_or_else(|e| panic!("required name `{name}` did not parse: {e}"));
+            assert_eq!(parsed, *stamp, "`{name}` carried a different StampName");
+            assert_eq!(
+                Some(kind),
+                name.split_once(':').map(|(kind, _)| kind),
+                "`{name}` parsed under a kind its spelling does not carry"
+            );
+        }
+    }
+
+    /// The empty-log pure half: the fold holds no stamps, so every required name
+    /// is missing — the absent-log `gate_refusal` path, minus the I/O.
+    #[test]
+    fn an_empty_log_leaves_every_required_name_missing() {
+        let state = fold_events(&[]);
+        assert!(state.stamps.is_empty());
+
+        let required = required_stamp_names(&[phase("demo", 1, "pending", None)], true);
+        assert!(!required.is_empty());
+        assert!(
+            required.keys().all(|name| !state.stamps.contains_key(name)),
+            "an empty log reported a required name as stamped"
+        );
+    }
+
+    /// A required name is matched by its parsed `(StampName, kind)` identity, not
+    /// its rendered spelling: a padded `review:plan-phase-01` recorded event
+    /// satisfies the canonical `review:plan-phase-1` requirement, and a later
+    /// canonical event supersedes the earlier padded one by seq.
+    #[test]
+    fn required_stamp_matches_across_accepted_spellings_and_takes_the_highest_seq() {
+        let events = [
+            (
+                1,
+                StampEvent::StampIssued {
+                    sha: "padded".into(),
+                    name: "review:plan-phase-01".into(),
+                    signer: "alice".into(),
+                },
+            ),
+            (
+                2,
+                StampEvent::StampIssued {
+                    sha: "canonical".into(),
+                    name: "review:plan-phase-1".into(),
+                    signer: "bob".into(),
+                },
+            ),
+        ];
+        let required = (StampName::PlanPhase(1), "review");
+
+        assert_eq!(
+            effective_stamp(&events, required),
+            Some("canonical"),
+            "a later canonical event did not supersede the earlier padded one"
+        );
+        assert_eq!(
+            effective_stamp(&events[..1], required),
+            Some("padded"),
+            "the padded spelling did not satisfy the canonical requirement"
+        );
+        assert_eq!(
+            effective_stamp(&events, (StampName::PlanPhase(1), "lint")),
+            None,
+            "an event under another kind satisfied the requirement"
         );
     }
 }

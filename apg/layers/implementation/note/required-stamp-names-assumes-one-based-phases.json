@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "required-stamp-names-assumes-one-based-phases",
+  "body": "The required-name derivation renders the per-phase stamp name `review:plan-phase-<n>` from the plan store's phase number, which is 1-based; a phase numbered 0 would render `review:plan-phase-0`, which `parse_name` refuses. Upgrade this only if the plan store ever admits phase number 0.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.gate.required_stamp_names",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

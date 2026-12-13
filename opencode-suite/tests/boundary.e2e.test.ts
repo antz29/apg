@@ -670,6 +670,18 @@ test.skipIf(!enabled || !binary)(
         properties: { "applies-to": "component" },
         in: [{ kind: "is-role", source: "solution.component.sync-cmp" }],
       })
+      // The verify gate's `review:global` stamp is required whenever the
+      // branch's `apg/layers/global/**` delta is non-empty — and the merge-base
+      // here carries no durable spec at all, so the global-delta fail-safe counts
+      // the base as touched. `apg stamp` refuses a name whose own artifact layer
+      // is empty (`relevant_set::artifact_exists` reads `apg/layers/<layer>/`),
+      // so a durable global constraint must exist too.
+      writeSpecNode(apgRoot, {
+        layer: "global",
+        type: "constraint",
+        name: "sync-law",
+        body: "A project sync brings the branch current with the default branch without moving the default branch.",
+      })
       git(["add", "-A"], worktree)
       git(["commit", "-q", "-m", "add requirement spine"], worktree)
 
@@ -708,6 +720,38 @@ test.skipIf(!enabled || !binary)(
       // afterwards, so the revision stays current).
       const review = run(["plan", "review", project, "1"], worktree)
       if (review.exitCode !== 0) throw new Error(`plan review failed: ${review.stderr.toString()}`)
+
+      // `project sync`'s post-rebase re-verify (`src/project_cmd/sync.rs` calls
+      // `plan_verify_at` once the rebase moves the branch) runs the same stamp
+      // gate as `apg plan verify`, so every aggregate required name for this
+      // phase state must be issued in the worktree before the sync. The signer
+      // per name is fixed by the grant table (`src/artifacts/stamp/grant.rs`):
+      // each tier reviewer signs its own `lint:`/`review:` pair, the constraints
+      // reviewer signs `review:global`, and `plan-review` signs the plan bounds.
+      const requiredStamps: [string, string][] = [
+        ["lint:requirements", "requirements-reviewer"],
+        ["review:requirements", "requirements-reviewer"],
+        ["lint:domain", "domain-reviewer"],
+        ["review:domain", "domain-reviewer"],
+        ["lint:solution", "solution-reviewer"],
+        ["review:solution", "solution-reviewer"],
+        ["review:global", "constraints-reviewer"],
+        ["review:plan-skeleton", "plan-review"],
+        ["review:plan-holistic", "plan-review"],
+        ["review:plan-phase-1", "plan-review"],
+      ]
+      for (const [name, signer] of requiredStamps) {
+        const stamp = Bun.spawnSync({
+          cmd: [bin, "stamp", project, name],
+          cwd: worktree,
+          env: { ...env, APG_CALLER_AGENT: signer },
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+        if (stamp.exitCode !== 0) {
+          throw new Error(`stamp ${name} failed: ${stamp.stderr.toString()}`)
+        }
+      }
 
       // The branch gains a commit the default lacks, and the default then gains
       // one the branch lacks — a genuine behind-and-ahead rebase, not a

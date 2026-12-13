@@ -1,7 +1,6 @@
 //! The `apg plan verify` coherence gate: planned-node realization, resolved
-//! feedback, the branch's whole-model durable-spec lint, and change-set
-//! durable-spec delta coverage (the merge-base `implemented-by` delta plus the
-//! requirement-Satisfies gate).
+//! feedback, and change-set durable-spec delta coverage (the merge-base
+//! `implemented-by` delta plus the requirement-Satisfies gate).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,10 +19,6 @@ use super::{load_plan, project_apg_root, require_apg_root};
 /// - every phase carries a green review whose recorded revision equals the
 ///   phase's current content revision (a never-reviewed phase, or one edited
 ///   after its review, blocks verify — [`green_review_gate`]);
-/// - the branch's whole-model durable spec is error-clean under `apg spec lint`
-///   (its one blocking error list — the shared mechanical validators, R3/R4,
-///   note confinement, the body budget and the wording rule — must be empty;
-///   the stage runs before any branch-graph read — [`spec_lint_refusal`]);
 /// - every phase and the whole-plan review are green (all `Feedback` resolved);
 /// - change-set durable-spec delta coverage holds (SPEC §5, requirement
 ///   `plan-coverage-scoped-to-change-set-delta`): scoped to the branch's
@@ -209,37 +204,11 @@ pub(crate) fn green_review_gate(records: &[Record]) -> (Vec<u32>, Vec<u32>) {
     (unreviewed, stale)
 }
 
-/// The branch's whole-model durable-spec lint refusal text, pure — no I/O:
-/// `None` for an empty error list, otherwise the violations **sorted and
-/// deduplicated** (deterministic — never hash order) in one gate-ready message
-/// naming the `apg spec lint` subcommand.
-pub(crate) fn spec_lint_refusal_text(errors: Vec<String>) -> Option<String> {
-    let violations: BTreeSet<String> = errors.into_iter().collect();
-    if violations.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "the branch's durable spec does not pass `apg spec lint`: {}",
-        violations.into_iter().collect::<Vec<_>>().join("; ")
-    ))
-}
-
-/// The branch's whole-model durable-spec lint refusal, if any: [`None`] when
-/// [`crate::spec_lint::lint`] over the branch worktree's `apg/layers/**` reports
-/// no blocking error, otherwise [`spec_lint_refusal_text`]'s message. A
-/// node-read I/O failure propagates to the caller: a lint that cannot read the
-/// node files must block verify, never pass it.
-pub(crate) fn spec_lint_refusal(apg_root: &Path) -> anyhow::Result<Option<String>> {
-    Ok(spec_lint_refusal_text(crate::spec_lint::lint(
-        apg_root, None,
-    )?))
-}
-
 /// Core of `plan verify` — the coherence gate. Returns the merge handoff
 /// message on green, or errors listing every blocker (unreviewed or stale phase
-/// reviews, a whole-model durable-spec lint violation, unrealized planned
-/// nodes, unresolved feedback, unlicensed planned-node modifies, and the
-/// change-set delta's coverage gaps — uncovered `implemented-by` claims and
+/// reviews, unrealized planned nodes, unresolved feedback, missing or stale
+/// required stamps, unlicensed planned-node modifies, and the change-set
+/// delta's coverage gaps — uncovered `implemented-by` claims and
 /// `Satisfies`-less added-or-changed requirements).
 /// Guarded: refuses outside
 /// the project context and, from one freshness snapshot, against a stale branch
@@ -323,16 +292,6 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
         anyhow::bail!("phase review gate: {}", parts.join("; "));
     }
 
-    // 0b. The branch's whole-model durable spec must lint error-clean
-    // (`apg spec lint`'s one blocking error list: the shared mechanical
-    // validators, R3/R4, note confinement, the body budget and the wording
-    // rule). Early like the review gate above — it reads only `apg/layers/**`,
-    // so a spec-invalid branch never opens the branch DB and no completion
-    // write happens — and the phase-review gate keeps its precedence.
-    if let Some(refusal) = spec_lint_refusal(apg_root)? {
-        anyhow::bail!("verify coherence gate blocked: {refusal}");
-    }
-
     let db = artifacts::ArtifactDb::open_read_only(apg_root)?;
 
     // 1. Every planned Implementation node in the branch is realized: a scan
@@ -395,7 +354,33 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
         ));
     }
 
-    // 2b. A `modifies` of a still-planned Implementation node is licensed only
+    // 2b. Every required stamp name holds a present, current stamp: the stamp
+    // gate compares each name's effective `stamp-issued` against a fresh
+    // recomputation of the same content sha
+    // ([`crate::artifacts::stamp::gate::gate_refusal`]) and names every missing
+    // and every stale required name, each already sorted. Read-only — the gate
+    // opens the log read-only, so it issues no stamp, resolves no Feedback,
+    // appends no event and takes no write lock. Folded into the one refusal
+    // beside the open-Feedback arm.
+    let stamp_gate = crate::artifacts::stamp::gate::gate_refusal(apg_root, project, &records, &db)?;
+    if !stamp_gate.missing.is_empty() || !stamp_gate.stale.is_empty() {
+        let mut evidence: Vec<String> = Vec::new();
+        if !stamp_gate.missing.is_empty() {
+            evidence.push(format!("missing: {}", stamp_gate.missing.join(", ")));
+        }
+        if !stamp_gate.stale.is_empty() {
+            evidence.push(format!(
+                "stale (the content changed since the stamp was issued): {}",
+                stamp_gate.stale.join(", ")
+            ));
+        }
+        problems.push(format!(
+            "required stamp evidence is incomplete — {} — issue each required stamp with `apg stamp {project} <name>` (a stale stamp must be re-issued)",
+            evidence.join("; ")
+        ));
+    }
+
+    // 2c. A `modifies` of a still-planned Implementation node is licensed only
     // by another task's `creates` of the same FQN in a strictly earlier phase
     // (requirement `planned-node-modifies-is-licensed-by-an-earlier-creates`):
     // name every unlicensed planned-node modify.

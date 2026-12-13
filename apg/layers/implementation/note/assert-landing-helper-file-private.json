@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "assert-landing-helper-file-private",
+  "body": "The helper is file-private to tests/project_cmd_e2e.rs, so no other root e2e crate can prove landed-tree equality, and two crates have already worked around it: tests/backlog_e2e.rs's lifecycle merge asserts the single squashed commit's shape and the landed backlog item's content instead, leaving the merge-staged apg/logs/<project>.log unasserted there, and tests/ignore_scan_e2e.rs inlines a compact one-added-path delta check that duplicates this helper. Upgrade by moving the helper onto apg::testutil (or tests/common/mod.rs) in a planned task, which retires the inlined duplicate and lets every merge scenario pin the staged log the same way.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.assert_landing_equals_branch_tree_plus_log",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

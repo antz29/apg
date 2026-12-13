@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "stamp-gate-is-read-only",
+  "body": "The boundary gate is read-only: it issues no stamp, resolves no Feedback, and writes no durable state, so a gate run leaves the audit log and the plan store unchanged.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

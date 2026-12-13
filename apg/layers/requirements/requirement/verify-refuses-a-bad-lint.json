@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "verify-refuses-a-bad-lint",
-  "body": "The verify gate refuses a merge while the branch's whole durable model reports any deterministic lint violation, naming every violation once and the `apg spec lint` subcommand before the default branch or any completion write is touched.",
+  "body": "The plan verify gate's whole-model lint evidence is its required `lint:<tier>` stamps, each present and valid over its cumulative scope, while `apg spec lint` remains the live check a tier reviewer runs to earn them.",
   "properties": {},
   "out": [],
   "in": [

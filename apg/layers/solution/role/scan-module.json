@@ -367,6 +367,11 @@
       "kind": "is-role",
       "source": "solution.component.plan-store",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.stamp-gate",
+      "properties": {}
     }
   ]
 }

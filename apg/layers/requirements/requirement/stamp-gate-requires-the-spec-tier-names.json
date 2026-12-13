@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-gate-requires-the-spec-tier-names",
+  "body": "The aggregate gate requires `lint:` and `review:` for each of requirements, domain and solution, and `review:global` when the branch's merge-base delta touches `apg/layers/global/**`.",
+  "properties": {
+    "feature": "stamp-gate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-gate",
+      "properties": {}
+    }
+  ]
+}

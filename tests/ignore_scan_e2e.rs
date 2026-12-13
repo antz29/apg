@@ -13,7 +13,7 @@ mod common;
 use std::path::Path;
 
 use apg::testutil::fixture_db_config;
-use common::{ApgCommand, Repo, wt_commit_paths};
+use common::{ApgCommand, Repo, issue_plan_stamps, wt_commit_paths};
 
 /// The shared Go module line: one module, no dependencies, so no network.
 const GO_MOD: &str = "module scratch\n\ngo 1.21\n";
@@ -573,6 +573,12 @@ mod e2e {
             .cwd(&wt)
             .output();
         assert_ok(&review, "plan review");
+        // The verify half of `project merge` requires the aggregate stamp set
+        // the gate derives from this plan; the shared fixture helper issues
+        // every required name in the worktree's own apg root. No tier node and
+        // no `--satisfies`: a stamp needs none, and a seeded requirement would
+        // make the delta-coverage gate refuse this phase.
+        issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
 
         // Capture the default branch's pre-merge tip and the branch's tree
         // before the merge removes the worktree.
@@ -592,7 +598,8 @@ mod e2e {
 
         // The merge landed as exactly one squashed commit on main: a new commit
         // (never the branch tip) with a single parent — main's pre-merge tip —
-        // carrying the merged (branch) tree.
+        // carrying the merged (branch) tree plus the one rendered change-set log
+        // the merge stages into that same commit.
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         let landed = main_repo.head().unwrap().peel_to_commit().unwrap();
         assert_ne!(
@@ -615,10 +622,29 @@ mod e2e {
             pre_merge,
             "the single parent must be main's pre-merge tip"
         );
+        // The stamps this scenario issues leave the branch worktree's stamp log
+        // non-empty, so the merge stages its rendered form at
+        // `apg/logs/demo.log` beside the branch tree — the one added path.
+        let landing = main_repo
+            .diff_tree_to_tree(
+                Some(&main_repo.find_tree(branch_tree).unwrap()),
+                Some(&landed.tree().unwrap()),
+                None,
+            )
+            .unwrap();
+        let deltas: Vec<(git2::Delta, String)> = landing
+            .deltas()
+            .map(|d| {
+                (
+                    d.status(),
+                    d.new_file().path().unwrap().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
         assert_eq!(
-            landed.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+            deltas,
+            vec![(git2::Delta::Added, "apg/logs/demo.log".to_string())],
+            "the landed tree must equal the merged (branch) tree plus the staged change-set log"
         );
         assert!(
             !wt.exists(),

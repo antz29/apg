@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 
 /// The module/fqn namespace the payload fixtures use.
 const MOD: &str = "fixture.mod";
-const FILE: &str = "/abs/store.go";
+/// The synthetic scanned source path: repo-relative, as every `File` identity
+/// is — the stamp content fold resolves it through the git HEAD tree.
+const FILE: &str = "code/seed.go";
 /// The hermetic scan (`testutil::scan_checkout`, lang_switch `go`) roots the
 /// frontend-emitted module identity, so the canonical FQN of the fixture's
 /// scanned code is `go.fixture.mod.*` — the form every scanned-code
@@ -1100,6 +1102,48 @@ fn assert_project_gone(repo: &testutil::Repo, name: &str) {
     assert!(
         !repo.project_worktree_dir(name).exists(),
         "project `{name}` worktree dir must be removed"
+    );
+}
+
+/// Asserts `landed` is `branch`'s tree plus the one rendered change-set log the
+/// merge stages at `apg/logs/<project>.log`: every other entry carries the same
+/// blob at the same mode, so the landing is the squashed branch tree — never a
+/// tree of its own and never the default branch's.
+fn assert_landing_equals_branch_tree_plus_log(
+    landed: &git2::Tree<'_>,
+    branch: &git2::Tree<'_>,
+    project: &str,
+) {
+    let log_rel = format!("{}/logs/{project}.log", specs::LAYOUT);
+    assert!(
+        landed.get_path(Path::new(&log_rel)).is_ok(),
+        "the landing must stage the rendered change-set log at `{log_rel}`"
+    );
+    assert!(
+        branch.get_path(Path::new(&log_rel)).is_err(),
+        "the branch tip must not already carry the merge-staged log `{log_rel}`"
+    );
+    let entries = |tree: &git2::Tree<'_>| -> Vec<(String, git2::Oid, u32)> {
+        let mut entries = Vec::new();
+        tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+            if entry.kind() != Some(git2::ObjectType::Tree) {
+                entries.push((
+                    format!("{root}{}", entry.name().unwrap_or_default()),
+                    entry.id(),
+                    entry.filemode() as u32,
+                ));
+            }
+            0
+        })
+        .unwrap();
+        entries.retain(|(path, _, _)| path != &log_rel);
+        entries.sort();
+        entries
+    };
+    assert_eq!(
+        entries(landed),
+        entries(branch),
+        "the landed tree must equal the merged (branch) tree apart from the staged change-set log"
     );
 }
 
@@ -2387,6 +2431,7 @@ mod e2e {
         let foo_tree = foo_commit.tree_id();
 
         // verify passes: planned node realized, all feedback resolved.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // Merge from the main checkout: verify gate -> one squashed commit on
@@ -2420,10 +2465,10 @@ mod e2e {
             pre_merge,
             "the single parent must be main's pre-merge tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            foo_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(foo_tree).unwrap(),
+            "foo",
         );
         // The main checkout carries the merged content (the spec node file).
         assert!(
@@ -2732,6 +2777,7 @@ mod e2e {
 
         // 4. verify: the coherence gate passes green — no planned nodes, no
         // feedback, and derived solution coverage holds.
+        testutil::issue_plan_stamps(&wt_apg, "round-trip").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "round-trip").unwrap();
 
         // 5. merge from the main checkout: verify gate -> one squashed commit
@@ -2767,10 +2813,10 @@ mod e2e {
             pre_merge,
             "the single parent must be main's pre-merge tip"
         );
-        assert_eq!(
-            landed.tree_id(),
-            wt_tip.tree_id(),
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &landed.tree().unwrap(),
+            &main_repo.find_tree(wt_tip.tree_id()).unwrap(),
+            "round-trip",
         );
         assert!(
             repo.root
@@ -2812,13 +2858,18 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
-    // phase-1 task-5 (e2e): the whole-model durable-spec lint stage inside
-    // plan verify refuses a cardinality-invalid branch BEFORE merge strength
-    // and before the default branch or the backlog completion is written. The
-    // base is `testutil::valid_model()` — the cardinality-valid spine the
-    // positive control proves lint-clean — and the seeded violation is the ONE
-    // difference: `refund`'s only Service `driven-by` half-pair is dropped
-    // (both halves), so the Requirement is driven by no Service.
+    // phase-3 task-5 (e2e): the whole-model gate now runs as the stamp gate. The
+    // cardinality gap seeded below is still the subject, but verify reaches it
+    // only through its `lint:<tier>`/`review:<tier>` evidence: the base is
+    // `testutil::valid_model()` and the seeded violation is the ONE difference —
+    // `refund`'s only Service `driven-by` half-pair is dropped (both halves), so
+    // the Requirement is driven by no Service. With no stamp issued the merge
+    // refuses naming the missing `lint:domain` evidence; after every required
+    // stamp is issued and the domain tier is then reworded, the same merge
+    // refuses naming the now-stale domain-tier evidence (`lint:domain` and
+    // `review:domain`, plus the cumulative tiers and plan names that fold the
+    // domain layer). No live `apg spec lint` run is involved, so the seeded
+    // violation text never appears in either refusal.
     // ------------------------------------------------------------------
 
     #[test]
@@ -2878,7 +2929,7 @@ mod e2e {
         layers::write_project(&wt_apg, &changed, &[]).unwrap();
 
         // A minimal plan whose single phase is green-reviewed, clearing the
-        // review gate so the lint stage is the first blocker.
+        // review gate so the stamp stage is the first blocker.
         write_plan(
             &wt_apg,
             "spec-lint",
@@ -2923,55 +2974,80 @@ mod e2e {
             "project start claims the linked item into `doing`"
         );
 
-        // (1) The merge act refuses through the verify gate's lint stage.
+        // (1) No stamp was issued: the merge refuses at the verify gate's stamp
+        // arm, naming the missing required `lint:domain` evidence. The seeded
+        // whole-model gap is never reported — there is no live spec-lint run.
         let err =
             project_merge_at(&repo.apg_root(), "spec-lint", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
-
-        // (2) The refusal names the offending FQN, the rule, and the lint
-        // subcommand.
-        assert!(msg.contains("apg spec lint"), "{msg}");
-        assert!(msg.contains("requirements.requirement.refund"), "{msg}");
+        assert_eq!(
+            msg.matches("required stamp evidence is incomplete").count(),
+            1,
+            "one refusal header: {msg}"
+        );
+        assert!(msg.contains("missing: "), "{msg}");
         assert!(
-            msg.contains("Requirement `requirements.requirement.refund` is `driven-by` no Service"),
-            "{msg}"
+            msg.contains("lint:domain"),
+            "the refusal names the missing domain-tier evidence: {msg}"
         );
         assert!(
-            msg.contains(
-                "every Requirement is `driven-by` at least one Service (requirement coverage, SPEC §3.4)"
-            ),
-            "{msg}"
+            !msg.contains("apg spec lint") && !msg.contains("is `driven-by` no Service"),
+            "the refusal is the stamp gate, not a live spec-lint run: {msg}"
         );
 
-        // (3) The default branch's HEAD is unchanged by the attempt.
+        // (2) Every required stamp is issued over the seeded model (the gate's
+        // own derivation: the plan store plus the global-layer delta).
+        testutil::issue_plan_stamps(&wt_apg, "spec-lint").unwrap();
+
+        // (3) A model edit after stamping: reword the seeded domain Service, so
+        // the domain tier's content sha moves under the stamps just issued.
+        let mut edited = changed
+            .iter()
+            .find(|n| n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
+            .cloned()
+            .expect("the seeding loop must have touched the domain service");
+        edited.body = "Place an order, reworded after the stamps were issued.".to_string();
+        layers::write_project(&wt_apg, &[edited], &[]).unwrap();
+
+        // (4) The same merge now refuses on the stale domain evidence: a model
+        // edit after stamping is reached only through the tier evidence that
+        // folds it — `lint:domain` and `review:domain`, plus the cumulative
+        // solution tier and plan names that fold the domain layer too.
+        let err =
+            project_merge_at(&repo.apg_root(), "spec-lint", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert_eq!(
+            msg.matches("required stamp evidence is incomplete").count(),
+            1,
+            "one refusal header: {msg}"
+        );
+        assert!(
+            msg.contains("stale (the content changed since the stamp was issued): lint:domain"),
+            "the refusal opens its stale list with the domain-tier evidence: {msg}"
+        );
+        assert!(
+            msg.contains("review:domain"),
+            "the review half of the domain-tier evidence is stale too: {msg}"
+        );
+        assert!(
+            !msg.contains("missing: "),
+            "every required stamp is present after the issuance: {msg}"
+        );
+        assert!(
+            !msg.contains("apg spec lint") && !msg.contains("is `driven-by` no Service"),
+            "the refusal is the stamp gate, not a live spec-lint run: {msg}"
+        );
+
+        // (5) Neither refusal moved the default branch or landed the item.
         assert_eq!(
             main_repo.head().unwrap().peel_to_commit().unwrap().id(),
             main_tip_before,
-            "a spec-lint refusal must not move the default branch"
+            "a stamp-gate refusal must not move the default branch"
         );
-
-        // (4) The linked backlog item stays `doing` — merge completion never
-        // lands.
         assert_eq!(
             item_state(),
             apg::backlog::BacklogState::Doing,
-            "a spec-lint refusal must leave the linked item in `doing`"
-        );
-
-        // (5) One message set: the lint refusal (and its single violation) is
-        // reported exactly once, so no second refusal path lists a different
-        // violation set.
-        assert_eq!(
-            msg.matches("the branch's durable spec does not pass `apg spec lint`")
-                .count(),
-            1,
-            "{msg}"
-        );
-        assert_eq!(
-            msg.matches("Requirement `requirements.requirement.refund` is `driven-by` no Service")
-                .count(),
-            1,
-            "{msg}"
+            "a stamp-gate refusal must leave the linked item in `doing`"
         );
 
         // The project stays retryable: worktree, registration and branch intact.
@@ -2986,17 +3062,16 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
-    // phase-1 task-6 (e2e): the lint refusal's sort + dedupe contract. Several
-    // seeded whole-model gaps over the proven-clean `testutil::valid_model()`
-    // base are each named exactly once, listed in the core's deterministic
-    // sorted order, under ONE refusal header. The seeds are whole-model
-    // cardinality gaps the write funnel deliberately does not check (it
-    // validates per node and per out-edge, never the assembled model), so the
-    // branch graph stays fresh and the lint stage — not a write refusal — is
-    // what blocks. Dedupe is by construction here: every rule emits at most one
-    // message per node identity (the model is a BTreeMap) and the write funnel
-    // refuses duplicate per-edge violations, so no seed can render the same
-    // text twice; the core's BTreeSet dedupe is unit-pinned separately.
+    // phase-3 task-5 (e2e): the refusal's dedupe/order contract, now over the
+    // stamp gate's name list. The seeded whole-model gaps remain the subject
+    // (and stay unreported by any live lint), but the ONE refusal is the stamp
+    // gate's: with no stamp issued, its `missing:` list names every required
+    // name exactly once, in the gate's deterministic sorted order, under one
+    // header and one `apg stamp <project> <name>` hint. The expected name set is
+    // the gate's own derivation — `required_stamp_names` over the plan store
+    // plus `global_delta_touched` — never a restated list. Dedupe is by
+    // construction: `required_stamp_names` is a `BTreeMap` and `gate_refusal`
+    // pushes each name into at most one of its two lists.
     // ------------------------------------------------------------------
 
     #[test]
@@ -3077,7 +3152,7 @@ mod e2e {
         layers::write_project(&wt_apg, &changed, &[]).unwrap();
 
         // A minimal plan whose single phase is green-reviewed, clearing the
-        // review gate so the lint stage is the first blocker.
+        // review gate so the stamp stage is the first blocker.
         write_plan(
             &wt_apg,
             "lint-once",
@@ -3122,74 +3197,86 @@ mod e2e {
             "project start claims the linked item into `doing`"
         );
 
-        // (1) The merge act refuses through the verify gate's lint stage.
+        // (1) The merge act refuses through the verify gate's stamp arm.
         let err =
             project_merge_at(&repo.apg_root(), "lint-once", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
 
-        // (2) The four seeds render exactly five whole-model violations, in the
-        // core's sorted `BTreeSet<String>` order (this array is that order:
-        // assert it is sorted, so the position assertion below is meaningful).
-        let violations = [
-            "Actor `domain.actor.buyer` calls no Service — every Actor calls at least one Service",
-            "Person `solution.person.web-customer` uses Component `solution.component.order-handler` but the Actor `domain.actor.buyer` it represents calls no Service the Component realises",
-            "Requirement `requirements.requirement.refund` is `driven-by` no Service — every Requirement is `driven-by` at least one Service (requirement coverage, SPEC §3.4)",
-            "Role `solution.role.application-service` `applies-to` `container` does not match its `is-role` user `solution.component.order-handler` (`component`)",
-            "System `solution.system.commerce` contains no Container — every System contains at least one Container",
-        ];
-        let mut sorted = violations.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(
-            sorted,
-            violations.to_vec(),
-            "the expected list is the core's sorted order"
+        // (2) The gate's own required set — the plan store's phase state plus
+        // the merge-base global-layer delta — in the deterministic sorted order
+        // the refusal must reproduce.
+        let records = plan_cmd::store::load_store(&wt_apg, "lint-once").unwrap();
+        let required = artifacts::stamp::gate::required_stamp_names(
+            &records,
+            artifacts::stamp::gate::global_delta_touched(&wt_apg).unwrap(),
         );
+        let names: Vec<String> = required.into_keys().collect();
+        assert!(
+            names.windows(2).all(|pair| pair[0] < pair[1]),
+            "the gate's required set is sorted and deduplicated: {names:?}"
+        );
+
+        // (3) ONE `missing:` list, naming every required name in that order,
+        // the whole list exactly once.
+        let missing_line = format!("missing: {}", names.join(", "));
+        assert_eq!(
+            msg.matches(&missing_line).count(),
+            1,
+            "one missing list, in the gate's sorted order: {msg}"
+        );
+
+        // (4) Each required name appears exactly once anywhere in the refusal —
+        // the multiplicity-one pin, never weakened to "at least once".
         let mut last = 0usize;
-        for violation in violations {
+        for name in &names {
             assert_eq!(
-                msg.matches(violation).count(),
+                msg.matches(name.as_str()).count(),
                 1,
-                "each violation is named exactly once: {msg}"
+                "each required stamp is named exactly once: `{name}`: {msg}"
             );
             let at = msg
-                .find(violation)
-                .unwrap_or_else(|| panic!("refusal does not name `{violation}`: {msg}"));
+                .find(name.as_str())
+                .unwrap_or_else(|| panic!("refusal does not name `{name}`: {msg}"));
             assert!(
                 at > last,
-                "refusals list in sorted order (`{violation}` at {at}, previous at {last}): {msg}"
+                "the names are listed in sorted order (`{name}` at {at}, previous at {last}): {msg}"
             );
             last = at;
         }
 
-        // (3) The `apg spec lint` subcommand is named exactly once.
+        // (5) The single `apg stamp <project> <name>` hint is named exactly once.
         assert_eq!(
-            msg.matches("apg spec lint").count(),
+            msg.matches("apg stamp lint-once <name>").count(),
             1,
-            "the lint subcommand is named exactly once: {msg}"
+            "the re-issue hint is named exactly once: {msg}"
         );
 
-        // (4) Exactly one refusal header — one message set, no second path
-        // re-listing the violations.
+        // (6) Exactly one refusal header, and the seeded model gaps are never
+        // reported by a live lint — the stamp evidence is the whole refusal.
         assert_eq!(
-            msg.matches("does not pass `apg spec lint`").count(),
+            msg.matches("required stamp evidence is incomplete").count(),
             1,
             "one refusal header: {msg}"
         );
+        assert!(
+            !msg.contains("apg spec lint") && !msg.contains("is `driven-by` no Service"),
+            "the model gap is reached only through its stamp evidence: {msg}"
+        );
 
-        // (5) The default branch's HEAD is unchanged and the linked backlog item
+        // (7) The default branch's HEAD is unchanged and the linked backlog item
         // stays `doing` — merge completion never lands.
         assert_eq!(
             main_repo.head().unwrap().peel_to_commit().unwrap().id(),
             main_tip_before,
-            "a spec-lint refusal must not move the default branch"
+            "a stamp-gate refusal must not move the default branch"
         );
         assert_eq!(
             item_state(),
             apg::backlog::BacklogState::Doing,
-            "a spec-lint refusal must leave the linked item in `doing`"
+            "a stamp-gate refusal must leave the linked item in `doing`"
         );
 
-        // (6) The refusal is deterministic: a retried merge renders the
+        // (8) The refusal is deterministic: a retried merge renders the
         // byte-identical message (same set, same sorted order, same header).
         let err_again =
             project_merge_at(&repo.apg_root(), "lint-once", Some(&start_scan_locked)).unwrap_err();
@@ -3459,6 +3546,7 @@ mod e2e {
         // 1. The deferred obligation: a Component with no `implemented-by`
         // claim. Plan verify is green (a claim-less solution node is only its
         // `no_claims` warning); the merge act refuses at merge strength.
+        testutil::issue_plan_stamps(&wt_apg, "strength").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "strength").unwrap();
         let err =
             project_merge_at(&repo.apg_root(), "strength", Some(&start_scan_locked)).unwrap_err();
@@ -3476,6 +3564,7 @@ mod e2e {
         // realization), but merge strength resolves claims against the branch
         // DB's real code and discards the planned universe.
         write_variant(variant(Some(planned_fqn)));
+        testutil::issue_plan_stamps(&wt_apg, "strength").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "strength").unwrap();
         let err =
             project_merge_at(&repo.apg_root(), "strength", Some(&start_scan_locked)).unwrap_err();
@@ -3492,6 +3581,7 @@ mod e2e {
         // 3. A claim naming a real branch-database FQN passes — LAST, because a
         // successful merge moves main and self-cleans the worktree + branch.
         write_variant(variant(Some(&real_fqn)));
+        testutil::issue_plan_stamps(&wt_apg, "strength").unwrap();
         project_merge_at(&repo.apg_root(), "strength", Some(&start_scan_locked)).unwrap();
         assert_ne!(
             repo.head_sha(),
@@ -3676,6 +3766,7 @@ mod e2e {
         // `write_jsonl_and_reingest` (plan) already projected their records
         // into the live branch DB and re-anchored scan_meta, so it is fresh
         // and complete.
+        testutil::issue_plan_stamps(&wt_apg, "test").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "test").unwrap();
 
         let pre_merge = main_repo.head().unwrap().peel_to_commit().unwrap().id();
@@ -3713,10 +3804,10 @@ mod e2e {
             pre_merge,
             "the single parent must be the default branch's pre-merge tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(branch_tree).unwrap(),
+            "test",
         );
         assert!(
             !wt.exists(),
@@ -3844,6 +3935,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The write-then-fail rebuild: a FULL scan at the merged HEAD writes the
@@ -3933,10 +4025,10 @@ mod e2e {
             pre_retry,
             "the single parent must be main's pre-retry tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(branch_tree).unwrap(),
+            "foo",
         );
         assert!(!wt.exists(), "the merged worktree must be removed");
         assert!(
@@ -4050,6 +4142,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The write-then-panic rebuild: a FULL scan at the merged HEAD writes
@@ -4145,10 +4238,10 @@ mod e2e {
             pre_retry,
             "the single parent must be main's pre-retry tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(branch_tree).unwrap(),
+            "foo",
         );
         assert!(!wt.exists(), "the merged worktree must be removed");
         assert!(
@@ -4274,6 +4367,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The fail-before-writing rebuild: no scan runs, so main's derived index
@@ -4377,10 +4471,10 @@ mod e2e {
             pre_retry,
             "the single parent must be main's pre-retry tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(branch_tree).unwrap(),
+            "foo",
         );
         assert!(!wt.exists(), "the merged worktree must be removed");
         assert!(
@@ -4499,6 +4593,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The rebuild SUCCEEDS (a full scan of the merged tree) but lands an
@@ -4609,10 +4704,10 @@ mod e2e {
             pre_retry,
             "the single parent must be main's pre-retry tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(branch_tree).unwrap(),
+            "foo",
         );
         assert!(!wt.exists(), "the merged worktree must be removed");
         assert!(
@@ -4732,6 +4827,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The rebuild SUCCEEDS but assembles a Language-incomplete index: the
@@ -4871,10 +4967,10 @@ mod e2e {
             pre_retry,
             "the single parent must be main's pre-retry tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(branch_tree).unwrap(),
+            "foo",
         );
         assert!(!wt.exists(), "the merged worktree must be removed");
         assert!(
@@ -4995,6 +5091,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The rebuild SUCCEEDS (a full scan of the merged tree) but assembles an
@@ -5115,10 +5212,10 @@ mod e2e {
             pre_retry,
             "the single parent must be main's pre-retry tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(branch_tree).unwrap(),
+            "foo",
         );
         assert!(!wt.exists(), "the merged worktree must be removed");
         assert!(
@@ -5244,6 +5341,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The rebuild SUCCEEDS but writes nothing: main's derived index is never
@@ -5383,10 +5481,10 @@ mod e2e {
             pre_retry,
             "the single parent must be main's pre-retry tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(branch_tree).unwrap(),
+            "foo",
         );
         assert!(!wt.exists(), "the merged worktree must be removed");
         assert!(
@@ -5512,6 +5610,7 @@ mod e2e {
         // The verify gate passes (fresh branch graph, no planned nodes, no
         // feedback, an empty change-set delta), so the refusal below is the
         // landing's tree-equality guard, not an upstream gate.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The merge refuses by tree equality, naming the already-landed
@@ -5552,6 +5651,7 @@ mod e2e {
             let br = git2::Repository::open(&wt).unwrap();
             br.head().unwrap().peel_to_commit().unwrap().tree_id()
         };
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
 
         let main_repo = git2::Repository::open(&repo.root).unwrap();
@@ -5571,10 +5671,10 @@ mod e2e {
             pre_retry,
             "the single parent must be main's pre-merge tip"
         );
-        assert_eq!(
-            main_tip.tree_id(),
-            retry_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &main_tip.tree().unwrap(),
+            &main_repo.find_tree(retry_tree).unwrap(),
+            "foo",
         );
         assert_project_gone(&repo, "foo");
         testutil::remove(&repo);
@@ -6306,6 +6406,7 @@ mod e2e {
             },
         ];
         write_plan(&wt_apg, "spec-only", &plan_records).unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "spec-only").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "spec-only").unwrap();
 
         // Snapshot the branch's durable authored model BEFORE the merge — the
@@ -6599,6 +6700,7 @@ mod e2e {
         // an in-flight durable write's critical section instead of reading a
         // half-written branch graph: hold that lock here and the merge must not
         // exit while it is held, then complete once it is released.
+        testutil::issue_plan_stamps(&wt_apg, "mini").unwrap();
         let hold = artifacts::acquire_spec_lock(&wt_apg).unwrap();
         let started = std::time::Instant::now();
         let mut merge = testutil::ApgCommand::new(&["project", "merge", "mini"])
@@ -6648,10 +6750,10 @@ mod e2e {
             pre_merge,
             "the single parent must be main's pre-merge tip"
         );
-        assert_eq!(
-            landed.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &landed.tree().unwrap(),
+            &after.find_tree(branch_tree).unwrap(),
+            "mini",
         );
         assert!(
             !wt.exists(),
@@ -6754,6 +6856,10 @@ mod e2e {
             ],
         )
         .unwrap();
+
+        // The sync re-verifies the rebased branch graph against this plan, so
+        // stamp it here: the sha folds content the rebase replays unchanged.
+        testutil::issue_plan_stamps(&wt_apg, "mini").unwrap();
 
         // A branch-only file commit on top of the spec delta: the branch is now
         // ahead of the default by both.
@@ -7282,6 +7388,7 @@ mod e2e {
             Ok(())
         };
 
+        testutil::issue_plan_stamps(&wt_apg, "mini").unwrap();
         project_merge_at(&repo.apg_root(), "mini", Some(&seam)).unwrap();
 
         // Main advanced by exactly ONE squashed commit: a new commit whose
@@ -7495,6 +7602,7 @@ mod e2e {
             Ok(())
         };
 
+        testutil::issue_plan_stamps(&wt_apg, "mini").unwrap();
         project_merge_at(&repo.apg_root(), "mini", Some(&seam)).unwrap();
 
         // Main advanced by exactly one squashed commit whose single parent is
@@ -7544,10 +7652,10 @@ mod e2e {
         // The landed tree is the FRESH rebased tip's tree, not the stale tip's:
         // it carries main's `main.txt` and the branch's re-added `src.txt`.
         let landed_tree = main_tip.tree().unwrap();
-        assert_eq!(
-            landed_tree.id(),
-            rebased_tree,
-            "the landed squashed tree must equal the post-sync (rebased) tip's tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &landed_tree,
+            &after.find_tree(rebased_tree).unwrap(),
+            "mini",
         );
         assert_ne!(
             landed_tree.id(),
@@ -7780,6 +7888,7 @@ mod e2e {
         // squashed commit on main -> unguarded main rebuild (the real pipeline,
         // agentfrontend included) -> self-cleanup. The rebuild must report
         // success, never a caught panic.
+        testutil::issue_plan_stamps(&wt_apg, "agents").unwrap();
         let merge = warm_run(&repo_dir, &home, &["project", "merge", "agents"]);
         let merge_err = String::from_utf8_lossy(&merge.stderr);
         assert!(merge.status.success(), "project merge: {merge_err}");
@@ -7813,10 +7922,10 @@ mod e2e {
             pre_merge,
             "the single parent must be main's pre-merge tip"
         );
-        assert_eq!(
-            landed.tree_id(),
-            branch_tree,
-            "the landed tree must equal the merged (branch) tree"
+        assert_landing_equals_branch_tree_plus_log(
+            &landed.tree().unwrap(),
+            &after.find_tree(branch_tree).unwrap(),
+            "agents",
         );
         assert!(
             !wt.exists(),
@@ -8529,6 +8638,7 @@ mod e2e {
             &apg_projects_plan_records("reg-merge"),
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "reg-merge").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "reg-merge").unwrap();
 
         {
@@ -9848,6 +9958,7 @@ mod e2e {
             "the branch authors exactly one commit beyond the claim"
         );
 
+        testutil::issue_plan_stamps(&wt_apg, "blife").unwrap();
         let merge = warm_run(&repo_dir, &home, &["project", "merge", "blife"]);
         assert!(
             merge.status.success(),
@@ -10027,6 +10138,7 @@ mod e2e {
         // guard refuses, names the state and both re-claim commands, and
         // nothing lands.
         write_plan(&wt_apg, "foo", &plan(false)).unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
         let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
@@ -10084,6 +10196,145 @@ mod e2e {
             "the completed local item stays gitignored, leaving main clean"
         );
         assert_project_gone(&repo, "foo");
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // phase-03 task-4 (e2e): the verify gate's stamp arm refuses a merge whose
+    // required stamp set was never issued. No tier node is seeded: the shared
+    // issuer never consults `artifact_exists`, so a stamp needs none, and a
+    // seeded requirement would make the fixture's plan (no `--satisfies`)
+    // fail the delta-coverage gate instead. The refusal leaves the default
+    // branch, the project worktree and the claimed backlog item untouched.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
+    fn merge_refuses_at_the_stamp_gate_when_a_required_stamp_is_missing() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-stamp-gate");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "stamp-gate");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "stamp-gate").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // A merge-strength-valid spec plus a verify-passing plan (no planned
+        // node, no open feedback): every gate above the stamp arm — phase
+        // review, realization, open feedback, planned-node licensing and
+        // change-set coverage — holds, so the missing stamp evidence is the
+        // sole blocker.
+        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_plan(
+            &wt_apg,
+            "stamp-gate",
+            &[
+                Record::Plan {
+                    fqn: "stamp-gate/plan".into(),
+                    title: "Stamp gate plan".into(),
+                    strategy: String::new(),
+                },
+                Record::PlanPhase {
+                    fqn: "stamp-gate/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the missing stamp".into(),
+                    status: "pending".into(),
+                    review_status: None,
+                    reviewed_revision: None,
+                },
+                Record::Contains {
+                    from: "stamp-gate/plan".into(),
+                    to: "stamp-gate/plan.phase-01".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+                Record::Satisfies {
+                    from: "stamp-gate/plan.phase-01".into(),
+                    to: "requirements.requirement.timer".into(),
+                },
+                Record::Task {
+                    fqn: "stamp-gate/plan.phase-01.task-1".into(),
+                    title: "touch go.fixture.mod.Store".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "stamp-gate/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Store".into(),
+                },
+                Record::Contains {
+                    from: "stamp-gate/plan.phase-01".into(),
+                    to: "stamp-gate/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // No stamp is issued: the open phase makes the plan-boundary names
+        // required and the tier names are always required, so the log is empty.
+        let main_tip = repo.head_sha();
+        let item_path = repo.apg_root().join("backlog").join("stamp-gate.md");
+        let item_before = std::fs::read_to_string(&item_path).unwrap();
+        assert_eq!(
+            apg::backlog::BacklogItem::parse(&item_path, &item_before)
+                .unwrap()
+                .state,
+            apg::backlog::BacklogState::Doing,
+            "start claims the item `doing` before the merge"
+        );
+
+        // The verify gate refuses on the missing required names — the stamp
+        // arm, not an earlier gate.
+        let err = plan_cmd::plan_verify_at(&wt_apg, "stamp-gate").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("required stamp evidence is incomplete"),
+            "the stamp arm must be the refusal: {msg}"
+        );
+        assert!(msg.contains("missing: "), "{msg}");
+        assert!(
+            msg.contains("lint:requirements") && msg.contains("review:plan-phase-1"),
+            "the refusal must name the required names the log never recorded: {msg}"
+        );
+        assert!(
+            !msg.contains("not realized") && !msg.contains("unresolved review feedback"),
+            "no earlier gate may be the refusal: {msg}"
+        );
+
+        // The merge refuses at the same arm, leaving main, the project and the
+        // claimed item exactly as they were.
+        let err =
+            project_merge_at(&repo.apg_root(), "stamp-gate", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("required stamp evidence is incomplete") && msg.contains("missing: "),
+            "the merge must refuse at the verify gate's stamp arm: {msg}"
+        );
+        assert_eq!(
+            repo.head_sha(),
+            main_tip,
+            "a stamp-gate refusal must not move the default branch"
+        );
+        assert!(repo.is_clean(), "the main checkout must stay clean");
+        assert_project_present(&repo, "stamp-gate");
+        assert!(
+            wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+            "the branch DB must remain for the retry"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&item_path).unwrap(),
+            item_before,
+            "the claimed backlog item must be untouched"
+        );
+
         testutil::remove(&repo);
     }
 
@@ -10162,6 +10413,10 @@ mod e2e {
         )
         .unwrap();
 
+        // The merge's verify gate needs the aggregate stamps; issue them before
+        // the log is captured, so the landed log carries every event.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+
         // Seed the branch worktree's in-flight log with two events; the expected
         // landed blob is its JSONL rendering, in seq order. Drop the write
         // handle before the merge opens the store read-only.
@@ -10209,7 +10464,11 @@ mod e2e {
         let log_text = std::str::from_utf8(log_blob.content()).unwrap();
         assert_eq!(log_text, expected, "the log is the rendered event JSONL");
         assert!(log_text.ends_with('\n'), "the log is newline-terminated");
-        assert_eq!(log_text.lines().count(), 2, "one line per event");
+        assert_eq!(
+            log_text.lines().count(),
+            expected.lines().count(),
+            "one line per event"
+        );
         for line in log_text.lines() {
             serde_json::from_str::<serde_json::Value>(line)
                 .unwrap_or_else(|e| panic!("log line is one JSON object: {line}: {e}"));
@@ -10311,6 +10570,7 @@ mod e2e {
         )
         .unwrap();
         // The plan verifies, so neither refusal below can be the verify gate's.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         let item_path = repo.apg_root().join("backlog").join("foo.md");
@@ -10446,6 +10706,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         // The item stays `doing` so the linked-item guard cannot preempt the
@@ -10566,6 +10827,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
 
         let item_path = repo.apg_root().join("backlog").join("foo.md");
@@ -10873,6 +11135,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&landed_apg, "landed").unwrap();
         plan_cmd::plan_verify_at(&landed_apg, "landed").unwrap();
         project_merge_at(&repo.apg_root(), "landed", Some(&start_scan_locked)).unwrap();
         assert!(

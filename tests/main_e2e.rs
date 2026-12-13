@@ -13137,6 +13137,11 @@ mod e2e {
         // after this point.
         run(&wt, &["plan", "review", "demo", "1"]);
 
+        // The verify gate's stamp stage: issue the aggregate stamps once here,
+        // before window A. Window A commits only source bytes, which no stamp
+        // folds, so this one issuance covers every iteration below.
+        testutil::issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
+
         for i in 0..10 {
             std::fs::write(
                 wt.join("main.go"),
@@ -13189,6 +13194,11 @@ mod e2e {
             // The write is its own invocation: node file, exactly one commit,
             // projection and scan-meta re-anchor, then release.
             run(&wt, &["node", "add", "global", "constraint", name.as_str()]);
+
+            // The durable write moved the spec bytes, so the stamps issued
+            // before window A are stale: re-issue the aggregate set before the
+            // verify that follows.
+            testutil::issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
 
             // IMMEDIATELY: a real scan between writes. `run` asserts exit 0.
             run(&wt, &["scan", "."]);

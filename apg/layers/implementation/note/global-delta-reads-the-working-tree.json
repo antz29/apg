@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "global-delta-reads-the-working-tree",
+  "body": "The global-delta touch check reads the branch side from the worktree's `apg/layers/global/**`, so an uncommitted global edit counts as touched, matching the content sha's working-tree awareness; the merge-base side is the base tree. Upgrade to a commit-exact comparison only if the gate must ignore uncommitted layer edits.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.gate.global_delta_touched",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

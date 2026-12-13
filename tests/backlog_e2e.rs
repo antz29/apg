@@ -3332,6 +3332,11 @@ mod e2e {
             "the branch still carries the item `doing`; completion is the merge's act"
         );
 
+        // Issue the verify gate's aggregate stamp set in the project worktree —
+        // after the spec commit and the plan-store write (the plan records carry
+        // the green phase review), before the merge re-verifies internally.
+        testutil::issue_plan_stamps(&wt_apg, "life").unwrap();
+
         let pre_merge = git.head().unwrap().peel_to_commit().unwrap();
 
         // The index still reads the claimed item `doing`: the next read after

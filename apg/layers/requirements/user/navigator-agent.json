@@ -649,6 +649,31 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-lives-only-in-a-project-worktree",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-gate-requires-the-plan-boundary-names",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-gate-passes-on-valid-required-stamps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-gate-requires-the-spec-tier-names",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-gate-requires-a-remaining-phases-plan-names",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-gate-refuses-through-both-entry-points",
+      "properties": {}
     }
   ],
   "in": []

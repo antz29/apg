@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-gate-requires-the-plan-boundary-names",
+  "body": "The aggregate gate requires `review:plan-skeleton` and `review:plan-holistic` while the plan holds any phase the store does not record complete.",
+  "properties": {
+    "feature": "stamp-gate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-gate",
+      "properties": {}
+    }
+  ]
+}
