@@ -346,6 +346,21 @@
       "kind": "contains",
       "target": "solution.component.project-delete-log-dump",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.content-sha-core",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.relevant-set-resolver",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.worktree-content-identity",
+      "properties": {}
     }
   ],
   "in": [

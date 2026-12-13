@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "change-set-audit-trail",
-  "body": "The change-set audit trail: the append-only stamp and feedback event log, the fixed event kinds it records, and the state a reader folds from its ordered events.",
+  "body": "The change-set audit trail: the append-only stamp and feedback event log, the per-name content sha a stamp is issued against, and the state a reader folds from the ordered events.",
   "properties": {
     "attribute": "supporting"
   },
@@ -45,6 +45,16 @@
     {
       "kind": "contains",
       "target": "domain.entity.feedback-audit-state",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.content-sha-computation",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.relevant-file-set",
       "properties": {}
     }
   ],

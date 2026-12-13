@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "entry-point-equality-shares-the-plan-store-read",
+  "body": "The expected plan-name value and the entry point both read the store through the same composition, so this equality proves the entry point delegates to the resolvers but cannot catch a defect shared by both paths, and only one phase arm represents the phase variant. Widen with an independent expectation or a fault-injection seam if the shared plan-store read must be guarded, or if a second phase arm needs its own case.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.stamp_sha_e2e.e2e.stamp_sha_agrees_with_every_names_resolver",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,96 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "content-sha-computation",
+  "body": "The capability that folds a stamp name's relevant file set — tracked paths through the worktree-aware content identity and transient plan-store files read directly — into one deterministic blake3 sha.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-sha-is-the-relevant-set-digest",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-sha-is-working-tree-aware",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-sha-has-one-implementation",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-sha-is-deterministic",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-sha-global-is-in-every-set",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-spec-names-are-cumulative",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-plan-skeleton-hashes-metadata-alone",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-plan-phase-hashes-touched-files",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-implementation-covers-every-tracked-file",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-plan-holistic-covers-every-phase",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-plan-names-exclude-progress-and-log",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.relevant-file-set",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "realises",
+      "source": "solution.component.content-sha-core",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.worktree-content-identity",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.relevant-set-resolver",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    },
+    {
+      "kind": "calls",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    }
+  ]
+}

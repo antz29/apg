@@ -29,6 +29,31 @@
       "kind": "requires",
       "target": "requirements.requirement.green-phase-review-leaves-a-record",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-sha-has-one-implementation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-plan-skeleton-hashes-metadata-alone",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-plan-phase-hashes-touched-files",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-plan-names-exclude-progress-and-log",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-plan-holistic-covers-every-phase",
+      "properties": {}
     }
   ],
   "in": []

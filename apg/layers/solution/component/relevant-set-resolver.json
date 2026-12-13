@@ -1,0 +1,31 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "relevant-set-resolver",
+  "body": "The name-to-path resolver: it maps each stamp name to its ordered relevant file set — the cumulative spec layers, the plan store and its tasks' touched files, or every tracked path — in the one place a plan-store re-layout re-points.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.content-sha-computation",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.stamp.relevant_set.resolve_relevant_set",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

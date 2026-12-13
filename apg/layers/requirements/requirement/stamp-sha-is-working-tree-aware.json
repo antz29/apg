@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-sha-is-working-tree-aware",
+  "body": "The content sha folds each relevant file's working-tree content with its committed HEAD entry, so an uncommitted edit moves the sha exactly as a committed change does.",
+  "properties": {
+    "feature": "stamp-sha"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.stamp-signer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-sha-has-one-implementation",
+  "body": "The stamp issuer and the gate checker derive a name's sha through one shared computation, so a stamp issued over a state and the gate's recomputation of that state are equal by construction.",
+  "properties": {
+    "feature": "stamp-sha"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.stamp-signer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.plan-review-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

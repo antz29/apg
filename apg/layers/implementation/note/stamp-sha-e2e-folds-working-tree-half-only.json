@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "stamp-sha-e2e-folds-working-tree-half-only",
+  "body": "The uncommitted-edit e2e case folds the working-tree half alone through content_sha, not the composed HEAD-entry plus working-tree-byte encoding the production resolver emits. Upgrade by folding the canonical per-path encoder's output once that encoder lands, so the e2e comparison matches the production fold byte for byte instead of only in movement.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/stamp_sha_e2e.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

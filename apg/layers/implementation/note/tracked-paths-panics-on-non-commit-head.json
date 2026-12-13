@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "tracked-paths-panics-on-non-commit-head",
+  "body": "A detached HEAD that resolves to a non-commit object aborts the tracked-path enumeration with a named panic, while the per-path HEAD lookup treats that same state as absence. Upgrade if a checkout can legitimately reach a non-commit HEAD and the implementation set must tolerate it as an empty HEAD side instead of failing the run.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.identity.WorktreeContent.tracked_paths",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

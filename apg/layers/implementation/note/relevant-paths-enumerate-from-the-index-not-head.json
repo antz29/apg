@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "relevant-paths-enumerate-from-the-index-not-head",
+  "body": "The spec-name path set is enumerated from the status collection's index and entry paths alone, with no HEAD-tree walk, so a tracked path is covered because the index lists it — a collection without its index would under-cover every spec name. The implementation name keeps its own HEAD-tree-aware enumeration for this reason. Upgrade if a spec name must stay correct against a collection that carries no index.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.relevant_paths",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

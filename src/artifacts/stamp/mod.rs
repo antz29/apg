@@ -7,10 +7,16 @@
 //! stamps and open feedback) from the seq-ordered events, so there is no stored
 //! current-state record — the state is always recomputed from the log;
 //! [`serialise`] renders the log itself as JSONL for its durable record.
+//! [`identity::WorktreeContent`] is the worktree snapshot — the scan's one
+//! status collection plus its repository — a stamp's relevant set resolves
+//! against.
 
 pub mod event;
 pub mod fold;
+pub mod identity;
+pub mod relevant_set;
 pub mod serialise;
+pub mod sha;
 pub mod store;
 
 #[cfg(test)]

@@ -347,6 +347,21 @@
       "kind": "is-role",
       "source": "solution.component.project-delete-log-dump",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.worktree-content-identity",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.content-sha-core",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.relevant-set-resolver",
+      "properties": {}
     }
   ]
 }

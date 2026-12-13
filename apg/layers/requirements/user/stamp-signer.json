@@ -24,6 +24,61 @@
       "kind": "requires",
       "target": "requirements.requirement.stamp-feedback-lifecycle-is-appended-events",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-sha-is-working-tree-aware",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-sha-is-deterministic",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-sha-is-the-relevant-set-digest",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-spec-names-are-cumulative",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-sha-global-is-in-every-set",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-sha-has-one-implementation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-plan-skeleton-hashes-metadata-alone",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-plan-phase-hashes-touched-files",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-implementation-covers-every-tracked-file",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-plan-names-exclude-progress-and-log",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-plan-holistic-covers-every-phase",
+      "properties": {}
     }
   ],
   "in": []

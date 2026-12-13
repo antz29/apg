@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-definition-path-is-zero-padded-not-read",
+  "body": "The phase definition path is derived from the phase number zero-padded to two digits, matching the plan store's canonical phase FQN form, rather than read from the phase record itself. A store record written with an unpadded phase FQN therefore carries a definition entry whose path differs from that record's own FQN. Upgrade if a stamp definition path must mirror an unpadded record FQN exactly.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.resolve_plan_relevant_set",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

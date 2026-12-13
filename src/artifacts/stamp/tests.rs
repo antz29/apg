@@ -1,10 +1,15 @@
-//! Pure in-memory tests for the stamp event model and the audit-state fold.
+//! Pure in-memory tests for the stamp event model, the audit-state fold and the
+//! content sha.
 //!
 //! Nothing here touches the redb log, the spec lock or the filesystem: the fold
-//! is a pure function of the seq-ordered event list, and the event model is
-//! exercised through serde alone.
+//! is a pure function of the seq-ordered event list, the event model is
+//! exercised through serde alone, and `content_sha` is handed its bytes.
+
+use crate::git::state::{IndexEntry, StatusCollection};
+use crate::schema::Record;
 
 use super::event::StampEvent;
+use super::sha::ResolvedEntry;
 
 /// Every event variant, in the order [`WIRE_KINDS`] names them.
 fn every_variant() -> [StampEvent; 5] {
@@ -42,7 +47,83 @@ const WIRE_KINDS: [&str; 5] = [
     "feedback-rejected",
 ];
 
+/// The resolved entries for `(path, bytes)` pairs, in the order given.
+fn entries(spec: &[(&str, &[u8])]) -> Vec<ResolvedEntry> {
+    spec.iter()
+        .map(|(path, bytes)| ResolvedEntry {
+            path: (*path).into(),
+            bytes: bytes.to_vec(),
+        })
+        .collect()
+}
+
+/// The owned form of `paths` — the slices [`merge_tracked_paths`] takes.
+fn strings(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|path| (*path).into()).collect()
+}
+
+/// A status collection whose index carries one entry per path — the in-memory
+/// stand-in for a `git status` walk, so [`relevant_paths`] has real paths to
+/// filter with no repository, index or filesystem behind them.
+fn status_with_paths(paths: &[&str]) -> StatusCollection {
+    StatusCollection {
+        index: paths
+            .iter()
+            .map(|path| IndexEntry {
+                path: (*path).into(),
+                mode: 0o100644,
+                oid: "0".repeat(40),
+                flags: 0,
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// A plan's `plan_phase` record numbered `number`, carrying `status` and an
+/// optional recorded `(review_status, reviewed_revision)`.
+fn phase(project: &str, number: u32, status: &str, review: Option<(&str, &str)>) -> Record {
+    Record::PlanPhase {
+        fqn: format!("{project}/plan.phase-{number:02}"),
+        number,
+        title: format!("Phase {number}"),
+        deliverable: format!("deliverable {number}"),
+        status: status.into(),
+        review_status: review.map(|(review_status, _)| review_status.into()),
+        reviewed_revision: review.map(|(_, revision)| revision.into()),
+    }
+}
+
+/// A `task` record task `k` under `project`'s phase `number`, with `status`.
+fn task(project: &str, number: u32, k: u32, status: &str) -> Record {
+    Record::Task {
+        fqn: format!("{project}/plan.phase-{number:02}.task-{k}"),
+        title: format!("task {k}"),
+        status: status.into(),
+    }
+}
+
+/// A `planned_node` record of `kind` at `fqn`, under `parent`.
+fn planned(fqn: &str, kind: &str, parent: &str) -> Record {
+    Record::PlannedNode {
+        fqn: fqn.into(),
+        kind: kind.into(),
+        name: String::new(),
+        parent: parent.into(),
+    }
+}
+
 mod unit {
+    use std::collections::BTreeMap;
+
+    use crate::layers::Layer;
+
+    use super::super::identity::merge_tracked_paths;
+    use super::super::relevant_set::{
+        StampName, layers, plan_definition_text, plan_touched_files, relevant_paths,
+        relevant_prefixes,
+    };
+    use super::super::sha::content_sha;
     use super::*;
 
     /// Every variant survives a JSON round-trip unchanged: serde's
@@ -66,6 +147,346 @@ mod unit {
             assert_eq!(value["kind"].as_str(), Some(kind));
             assert_eq!(value["sha"].as_str(), Some("abc123"));
         }
+    }
+
+    /// The fold sorts its entries first, so any permutation of the same set
+    /// yields the same sha.
+    #[test]
+    fn permuted_entry_order_yields_one_sha() {
+        let spec = [
+            ("apg/layers/domain/service.md", &b"service"[..]),
+            ("apg/layers/requirements/req.md", &b"requirement"[..]),
+            ("apg/layers/global/law.md", &b"law"[..]),
+        ];
+        let forward = entries(&spec);
+        let mut reversed = entries(&spec);
+        reversed.reverse();
+
+        assert_eq!(content_sha(&forward), content_sha(&reversed));
+    }
+
+    /// Path and content are length-prefixed, so entry pairs that alias under a
+    /// naive concatenation (`"ab" + "c"` and `"a" + "bc"`) hash differently.
+    #[test]
+    fn shifted_path_content_boundaries_yield_different_shas() {
+        let ab_c = entries(&[("ab", &b"c"[..])]);
+        let a_bc = entries(&[("a", &b"bc"[..])]);
+
+        assert_ne!(content_sha(&ab_c), content_sha(&a_bc));
+    }
+
+    /// The layer sets nest: every layer a narrower name covers is covered by a
+    /// broader one, so a broader stamp never hashes less than a narrower one —
+    /// and `global` is in all three, since the laws bind every tier.
+    #[test]
+    fn layer_sets_grow_cumulatively_and_always_hold_global() {
+        let requirements = layers(StampName::Requirements);
+        let domain = layers(StampName::Domain);
+        let solution = layers(StampName::Solution);
+
+        assert!(requirements.iter().all(|layer| domain.contains(layer)));
+        assert!(domain.iter().all(|layer| solution.contains(layer)));
+        for set in [requirements, domain, solution] {
+            assert!(
+                set.contains(&Layer::Global),
+                "{set:?} omits the global layer"
+            );
+        }
+    }
+
+    /// The prefixes are the layer dirs under `apg/layers/`, so they nest the
+    /// same way, and every name reaches `apg/layers/global`.
+    #[test]
+    fn relevant_prefixes_grow_cumulatively_and_include_the_global_layer() {
+        let requirements = relevant_prefixes(StampName::Requirements);
+        let domain = relevant_prefixes(StampName::Domain);
+        let solution = relevant_prefixes(StampName::Solution);
+
+        assert!(requirements.iter().all(|prefix| domain.contains(prefix)));
+        assert!(domain.iter().all(|prefix| solution.contains(prefix)));
+        for prefixes in [&requirements, &domain, &solution] {
+            assert!(
+                prefixes
+                    .iter()
+                    .any(|prefix| prefix.as_str() == "apg/layers/global"),
+                "{prefixes:?} omits apg/layers/global"
+            );
+        }
+    }
+
+    /// A global path is relevant to every name, a domain path only from `Domain`
+    /// up, and a path outside the layer tree is relevant to none.
+    #[test]
+    fn relevant_paths_hold_the_global_path_and_grow_cumulatively() {
+        const GLOBAL: &str = "apg/layers/global/constraint/law.json";
+        const DOMAIN: &str = "apg/layers/domain/service/service.json";
+        let status = status_with_paths(&[
+            "apg/layers/requirements/requirement/req.json",
+            DOMAIN,
+            "apg/layers/solution/component/component.json",
+            GLOBAL,
+            "src/main.rs",
+        ]);
+
+        let requirements = relevant_paths(StampName::Requirements, &status);
+        let domain = relevant_paths(StampName::Domain, &status);
+        let solution = relevant_paths(StampName::Solution, &status);
+
+        for paths in [&requirements, &domain, &solution] {
+            assert!(
+                paths.iter().any(|path| path.as_str() == GLOBAL),
+                "{paths:?} omits {GLOBAL}"
+            );
+        }
+        assert!(requirements.iter().all(|path| domain.contains(path)));
+        assert!(domain.iter().all(|path| solution.contains(path)));
+        assert!(!requirements.iter().any(|path| path.as_str() == DOMAIN));
+        assert!(domain.iter().any(|path| path.as_str() == DOMAIN));
+        assert!(solution.iter().any(|path| path.as_str() == DOMAIN));
+        assert!(solution.iter().all(|path| !path.starts_with("src/")));
+    }
+
+    /// The skeleton arm selects phase metadata alone, so authoring a task leaves
+    /// it untouched — while that phase's own arm and the holistic arm both pick
+    /// the task up.
+    #[test]
+    fn skeleton_projection_ignores_an_added_task_while_phase_and_holistic_capture_it() {
+        let base = [
+            phase("demo", 1, "pending", None),
+            phase("demo", 2, "pending", None),
+        ];
+        let mut with_task = base.to_vec();
+        with_task.push(task("demo", 1, 1, "pending"));
+
+        let skeleton = |records: &[Record]| plan_definition_text(StampName::PlanSkeleton, records);
+
+        assert_eq!(
+            skeleton(&base),
+            skeleton(&with_task),
+            "the skeleton moved when a task was added"
+        );
+        assert_ne!(
+            plan_definition_text(StampName::PlanPhase(1), &base),
+            plan_definition_text(StampName::PlanPhase(1), &with_task),
+            "the phase arm ignored its own task"
+        );
+        assert_ne!(
+            plan_definition_text(StampName::PlanHolistic, &base),
+            plan_definition_text(StampName::PlanHolistic, &with_task),
+            "the holistic arm ignored a phase's task"
+        );
+    }
+
+    /// Progress — a phase's status, review state and review revision, a task's
+    /// status — is cleared and feedback/review records dropped, so neither a
+    /// status clear nor an added feedback item moves any arm's text.
+    #[test]
+    fn status_review_and_feedback_never_move_a_plan_names_definition() {
+        let base = [
+            phase("demo", 1, "done", Some(("green", "rev-1"))),
+            task("demo", 1, 1, "done"),
+        ];
+        let cleared = [phase("demo", 1, "", None), task("demo", 1, 1, "")];
+
+        let mut with_feedback = base.to_vec();
+        with_feedback.push(Record::Feedback {
+            fqn: "demo/feedback-1".into(),
+            body: "a review item".into(),
+            status: "open".into(),
+            disposition: String::new(),
+        });
+        with_feedback.push(Record::Reviews {
+            from: "demo/feedback-1".into(),
+            to: "demo/plan.phase-01".into(),
+        });
+
+        for name in [
+            StampName::PlanSkeleton,
+            StampName::PlanPhase(1),
+            StampName::PlanHolistic,
+        ] {
+            let text = plan_definition_text(name, &base);
+            assert_eq!(
+                text,
+                plan_definition_text(name, &cleared),
+                "{name:?}: clearing status/review moved the definition"
+            );
+            assert_eq!(
+                text,
+                plan_definition_text(name, &with_feedback),
+                "{name:?}: an added feedback item moved the definition"
+            );
+        }
+    }
+
+    /// The holistic arm's definition is a superset of each single phase's: every
+    /// line a phase name projects is present in the whole-plan projection.
+    #[test]
+    fn holistic_definition_contains_every_phases_definition() {
+        let records = [
+            phase("demo", 1, "done", None),
+            task("demo", 1, 1, "done"),
+            phase("demo", 2, "done", None),
+            task("demo", 2, 1, "done"),
+        ];
+        let phase_one = plan_definition_text(StampName::PlanPhase(1), &records);
+        let phase_two = plan_definition_text(StampName::PlanPhase(2), &records);
+        let holistic = plan_definition_text(StampName::PlanHolistic, &records);
+        let holistic_lines: Vec<&str> = holistic.lines().collect();
+
+        for phase_text in [&phase_one, &phase_two] {
+            for line in phase_text.lines() {
+                assert!(
+                    holistic_lines.contains(&line),
+                    "holistic omits a phase line: {line}"
+                );
+            }
+        }
+        assert_ne!(phase_one, phase_two, "the two phases projected identically");
+        assert!(
+            holistic.lines().count() > phase_one.lines().count(),
+            "holistic did not cover more than one phase"
+        );
+    }
+
+    /// A plan name never restates its layers: every plan arm covers exactly the
+    /// `Solution` layer set and its prefixes.
+    #[test]
+    fn plan_names_cover_the_solution_layer_set() {
+        let solution_layers = layers(StampName::Solution);
+        let solution_prefixes = relevant_prefixes(StampName::Solution);
+
+        for name in [
+            StampName::PlanSkeleton,
+            StampName::PlanPhase(1),
+            StampName::PlanHolistic,
+        ] {
+            assert_eq!(
+                layers(name),
+                solution_layers,
+                "{name:?} restated its layers"
+            );
+            assert_eq!(
+                relevant_prefixes(name),
+                solution_prefixes,
+                "{name:?} restated its prefixes"
+            );
+        }
+    }
+
+    /// Every resolution arm of `plan_touched_files` lands a file: a `file`
+    /// target is its path, a planned struct/function walks its parent chain to
+    /// the planned file, scanned code resolves through `code_paths`, a
+    /// rename/move destination is included — and the excluded trees are dropped.
+    #[test]
+    fn touched_files_resolve_each_target_form_and_drop_the_excluded_trees() {
+        const TASK: &str = "demo/plan.phase-01.task-1";
+        let records = [
+            phase("demo", 1, "done", None),
+            task("demo", 1, 1, "done"),
+            planned("src/planned.rs", "file", ""),
+            planned("demo.proj.Store", "struct", "src/planned.rs"),
+            planned("demo.proj.Store.load", "function", "demo.proj.Store"),
+            Record::FileModify {
+                from: TASK.into(),
+                to: "src/a.rs".into(),
+            },
+            Record::StructCreate {
+                from: TASK.into(),
+                to: "demo.proj.Store".into(),
+            },
+            Record::FunctionCreate {
+                from: TASK.into(),
+                to: "demo.proj.Store.load".into(),
+            },
+            Record::ModuleModify {
+                from: TASK.into(),
+                to: "rust.apg".into(),
+            },
+            Record::FileRename {
+                from: TASK.into(),
+                to: "src/old.rs".into(),
+            },
+            Record::Target {
+                from: TASK.into(),
+                to: "src/new.rs".into(),
+            },
+            Record::FileModify {
+                from: TASK.into(),
+                to: "apg/backlog/item.md".into(),
+            },
+            Record::FileModify {
+                from: TASK.into(),
+                to: "apg/logs/log.txt".into(),
+            },
+        ];
+        let mut code_paths = BTreeMap::new();
+        code_paths.insert(
+            "rust.apg".to_string(),
+            vec!["src/main.rs".to_string(), "src/lib.rs".to_string()],
+        );
+
+        let touched = plan_touched_files(StampName::PlanPhase(1), &records, &code_paths);
+
+        let expected: Vec<String> = [
+            "src/a.rs",
+            "src/lib.rs",
+            "src/main.rs",
+            "src/new.rs",
+            "src/old.rs",
+            "src/planned.rs",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(touched, expected);
+    }
+
+    /// The union keeps both halves — an index-only staged addition and a
+    /// HEAD-only staged deletion — admits a path carried by both once, and
+    /// returns the set sorted, so input order and duplication both vanish.
+    #[test]
+    fn merge_tracked_paths_keeps_both_halves_sorted_and_deduplicated() {
+        let index = strings(&[
+            "src/lib.rs",                 // staged addition: index only
+            "apg/layers/global/law.json", // tracked in both halves
+            "tests/e2e.rs",
+        ]);
+        let head = strings(&[
+            "src/gone.rs", // staged deletion: still in HEAD, no longer indexed
+            "tests/e2e.rs",
+            "apg/layers/global/law.json",
+        ]);
+
+        assert_eq!(
+            merge_tracked_paths(&index, &head),
+            strings(&[
+                "apg/layers/global/law.json",
+                "src/gone.rs",
+                "src/lib.rs",
+                "tests/e2e.rs",
+            ])
+        );
+        assert!(merge_tracked_paths(&[], &[]).is_empty());
+    }
+
+    /// Each excluded prefix's root and every path under it is dropped from
+    /// whichever half carries it, while a path that merely shares the prefix's
+    /// leading characters survives.
+    #[test]
+    fn merge_tracked_paths_drops_the_excluded_trees() {
+        let index = strings(&["apg/backlog/item.md", "apg/logs/change.log", "src/main.rs"]);
+        let head = strings(&[
+            "apg/backlog",
+            "apg/logs",
+            "apg/logs/old.log",
+            "apg/backlogged.md",
+        ]);
+
+        assert_eq!(
+            merge_tracked_paths(&index, &head),
+            strings(&["apg/backlogged.md", "src/main.rs"])
+        );
     }
 }
 

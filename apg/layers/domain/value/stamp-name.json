@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "stamp-name",
+  "body": "The name a stamp is issued under, selecting the relevant file set whose content sha the stamp asserts.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.stamp",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-store-bytes-panics-on-unreadable-store",
+  "body": "The plan-store read returns Option and so has no error channel: a missing store reads as absence while a permissions or I/O failure aborts the invocation, so a caller cannot report a broken store as a distinct outcome. Upgrade to a Result-returning read at the point the stamp entry point must name an unreadable plan store instead of aborting the run.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.identity.WorktreeContent.plan_store_bytes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

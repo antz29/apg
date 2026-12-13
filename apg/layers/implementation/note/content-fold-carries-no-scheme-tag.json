@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "content-fold-carries-no-scheme-tag",
+  "body": "The content fold hashes each entry's path and bytes under fixed-width little-endian length prefixes with no scheme or version tag, so any change to the per-entry encoding — for example the tagged entry bytes the resolver folds in — changes every digest it produces. Upgrade by prefixing the hasher with a one-byte scheme tag at the point a previously issued stamp sha must stay comparable across a fold-encoding change.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.sha.content_sha",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "relevant-paths-unit-pin-covers-the-index-half-only",
+  "body": "This unit pin fills only the index half of the status collection, so the resolver's index-union-entry coverage is unpinned at unit tier: a regression that dropped entry-only paths would pass it. Upgrade when the entries half needs a unit guard, adding a collection whose paths appear in entries but not in the index.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.tests.unit.relevant_paths_hold_the_global_path_and_grow_cumulatively",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

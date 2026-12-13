@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "content-sha-tests-do-not-pin-the-byte-encoding",
+  "body": "The content-sha unit tests pin order independence and path/content boundary unambiguity, not the exact fixed-width length-prefix encoding, so a width change that preserves both properties still passes them. Upgrade with a golden-digest test at the point the per-entry byte encoding must be frozen across versions.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "src/artifacts/stamp/tests.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

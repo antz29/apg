@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "working-tree-bytes-symlink-and-gitlink-limits",
+  "body": "The working-tree content read does not model two path kinds. A symlink's status-entry bytes are the followed target file's content while its unchanged fallback is the HEAD link-target string, so a changed and a clean symlink disagree. A gitlink path has no working-tree bytes and reads as work-absent. Upgrade when a stamp's relevant set can contain symlinks (fold the link target itself) or when a submodule must be distinguishable from a deleted file.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.identity.WorktreeContent.working_tree_bytes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

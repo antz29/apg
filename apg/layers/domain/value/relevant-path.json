@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "relevant-path",
+  "body": "One repository-relative path in a stamp name's relevant set, hashed by its committed entry and its working-tree content.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.relevant-file-set",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "relevant-file-set",
+  "body": "The repository-relative paths a stamp name hashes, spanning the cumulative spec layers, the plan store and its tasks' touched files, or every tracked path, minus the inert `apg/backlog/**` and `apg/logs/**` stores and plan progress records.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.relevant-path",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.change-set-audit-trail",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

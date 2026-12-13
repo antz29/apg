@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "content-sha",
+  "body": "The blake3 digest of a stamp name's relevant file set at one worktree state, the sha a stamp is issued against and the gate recomputes.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.stamp",
+      "properties": {}
+    }
+  ]
+}

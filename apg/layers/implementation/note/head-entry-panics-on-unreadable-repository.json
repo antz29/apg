@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "head-entry-panics-on-unreadable-repository",
+  "body": "The HEAD-tree lookup returns Option and so has no error channel: a path absent from HEAD, an unborn HEAD and a HEAD that resolves to an existing non-commit object all read as absence, while a dangling ref, a damaged object store or a malformed path aborts the invocation rather than folding into \"not committed\". The split is decided by object identity, not by libgit2 error code, and neither new shape has direct e2e coverage; a HEAD naming a tag object that reaches no commit also reads as absence. Upgrade to a Result-bearing accessor when a caller such as the stamp issuer must report the failure instead of aborting, adding both uncovered shapes then.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.identity.WorktreeContent.head_entry",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

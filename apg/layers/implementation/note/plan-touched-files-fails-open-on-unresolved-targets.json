@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-touched-files-fails-open-on-unresolved-targets",
+  "body": "Path resolution fails open in two shapes. A planned module, struct or function whose parent chain ends at an already-scanned file rather than a planned file node contributes no path, relying on the plan's companion file edge to cover that file. A target record whose task carries no move or rename edge contributes nothing, because the destination kind is inferred from those edges. Upgrade if the plan store stops emitting the companion file edge or emits a destination record without its move or rename edge.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.plan_touched_files",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

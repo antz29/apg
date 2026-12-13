@@ -109,6 +109,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.verify-refuses-a-bad-lint",
       "properties": {}
+    },
+    {
+      "kind": "calls",
+      "target": "domain.service.content-sha-computation",
+      "properties": {}
     }
   ],
   "in": [

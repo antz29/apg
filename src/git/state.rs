@@ -433,8 +433,9 @@ impl StatusSource for RepoStatusSource<'_> {
 const EXCLUDED_PREFIXES: &[&str] = &["apg/backlog", "apg/logs"];
 
 /// True when `path` (a `/`-separated repo-relative path) is an excluded
-/// prefix's root or lies under it.
-fn is_backlog_path(path: &str) -> bool {
+/// prefix's root or lies under it. Crate-visible so the plan-name resolver
+/// reuses the one inert-path predicate rather than declaring a second copy.
+pub(crate) fn is_backlog_path(path: &str) -> bool {
     EXCLUDED_PREFIXES.iter().any(|prefix| {
         path == *prefix
             || path

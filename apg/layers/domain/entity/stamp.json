@@ -11,6 +11,16 @@
       "kind": "contains",
       "target": "domain.value.stamp-signer",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.content-sha",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.stamp-name",
+      "properties": {}
     }
   ],
   "in": [

@@ -1,0 +1,692 @@
+//! The stamp-name vocabulary and its relevant file set.
+//!
+//! [`StampName`] is the name a stamp is issued under: the specification tier
+//! whose layers its relevant set covers, or a plan name covering the whole
+//! solution set. [`layers`] is the cumulative layer mapping,
+//! [`relevant_prefixes`] its `apg/layers/<dir>` prefixes,
+//! [`relevant_paths`] the tracked paths under them,
+//! [`entry_for_path`] the one per-path encoding, and [`resolve_relevant_set`]
+//! the encoded entries a content sha folds. [`stamp_sha`] is the one public
+//! entry point that folds them under a name.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::artifacts::db::ArtifactDb;
+use crate::git::state::StatusCollection;
+use crate::layers::{LAYERS_DIR, Layer};
+use crate::schema::Record;
+use crate::specs::LAYOUT;
+
+use super::identity::WorktreeContent;
+use super::sha::{ResolvedEntry, content_sha};
+
+/// The name a stamp is issued under.
+///
+/// The three specification names cover their tier and every tier above it; a
+/// plan name covers the whole [`layers`] set of [`StampName::Solution`], and the
+/// implementation name covers the whole non-excluded tracked tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StampName {
+    /// The `requirements` layer, with `global`.
+    Requirements,
+    /// The `requirements` and `domain` layers, with `global`.
+    Domain,
+    /// The `requirements`, `domain` and `solution` layers, with `global`.
+    Solution,
+    /// A plan's declared skeleton: the `solution` layer set.
+    PlanSkeleton,
+    /// One plan phase's nodes, by phase number; the layer set is the
+    /// `solution` one — the number selects files, never layers.
+    PlanPhase(u32),
+    /// A plan assessed as a whole: the `solution` layer set.
+    PlanHolistic,
+    /// The whole non-excluded tracked tree: no layer set, so it has no prefix
+    /// set and [`resolve_relevant_set`] never serves it.
+    Implementation,
+}
+
+/// The layers `name` covers: cumulative, so a broader name never omits a file a
+/// narrower name hashes, and `global` is in every set.
+///
+/// [`StampName::Implementation`] is the exception in shape: its relevant set is
+/// the whole non-excluded tracked tree, not a layer-prefix set, so it has no
+/// layers and maps to the empty slice. [`relevant_prefixes`] and
+/// [`relevant_paths`] derive from this slice, so they yield nothing for it; the
+/// tracked tree still contains `apg/layers/global/**`, so `global` stays in its
+/// set by construction rather than through this mapping.
+pub const fn layers(name: StampName) -> &'static [Layer] {
+    match name {
+        StampName::Requirements => &[Layer::Requirements, Layer::Global],
+        StampName::Domain => &[Layer::Requirements, Layer::Domain, Layer::Global],
+        StampName::Solution => &[
+            Layer::Requirements,
+            Layer::Domain,
+            Layer::Solution,
+            Layer::Global,
+        ],
+        StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {
+            layers(StampName::Solution)
+        }
+        StampName::Implementation => &[],
+    }
+}
+
+/// The repo-relative `apg/layers/<layer dir>` prefix of each layer `name`
+/// covers, rendered from the layout constants — never a restated path literal.
+pub fn relevant_prefixes(name: StampName) -> Vec<String> {
+    layers(name)
+        .iter()
+        .map(|layer| format!("{LAYOUT}/{LAYERS_DIR}/{}", layer.layer_dir()))
+        .collect()
+}
+
+/// The tracked paths under `name`'s prefixes: the status collection's index
+/// paths unioned with its entry paths — so a staged addition and a working-tree
+/// change are both covered — kept when equal to a prefix or under it, sorted
+/// and deduplicated.
+pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String> {
+    let prefixes = relevant_prefixes(name);
+    let mut paths: Vec<String> = status
+        .index
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .chain(status.entries.iter().map(|entry| entry.path.as_str()))
+        .filter(|path| {
+            prefixes.iter().any(|prefix| {
+                let prefix = prefix.as_str();
+                *path == prefix
+                    || path
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        })
+        .map(str::to_owned)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// The canonical per-path content entry: `path`'s committed and working-tree
+/// content under the one encoding every stamp name folds.
+///
+/// `bytes` is built from [`WorktreeContent::head_entry`] and then
+/// [`WorktreeContent::working_tree_bytes`] on `path`, head first:
+///
+/// - head half: `0x00` when nothing is committed at the path; else `0x01`, the
+///   filemode as a little-endian `u32`, then the blob-oid hex bytes behind a
+///   fixed-width little-endian `u64` length prefix;
+/// - work half: `0x00` when the working tree has no such file; `0x01` for an
+///   empty file; else `0x02`, the bytes' length as a fixed-width little-endian
+///   `u64`, then the bytes.
+///
+/// So a deletion (head `0x01` + work `0x00`), an empty file (work `0x01`) and a
+/// truly absent path (head `0x00` + work `0x00`) stay distinct, and an
+/// uncommitted edit moves the entry exactly as a committed change does. Every
+/// length prefix is a fixed-width `u64`, never `usize`, and the oid contributes
+/// its hex-string bytes, never a raw oid.
+///
+/// A `head_entry` or `working_tree_bytes` panic propagates: a corruption is
+/// never folded into the absent tag.
+pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> ResolvedEntry {
+    let mut bytes = Vec::new();
+    match content.head_entry(path) {
+        None => bytes.push(0x00),
+        Some((mode, oid)) => {
+            bytes.push(0x01);
+            bytes.extend_from_slice(&mode.to_le_bytes());
+            bytes.extend_from_slice(&(oid.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(oid.as_bytes());
+        }
+    }
+    match content.working_tree_bytes(path) {
+        None => bytes.push(0x00),
+        Some(work) if work.is_empty() => bytes.push(0x01),
+        Some(work) => {
+            bytes.push(0x02);
+            bytes.extend_from_slice(&(work.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(&work);
+        }
+    }
+    ResolvedEntry {
+        path: path.to_owned(),
+        bytes,
+    }
+}
+
+/// `name`'s content entries: every relevant path folded through
+/// [`entry_for_path`], sorted by path.
+///
+/// The encoding is [`entry_for_path`]'s alone; this resolver chooses the paths
+/// and nothing else. Only the three specification names are served; a plan name
+/// is the plan resolver's and the implementation name is
+/// [`resolve_implementation_set`]'s, and reaching here with either is a caller
+/// bug.
+pub fn resolve_relevant_set(name: StampName, content: &WorktreeContent<'_>) -> Vec<ResolvedEntry> {
+    match name {
+        StampName::Requirements | StampName::Domain | StampName::Solution => {}
+        StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {
+            unreachable!(
+                "resolve_relevant_set serves the three specification names; plan names belong to the plan resolver"
+            )
+        }
+        StampName::Implementation => unreachable!(
+            "resolve_relevant_set serves the three specification names; the implementation name belongs to resolve_implementation_set"
+        ),
+    }
+    let mut entries: Vec<ResolvedEntry> = relevant_paths(name, content.status)
+        .into_iter()
+        .map(|path| entry_for_path(&path, content))
+        .collect();
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    entries
+}
+
+/// The implementation name's content entries: every path in the worktree's
+/// tracked set folded once through [`entry_for_path`], sorted by path.
+///
+/// The implementation name's relevant set is the whole non-excluded tracked
+/// tree, not a layer-prefix set, so this resolver does not consult [`layers`]
+/// or [`relevant_paths`] — those yield nothing for the name by design.
+/// [`WorktreeContent::tracked_paths`] already returns the set sorted and
+/// deduplicated (its ordering is `merge_tracked_paths`'s), so mapping it
+/// preserves the path order and nothing is re-sorted behind that guarantee.
+pub fn resolve_implementation_set(content: &WorktreeContent<'_>) -> Vec<ResolvedEntry> {
+    content
+        .tracked_paths()
+        .into_iter()
+        .map(|path| entry_for_path(&path, content))
+        .collect()
+}
+
+/// A plan name's content entries: the full-spec paths — a plan name covers the
+/// [`StampName::Solution`] layer set, so [`relevant_paths`] already yields it —
+/// unioned with [`plan_touched_files`]' files, each folded once through
+/// [`entry_for_path`], plus one definition entry for the plan itself.
+///
+/// The definition entry is not a file: its path is the name's plan FQN in the
+/// plan namespace — `<project>/plan.skeleton`, `<project>/plan.phase-<nn>` (the
+/// phase record's own FQN, `n` zero-padded to two digits) and
+/// `<project>/plan.holistic` — and its bytes are [`plan_definition_text`]'s
+/// UTF-8 text directly, never the head/work encoding. A touched path that is
+/// also a full-spec path is folded once: both path lists are sorted and
+/// deduplicated before encoding, and the synthetic path is distinct from any
+/// repo-relative path, so the union order never matters.
+///
+/// Only the three plan names are served; a specification name is
+/// [`resolve_relevant_set`]'s, the implementation name is
+/// [`resolve_implementation_set`]'s, and reaching here with either is a caller
+/// bug.
+pub fn resolve_plan_relevant_set(
+    name: StampName,
+    project: &str,
+    content: &WorktreeContent<'_>,
+    records: &[Record],
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> Vec<ResolvedEntry> {
+    let definition_path = match name {
+        StampName::PlanSkeleton => format!("{project}/plan.skeleton"),
+        StampName::PlanPhase(number) => format!("{project}/plan.phase-{number:02}"),
+        StampName::PlanHolistic => format!("{project}/plan.holistic"),
+        StampName::Requirements | StampName::Domain | StampName::Solution => unreachable!(
+            "resolve_plan_relevant_set serves the three plan names; a specification name belongs to resolve_relevant_set"
+        ),
+        StampName::Implementation => unreachable!(
+            "resolve_plan_relevant_set serves the three plan names; the implementation name belongs to resolve_implementation_set"
+        ),
+    };
+
+    let mut paths = relevant_paths(name, content.status);
+    paths.extend(plan_touched_files(name, records, code_paths));
+    paths.sort();
+    paths.dedup();
+
+    let mut entries: Vec<ResolvedEntry> = paths
+        .into_iter()
+        .map(|path| entry_for_path(&path, content))
+        .collect();
+    entries.push(ResolvedEntry {
+        path: definition_path,
+        bytes: plan_definition_text(name, records).into_bytes(),
+    });
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    entries
+}
+
+/// Parses plan-store JSONL text into records — the pure, path-free twin of
+/// [`crate::specs::read_jsonl`]: one [`Record`] per trimmed non-blank line,
+/// blank and whitespace-only lines skipped, and a malformed line failing loudly
+/// naming its 1-based line number and the offending text (never silently
+/// dropped). No filesystem access: the caller hands in the text, so the plan
+/// projection is drivable from a fixed string.
+pub fn parse_plan_records(text: &str) -> anyhow::Result<Vec<Record>> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let rec = serde_json::from_str::<Record>(line)
+            .map_err(|e| anyhow::anyhow!("line {}: bad record: {e}\n{line}", i + 1))?;
+        out.push(rec);
+    }
+    Ok(out)
+}
+
+/// The plan phases and tasks `name` selects, plus whether `name` is the
+/// whole-plan name — the one membership rule [`plan_definition_text`] and
+/// [`plan_touched_files`] share, so the two never disagree about which tasks a
+/// name covers.
+///
+/// [`StampName::PlanSkeleton`] selects every `plan_phase` record and no task;
+/// [`StampName::PlanPhase(n)`](StampName::PlanPhase) selects the phase record
+/// numbered `n` and the `task` records below its FQN; [`StampName::PlanHolistic`]
+/// selects every phase and every task (the flag). A specification name selects
+/// nothing.
+fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec<&str>, bool) {
+    let (phase_number, select_tasks, holistic) = match name {
+        StampName::PlanSkeleton => (None, false, false),
+        StampName::PlanPhase(number) => (Some(number), true, false),
+        StampName::PlanHolistic => (None, true, true),
+        StampName::Requirements
+        | StampName::Domain
+        | StampName::Solution
+        | StampName::Implementation => {
+            return (Vec::new(), Vec::new(), false);
+        }
+    };
+
+    // Every plan_phase record for the skeleton and holistic arms, only phase
+    // `n` for `PlanPhase(n)`.
+    let phase_fqns: Vec<&str> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::PlanPhase { fqn, number, .. } if phase_number.is_none_or(|n| *number == n) => {
+                Some(fqn.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+
+    // The selected phases' tasks: every task for the holistic arm, the tasks
+    // below a selected phase FQN otherwise, none for the skeleton.
+    let task_fqns: Vec<&str> = if select_tasks {
+        records
+            .iter()
+            .filter_map(|record| match record {
+                Record::Task { fqn, .. }
+                    if holistic
+                        || phase_fqns.iter().any(|phase| {
+                            fqn.strip_prefix(*phase)
+                                .is_some_and(|rest| rest.starts_with('.'))
+                        }) =>
+                {
+                    Some(fqn.as_str())
+                }
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    (phase_fqns, task_fqns, holistic)
+}
+
+/// The deterministic definition projection of the plan store `records` under
+/// `name`: every selected record serialised to its canonical JSON line with the
+/// progress fields cleared, the lines text-sorted and joined with a newline, so
+/// the same definition always yields the same text whatever order the store
+/// holds its records in and whatever progress they record.
+///
+/// Selection, per name:
+///
+/// - [`StampName::PlanSkeleton`] — every `plan_phase` record with the `gates` /
+///   `satisfies` records naming it, and **no** `task` record, task edge or
+///   `planned_node`: the declared phase metadata (`number` / `title` /
+///   `deliverable`) alone, so authoring a task never moves the skeleton.
+/// - [`StampName::PlanPhase(n)`](StampName::PlanPhase) — the `plan_phase`
+///   record numbered `n` with its `gates` / `satisfies` records, the `task`
+///   records below that phase's FQN, their `assigned-to` / `implements` /
+///   per-kind operation / `target` edges, and the `planned_node` records those
+///   tasks' create edges name — the task definitions declare what the phase
+///   builds.
+/// - [`StampName::PlanHolistic`] — every phase and every task with all their
+///   edges and every planned node.
+///
+/// The `plan` record (title / strategy) is excluded from all three arms: the
+/// names scope the definition to phase metadata and task definitions, so the
+/// plan-level record is no phase's. `feedback` and `reviews` records are
+/// dropped entirely. Progress is **cleared, not omitted** —
+/// `plan_phase.status`, `review_status` and `reviewed_revision`, and
+/// `task.status` — so the projection still shows the definition while a status
+/// or review flip changes nothing in the text.
+pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
+    match name {
+        StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {}
+        StampName::Requirements | StampName::Domain | StampName::Solution => unreachable!(
+            "plan_definition_text serves the three plan names; a specification name is a caller bug"
+        ),
+        StampName::Implementation => unreachable!(
+            "plan_definition_text serves the three plan names; the implementation name belongs to resolve_implementation_set"
+        ),
+    }
+    let (phase_fqns, task_fqns, holistic) = selected_plan_members(name, records);
+
+    // The planned nodes the selected tasks' create edges declare.
+    let created: Vec<&str> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::ModuleCreate { from, to }
+            | Record::FileCreate { from, to }
+            | Record::StructCreate { from, to }
+            | Record::FunctionCreate { from, to }
+                if task_fqns.contains(&from.as_str()) =>
+            {
+                Some(to.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+
+    let selected = |record: &Record| -> bool {
+        match record {
+            Record::PlanPhase { fqn, .. } => phase_fqns.contains(&fqn.as_str()),
+            Record::Gates { from, .. } | Record::Satisfies { from, .. } => {
+                holistic || phase_fqns.contains(&from.as_str())
+            }
+            Record::Task { fqn, .. } => task_fqns.contains(&fqn.as_str()),
+            Record::AssignedTo { from, .. }
+            | Record::Implements { from, .. }
+            | Record::Target { from, .. }
+            | Record::ModuleCreate { from, .. }
+            | Record::ModuleModify { from, .. }
+            | Record::ModuleDelete { from, .. }
+            | Record::ModuleMove { from, .. }
+            | Record::ModuleRename { from, .. }
+            | Record::FileCreate { from, .. }
+            | Record::FileModify { from, .. }
+            | Record::FileDelete { from, .. }
+            | Record::FileMove { from, .. }
+            | Record::FileRename { from, .. }
+            | Record::StructCreate { from, .. }
+            | Record::StructModify { from, .. }
+            | Record::StructDelete { from, .. }
+            | Record::StructMove { from, .. }
+            | Record::StructRename { from, .. }
+            | Record::FunctionCreate { from, .. }
+            | Record::FunctionModify { from, .. }
+            | Record::FunctionDelete { from, .. }
+            | Record::FunctionMove { from, .. }
+            | Record::FunctionRename { from, .. } => task_fqns.contains(&from.as_str()),
+            Record::PlannedNode { fqn, .. } => holistic || created.contains(&fqn.as_str()),
+            _ => false,
+        }
+    };
+
+    let mut lines: Vec<String> = records
+        .iter()
+        .filter(|record| selected(record))
+        .map(|record| {
+            let mut record = record.clone();
+            match &mut record {
+                Record::PlanPhase {
+                    status,
+                    review_status,
+                    reviewed_revision,
+                    ..
+                } => {
+                    status.clear();
+                    *review_status = None;
+                    *reviewed_revision = None;
+                }
+                Record::Task { status, .. } => status.clear(),
+                _ => {}
+            }
+            serde_json::to_string(&record).expect("stamp: plan record serialises")
+        })
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
+
+/// The repository-relative files `name`'s tasks touch.
+///
+/// For every task [`selected_plan_members`] selects under `name` (so
+/// [`StampName::PlanSkeleton`] touches nothing, and a specification name
+/// nothing either), each `<kind>_<verb>` operation edge's target and each
+/// `target` record's rename/move destination is resolved to the file(s) it
+/// lands in, with the operation edge's kind:
+///
+/// - a `file` target is its own repo-relative path — a `File` FQN is its path;
+/// - a `module` / `struct` / `function` target declared as a `planned_node`
+///   walks the plan store's `parent` chain — over every planned node the store
+///   holds, whichever phase declared it — to the nearest `kind == "file"`
+///   planned node, whose FQN is the path;
+/// - any other target is already-scanned code and resolves through
+///   `code_paths`, the FQN → path(s) map a scan produces (a module may map to
+///   several files, so every one is included).
+///
+/// **A target that resolves to nothing contributes no path**: a planned node
+/// with no `kind == "file"` planned ancestor and an FQN absent from `code_paths`
+/// are both skipped, never a panic. Every path
+/// [`crate::git::state::is_backlog_path`] rejects is dropped, so `apg/backlog/**`
+/// and `apg/logs/**` never enter a plan name. The result is sorted and
+/// deduplicated.
+pub fn plan_touched_files(
+    name: StampName,
+    records: &[Record],
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let (_, task_fqns, _) = selected_plan_members(name, records);
+
+    // Every planned node in the store, keyed by FQN, as (kind, parent).
+    let planned: BTreeMap<&str, (&str, &str)> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::PlannedNode {
+                fqn, kind, parent, ..
+            } => Some((fqn.as_str(), (kind.as_str(), parent.as_str()))),
+            _ => None,
+        })
+        .collect();
+
+    // The kind of each selected task's rename/move edge; it decides how that
+    // task's `target` destination resolves.
+    let mut target_kinds: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for record in records {
+        let (kind, from) = match record {
+            Record::ModuleMove { from, .. } | Record::ModuleRename { from, .. } => ("module", from),
+            Record::FileMove { from, .. } | Record::FileRename { from, .. } => ("file", from),
+            Record::StructMove { from, .. } | Record::StructRename { from, .. } => ("struct", from),
+            Record::FunctionMove { from, .. } | Record::FunctionRename { from, .. } => {
+                ("function", from)
+            }
+            _ => continue,
+        };
+        if task_fqns.contains(&from.as_str()) {
+            target_kinds.entry(from.as_str()).or_default().push(kind);
+        }
+    }
+
+    let resolve = |fqn: &str, kind: &str| -> Vec<String> {
+        if kind == "file" {
+            return vec![fqn.to_string()];
+        }
+        match planned_file_above(&planned, fqn) {
+            Some(path) => vec![path],
+            None => code_paths.get(fqn).cloned().unwrap_or_default(),
+        }
+    };
+
+    let mut paths: Vec<String> = Vec::new();
+    for record in records {
+        if let Record::Target { from, to } = record
+            && task_fqns.contains(&from.as_str())
+        {
+            for kind in target_kinds.get(from.as_str()).into_iter().flatten() {
+                paths.extend(resolve(to, kind));
+            }
+        } else if let Some((kind, from, to)) = operation_edge(record)
+            && task_fqns.contains(&from)
+        {
+            paths.extend(resolve(to, kind));
+        }
+    }
+
+    paths.retain(|path| !crate::git::state::is_backlog_path(path));
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// One per-kind operation edge as `(kind, from, to)` — the task it belongs to
+/// and the code FQN it names — or `None` for any other record.
+fn operation_edge(record: &Record) -> Option<(&'static str, &str, &str)> {
+    match record {
+        Record::ModuleCreate { from, to }
+        | Record::ModuleModify { from, to }
+        | Record::ModuleDelete { from, to }
+        | Record::ModuleMove { from, to }
+        | Record::ModuleRename { from, to } => Some(("module", from, to)),
+        Record::FileCreate { from, to }
+        | Record::FileModify { from, to }
+        | Record::FileDelete { from, to }
+        | Record::FileMove { from, to }
+        | Record::FileRename { from, to } => Some(("file", from, to)),
+        Record::StructCreate { from, to }
+        | Record::StructModify { from, to }
+        | Record::StructDelete { from, to }
+        | Record::StructMove { from, to }
+        | Record::StructRename { from, to } => Some(("struct", from, to)),
+        Record::FunctionCreate { from, to }
+        | Record::FunctionModify { from, to }
+        | Record::FunctionDelete { from, to }
+        | Record::FunctionMove { from, to }
+        | Record::FunctionRename { from, to } => Some(("function", from, to)),
+        _ => None,
+    }
+}
+
+/// The FQN of the nearest `kind == "file"` planned node above `fqn` in the plan
+/// store's `parent` chain — the file a planned module, struct or function lands
+/// in — or `None` when the chain ends without one.
+fn planned_file_above<'a>(
+    planned: &BTreeMap<&'a str, (&'a str, &'a str)>,
+    fqn: &str,
+) -> Option<String> {
+    let mut current = fqn;
+    // A malformed store's parent cycle ends the walk instead of looping.
+    for _ in 0..=planned.len() {
+        let (kind, parent) = *planned.get(current)?;
+        if kind == "file" {
+            return Some(current.to_string());
+        }
+        if parent.is_empty() {
+            return None;
+        }
+        current = parent;
+    }
+    None
+}
+
+/// The FQN → repo-relative file path(s) map the branch database holds: the
+/// already-scanned half of [`plan_touched_files`]'s target resolution.
+///
+/// - every `File` FQN maps to itself — a `File` FQN is its own path;
+/// - every located `Struct` / `Function` maps to its single `path`;
+/// - every `Module` maps to the files it directly `Contains` (a module may list
+///   several).
+///
+/// A planned placeholder carries no location, so it is skipped: its FQN is
+/// resolved through the plan store, never here. One `conn()` and four `MATCH`
+/// reads, no per-FQN query, and the database is only ever read.
+pub fn branch_code_paths(db: &ArtifactDb) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+    let conn = db.conn()?;
+    let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    // A File FQN is its own repo-relative path; a planned placeholder is not
+    // located code.
+    for row in conn.query("MATCH (n:File) RETURN n.fqn, n.status")? {
+        let fqn = row.first().map(|v| v.to_string()).unwrap_or_default();
+        let status = row.get(1).map(|v| v.to_string()).unwrap_or_default();
+        if status != "planned" {
+            paths.insert(fqn.clone(), vec![fqn]);
+        }
+    }
+
+    // A located Struct/Function maps to its single source path; a planned
+    // placeholder's path is empty.
+    for label in ["Struct", "Function"] {
+        for row in conn.query(&format!("MATCH (n:{label}) RETURN n.fqn, n.path"))? {
+            let fqn = row.first().map(|v| v.to_string()).unwrap_or_default();
+            let path = row.get(1).map(|v| v.to_string()).unwrap_or_default();
+            if !path.is_empty() {
+                paths.insert(fqn, vec![path]);
+            }
+        }
+    }
+
+    // A Module maps to the files it directly contains.
+    for row in conn.query("MATCH (m:Module)-[:Contains]->(f:File) RETURN m.fqn, f.fqn")? {
+        let module = row.first().map(|v| v.to_string()).unwrap_or_default();
+        let file = row.get(1).map(|v| v.to_string()).unwrap_or_default();
+        paths.entry(module).or_default().push(file);
+    }
+
+    Ok(paths)
+}
+
+/// The content sha a stamp is issued under — the single public entry point the
+/// stamp issuer and the gate checker call.
+///
+/// Every arm ends in [`content_sha`]: this function never hashes anything
+/// itself, so each name has one fold and one digest.
+///
+/// - [`StampName::Requirements`], [`StampName::Domain`] and
+///   [`StampName::Solution`] fold [`resolve_relevant_set`]'s entries.
+/// - [`StampName::Implementation`] folds [`resolve_implementation_set`]'s.
+/// - [`StampName::PlanSkeleton`], [`StampName::PlanPhase`] and
+///   [`StampName::PlanHolistic`] are the plan store's sole composed read: the
+///   store's bytes come from [`WorktreeContent::plan_store_bytes`], decode as
+///   UTF-8 and parse through [`parse_plan_records`] into the records handed to
+///   [`resolve_plan_relevant_set`] — so no caller supplies a record slice it
+///   cannot verify came from that store, and [`parse_plan_records`] stays the
+///   only parse into [`Record`].
+///
+/// An absent plan store is a named error, never a silent empty relevant set: a
+/// plan name would otherwise stamp against nothing. A store that is not UTF-8
+/// is a named error too, as is a malformed line (through
+/// [`parse_plan_records`]). For the spec and implementation names `apg_root`
+/// and `project` are inert — those names read no store.
+pub fn stamp_sha(
+    name: StampName,
+    apg_root: &Path,
+    project: &str,
+    content: &WorktreeContent<'_>,
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> anyhow::Result<String> {
+    match name {
+        StampName::Requirements | StampName::Domain | StampName::Solution => {
+            Ok(content_sha(&resolve_relevant_set(name, content)))
+        }
+        StampName::Implementation => Ok(content_sha(&resolve_implementation_set(content))),
+        StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {
+            let store = crate::specs::plan_jsonl_path(apg_root, project);
+            let bytes = WorktreeContent::plan_store_bytes(apg_root, project).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "stamp: no plan store for project `{project}` at `{}`",
+                    store.display()
+                )
+            })?;
+            let text = std::str::from_utf8(&bytes).map_err(|e| {
+                anyhow::anyhow!("stamp: plan store `{}` is not UTF-8: {e}", store.display())
+            })?;
+            let records = parse_plan_records(text)?;
+            Ok(content_sha(&resolve_plan_relevant_set(
+                name, project, content, &records, code_paths,
+            )))
+        }
+    }
+}

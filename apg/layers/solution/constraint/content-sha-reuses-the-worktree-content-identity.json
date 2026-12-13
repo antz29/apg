@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "content-sha-reuses-the-worktree-content-identity",
+  "body": "The content sha reuses the scan's one worktree content identity — the HEAD tree folded with the working-tree status — over the name's path subset, so a second git walk or a divergent fold is a violation.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
