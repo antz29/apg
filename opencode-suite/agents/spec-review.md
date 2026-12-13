@@ -117,6 +117,9 @@ permissions:
   - action: apg_review_reject
     resource: "*"
     effect: allow
+  - action: apg_stamp
+    resource: "*"
+    effect: allow
   - action: shell
     resource: "*"
     effect: deny
@@ -153,7 +156,8 @@ You can:
   `apg_module_structs`, `apg_file_units`, `apg_file_path`, `apg_methods`, `apg_struct`,
   `apg_callers`, `apg_callees`, `apg_uses`, `apg_unresolved`, `apg_hunk`; review
   with `apg_review`, `apg_spec_lint`, `apg_review_add`, `apg_review_resolve`,
-  `apg_review_reject`.
+  `apg_review_reject`, and stamp the reviewed set with `apg_stamp`, which issues
+  the signed stamp.
 
 You cannot:
 - edit any file, node, or plan; hold no `apg_node`/`apg_edge`, no `apg_plan*`;

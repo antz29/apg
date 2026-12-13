@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "check-grant-expects-the-normalised-signer",
+  "body": "`check_grant` matches only the normalised `agent.<stem>` signer; the bare-stem normalisation belongs to `signer_from_env`, so a caller that bypasses it matches no row and is refused as ungranted. Upgrade only if a future caller supplies a signer it did not obtain from `signer_from_env`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.grant.check_grant",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -79,6 +79,11 @@
       "kind": "requires",
       "target": "requirements.requirement.stamp-plan-holistic-covers-every-phase",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-issuance-is-tool-attributed",
+      "properties": {}
     }
   ],
   "in": []

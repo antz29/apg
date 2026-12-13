@@ -184,6 +184,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.agent-read-only-suite-uniform",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-issuance-is-tool-attributed",
+      "properties": {}
     }
   ],
   "in": [

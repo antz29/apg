@@ -488,6 +488,42 @@ mod unit {
             strings(&["apg/backlogged.md", "src/main.rs"])
         );
     }
+
+    /// The grant table's key set equals the reviewer-agent stems shipped in
+    /// [`crate::install::AGENTS`], in both directions: a missing reviewer row or
+    /// an author/builder/navigator/researcher row on either side fails.
+    ///
+    /// The `AGENTS` side derives reviewers from the stem convention — a
+    /// definition-file stem ending in `-review` or `-reviewer` — not from the
+    /// grant table. The three reviewer templates grant `apg_stamp`; this pin
+    /// only asserts that the derived set and the grant keys agree.
+    #[test]
+    fn grant_table_keys_equal_the_reviewer_agent_stems() {
+        use crate::install::AGENTS;
+
+        use super::super::grant::GRANTS;
+
+        let mut keys: Vec<String> = GRANTS
+            .iter()
+            .map(|(agent, _)| (*agent).to_owned())
+            .collect();
+        keys.sort();
+
+        let mut reviewers: Vec<String> = AGENTS
+            .iter()
+            .filter_map(|(file, _)| {
+                let stem = file.strip_suffix(".md")?;
+                let reviewer = stem.ends_with("-review") || stem.ends_with("-reviewer");
+                reviewer.then(|| format!("agent.{stem}"))
+            })
+            .collect();
+        reviewers.sort();
+
+        assert_eq!(
+            keys, reviewers,
+            "the grant table's signers and the shipped reviewer agents diverged"
+        );
+    }
 }
 
 mod int {

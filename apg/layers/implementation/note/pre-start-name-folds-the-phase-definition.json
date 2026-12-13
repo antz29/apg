@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "pre-start-name-folds-the-phase-definition",
+  "body": "`PhasePreStart(n)` folds the same plan definition entry (`plan.phase-<nn>`) as `PlanPhase(n)`, so the two stamp names hash identically by design — the pre-start review revalidates the per-phase plan's exact content. Upgrade — give the pre-start name its own definition path in `resolve_plan_relevant_set` — only if a pre-start stamp must diverge from the phase stamp.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.stamp_sha",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

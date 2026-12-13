@@ -582,16 +582,19 @@ export async function sessionAncestors(
 }
 
 /** The caller's project environment for one child process: `APG_PROJECT` (the
- *  required `context.projectName`), `APG_CALLER_SESSION` (`context.sessionID`)
- *  and — only when the context carries a session-id chain — `APG_CALLER_ANCESTORS`
- *  (outermost→innermost, trimmed, empties dropped). `process.env` is copied, never
- *  mutated, and the caller's own cwd is never changed. Shared by `runCypher`
- *  and `runInProject`. */
+ *  required `context.projectName`), `APG_CALLER_SESSION` (`context.sessionID`),
+ *  `APG_CALLER_AGENT` (the acting agent's identity, `context.agent` — the same
+ *  field `permission.assert` takes; the binary normalises a bare stem or the
+ *  full `agent.<stem>` form) and — only when the context carries a session-id
+ *  chain — `APG_CALLER_ANCESTORS` (outermost→innermost, trimmed, empties
+ *  dropped). `process.env` is copied, never mutated, and the caller's own cwd
+ *  is never changed. Shared by `runCypher` and `runInProject`. */
 function callerEnv(context: ToolContext): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {
     ...process.env,
     APG_PROJECT: context.projectName,
     APG_CALLER_SESSION: context.sessionID,
+    APG_CALLER_AGENT: context.agent,
   }
   const ancestors = (context.ancestors ?? []).map((id) => id.trim()).filter((id) => id.length > 0)
   if (ancestors.length > 0) env.APG_CALLER_ANCESTORS = ancestors.join(",")

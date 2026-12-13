@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "stamp-name-vocabulary-is-role-bound",
+  "body": "A reviewer signs its tier's `lint:requirements|domain|solution` and its `review:requirements|domain|solution|global|plan-skeleton|plan-phase-<n>|plan-holistic|phase-pre-start-<n>|implementation-phase-<n>`; no author or ungranted agent signs.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

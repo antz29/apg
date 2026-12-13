@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "stamp-kind-is-a-token-not-a-type",
+  "body": "The stamp kind is a `&'static str` token (`lint`/`review`) returned beside the `StampName`, not a typed enum, because the plan licenses no new type and the kind only says which assertion the name makes. Upgrade to a `StampKind` enum when a caller needs exhaustive typed matching rather than token comparison.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.parse_name",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -2,7 +2,9 @@
 //!
 //! [`StampName`] is the name a stamp is issued under: the specification tier
 //! whose layers its relevant set covers, or a plan name covering the whole
-//! solution set. [`layers`] is the cumulative layer mapping,
+//! solution set. [`parse_name`] is the rendered `<kind>:<scope>` parser,
+//! [`layers`] is the cumulative layer mapping, [`artifact_exists`] the
+//! presence predicate the issuer refuses a missing reviewed artifact by,
 //! [`relevant_prefixes`] its `apg/layers/<dir>` prefixes,
 //! [`relevant_paths`] the tracked paths under them,
 //! [`entry_for_path`] the one per-path encoding, and [`resolve_relevant_set`]
@@ -23,9 +25,10 @@ use super::sha::{ResolvedEntry, content_sha};
 
 /// The name a stamp is issued under.
 ///
-/// The three specification names cover their tier and every tier above it; a
-/// plan name covers the whole [`layers`] set of [`StampName::Solution`], and the
-/// implementation name covers the whole non-excluded tracked tree.
+/// The three specification names cover their tier and every tier above it; the
+/// global name covers the laws alone; a plan name covers the whole [`layers`]
+/// set of [`StampName::Solution`], and the implementation names cover the whole
+/// non-excluded tracked tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StampName {
     /// The `requirements` layer, with `global`.
@@ -34,27 +37,99 @@ pub enum StampName {
     Domain,
     /// The `requirements`, `domain` and `solution` layers, with `global`.
     Solution,
+    /// The `global` layer alone: nothing sits above global.
+    Global,
     /// A plan's declared skeleton: the `solution` layer set.
     PlanSkeleton,
     /// One plan phase's nodes, by phase number; the layer set is the
     /// `solution` one — the number selects files, never layers.
     PlanPhase(u32),
+    /// A plan phase's pre-start review, by phase number: the same relevant set
+    /// as [`StampName::PlanPhase`], which the pre-start review revalidates.
+    PhasePreStart(u32),
     /// A plan assessed as a whole: the `solution` layer set.
     PlanHolistic,
     /// The whole non-excluded tracked tree: no layer set, so it has no prefix
     /// set and [`resolve_relevant_set`] never serves it.
     Implementation,
+    /// One implementation phase's review, by phase number: the whole
+    /// non-excluded tracked tree, the same set as [`StampName::Implementation`].
+    ImplementationPhase(u32),
+}
+
+/// Parses a rendered stamp name `<kind>:<scope>` into the [`StampName`] that
+/// selects its relevant set and the kind it was issued under — `"lint"` or
+/// `"review"`, returned as its canonical token because a `lint:` and a
+/// `review:` of one scope hash the same set but assert different things.
+///
+/// The scope vocabulary is exact: `requirements`, `domain`, `solution` and
+/// `global`; `plan-skeleton` and `plan-holistic`; and the numbered families
+/// `plan-phase-<n>`, `phase-pre-start-<n>` and `implementation-phase-<n>`. A
+/// numbered family's `<n>` is all ASCII digits parsed as a `u32` and at least
+/// `1`; leading zeros are accepted (`plan-phase-01` and `plan-phase-1` both
+/// canonicalise to `1`), matching the plan store's plain phase-number parse
+/// and the zero-padded `plan.phase-<nn>` FQN rendering — the padding is
+/// rendering, never identity.
+///
+/// An empty name, one without a `:`, an unknown kind, or a scope outside the
+/// vocabulary is a named error quoting the offending input, never a guess.
+pub fn parse_name(name: &str) -> anyhow::Result<(StampName, &'static str)> {
+    let (kind, scope) = name
+        .split_once(':')
+        .ok_or_else(|| anyhow::anyhow!("stamp: stamp name `{name}` is not `<kind>:<scope>`"))?;
+    let kind = match kind {
+        "lint" => "lint",
+        "review" => "review",
+        _ => {
+            return Err(anyhow::anyhow!(
+                "stamp: stamp name `{name}` has unknown kind `{kind}`; expected `lint` or `review`"
+            ));
+        }
+    };
+    let stamp = match scope {
+        "requirements" => StampName::Requirements,
+        "domain" => StampName::Domain,
+        "solution" => StampName::Solution,
+        "global" => StampName::Global,
+        "plan-skeleton" => StampName::PlanSkeleton,
+        "plan-holistic" => StampName::PlanHolistic,
+        _ => {
+            let number = |prefix: &str| {
+                let digits = scope.strip_prefix(prefix)?;
+                digits
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit())
+                    .then_some(digits)?
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|number| *number >= 1)
+            };
+            if let Some(number) = number("plan-phase-") {
+                StampName::PlanPhase(number)
+            } else if let Some(number) = number("phase-pre-start-") {
+                StampName::PhasePreStart(number)
+            } else if let Some(number) = number("implementation-phase-") {
+                StampName::ImplementationPhase(number)
+            } else {
+                return Err(anyhow::anyhow!(
+                    "stamp: stamp name `{name}` has unknown scope `{scope}`"
+                ));
+            }
+        }
+    };
+    Ok((stamp, kind))
 }
 
 /// The layers `name` covers: cumulative, so a broader name never omits a file a
 /// narrower name hashes, and `global` is in every set.
 ///
-/// [`StampName::Implementation`] is the exception in shape: its relevant set is
-/// the whole non-excluded tracked tree, not a layer-prefix set, so it has no
-/// layers and maps to the empty slice. [`relevant_prefixes`] and
-/// [`relevant_paths`] derive from this slice, so they yield nothing for it; the
-/// tracked tree still contains `apg/layers/global/**`, so `global` stays in its
-/// set by construction rather than through this mapping.
+/// [`StampName::Implementation`] and [`StampName::ImplementationPhase`] are the
+/// exception in shape: their relevant set is the whole non-excluded tracked
+/// tree, not a layer-prefix set, so they have no layers and map to the empty
+/// slice. [`relevant_prefixes`] and [`relevant_paths`] derive from this slice,
+/// so they yield nothing for them; the tracked tree still contains
+/// `apg/layers/global/**`, so `global` stays in their set by construction
+/// rather than through this mapping.
 pub const fn layers(name: StampName) -> &'static [Layer] {
     match name {
         StampName::Requirements => &[Layer::Requirements, Layer::Global],
@@ -65,11 +140,85 @@ pub const fn layers(name: StampName) -> &'static [Layer] {
             Layer::Solution,
             Layer::Global,
         ],
-        StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {
-            layers(StampName::Solution)
-        }
-        StampName::Implementation => &[],
+        StampName::Global => &[Layer::Global],
+        StampName::PlanSkeleton
+        | StampName::PlanPhase(_)
+        | StampName::PhasePreStart(_)
+        | StampName::PlanHolistic => layers(StampName::Solution),
+        StampName::Implementation | StampName::ImplementationPhase(_) => &[],
     }
+}
+
+/// Whether `name`'s reviewed artifact is actually present — the issuer's
+/// refusal of a stamp over something that does not exist.
+///
+/// Every arm reads the artifact's own store, never a caller-supplied flag:
+///
+/// - [`StampName::Requirements`], [`StampName::Domain`], [`StampName::Solution`]
+///   and [`StampName::Global`] — the name's **own** layer holds at least one
+///   durable node file under `apg/layers/<layer>/`, read through
+///   [`crate::layers::read_existing_nodes`] (the store the write path validates
+///   against). It is the tier's layer alone, not the cumulative [`layers`] set:
+///   a review of one tier reviews that tier, and the tier above it is what its
+///   stamp's sha already covers.
+/// - [`StampName::PlanSkeleton`] and [`StampName::PlanHolistic`] — the plan
+///   exists, which one-implicit-plan-per-worktree means it declares at least one
+///   `plan_phase` record in the worktree's plan store.
+/// - [`StampName::PlanPhase(n)`](StampName::PlanPhase),
+///   [`StampName::PhasePreStart(n)`](StampName::PhasePreStart) and
+///   [`StampName::ImplementationPhase(n)`](StampName::ImplementationPhase) —
+///   phase `n` exists, so a pre-start or implementation review of a phase the
+///   plan does not declare is refused.
+/// - [`StampName::Implementation`] — the whole non-excluded tracked tree, which
+///   is the checkout the tool runs in; it is always present. [`parse_name`]
+///   never yields the name (it is [`StampName::ImplementationPhase`]'s base
+///   set), so this arm only serves a direct caller.
+///
+/// The plan store is read through [`WorktreeContent::plan_store_bytes`] and
+/// decoded by [`parse_plan_records`] — the same pair [`stamp_sha`] uses — so an
+/// absent store is `Ok(false)` (no plan yet) while a non-UTF-8 store or a
+/// malformed line is a named error, never a silent absence.
+pub fn artifact_exists(name: StampName, apg_root: &Path, project: &str) -> anyhow::Result<bool> {
+    let tier = match name {
+        StampName::Requirements => Some(Layer::Requirements),
+        StampName::Domain => Some(Layer::Domain),
+        StampName::Solution => Some(Layer::Solution),
+        StampName::Global => Some(Layer::Global),
+        _ => None,
+    };
+    if let Some(layer) = tier {
+        let dir = layer.layer_dir();
+        return Ok(crate::layers::read_existing_nodes(apg_root)?
+            .iter()
+            .any(|node| node.layer == dir));
+    }
+    if name == StampName::Implementation {
+        return Ok(true);
+    }
+
+    let Some(bytes) = WorktreeContent::plan_store_bytes(apg_root, project) else {
+        return Ok(false);
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|e| {
+        anyhow::anyhow!(
+            "stamp: plan store `{}` is not UTF-8: {e}",
+            crate::specs::plan_store_dir(apg_root).display()
+        )
+    })?;
+    let records = parse_plan_records(text)?;
+    let phases = |number: Option<u32>| {
+        records.iter().any(|record| match record {
+            Record::PlanPhase { number: n, .. } => number.is_none_or(|wanted| *n == wanted),
+            _ => false,
+        })
+    };
+    Ok(match name {
+        StampName::PlanSkeleton | StampName::PlanHolistic => phases(None),
+        StampName::PlanPhase(number)
+        | StampName::PhasePreStart(number)
+        | StampName::ImplementationPhase(number) => phases(Some(number)),
+        _ => unreachable!("artifact_exists serves the specification and plan names"),
+    })
 }
 
 /// The repo-relative `apg/layers/<layer dir>` prefix of each layer `name`
@@ -159,20 +308,23 @@ pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> ResolvedEntr
 /// [`entry_for_path`], sorted by path.
 ///
 /// The encoding is [`entry_for_path`]'s alone; this resolver chooses the paths
-/// and nothing else. Only the three specification names are served; a plan name
-/// is the plan resolver's and the implementation name is
-/// [`resolve_implementation_set`]'s, and reaching here with either is a caller
-/// bug.
+/// and nothing else. Only the specification names — the tier names and
+/// [`StampName::Global`] — are served; a plan name is the plan resolver's and
+/// an implementation name is [`resolve_implementation_set`]'s, and reaching
+/// here with either is a caller bug.
 pub fn resolve_relevant_set(name: StampName, content: &WorktreeContent<'_>) -> Vec<ResolvedEntry> {
     match name {
-        StampName::Requirements | StampName::Domain | StampName::Solution => {}
-        StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {
+        StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {}
+        StampName::PlanSkeleton
+        | StampName::PlanPhase(_)
+        | StampName::PhasePreStart(_)
+        | StampName::PlanHolistic => {
             unreachable!(
-                "resolve_relevant_set serves the three specification names; plan names belong to the plan resolver"
+                "resolve_relevant_set serves the specification names; plan names belong to the plan resolver"
             )
         }
-        StampName::Implementation => unreachable!(
-            "resolve_relevant_set serves the three specification names; the implementation name belongs to resolve_implementation_set"
+        StampName::Implementation | StampName::ImplementationPhase(_) => unreachable!(
+            "resolve_relevant_set serves the specification names; implementation names belong to resolve_implementation_set"
         ),
     }
     let mut entries: Vec<ResolvedEntry> = relevant_paths(name, content.status)
@@ -214,8 +366,9 @@ pub fn resolve_implementation_set(content: &WorktreeContent<'_>) -> Vec<Resolved
 /// deduplicated before encoding, and the synthetic path is distinct from any
 /// repo-relative path, so the union order never matters.
 ///
-/// Only the three plan names are served; a specification name is
-/// [`resolve_relevant_set`]'s, the implementation name is
+/// Only the plan names are served — [`StampName::PhasePreStart`] included, with
+/// the same definition entry as the [`StampName::PlanPhase`] it revalidates; a
+/// specification name is [`resolve_relevant_set`]'s, an implementation name is
 /// [`resolve_implementation_set`]'s, and reaching here with either is a caller
 /// bug.
 pub fn resolve_plan_relevant_set(
@@ -227,13 +380,17 @@ pub fn resolve_plan_relevant_set(
 ) -> Vec<ResolvedEntry> {
     let definition_path = match name {
         StampName::PlanSkeleton => format!("{project}/plan.skeleton"),
-        StampName::PlanPhase(number) => format!("{project}/plan.phase-{number:02}"),
+        StampName::PlanPhase(number) | StampName::PhasePreStart(number) => {
+            format!("{project}/plan.phase-{number:02}")
+        }
         StampName::PlanHolistic => format!("{project}/plan.holistic"),
-        StampName::Requirements | StampName::Domain | StampName::Solution => unreachable!(
-            "resolve_plan_relevant_set serves the three plan names; a specification name belongs to resolve_relevant_set"
-        ),
-        StampName::Implementation => unreachable!(
-            "resolve_plan_relevant_set serves the three plan names; the implementation name belongs to resolve_implementation_set"
+        StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {
+            unreachable!(
+                "resolve_plan_relevant_set serves the plan names; a specification name belongs to resolve_relevant_set"
+            )
+        }
+        StampName::Implementation | StampName::ImplementationPhase(_) => unreachable!(
+            "resolve_plan_relevant_set serves the plan names; an implementation name belongs to resolve_implementation_set"
         ),
     };
 
@@ -280,19 +437,24 @@ pub fn parse_plan_records(text: &str) -> anyhow::Result<Vec<Record>> {
 /// name covers.
 ///
 /// [`StampName::PlanSkeleton`] selects every `plan_phase` record and no task;
-/// [`StampName::PlanPhase(n)`](StampName::PlanPhase) selects the phase record
-/// numbered `n` and the `task` records below its FQN; [`StampName::PlanHolistic`]
-/// selects every phase and every task (the flag). A specification name selects
-/// nothing.
+/// [`StampName::PlanPhase(n)`](StampName::PlanPhase) and
+/// [`StampName::PhasePreStart(n)`](StampName::PhasePreStart) select the phase
+/// record numbered `n` and the `task` records below its FQN;
+/// [`StampName::PlanHolistic`] selects every phase and every task (the flag). A
+/// specification or implementation name selects nothing.
 fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec<&str>, bool) {
     let (phase_number, select_tasks, holistic) = match name {
         StampName::PlanSkeleton => (None, false, false),
-        StampName::PlanPhase(number) => (Some(number), true, false),
+        StampName::PlanPhase(number) | StampName::PhasePreStart(number) => {
+            (Some(number), true, false)
+        }
         StampName::PlanHolistic => (None, true, true),
         StampName::Requirements
         | StampName::Domain
         | StampName::Solution
-        | StampName::Implementation => {
+        | StampName::Global
+        | StampName::Implementation
+        | StampName::ImplementationPhase(_) => {
             return (Vec::new(), Vec::new(), false);
         }
     };
@@ -346,12 +508,13 @@ fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec
 ///   `satisfies` records naming it, and **no** `task` record, task edge or
 ///   `planned_node`: the declared phase metadata (`number` / `title` /
 ///   `deliverable`) alone, so authoring a task never moves the skeleton.
-/// - [`StampName::PlanPhase(n)`](StampName::PlanPhase) — the `plan_phase`
-///   record numbered `n` with its `gates` / `satisfies` records, the `task`
-///   records below that phase's FQN, their `assigned-to` / `implements` /
-///   per-kind operation / `target` edges, and the `planned_node` records those
-///   tasks' create edges name — the task definitions declare what the phase
-///   builds.
+/// - [`StampName::PlanPhase(n)`](StampName::PlanPhase) and
+///   [`StampName::PhasePreStart(n)`](StampName::PhasePreStart) — the
+///   `plan_phase` record numbered `n` with its `gates` / `satisfies` records,
+///   the `task` records below that phase's FQN, their `assigned-to` /
+///   `implements` / per-kind operation / `target` edges, and the `planned_node`
+///   records those tasks' create edges name — the task definitions declare what
+///   the phase builds.
 /// - [`StampName::PlanHolistic`] — every phase and every task with all their
 ///   edges and every planned node.
 ///
@@ -364,12 +527,17 @@ fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec
 /// or review flip changes nothing in the text.
 pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
     match name {
-        StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {}
-        StampName::Requirements | StampName::Domain | StampName::Solution => unreachable!(
-            "plan_definition_text serves the three plan names; a specification name is a caller bug"
-        ),
-        StampName::Implementation => unreachable!(
-            "plan_definition_text serves the three plan names; the implementation name belongs to resolve_implementation_set"
+        StampName::PlanSkeleton
+        | StampName::PlanPhase(_)
+        | StampName::PhasePreStart(_)
+        | StampName::PlanHolistic => {}
+        StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {
+            unreachable!(
+                "plan_definition_text serves the plan names; a specification name is a caller bug"
+            )
+        }
+        StampName::Implementation | StampName::ImplementationPhase(_) => unreachable!(
+            "plan_definition_text serves the plan names; an implementation name belongs to resolve_implementation_set"
         ),
     }
     let (phase_fqns, task_fqns, holistic) = selected_plan_members(name, records);
@@ -644,11 +812,14 @@ pub fn branch_code_paths(db: &ArtifactDb) -> anyhow::Result<BTreeMap<String, Vec
 /// Every arm ends in [`content_sha`]: this function never hashes anything
 /// itself, so each name has one fold and one digest.
 ///
-/// - [`StampName::Requirements`], [`StampName::Domain`] and
-///   [`StampName::Solution`] fold [`resolve_relevant_set`]'s entries.
-/// - [`StampName::Implementation`] folds [`resolve_implementation_set`]'s.
-/// - [`StampName::PlanSkeleton`], [`StampName::PlanPhase`] and
-///   [`StampName::PlanHolistic`] are the plan store's sole composed read: the
+/// - [`StampName::Requirements`], [`StampName::Domain`],
+///   [`StampName::Solution`] and [`StampName::Global`] fold
+///   [`resolve_relevant_set`]'s entries.
+/// - [`StampName::Implementation`] and [`StampName::ImplementationPhase`] fold
+///   [`resolve_implementation_set`]'s.
+/// - [`StampName::PlanSkeleton`], [`StampName::PlanPhase`],
+///   [`StampName::PhasePreStart`] and [`StampName::PlanHolistic`] are the plan
+///   store's sole composed read: the
 ///   store's content files come back as one buffer from
 ///   [`WorktreeContent::plan_store_bytes`] — every `phase-<n>.jsonl`, then every
 ///   `tasks-<n>.jsonl`, then `planned.jsonl`, with `progress.jsonl` excluded
@@ -671,11 +842,16 @@ pub fn stamp_sha(
     code_paths: &BTreeMap<String, Vec<String>>,
 ) -> anyhow::Result<String> {
     match name {
-        StampName::Requirements | StampName::Domain | StampName::Solution => {
+        StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {
             Ok(content_sha(&resolve_relevant_set(name, content)))
         }
-        StampName::Implementation => Ok(content_sha(&resolve_implementation_set(content))),
-        StampName::PlanSkeleton | StampName::PlanPhase(_) | StampName::PlanHolistic => {
+        StampName::Implementation | StampName::ImplementationPhase(_) => {
+            Ok(content_sha(&resolve_implementation_set(content)))
+        }
+        StampName::PlanSkeleton
+        | StampName::PlanPhase(_)
+        | StampName::PhasePreStart(_)
+        | StampName::PlanHolistic => {
             let store = crate::specs::plan_store_dir(apg_root);
             let bytes = WorktreeContent::plan_store_bytes(apg_root, project).ok_or_else(|| {
                 anyhow::anyhow!(

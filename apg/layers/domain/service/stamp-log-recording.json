@@ -24,6 +24,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.stamp-log-appends-under-the-durable-write-lock",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-issuance-is-tool-attributed",
+      "properties": {}
     }
   ],
   "in": [

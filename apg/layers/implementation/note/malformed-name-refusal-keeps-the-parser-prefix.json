@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "malformed-name-refusal-keeps-the-parser-prefix",
+  "body": "The malformed-name refusal is `parse_name`'s own `stamp: …` message kept verbatim, not the `refused: … Fix: …` house wrapper the other refusals use, because the parser owns the diagnostic. Upgrade to one uniform prefix only if a review asks for it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.stamp_cmd.cmd_stamp",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

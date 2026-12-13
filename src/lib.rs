@@ -42,6 +42,7 @@ pub mod spec_lint;
 pub mod spec_merge;
 pub mod specs;
 pub mod splice;
+pub mod stamp_cmd;
 pub mod terraform;
 pub mod testutil;
 pub mod timing;
@@ -169,6 +170,9 @@ USAGE:
                               section — it writes its node files, commits
                               once and projects into db.lbug — then releases
                               back to read-only. Reads never take the lock.
+  apg stamp <project> <name>  Issue a signed stamp of the named relevant set
+                              as the calling agent (APG_CALLER_AGENT), printing
+                              the content sha it recorded
   apg --version               Print version
   apg --help                  Show this help
 
@@ -191,14 +195,15 @@ fn print_help() {
 }
 
 /// The `apg` entry point: dispatches the CLI subcommands (`init`, `query`,
-/// `scan`, `plan`, `review`, `spec`, `project`, `node`, `edge`), prints help
-/// for `--help`/no args, and turns a returned error into a non-zero exit. The
-/// binary embeds the apg opencode suite — the tool set (`SUITE_TOOLS`) and the
-/// ten distributed agents (`AGENTS`, including the `conflict-resolver` that works
-/// a dispatched `apg/layers` merge conflict) delivered by `apg init` — whose
-/// prompts carry the coordinator-mediated feedback cycle: the owning writer
-/// returns an ACTIONED/WONT-FIX claim and the coordinator performs the shallow
-/// claim-vs-change consistency check and then actions the item.
+/// `scan`, `plan`, `review`, `spec`, `project`, `node`, `edge`, `stamp`),
+/// prints help for `--help`/no args, and turns a returned error into a
+/// non-zero exit. The binary embeds the apg opencode suite — the tool set
+/// (`SUITE_TOOLS`) and the ten distributed agents (`AGENTS`, including the
+/// `conflict-resolver` that works a dispatched `apg/layers` merge conflict)
+/// delivered by `apg init` — whose prompts carry the coordinator-mediated
+/// feedback cycle: the owning writer returns an ACTIONED/WONT-FIX claim and
+/// the coordinator performs the shallow claim-vs-change consistency check and
+/// then actions the item.
 pub fn main() {
     let raw: Vec<String> = std::env::args().collect();
     if raw.len() < 2 {
@@ -217,6 +222,7 @@ pub fn main() {
         "project" => project_cmd::cmd_project(&raw[2..]),
         "node" => node_cmd::cmd_node(&raw[2..]),
         "edge" => node_cmd::cmd_edge(&raw[2..]),
+        "stamp" => stamp_cmd::cmd_stamp(&raw[2..]),
         "--version" | "-V" => {
             println!("apg {}", env!("CARGO_PKG_VERSION"));
             Ok(())

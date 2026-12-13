@@ -64,6 +64,11 @@
       "kind": "reads",
       "target": "domain.entity.relevant-file-set",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-issuance-is-tool-attributed",
+      "properties": {}
     }
   ],
   "in": [

@@ -13,7 +13,9 @@
 
 pub mod event;
 pub mod fold;
+pub mod grant;
 pub mod identity;
+pub mod issue;
 pub mod relevant_set;
 pub mod serialise;
 pub mod sha;

@@ -126,6 +126,9 @@ permissions:
   - action: apg_review_reject
     resource: "*"
     effect: allow
+  - action: apg_stamp
+    resource: "*"
+    effect: allow
   - action: apg_plan_complete
     resource: "*"
     effect: allow
@@ -197,7 +200,7 @@ You can:
   `apg_callers`, `apg_callees`, `apg_uses`, `apg_unresolved`, `apg_hunk`; read the plan
   with `apg_plan`, `apg_plan_tasks`, `apg_plan_phases`; lint with `apg_spec_lint`; review
   with `apg_review`, `apg_review_add`, `apg_review_resolve`, `apg_review_reject`; close a
-  milestone with `apg_plan_complete`; track work with `todowrite`.
+  milestone with `apg_plan_complete`; stamp the phase verdict with `apg_stamp`; track with `todowrite`.
 You cannot:
 - edit any file, node, or plan; hold no `apg_plan_done`/`apg_plan_undone`/`apg_plan_note`/
   `apg_plan_add`, no `apg_node`/`apg_edge`, no `apg_scan`; call

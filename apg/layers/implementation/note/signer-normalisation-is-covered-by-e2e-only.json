@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "signer-normalisation-is-covered-by-e2e-only",
+  "body": "`signer_from_env` reads `APG_CALLER_AGENT` inline, matching the sibling env readers (`caller_from_env`, `project_claim`), so its normalisation is covered only by the e2e scenario. Extract a pure normaliser — and unit-test it — only if a second caller ever needs the same bare-stem rule.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.grant.signer_from_env",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
