@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "agent-builder-body-cap-exactly-consumed",
-  "body": "The agent-builder template body sits at its pinned cap and has no growth slack: any further growth fails `shipped_agent_templates_carry_the_skeleton_and_body_budget` and needs a deliberate re-pin of that template's cap, re-pinning the corpus ceiling only if the aggregate reaches it. Upgrade when the next growth-bearing agent-builder edit is planned.",
+  "body": "The agent-builder template body sits only a few lines under its pinned cap, so just that small spare is free: growth past it fails `shipped_agent_templates_carry_the_skeleton_and_body_budget` and needs a deliberate re-pin of that template's cap, re-pinning the corpus ceiling only if the aggregate reaches it. Upgrade when the next growth-bearing agent-builder edit is planned.",
   "properties": {},
   "out": [
     {

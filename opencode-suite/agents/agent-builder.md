@@ -129,6 +129,30 @@ permissions:
   - action: apg_query
     resource: "*"
     effect: allow
+  - action: apg_methods
+    resource: "*"
+    effect: allow
+  - action: apg_struct
+    resource: "*"
+    effect: allow
+  - action: apg_callers
+    resource: "*"
+    effect: allow
+  - action: apg_callees
+    resource: "*"
+    effect: allow
+  - action: apg_uses
+    resource: "*"
+    effect: allow
+  - action: apg_unresolved
+    resource: "*"
+    effect: allow
+  - action: apg_hunk
+    resource: "*"
+    effect: allow
+  - action: apg_spec_lint
+    resource: "*"
+    effect: allow
   - action: question
     resource: "*"
     effect: allow
@@ -160,7 +184,9 @@ You can:
 - read/glob/grep the tree except `apg/.trans/**` and `apg/layers/**` — repo-local and every
   `apg/.worktrees/*/` mirror; `external_directory` `/tmp/**` only.
 - query the graph with `apg_modules`, `apg_module_files`, `apg_module_structs`, `apg_find_symbol`,
-  `apg_file_units`, `apg_file_path`, `apg_query`; ask with `question`; track with `todowrite`.
+  `apg_file_units`, `apg_file_path`, `apg_methods`, `apg_struct`, `apg_callers`, `apg_callees`,
+  `apg_uses`, `apg_unresolved`, `apg_hunk`, `apg_query`, `apg_spec_lint`; ask with `question`;
+  track with `todowrite`.
 - edit exactly `.opencode/agents/**`, the repo-root `opencode.json`, and the repo-root `AGENTS.md` — all three
   resolving on main; and shell only `ls *`, `pwd`, `cd *`, `git status *`, `git log *`,
   `git branch --show-current`, `git remote -v`, `git remote show *`, `git ls-files *`, `git add *`,
@@ -433,7 +459,7 @@ durable node/edge mutation refuses outside a project worktree.
     bootstrap as its own exact command, so a generated implementer in a fresh worktree reaches a green gate unaided.
 - The read-only apg suite — `apg_query`, `apg_find_symbol`, `apg_modules`, `apg_module_files`,
   `apg_module_structs`, `apg_file_units`, `apg_file_path`, `apg_methods`, `apg_struct`, `apg_callers`,
-  `apg_callees`, `apg_uses`, `apg_unresolved`, `apg_hunk` — plus the plan read tools `apg_plan`,
+  `apg_callees`, `apg_uses`, `apg_unresolved`, `apg_hunk`, `apg_spec_lint` — plus the plan read tools `apg_plan`,
   `apg_plan_phases`, `apg_plan_tasks`, plus the navigator rules embedded in the body. **Enumerate every grant
   explicitly — never a vague "suite" — and never include `apg_plan_render`** (that projection tool is
   navigator/coordinator-only) **nor `apg_plan_note`** (the banned plan-note tool poisons the whole durable-spec

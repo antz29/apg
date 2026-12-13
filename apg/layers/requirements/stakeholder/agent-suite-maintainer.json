@@ -209,6 +209,11 @@
       "kind": "requires",
       "target": "requirements.requirement.suite-pin-is-one-exact-opencode-plugin-version",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.agent-read-only-suite-uniform",
+      "properties": {}
     }
   ],
   "in": []

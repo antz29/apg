@@ -5416,8 +5416,8 @@ mod e2e {
         // The researcher's COMPLETE ordered array: the catch-all deny opens it
         // (deny-by-default), then the broad read/glob/grep allows, each followed
         // by the four read guards (last match wins, so a later broad allow would
-        // shadow the guard), then the fourteen read-only graph allows
-        // (apg_spec_lint deliberately excluded), both verified web action
+        // shadow the guard), then the fifteen read-only graph allows
+        // (apg_spec_lint included), both verified web action
         // literals (`websearch`, `webfetch`), external_directory deny-then-ask,
         // edit deny-then the two scratch markdown allows, and shell deny only.
         let expected: Vec<(&str, &str, &str)> = vec![
@@ -5451,6 +5451,7 @@ mod e2e {
             ("apg_uses", "*", "allow"),
             ("apg_unresolved", "*", "allow"),
             ("apg_hunk", "*", "allow"),
+            ("apg_spec_lint", "*", "allow"),
             ("websearch", "*", "allow"),
             ("webfetch", "*", "allow"),
             ("external_directory", "*", "deny"),
@@ -5467,8 +5468,8 @@ mod e2e {
             .collect();
         assert_eq!(
             actual.len(),
-            38,
-            "the researcher grant array is pinned at 38 rules"
+            39,
+            "the researcher grant array is pinned at 39 rules"
         );
         assert_eq!(
             actual, expected,
@@ -5485,7 +5486,6 @@ mod e2e {
                 "apg_rm",
                 "apg_mv",
                 "apg_cp",
-                "apg_spec_lint",
                 "apg_node",
                 "apg_edge",
                 "apg_session",

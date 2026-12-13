@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "agent-builder-env-shell-grant",
-  "body": "The agent-builder template's grant guidance adds one narrow environment-prefixed shell rule that reaches the suite end-to-end command, and its every other grant in that template is unchanged.",
+  "body": "The agent-builder template's grant guidance carries one narrow environment-prefixed shell rule that reaches the suite end-to-end command, beside the full read-only graph suite that every agent template holds.",
   "properties": {
     "feature": "agent-prompt-clarity"
   },

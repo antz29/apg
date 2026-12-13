@@ -354,6 +354,37 @@ Patch only.
             );
             let rules = permission_rules(name, &frontmatter[last_key + 1..]);
 
+            // Every template grants the shared read-only graph surface: all
+            // fifteen graph tools, each a `resource: "*"` allow. Pinned so a
+            // template cannot silently drop one (the researcher once carried
+            // fourteen).
+            for tool in [
+                "apg_query",
+                "apg_find_symbol",
+                "apg_modules",
+                "apg_module_files",
+                "apg_module_structs",
+                "apg_file_units",
+                "apg_file_path",
+                "apg_methods",
+                "apg_struct",
+                "apg_callers",
+                "apg_callees",
+                "apg_uses",
+                "apg_unresolved",
+                "apg_hunk",
+                "apg_spec_lint",
+            ] {
+                assert!(
+                    rules.iter().any(|(action, resource, effect)| {
+                        unquote(action) == tool
+                            && unquote(resource) == "*"
+                            && unquote(effect) == "allow"
+                    }),
+                    "{name}: lacks the read-only graph grant `{tool}`"
+                );
+            }
+
             // The body: one H1 then exactly the five `##` sections, in order.
             let h1: Vec<&str> = body
                 .iter()

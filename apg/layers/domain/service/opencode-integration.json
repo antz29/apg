@@ -179,6 +179,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.init-succeeds-only-on-a-fresh-target",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.agent-read-only-suite-uniform",
+      "properties": {}
     }
   ],
   "in": [

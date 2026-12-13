@@ -93,6 +93,9 @@ permissions:
   - action: apg_hunk
     resource: "*"
     effect: allow
+  - action: apg_spec_lint
+    resource: "*"
+    effect: allow
   - action: websearch
     resource: "*"
     effect: allow
@@ -135,10 +138,10 @@ Web search is `websearch` and a URL fetch is `webfetch`; every external director
 You can:
 - read, glob, and grep the tree except `apg/.trans/**` and `apg/layers/**` (repo-local
   and every `apg/.worktrees/*/` mirror).
-- query with the fourteen read-only graph tools — `apg_query`, `apg_find_symbol`,
+- query with the fifteen read-only graph tools — `apg_query`, `apg_find_symbol`,
   `apg_modules`, `apg_module_files`, `apg_module_structs`, `apg_file_units`,
   `apg_file_path`, `apg_methods`, `apg_struct`, `apg_callers`, `apg_callees`,
-  `apg_uses`, `apg_unresolved`, `apg_hunk`.
+  `apg_uses`, `apg_unresolved`, `apg_hunk`, `apg_spec_lint`.
 - search the web with `websearch` and fetch a URL with `webfetch`; external paths ask.
 - write one markdown result under `apg/.scratch/` (or a worktree's `apg/.scratch/`).
 
