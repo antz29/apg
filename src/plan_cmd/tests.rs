@@ -7,6 +7,7 @@ use crate::testutil::{nf, task_recs};
 mod unit {
     use super::*;
     use crate::plan_cmd::store::{ProgressRecord, bucket_records, fold_progress};
+    use std::collections::BTreeMap;
 
     /// The whole-branch-delta fixture adapter: with no pre-existing spec the
     /// branch spec IS the delta (law clause 5), so every solution node's
@@ -2060,5 +2061,93 @@ mod unit {
         assert_eq!(buckets.companion.len(), 2);
         assert!(matches!(buckets.companion[0], Record::Feedback { .. }));
         assert!(matches!(buckets.companion[1], Record::Reviews { .. }));
+    }
+
+    /// `feedback_gate` blocks a folded `open` item (no trusted sha) and names
+    /// it in the returned blocker set.
+    #[test]
+    fn feedback_gate_blocks_open_folded_item() {
+        let blocked = feedback_gate(
+            &BTreeMap::from([("foo/feedback-1".to_string(), ("open".to_string(), None))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(blocked, vec!["foo/feedback-1"]);
+    }
+
+    /// An `actioned` folded item blocks exactly like `open`.
+    #[test]
+    fn feedback_gate_blocks_actioned_folded_item() {
+        let blocked = feedback_gate(
+            &BTreeMap::from([("foo/feedback-1".to_string(), ("actioned".to_string(), None))]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(blocked, vec!["foo/feedback-1"]);
+    }
+
+    /// A folded `resolved` item whose trusted resolve sha trails the target's
+    /// recomputed sha blocks — the content moved after it was resolved — and
+    /// the blocker set names the item by FQN.
+    #[test]
+    fn feedback_gate_blocks_resolved_item_behind_the_target_sha_and_names_it() {
+        let item = "foo/feedback-1";
+        let blocked = feedback_gate(
+            &BTreeMap::from([(
+                item.to_string(),
+                ("resolved".to_string(), Some("sha-before".to_string())),
+            )]),
+            &BTreeMap::new(),
+            &BTreeMap::from([(item.to_string(), "sha-after".to_string())]),
+        );
+        assert_eq!(blocked, vec![item]);
+    }
+
+    /// A folded `resolved` item whose trusted sha matches the target's
+    /// recomputed sha passes; the folded log outranks a stale mirror status for
+    /// the same item.
+    #[test]
+    fn feedback_gate_passes_resolved_item_at_the_current_sha() {
+        let item = "foo/feedback-1";
+        let blocked = feedback_gate(
+            &BTreeMap::from([(
+                item.to_string(),
+                ("resolved".to_string(), Some("sha-now".to_string())),
+            )]),
+            // A folded item is decided by the log above; a stale mirror `open`
+            // for the same item must not block.
+            &BTreeMap::from([(item.to_string(), "open".to_string())]),
+            &BTreeMap::from([(item.to_string(), "sha-now".to_string())]),
+        );
+        assert!(blocked.is_empty(), "unexpected blockers: {blocked:?}");
+    }
+
+    /// An item absent from `folded` (no `feedback-opened` event) falls back to
+    /// its transient mirror status: `open` and `actioned` block, sorted.
+    #[test]
+    fn feedback_gate_blocks_eventless_mirror_open_or_actioned() {
+        let blocked = feedback_gate(
+            &BTreeMap::new(),
+            &BTreeMap::from([
+                ("foo/feedback-b".to_string(), "actioned".to_string()),
+                ("foo/feedback-a".to_string(), "open".to_string()),
+            ]),
+            &BTreeMap::new(),
+        );
+        assert_eq!(blocked, vec!["foo/feedback-a", "foo/feedback-b"]);
+    }
+
+    /// A mirror `resolved` item with no opened event has no trusted sha and is
+    /// never sha-blocked — a differing recomputed target sha must not block it,
+    /// because it predates the event log.
+    #[test]
+    fn feedback_gate_passes_eventless_mirror_resolved_item() {
+        let item = "foo/feedback-1";
+        let blocked = feedback_gate(
+            &BTreeMap::new(),
+            &BTreeMap::from([(item.to_string(), "resolved".to_string())]),
+            &BTreeMap::from([(item.to_string(), "sha-after".to_string())]),
+        );
+        assert!(blocked.is_empty(), "unexpected blockers: {blocked:?}");
     }
 }

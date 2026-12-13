@@ -5,7 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::artifacts::stamp::fold::fold_events;
+use crate::artifacts::stamp::identity::WorktreeContent;
+use crate::artifacts::stamp::relevant_set::{branch_code_paths, feedback_target_sha};
+use crate::artifacts::stamp::store::StampStore;
 use crate::artifacts::{self, parse_args};
+use crate::git::{RepoStatusSource, StatusSource};
 use crate::schema::Record;
 use crate::specs;
 
@@ -204,6 +209,61 @@ pub(crate) fn green_review_gate(records: &[Record]) -> (Vec<u32>, Vec<u32>) {
     (unreviewed, stale)
 }
 
+/// The sha-aware feedback verdict over the project's feedback items, pure — no
+/// database, event log or git: the caller supplies the folded and mirror
+/// statuses plus each judged item's recomputed target sha. Returns the blocking
+/// item FQNs, sorted and deduplicated.
+///
+/// `folded` is [`fold_events`]'s per-item `(derived status, trusted resolve
+/// sha)`; only an item with a `feedback-opened` event appears in it. `mirror`
+/// is each item's transient mirror status, the fallback authority for an item
+/// the log never opened. `target_sha` is the reviewed target's recomputed
+/// content sha (through
+/// [`feedback_target_sha`](crate::artifacts::stamp::relevant_set::feedback_target_sha))
+/// for each resolved item carrying a trusted sha.
+///
+/// Rules:
+///
+/// - an `open` or `actioned` item blocks (named in the returned set);
+/// - a `resolved` item blocks when its trusted resolve sha differs from the
+///   target's recomputed sha — the content moved after it was resolved — and a
+///   matching sha passes; a trusted sha with no recomputed sha blocks
+///   fail-closed;
+/// - an item absent from `folded` (no `feedback-opened` event) falls back to its
+///   `mirror` status: `open`/`actioned` blocks, while a mirror `resolved` item
+///   has no trusted sha and is never sha-blocked — it predates the event log.
+pub(crate) fn feedback_gate(
+    folded: &BTreeMap<String, (String, Option<String>)>,
+    mirror: &BTreeMap<String, String>,
+    target_sha: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut blocked: Vec<String> = Vec::new();
+    for (item, (status, trusted)) in folded {
+        match status.as_str() {
+            "resolved" => {
+                if let Some(trusted) = trusted {
+                    match target_sha.get(item) {
+                        Some(current) if current == trusted => {}
+                        _ => blocked.push(item.clone()),
+                    }
+                }
+            }
+            // `open`, `actioned`, and any other non-terminal folded status.
+            _ => blocked.push(item.clone()),
+        }
+    }
+    for (item, status) in mirror {
+        // A folded item is decided by the log above; only an event-less item
+        // falls back to its transient mirror status.
+        if !folded.contains_key(item) && status != "resolved" {
+            blocked.push(item.clone());
+        }
+    }
+    blocked.sort();
+    blocked.dedup();
+    blocked
+}
+
 /// Core of `plan verify` — the coherence gate. Returns the merge handoff
 /// message on green, or errors listing every blocker (unreviewed or stale phase
 /// reviews, unrealized planned nodes, unresolved feedback, missing or stale
@@ -326,22 +386,95 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     // six transient files: the plan store plus the five tier mirrors (SPEC
     // §5). Feedback attached to a durable layer node or a code node never
     // lands in the plan store, so the gate reads every file itself — skipping
-    // absent mirrors (`specs::read_jsonl` errors on a missing path). Every
-    // unresolved Feedback (`open` or `actioned`) blocks verify, named by FQN;
-    // `apg plan complete` stays phase-scoped (it reads only the plan store).
+    // absent mirrors (`specs::read_jsonl` errors on a missing path).
+    //
+    // The sha-aware judgment is [`feedback_gate`]: the event log, not the
+    // mirror, is the authority for an item it opened. An `open`/`actioned` item
+    // blocks; a `resolved` item whose trusted resolve sha trails its reviewed
+    // target's recomputed content sha blocks and is named (the content moved
+    // after the resolve); a matching sha passes. An item the log never opened
+    // falls back to its transient mirror status — `open`/`actioned` blocks, and
+    // a mirror `resolved` with no resolve event has no trusted sha and is not
+    // sha-blocked (a pre-change item). The log is opened read-only and the
+    // sha recomputation is read-only, so this arm issues no stamp, resolves no
+    // Feedback, appends no event and takes no write lock.
     let mut feedback_records: Vec<Record> = Vec::new();
     for f in specs::project_transient_files(apg_root, project) {
         if f.exists() {
             feedback_records.extend(specs::read_jsonl(&f)?);
         }
     }
-    let unresolved: Vec<String> = feedback_records
+    let mirror: BTreeMap<String, String> = feedback_records
         .iter()
         .filter_map(|r| match r {
-            Record::Feedback { fqn, status, .. } if status != "resolved" => Some(fqn.clone()),
+            Record::Feedback { fqn, status, .. } => Some((fqn.clone(), status.clone())),
             _ => None,
         })
         .collect();
+    let items: Vec<String> = mirror.keys().cloned().collect();
+    // The log is opened read-only, never created: an absent log leaves every
+    // item to its mirror fallback.
+    let folded = match StampStore::open(apg_root)? {
+        Some(store) => fold_events(&store.events()?, &items).feedback,
+        None => BTreeMap::new(),
+    };
+    // Recompute a reviewed target's current sha only for a resolved item the
+    // log gave a trusted sha: an open/actioned item blocks without a
+    // comparison, and a pre-change (event-less) item has nothing to compare.
+    let judged: Vec<(String, String)> = folded
+        .iter()
+        .filter(|(_, (status, trusted))| status == "resolved" && trusted.is_some())
+        .map(|(item, _)| {
+            let target = feedback_records
+                .iter()
+                .find_map(|r| match r {
+                    Record::Reviews { from, to } if from == item => Some(to.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "feedback `{item}` carries no Reviews edge naming its reviewed target — there is no target to sha"
+                    )
+                })?;
+            Ok((item.clone(), target))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    let mut target_sha: BTreeMap<String, String> = BTreeMap::new();
+    if !judged.is_empty() {
+        let repo = git2::Repository::discover(apg_root).map_err(|e| {
+            anyhow::anyhow!(
+                "plan verify: discovering the repository for `{}`: {e}",
+                apg_root.display()
+            )
+        })?;
+        let captured = RepoStatusSource::scan(&repo).capture().ok_or_else(|| {
+            anyhow::anyhow!(
+                "plan verify: capturing the worktree status for `{}` failed",
+                apg_root.display()
+            )
+        })?;
+        let content = WorktreeContent {
+            repo: &repo,
+            status: &captured,
+        };
+        // A durable layer node is its own node file; scanned code and a plan
+        // target's touched-file set read the branch database's FQN→path map.
+        let code_paths = if judged
+            .iter()
+            .all(|(_, target)| crate::layers::parse_fqn(target).is_ok())
+        {
+            BTreeMap::new()
+        } else {
+            branch_code_paths(&db)?
+        };
+        for (item, target) in &judged {
+            target_sha.insert(
+                item.clone(),
+                feedback_target_sha(target, apg_root, project, &content, &code_paths)?,
+            );
+        }
+    }
+    let unresolved = feedback_gate(&folded, &mirror, &target_sha);
 
     // Report ALL blocker classes together: every unrealized planned node,
     // every unresolved feedback, and every coverage gap, in one gate refusal.

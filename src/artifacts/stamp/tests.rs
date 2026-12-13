@@ -122,8 +122,8 @@ mod unit {
     use super::super::gate::{effective_stamp, required_stamp_names};
     use super::super::identity::merge_tracked_paths;
     use super::super::relevant_set::{
-        StampName, layers, parse_name, plan_definition_text, plan_touched_files, relevant_paths,
-        relevant_prefixes,
+        StampName, feedback_target_paths, layers, parse_name, plan_definition_text,
+        plan_touched_files, relevant_paths, relevant_prefixes,
     };
     use super::super::sha::content_sha;
     use super::*;
@@ -246,6 +246,85 @@ mod unit {
         assert!(domain.iter().any(|path| path.as_str() == DOMAIN));
         assert!(solution.iter().any(|path| path.as_str() == DOMAIN));
         assert!(solution.iter().all(|path| !path.starts_with("src/")));
+    }
+
+    /// A located code target's paths are the file(s) its FQN resolves to in the
+    /// caller's code-path map: a struct or function its one source file, a file
+    /// itself, a module every file it directly contains — and an FQN the map
+    /// does not hold selects nothing.
+    #[test]
+    fn feedback_target_paths_select_a_located_code_nodes_containing_file() {
+        let mut code_paths = BTreeMap::new();
+        code_paths.insert(
+            "rust.apg.cmd_scan".to_string(),
+            vec!["src/scan.rs".to_string()],
+        );
+        code_paths.insert("src/main.rs".to_string(), vec!["src/main.rs".to_string()]);
+        code_paths.insert(
+            "rust.apg".to_string(),
+            vec!["src/main.rs".to_string(), "src/lib.rs".to_string()],
+        );
+
+        assert_eq!(
+            feedback_target_paths("rust.apg.cmd_scan", "demo", &code_paths, &[]),
+            strings(&["src/scan.rs"])
+        );
+        assert_eq!(
+            feedback_target_paths("src/main.rs", "demo", &code_paths, &[]),
+            strings(&["src/main.rs"])
+        );
+        assert_eq!(
+            feedback_target_paths("rust.apg", "demo", &code_paths, &[]),
+            strings(&["src/lib.rs", "src/main.rs"])
+        );
+        assert!(feedback_target_paths("rust.apg.absent", "demo", &code_paths, &[]).is_empty());
+    }
+
+    /// A durable authored target is its own node file under the layer tree,
+    /// derived from its FQN's layer, type and name.
+    #[test]
+    fn feedback_target_paths_map_a_durable_node_to_its_own_node_file() {
+        for (target, node_file) in [
+            (
+                "domain.service.checkout",
+                "apg/layers/domain/service/checkout.json",
+            ),
+            (
+                "requirements.requirement.place-order",
+                "apg/layers/requirements/requirement/place-order.json",
+            ),
+        ] {
+            assert_eq!(
+                feedback_target_paths(target, "demo", &BTreeMap::new(), &[]),
+                strings(&[node_file]),
+                "{target}"
+            );
+        }
+    }
+
+    /// A plan-family target selects the plan store's content files — what the
+    /// corresponding plan name's sha reads — and drops `progress.jsonl`, so a
+    /// task's status flip never moves a plan target's filing set.
+    #[test]
+    fn feedback_target_paths_return_the_plan_store_content_and_drop_progress() {
+        let store = strings(&[
+            "apg/.trans/plan/phase-01.jsonl",
+            "apg/.trans/plan/tasks-01.jsonl",
+            "apg/.trans/plan/planned.jsonl",
+            "apg/.trans/plan/progress.jsonl",
+        ]);
+
+        for target in ["demo/plan.phase-01", "demo/plan.phase-01.task-2"] {
+            assert_eq!(
+                feedback_target_paths(target, "demo", &BTreeMap::new(), &store),
+                strings(&[
+                    "apg/.trans/plan/phase-01.jsonl",
+                    "apg/.trans/plan/planned.jsonl",
+                    "apg/.trans/plan/tasks-01.jsonl",
+                ]),
+                "{target}"
+            );
+        }
     }
 
     /// The skeleton arm selects phase metadata alone, so authoring a task leaves
@@ -680,8 +759,9 @@ mod unit {
     /// is missing — the absent-log `gate_refusal` path, minus the I/O.
     #[test]
     fn an_empty_log_leaves_every_required_name_missing() {
-        let state = fold_events(&[]);
+        let state = fold_events(&[], &[]);
         assert!(state.stamps.is_empty());
+        assert!(state.feedback.is_empty());
 
         let required = required_stamp_names(&[phase("demo", 1, "pending", None)], true);
         assert!(!required.is_empty());
@@ -743,24 +823,27 @@ mod int {
     /// stamp is the last event's `(sha, signer)`, not a collection of both.
     #[test]
     fn later_stamp_under_the_same_name_supersedes_the_earlier() {
-        let state = fold_events(&[
-            (
-                1,
-                StampEvent::StampIssued {
-                    sha: "first".into(),
-                    name: "sign-off".into(),
-                    signer: "alice".into(),
-                },
-            ),
-            (
-                2,
-                StampEvent::StampIssued {
-                    sha: "second".into(),
-                    name: "sign-off".into(),
-                    signer: "bob".into(),
-                },
-            ),
-        ]);
+        let state = fold_events(
+            &[
+                (
+                    1,
+                    StampEvent::StampIssued {
+                        sha: "first".into(),
+                        name: "sign-off".into(),
+                        signer: "alice".into(),
+                    },
+                ),
+                (
+                    2,
+                    StampEvent::StampIssued {
+                        sha: "second".into(),
+                        name: "sign-off".into(),
+                        signer: "bob".into(),
+                    },
+                ),
+            ],
+            &[],
+        );
         assert_eq!(state.stamps.len(), 1);
         assert_eq!(
             state
@@ -771,117 +854,283 @@ mod int {
         );
     }
 
-    /// `opened` adds the item to the open set, and `actioned` leaves it open —
-    /// it awaits the reviewer's resolution.
+    /// An `opened` event starts the item `open` with no trusted sha; an
+    /// `actioned` event then moves it to `actioned` — still outstanding, still
+    /// without a trusted sha.
     #[test]
-    fn opened_feedback_stays_open_through_actioning() {
+    fn opened_feedback_starts_open_and_actioning_moves_it_to_actioned() {
         let feedback = "stamp-store/feedback-1";
-        let state = fold_events(&[
-            (
+        let items = strings(&[feedback]);
+        let opened = fold_events(
+            &[(
                 1,
                 StampEvent::FeedbackOpened {
-                    sha: "abc123".into(),
+                    sha: "filed".into(),
                     feedback: feedback.into(),
                 },
-            ),
-            (
-                2,
-                StampEvent::FeedbackActioned {
-                    sha: "abc123".into(),
-                    feedback: feedback.into(),
-                },
-            ),
-        ]);
+            )],
+            &items,
+        );
         assert_eq!(
-            state
-                .open_feedback
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>(),
-            [feedback]
+            opened
+                .feedback
+                .get(feedback)
+                .map(|(status, sha)| (status.as_str(), sha.as_deref())),
+            Some(("open", None))
+        );
+
+        let actioned = fold_events(
+            &[
+                (
+                    1,
+                    StampEvent::FeedbackOpened {
+                        sha: "filed".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+                (
+                    2,
+                    StampEvent::FeedbackActioned {
+                        sha: "actioning".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+            ],
+            &items,
+        );
+        assert_eq!(
+            actioned
+                .feedback
+                .get(feedback)
+                .map(|(status, sha)| (status.as_str(), sha.as_deref())),
+            Some(("actioned", None))
         );
     }
 
-    /// `resolved` and `rejected` both remove the item from the open set.
+    /// A `resolved` event records its own sha as the item's trusted sha; a
+    /// later `rejected` event reopens the item as `open` and drops that sha.
     #[test]
-    fn resolved_and_rejected_feedback_leave_no_open_items() {
-        let state = fold_events(&[
-            (
-                1,
-                StampEvent::FeedbackOpened {
-                    sha: "abc123".into(),
-                    feedback: "p/feedback-1".into(),
-                },
-            ),
-            (
-                2,
-                StampEvent::FeedbackOpened {
-                    sha: "abc123".into(),
-                    feedback: "p/feedback-2".into(),
-                },
-            ),
-            (
-                3,
-                StampEvent::FeedbackResolved {
-                    sha: "abc123".into(),
-                    feedback: "p/feedback-1".into(),
-                },
-            ),
-            (
-                4,
-                StampEvent::FeedbackRejected {
-                    sha: "abc123".into(),
-                    feedback: "p/feedback-2".into(),
-                },
-            ),
-        ]);
-        assert!(state.open_feedback.is_empty());
+    fn a_resolve_records_its_sha_and_a_rejection_reopens_without_one() {
+        let feedback = "p/feedback-1";
+        let items = strings(&[feedback]);
+        let opened = (
+            1,
+            StampEvent::FeedbackOpened {
+                sha: "filed".into(),
+                feedback: feedback.into(),
+            },
+        );
+        let resolved = (
+            2,
+            StampEvent::FeedbackResolved {
+                sha: "resolve-sha".into(),
+                feedback: feedback.into(),
+            },
+        );
+
+        let state = fold_events(&[opened.clone(), resolved.clone()], &items);
+        assert_eq!(
+            state
+                .feedback
+                .get(feedback)
+                .map(|(status, sha)| (status.as_str(), sha.as_deref())),
+            Some(("resolved", Some("resolve-sha")))
+        );
+
+        let rejected = (
+            3,
+            StampEvent::FeedbackRejected {
+                sha: "rejecting".into(),
+                feedback: feedback.into(),
+            },
+        );
+        let state = fold_events(&[opened, resolved, rejected], &items);
+        assert_eq!(
+            state
+                .feedback
+                .get(feedback)
+                .map(|(status, sha)| (status.as_str(), sha.as_deref())),
+            Some(("open", None)),
+            "a rejection kept the resolved item's trusted sha"
+        );
     }
 
-    /// The state's maps and sets are BTree-ordered, so iteration is sorted by
-    /// key regardless of the order the events inserted them.
+    /// The last resolve event wins: re-resolving a reopened item against the
+    /// current content supersedes the earlier resolution's sha.
     #[test]
-    fn audit_state_orders_its_stamps_and_open_feedback_deterministically() {
-        let state = fold_events(&[
-            (
-                1,
-                StampEvent::StampIssued {
-                    sha: "1".into(),
-                    name: "zeta".into(),
-                    signer: "s".into(),
-                },
-            ),
-            (
-                2,
-                StampEvent::StampIssued {
-                    sha: "2".into(),
-                    name: "alpha".into(),
-                    signer: "s".into(),
-                },
-            ),
-            (
-                3,
-                StampEvent::FeedbackOpened {
-                    sha: "1".into(),
-                    feedback: "p/feedback-2".into(),
-                },
-            ),
-            (
-                4,
-                StampEvent::FeedbackOpened {
-                    sha: "1".into(),
-                    feedback: "p/feedback-1".into(),
-                },
-            ),
-        ]);
+    fn the_latest_resolve_event_supplies_the_trusted_sha() {
+        let feedback = "p/feedback-1";
+        let state = fold_events(
+            &[
+                (
+                    1,
+                    StampEvent::FeedbackOpened {
+                        sha: "filed".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+                (
+                    2,
+                    StampEvent::FeedbackResolved {
+                        sha: "old-content".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+                (
+                    3,
+                    StampEvent::FeedbackRejected {
+                        sha: "old-content".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+                (
+                    4,
+                    StampEvent::FeedbackResolved {
+                        sha: "current-content".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+            ],
+            &strings(&[feedback]),
+        );
+        assert_eq!(
+            state
+                .feedback
+                .get(feedback)
+                .map(|(status, sha)| (status.as_str(), sha.as_deref())),
+            Some(("resolved", Some("current-content")))
+        );
+    }
+
+    /// Without a `feedback-opened` event the fold has nothing to build on: an
+    /// item's action/resolve/reject events alone give it no folded status, so
+    /// the item's mirror status stays the only authority for it.
+    #[test]
+    fn an_item_with_no_opened_event_has_no_folded_status() {
+        let feedback = "p/feedback-1";
+        let state = fold_events(
+            &[
+                (
+                    1,
+                    StampEvent::FeedbackActioned {
+                        sha: "a".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+                (
+                    2,
+                    StampEvent::FeedbackResolved {
+                        sha: "b".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+                (
+                    3,
+                    StampEvent::FeedbackRejected {
+                        sha: "c".into(),
+                        feedback: feedback.into(),
+                    },
+                ),
+            ],
+            &strings(&[feedback]),
+        );
+        assert!(
+            state.feedback.is_empty(),
+            "the fold invented a status for an item with no opened event: {:?}",
+            state.feedback
+        );
+    }
+
+    /// The fold is keyed by the project's item set: an opened item the set no
+    /// longer names — a pruned item whose events survive in the append-only
+    /// log — has no folded status, while every named item does.
+    #[test]
+    fn folded_feedback_is_keyed_by_the_projects_item_set() {
+        let kept = "p/feedback-1";
+        let pruned = "p/feedback-2";
+        let state = fold_events(
+            &[
+                (
+                    1,
+                    StampEvent::FeedbackOpened {
+                        sha: "filed".into(),
+                        feedback: kept.into(),
+                    },
+                ),
+                (
+                    2,
+                    StampEvent::FeedbackOpened {
+                        sha: "filed".into(),
+                        feedback: pruned.into(),
+                    },
+                ),
+                (
+                    3,
+                    StampEvent::FeedbackResolved {
+                        sha: "resolve-sha".into(),
+                        feedback: pruned.into(),
+                    },
+                ),
+            ],
+            &strings(&[kept]),
+        );
+        assert_eq!(
+            state
+                .feedback
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [kept]
+        );
+    }
+
+    /// The state's maps are BTree-ordered, so iteration is sorted by key
+    /// regardless of the order the events inserted them.
+    #[test]
+    fn audit_state_orders_its_stamps_and_feedback_deterministically() {
+        let state = fold_events(
+            &[
+                (
+                    1,
+                    StampEvent::StampIssued {
+                        sha: "1".into(),
+                        name: "zeta".into(),
+                        signer: "s".into(),
+                    },
+                ),
+                (
+                    2,
+                    StampEvent::StampIssued {
+                        sha: "2".into(),
+                        name: "alpha".into(),
+                        signer: "s".into(),
+                    },
+                ),
+                (
+                    3,
+                    StampEvent::FeedbackOpened {
+                        sha: "1".into(),
+                        feedback: "p/feedback-2".into(),
+                    },
+                ),
+                (
+                    4,
+                    StampEvent::FeedbackOpened {
+                        sha: "1".into(),
+                        feedback: "p/feedback-1".into(),
+                    },
+                ),
+            ],
+            &strings(&["p/feedback-1", "p/feedback-2"]),
+        );
         assert_eq!(
             state.stamps.keys().map(String::as_str).collect::<Vec<_>>(),
             ["alpha", "zeta"]
         );
         assert_eq!(
             state
-                .open_feedback
-                .iter()
+                .feedback
+                .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
             ["p/feedback-1", "p/feedback-2"]

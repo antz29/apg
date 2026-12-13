@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "unresolved-feedback-blocks-verify",
-  "body": "The plan verify gate treats every feedback item in a project's review set by its status, so an open or actioned item blocks the gate, which names the item.",
+  "body": "The plan verify gate judges each feedback item by its derived status and the sha named by its latest resolve event, refusing an open or actioned item or one whose latest resolve event is behind the current content and naming that item.",
   "properties": {
     "feature": "review-integrity"
   },

@@ -674,6 +674,11 @@
       "kind": "requires",
       "target": "requirements.requirement.stamp-gate-refuses-through-both-entry-points",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.outdated-feedback-blocks-the-gate",
+      "properties": {}
     }
   ],
   "in": []

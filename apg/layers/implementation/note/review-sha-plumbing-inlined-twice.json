@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "review-sha-plumbing-inlined-twice",
+  "body": "The reviewed target's filing-sha plumbing — discovering the repository, capturing the worktree status into a `WorktreeContent`, choosing the branch DB's code-path map for a code or plan-family target, and calling `feedback_target_sha` — is inlined at **three** sites: `apply_review_add` (the opened event), `set_feedback_at` (action/resolve/reject), and `plan_verify_at` (the gate's recompute). All three must stay behaviourally identical, because review time records a sha that the gate later recomputes: a change to one that is not mirrored in the other two makes the gate refuse an item that is actually current. It stays inlined because each of the three tasks could only declare the units it named, and a shared helper would have been an undeclared production unit in all of them. Upgrade by extracting one helper under a task that declares it, then routing all three through it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.review_cmd.set_feedback_at",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

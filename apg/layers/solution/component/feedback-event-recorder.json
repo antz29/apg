@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "feedback-event-recorder",
-  "body": "The feedback event recorder: it appends opened, actioned, resolved and rejected events that name each feedback item and the SHA it concerns.",
+  "body": "The feedback event recorder: it appends opened, actioned, resolved and rejected events that name each feedback item and the content sha it concerns.",
   "properties": {},
   "out": [
     {

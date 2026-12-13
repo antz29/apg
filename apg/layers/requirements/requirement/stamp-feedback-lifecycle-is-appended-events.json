@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stamp-feedback-lifecycle-is-appended-events",
-  "body": "Feedback moves through opened, actioned, resolved and rejected as appended events, each naming the feedback item and the SHA it concerns.",
+  "body": "Feedback moves through opened, actioned, resolved and rejected as appended events, each naming the feedback item and the content sha it concerns, and the item's status is the fold of those events.",
   "properties": {
     "feature": "stamp-store"
   },

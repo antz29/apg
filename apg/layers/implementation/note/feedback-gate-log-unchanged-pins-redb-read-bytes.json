@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "feedback-gate-log-unchanged-pins-redb-read-bytes",
+  "body": "The refusal's \"log unchanged\" assertion compares the `stamp.redb` bytes on disk before and after, which holds only because a read-only `StampStore` open does not rewrite the file. That is observed engine behaviour, not a contract: a redb release that checkpoints or touches the file on a read-only open would turn this test red for a reason outside the arm it means to cover. Upgrade by asserting the event count and the last event's fields read back through `StampStore::events` instead of the file bytes if that ever happens, keeping the byte compare only as a same-run sanity check.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.plan_cmd_e2e.e2e.plan_verify_blocks_a_resolve_behind_the_moved_target_and_passes_once_re_resolved",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

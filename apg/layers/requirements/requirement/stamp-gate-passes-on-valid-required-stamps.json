@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stamp-gate-passes-on-valid-required-stamps",
-  "body": "The gate passes only when every required stamp name holds a present stamp whose sha equals that name's recomputed sha and no Feedback item is open.",
+  "body": "The gate passes only when every required stamp name holds a present stamp whose sha equals that name's recomputed sha and no Feedback item is open, actioned or resolved against an outdated sha.",
   "properties": {
     "feature": "stamp-gate"
   },

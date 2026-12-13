@@ -109,11 +109,11 @@ fn code_db_at(dir: &Path) {
         },
     );
     g.nodes.insert(
-        "/abs/store.go".to_string(),
+        "store.go".to_string(),
         Node {
             kind: NodeKind::File,
             location: Some(Location {
-                path: "/abs/store.go".into(),
+                path: "store.go".into(),
                 start: 0,
                 end: 0,
                 start_line: 1,
@@ -128,7 +128,7 @@ fn code_db_at(dir: &Path) {
         Node {
             kind: NodeKind::Struct,
             location: Some(Location {
-                path: "/abs/store.go".into(),
+                path: "store.go".into(),
                 start: 0,
                 end: 40,
                 start_line: 1,
@@ -139,11 +139,9 @@ fn code_db_at(dir: &Path) {
         },
     );
     g.contains
-        .insert(("github.com/x/y".to_string(), "/abs/store.go".to_string()));
-    g.contains.insert((
-        "/abs/store.go".to_string(),
-        "github.com/x/y.Store".to_string(),
-    ));
+        .insert(("github.com/x/y".to_string(), "store.go".to_string()));
+    g.contains
+        .insert(("store.go".to_string(), "github.com/x/y.Store".to_string()));
     // The Agent roster a plan task's `--assigned-to` validates against.
     g.nodes.insert(
         "agent.implementer".to_string(),
@@ -213,12 +211,209 @@ fn db_at(dir: &Path) {
     artifacts::reingest_layers(&apg_root, &std::collections::BTreeSet::new(), &records).unwrap();
 }
 
+/// The plan store the feedback-target-sha test folds: two phases with one task
+/// each, the two definitions the test edits, and the status a progress-only
+/// rewrite flips. `save_store` buckets it into `phase-<n>.jsonl` /
+/// `tasks-<n>.jsonl` / `progress.jsonl` by exactly the plan verbs' rule.
+fn feedback_sha_plan_records(
+    phase_one_title: &str,
+    phase_two_title: &str,
+    task_one_title: &str,
+    task_one_status: &str,
+) -> Vec<Record> {
+    vec![
+        Record::PlanPhase {
+            fqn: "foo/plan.phase-01".to_string(),
+            number: 1,
+            title: phase_one_title.to_string(),
+            deliverable: "D1".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+        },
+        Record::Task {
+            fqn: "foo/plan.phase-01.task-1".to_string(),
+            title: task_one_title.to_string(),
+            status: task_one_status.to_string(),
+        },
+        Record::PlanPhase {
+            fqn: "foo/plan.phase-02".to_string(),
+            number: 2,
+            title: phase_two_title.to_string(),
+            deliverable: "D2".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+        },
+        Record::Task {
+            fqn: "foo/plan.phase-02.task-1".to_string(),
+            title: "T2".to_string(),
+            status: String::new(),
+        },
+    ]
+}
+
+/// Seed the split plan store a plan-family feedback target's filing sha reads.
+/// A plan target folds `specs::plan_files` — the store's own `phase-<n>.jsonl`
+/// / `tasks-<n>.jsonl` / `planned.jsonl` — never the plans-tier companion, so
+/// the fixtures that review a plan target write the store (the companion only
+/// receives the feedback item). The records land flat in phase 1's file, which
+/// `parse_plan_records` reads exactly as the plan verbs' buckets do.
+fn seed_plan_store(apg_root: &Path, records: &[Record]) {
+    let path = specs::plan_store_dir(apg_root).join("phase-1.jsonl");
+    artifacts::write_jsonl_and_reingest(apg_root, &path, "foo", records).unwrap();
+}
+
+/// The filing sha of `target` over a fresh status walk of the fixture's main
+/// checkout — the probe the feedback-target-sha test compares across plan-store
+/// writes. The plan store hangs off the project worktree's `apg` root; the
+/// status walk is the main checkout's, exactly as the plan stamp suites build
+/// their [`WorktreeContent`](apg::artifacts::stamp::identity::WorktreeContent).
+fn feedback_target_sha_at(repo: &Repo, apg_root: &Path, target: &str) -> String {
+    use apg::artifacts::stamp::identity::WorktreeContent;
+    use apg::artifacts::stamp::relevant_set::feedback_target_sha;
+    use apg::git::{RepoStatusSource, StatusSource};
+
+    let git = testutil::git2_repo(repo);
+    let status = RepoStatusSource::scan(&git)
+        .capture()
+        .expect("the fixture's one status walk must succeed");
+    let content = WorktreeContent {
+        repo: &git,
+        status: &status,
+    };
+    feedback_target_sha(
+        target,
+        apg_root,
+        "foo",
+        &content,
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("the fixture plan target resolves")
+}
+
 /// e2e tier -- real I/O: every test here writes/reads the transient tier
 /// mirrors on disk and opens `db.lbug`. Each is `#[ignore]`d, so a plain
 /// `cargo test` never runs one; the only entry point is the named guard
 /// `cargo test-e2e` (= `cargo test tests::e2e:: -- --ignored`).
 mod e2e {
     use super::*;
+
+    /// A plan-family feedback target folds the plan's **definition** identity,
+    /// never the store's raw bytes: a phase/task-definition edit moves the filing
+    /// sha, while a `progress.jsonl` status flip and a green `plan_review_at`
+    /// re-record (which writes `review_status`/`reviewed_revision` into the phase
+    /// file) move nothing. The bare `<project>/plan` target folds the whole-plan
+    /// definition and behaves the same way.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store/db.lbug/git); run via cargo test-e2e"]
+    fn feedback_plan_target_sha_folds_the_definition_not_the_store_bytes() {
+        use apg::plan_cmd::status::plan_review_at;
+        use apg::plan_cmd::store::save_store;
+
+        let (apg_root, repo, _wt) = plan_fixture("feedback-sha");
+
+        let targets = ["foo/plan.phase-01.task-1", "foo/plan.phase-01", "foo/plan"];
+        let shas = |records: &[Record]| {
+            save_store(&apg_root, "foo", records).unwrap();
+            targets.map(|target| feedback_target_sha_at(&repo, &apg_root, target))
+        };
+
+        // The authored definition.
+        let before = shas(&feedback_sha_plan_records("P1", "P2", "T1", "pending"));
+
+        // Editing the sibling phase moves only the whole-plan fold: the bare
+        // `<project>/plan` target folds every phase and task, while phase 1's
+        // target and its task's target see nothing.
+        let sibling = shas(&feedback_sha_plan_records("P1", "P2b", "T1", "pending"));
+        assert_ne!(
+            sibling[2], before[2],
+            "the whole-plan target must fold phase 2's definition"
+        );
+        assert_eq!(
+            sibling[0], before[0],
+            "a sibling phase edit must not move phase 1's task target"
+        );
+        assert_eq!(
+            sibling[1], before[1],
+            "a sibling phase edit must not move phase 1's target"
+        );
+
+        // A task-definition edit moves every plan target: the task's own sha, its
+        // phase's and the whole-plan fold.
+        let edited = shas(&feedback_sha_plan_records("P1", "P2b", "T1b", "pending"));
+        for (i, target) in targets.iter().enumerate() {
+            assert_ne!(
+                edited[i], before[i],
+                "a definition edit must move `{target}`"
+            );
+        }
+
+        // A `progress.jsonl` status flip is not content: no target moves.
+        let flipped = shas(&feedback_sha_plan_records("P1", "P2b", "T1b", "done"));
+        assert_eq!(
+            flipped, edited,
+            "a progress.jsonl status flip must move no plan target"
+        );
+
+        // A green `apg plan review` writes `review_status`/`reviewed_revision`
+        // into phase 1's file; the definition projection clears them, so no
+        // target moves.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
+        let reviewed = targets.map(|target| feedback_target_sha_at(&repo, &apg_root, target));
+        assert_eq!(
+            reviewed, flipped,
+            "a green plan review must move no plan target"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// `apg review add` files the item against the reviewed target's current
+    /// content identity: it resolves the target's sha through the one shared
+    /// feedback resolver and appends a `feedback-opened` event naming it,
+    /// through the store's typed append path. The event's sha is exactly what
+    /// the resolver computes for that target over the same worktree — not a
+    /// caller input, and not the target's name.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git); run via cargo test-e2e"]
+    fn review_add_appends_a_feedback_opened_event_naming_the_computed_target_sha() {
+        use apg::artifacts::stamp::event::StampEvent;
+        use apg::artifacts::stamp::store::StampStore;
+        use apg::plan_cmd::store::save_store;
+
+        let (apg_root, repo, _wt) = plan_fixture("opened-event");
+        save_store(
+            &apg_root,
+            "foo",
+            &feedback_sha_plan_records("P1", "P2", "T1", "pending"),
+        )
+        .unwrap();
+
+        let target = "foo/plan.phase-01.task-1";
+        let expected = feedback_target_sha_at(&repo, &apg_root, target);
+
+        let p = parse_args(&[target.to_string(), "--body".to_string(), "x".to_string()]);
+        apply_review_add(&apg_root, &p).unwrap();
+
+        let store = StampStore::open(&apg_root)
+            .unwrap()
+            .expect("review add must create the event log");
+        let events: Vec<(u64, StampEvent)> = store.events().unwrap();
+        assert_eq!(events.len(), 1, "review add appends exactly one event");
+        match &events[0].1 {
+            StampEvent::FeedbackOpened { sha, feedback } => {
+                assert_eq!(feedback, "foo/feedback-1");
+                assert_eq!(
+                    sha, &expected,
+                    "the opened event must name the target's computed content sha"
+                );
+            }
+            other => panic!("expected a feedback-opened event, got {other:?}"),
+        }
+
+        testutil::remove(&repo);
+    }
 
     #[test]
     #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git); run via cargo test-e2e"]
@@ -276,8 +471,13 @@ mod e2e {
                 to: "foo/plan.phase-01.task-1".to_string(),
             },
         ];
-        // Seeded through the funnel (auto-committed on the branch, DB fresh).
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        // The plan itself lands in the split store and only the feedback pair in
+        // the plans-tier companion: a plan-family target's filing sha folds the
+        // store, and a legacy single-file plan in the companion would collide
+        // with the store's records on projection.
+        let (plan_records, feedback_records) = records.split_at(records.len() - 2);
+        seed_plan_store(&apg_root, plan_records);
+        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", feedback_records).unwrap();
 
         // Writer actions with --wont-fix: a *proposal*, not terminal.
         set_feedback_at(
@@ -341,6 +541,147 @@ mod e2e {
             })
             .unwrap();
         assert_eq!(f, "resolved");
+
+        testutil::remove(&repo);
+    }
+
+    /// The status verbs append the matching event naming the reviewed target's
+    /// **current** content sha, and the mirror status is the fold's, not the
+    /// verb's: the four-event lifecycle `open → actioned → resolved → rejected`
+    /// reads the store back at every step, the mirror agrees with the fold each
+    /// time, and a rejection reopens the item in `apg review list`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn feedback_lifecycle_appends_each_event_with_the_current_target_sha() {
+        use apg::artifacts::stamp::event::StampEvent;
+        use apg::artifacts::stamp::fold::fold_events;
+        use apg::artifacts::stamp::store::StampStore;
+
+        let (apg_root, repo, wt) = plan_fixture("lifecycle");
+        seed_plan_store(
+            &apg_root,
+            &feedback_sha_plan_records("P1", "P2", "T1", "pending"),
+        );
+        let target = "foo/plan.phase-01.task-1";
+        let fqn = "foo/feedback-1";
+        let mirror = specs::transient_feedback_path(&apg_root, "foo", layers::Layer::Plans);
+
+        // Every read is the store on disk, never a value captured off the write.
+        let events_at = |n: usize| -> Vec<(u64, StampEvent)> {
+            let events: Vec<(u64, StampEvent)> = StampStore::open(&apg_root)
+                .unwrap()
+                .expect("the event log exists")
+                .events()
+                .unwrap();
+            assert_eq!(events.len(), n, "one appended event per lifecycle step");
+            events
+        };
+        let folded_status = |events: &[(u64, StampEvent)]| {
+            fold_events(events, &[fqn.to_string()])
+                .feedback
+                .get(fqn)
+                .map(|(s, _)| s.clone())
+        };
+
+        // open — `review add` files the item and its `feedback-opened` event.
+        let p = parse_args(&[
+            target.to_string(),
+            "--body".to_string(),
+            "lifecycle".to_string(),
+        ]);
+        apply_review_add(&apg_root, &p).unwrap();
+        let events = events_at(1);
+        let opened_sha = match &events[0].1 {
+            StampEvent::FeedbackOpened { sha, feedback } => {
+                assert_eq!(feedback, fqn);
+                sha.clone()
+            }
+            other => panic!("expected a feedback-opened event, got {other:?}"),
+        };
+        assert_eq!(folded_status(&events).as_deref(), Some("open"));
+        assert_eq!(feedback_status(&mirror, fqn).0, "open");
+
+        // actioned — the coordinator actions; the target is unchanged, so the
+        // event names the same content sha the item was filed against.
+        set_feedback_at(&apg_root, fqn, "foo", "actioned", Some("fixed".to_string())).unwrap();
+        let events = events_at(2);
+        match &events[1].1 {
+            StampEvent::FeedbackActioned { sha, feedback } => {
+                assert_eq!(feedback, fqn);
+                assert_eq!(
+                    sha, &opened_sha,
+                    "an unchanged target must not move the sha"
+                );
+            }
+            other => panic!("expected a feedback-actioned event, got {other:?}"),
+        }
+        assert_eq!(folded_status(&events).as_deref(), Some("actioned"));
+        assert_eq!(
+            feedback_status(&mirror, fqn),
+            ("actioned".to_string(), "fixed".to_string())
+        );
+
+        // resolved — terminal, and the resolve event's sha is the fold's trusted
+        // sha for the item.
+        set_feedback_at(&apg_root, fqn, "foo", "resolved", None).unwrap();
+        let events = events_at(3);
+        match &events[2].1 {
+            StampEvent::FeedbackResolved { sha, feedback } => {
+                assert_eq!(feedback, fqn);
+                assert_eq!(
+                    sha, &opened_sha,
+                    "an unchanged target must not move the sha"
+                );
+            }
+            other => panic!("expected a feedback-resolved event, got {other:?}"),
+        }
+        let (status, trusted) = fold_events(&events, &[fqn.to_string()])
+            .feedback
+            .get(fqn)
+            .cloned()
+            .expect("the item has a folded lifecycle");
+        assert_eq!(status, "resolved");
+        assert_eq!(trusted.as_deref(), Some(opened_sha.as_str()));
+        assert_eq!(feedback_status(&mirror, fqn).0, "resolved");
+
+        // rejected — the reviewed target's definition moved first, so the event
+        // must name the *current* sha, and the fold reopens the item.
+        seed_plan_store(
+            &apg_root,
+            &feedback_sha_plan_records("P1", "P2", "T1b", "pending"),
+        );
+        set_feedback_at(&apg_root, fqn, "foo", "open", Some("rejected".to_string())).unwrap();
+        let events = events_at(4);
+        match &events[3].1 {
+            StampEvent::FeedbackRejected { sha, feedback } => {
+                assert_eq!(feedback, fqn);
+                assert_ne!(
+                    sha, &opened_sha,
+                    "a rejection after a target edit must name the target's current sha"
+                );
+            }
+            other => panic!("expected a feedback-rejected event, got {other:?}"),
+        }
+        assert_eq!(folded_status(&events).as_deref(), Some("open"));
+        assert_eq!(
+            feedback_status(&mirror, fqn),
+            ("open".to_string(), "rejected".to_string())
+        );
+
+        // `apg review list` reads that mirror status: the rejection shows the
+        // item open again.
+        let listed = spawn_apg(&["review", "list"], &wt);
+        assert!(
+            listed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let out = String::from_utf8(listed.stdout).unwrap();
+        assert!(
+            out.lines()
+                .any(|l| l == "foo/feedback-1,open,rejected,foo/plan.phase-01.task-1"),
+            "the reopened item must list as open: {out}"
+        );
 
         testutil::remove(&repo);
     }
@@ -453,8 +794,8 @@ mod e2e {
         // tier mirror for the code node.
         let (apg_root, repo, _wt) = fixture("roundtrip");
 
-        // A transient plan with one task.
-        let path = specs::plan_jsonl_path(&apg_root, "foo");
+        // A transient plan with one task, seeded into the split store (a plan
+        // target's filing sha reads the store, not the companion).
         let records = vec![
             Record::Plan {
                 fqn: "foo/plan".to_string(),
@@ -494,10 +835,7 @@ mod e2e {
                 properties: layers::NodeProperties::default(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
-
-        // Review the task (a plan target — routes to the transient plan
-        // store, co-located with the plan records).
+        seed_plan_store(&apg_root, &records);
         let p = parse_args(&[
             "foo/plan.phase-01.task-1".to_string(),
             "--body".to_string(),
@@ -1068,7 +1406,8 @@ mod e2e {
             "2026-09-07T00:00:00Z",
         );
 
-        // A transient plan with one task (plan-family target).
+        // A transient plan with one task (plan-family target), seeded into the
+        // split store a plan target's filing sha reads.
         let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
             Record::Plan {
@@ -1109,7 +1448,7 @@ mod e2e {
                 properties: layers::NodeProperties::default(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        seed_plan_store(&apg_root, &records);
         let head_before = repo.head_sha();
 
         // 1. A durable requirement (--project required: layer FQNs carry no
@@ -1994,7 +2333,7 @@ mod e2e {
                 properties: layers::NodeProperties::default(),
             },
         ];
-        artifacts::write_jsonl_and_reingest(&apg_root, &path, "foo", &records).unwrap();
+        seed_plan_store(&apg_root, &records);
 
         // A nested directory inside the worktree, below its `apg/` layout root:
         // the walk-up must stop at the worktree's layout, not climb past it to

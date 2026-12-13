@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "feedback-on-an-outdated-sha-is-rechecked",
+  "body": "A feedback item whose recorded sha is behind the content of its relevant set is re-checked against that content rather than trusted.",
+  "properties": {
+    "feature": "stamp-gate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stamp-gate",
+      "properties": {}
+    }
+  ]
+}

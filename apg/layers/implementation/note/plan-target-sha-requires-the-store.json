@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-target-sha-requires-the-store",
+  "body": "`feedback_target_sha` refuses a plan-family target when the split plan store is absent, so `apg review add` against a plan phase or the bare plan node requires `apg/.trans/plan/` to exist: the store is the plan, and the resolver will not fold the plans-tier companion as a substitute, because a companion is where the feedback item itself lives and folding it would make the filing sha self-referential. Upgrade to tolerate a legacy companion-only plan only if an item must remain reviewable on a layout whose plan has not yet been migrated to the split store; until then the refusal is the honest answer, not a gap.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.feedback_target_sha",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

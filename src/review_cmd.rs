@@ -16,10 +16,15 @@
 //! implementation/global). Review state dies with the branch; the reviewed
 //! nodes persist.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::artifacts::stamp::event::{StampEvent, record_event};
+use crate::artifacts::stamp::fold::fold_events;
+use crate::artifacts::stamp::identity::WorktreeContent;
+use crate::artifacts::stamp::{relevant_set, store::StampStore};
 use crate::artifacts::{self, ParsedArgs, node_fqn, parse_args};
+use crate::git::{RepoStatusSource, StatusSource};
 use crate::layers::Layer;
 use crate::schema::Record;
 use crate::specs;
@@ -165,6 +170,37 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
         }
     };
 
+    // File the item against the reviewed target's current content identity: the
+    // sha its relevant set folds, resolved through the one shared feedback
+    // resolver (the same fold a stamp names). A durable layer node is its own
+    // node file, so it needs no graph map; scanned code and a plan target's
+    // touched-file resolution read the branch database's FQN→path map.
+    let sha = {
+        let repo = git2::Repository::discover(apg_root).map_err(|e| {
+            anyhow::anyhow!(
+                "review: discovering the repository for `{}`: {e}",
+                apg_root.display()
+            )
+        })?;
+        let status = RepoStatusSource::scan(&repo).capture().ok_or_else(|| {
+            anyhow::anyhow!(
+                "review: capturing the worktree status for `{}` failed",
+                apg_root.display()
+            )
+        })?;
+        let content = WorktreeContent {
+            repo: &repo,
+            status: &status,
+        };
+        let code_paths = if crate::layers::parse_fqn(target).is_ok() {
+            BTreeMap::new()
+        } else {
+            let db = artifacts::ArtifactDb::open_read_only(apg_root)?;
+            relevant_set::branch_code_paths(&db)?
+        };
+        relevant_set::feedback_target_sha(target, apg_root, &project, &content, &code_paths)?
+    };
+
     let fqn = format!(
         "{project}/feedback-{}",
         feedback_number(apg_root, &project)?
@@ -184,6 +220,20 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     // the attached node (SPEC §5). Nothing here ever touches committed node
     // files, `apg/specs/`, or `apg/notes/`.
     let file = write_transient_feedback(apg_root, &project, tier, &[rec, edge])?;
+
+    // Append the `feedback-opened` event naming the filing sha through the one
+    // typed append entry point, inside the existing durable-write critical
+    // section (`StampStore::append` takes the same flock). The log carries the
+    // sha the item was filed against; the transient mirror above stays the
+    // query surface.
+    let store = StampStore::create(apg_root)?;
+    record_event(
+        &store,
+        &StampEvent::FeedbackOpened {
+            sha,
+            feedback: fqn.clone(),
+        },
+    )?;
     println!(
         "Attached {fqn} (open) → {target} (mirror: {})",
         file.display()
@@ -334,11 +384,19 @@ fn set_feedback(
 /// update therefore applies only to an item still present in the transient
 /// record set — the `!found` bail below is that enforcement.
 ///
-/// **Commit-then-project**: the mutated mirror lands FIRST
-/// (via `write_jsonl_and_reingest`) and the exact projection delta — including
-/// the changed Feedback FQN — is applied only after it, so an
-/// actioned/resolved status is immediately queryable by a separate `apg query`
-/// process with no scan. The delta is computed inside the funnel.
+/// **The event log is the authority**: the transition is appended as the
+/// matching [`StampEvent`] variant (`feedback-actioned` / `feedback-resolved` /
+/// `feedback-rejected`) naming the reviewed target's **current** content sha,
+/// resolved through the one shared [`relevant_set::feedback_target_sha`] fold
+/// `review add` files against. The mirror's status is then read back out of that
+/// event stream through [`fold_events`], so a rejection reopens the item exactly
+/// as the fold says rather than by the verb's name alone.
+///
+/// **Commit-then-project**: the event append lands first, then the mutated
+/// mirror (via `write_jsonl_and_reingest`) and the exact projection delta —
+/// including the changed Feedback FQN — is applied, so an actioned/resolved
+/// status is immediately queryable by a separate `apg query` process with no
+/// scan. The delta is computed inside the funnel.
 ///
 /// Public so the e2e crates reach it as
 /// `apg::review_cmd::set_feedback_at`.
@@ -374,6 +432,81 @@ pub fn set_feedback_at(
         );
     };
     let mut records = specs::read_jsonl(&file)?;
+
+    // The item's reviewed target is its one `Reviews` half — the same identity
+    // `review add` filed against, read from the record set that owns the pair.
+    let target = records
+        .iter()
+        .find_map(|r| match r {
+            Record::Reviews { from, to } if from == fqn => Some(to.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "feedback `{fqn}` carries no Reviews edge naming its reviewed target — there is no target to sha"
+            )
+        })?;
+
+    // The event names the target's *current* content identity, resolved through
+    // the same shared fold `review add` files against. A durable layer node is
+    // its own node file; scanned code and a plan target's touched-file set read
+    // the branch database's FQN→path map.
+    let sha = {
+        let repo = git2::Repository::discover(apg_root).map_err(|e| {
+            anyhow::anyhow!(
+                "review: discovering the repository for `{}`: {e}",
+                apg_root.display()
+            )
+        })?;
+        let captured = RepoStatusSource::scan(&repo).capture().ok_or_else(|| {
+            anyhow::anyhow!(
+                "review: capturing the worktree status for `{}` failed",
+                apg_root.display()
+            )
+        })?;
+        let content = WorktreeContent {
+            repo: &repo,
+            status: &captured,
+        };
+        let code_paths = if crate::layers::parse_fqn(&target).is_ok() {
+            BTreeMap::new()
+        } else {
+            let db = artifacts::ArtifactDb::open_read_only(apg_root)?;
+            relevant_set::branch_code_paths(&db)?
+        };
+        relevant_set::feedback_target_sha(&target, apg_root, project, &content, &code_paths)?
+    };
+
+    // Append the transition through the one typed append entry point, then read
+    // the item's status back out of the log: the requested verb is only the
+    // event's input, the fold is the state.
+    let event = match status {
+        "actioned" => StampEvent::FeedbackActioned {
+            sha,
+            feedback: fqn.to_string(),
+        },
+        "resolved" => StampEvent::FeedbackResolved {
+            sha,
+            feedback: fqn.to_string(),
+        },
+        "open" => StampEvent::FeedbackRejected {
+            sha,
+            feedback: fqn.to_string(),
+        },
+        other => anyhow::bail!("unknown feedback status `{other}`"),
+    };
+    let store = StampStore::create(apg_root)?;
+    record_event(&store, &event)?;
+    let events: Vec<(u64, StampEvent)> = store.events()?;
+    let derived = fold_events(&events, &[fqn.to_string()])
+        .feedback
+        .get(fqn)
+        .map(|(s, _)| s.clone())
+        // An item with no `feedback-opened` event has no folded status — a
+        // mirror seeded outside the event path — so the requested status is
+        // the only authority there.
+        .unwrap_or_else(|| status.to_string());
+
     let mut found = false;
     for r in &mut records {
         match r {
@@ -383,7 +516,7 @@ pub fn set_feedback_at(
                 disposition: d,
                 ..
             } if f == fqn => {
-                *s = status.to_string();
+                *s = derived.clone();
                 if let Some(new_d) = &disposition {
                     *d = new_d.clone();
                 }
@@ -397,7 +530,7 @@ pub fn set_feedback_at(
     }
     artifacts::write_jsonl_and_reingest(apg_root, &file, project, &records)?;
     println!(
-        "Feedback {fqn} → {status}{}",
+        "Feedback {fqn} → {derived}{}",
         disposition.map(|d| format!(" ({d})")).unwrap_or_default()
     );
     Ok(())

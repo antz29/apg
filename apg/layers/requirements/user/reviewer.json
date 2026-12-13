@@ -39,6 +39,21 @@
       "kind": "requires",
       "target": "requirements.requirement.review-tools-resolve-the-worktree-store",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.feedback-records-the-sha-it-was-filed-against",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.feedback-on-an-outdated-sha-is-rechecked",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.outdated-feedback-blocks-the-gate",
+      "properties": {}
     }
   ],
   "in": []

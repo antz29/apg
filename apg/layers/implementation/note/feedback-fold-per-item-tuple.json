@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "feedback-fold-per-item-tuple",
+  "body": "The fold stores each feedback item as a `(status, Option<sha>)` tuple in `AuditState::feedback` rather than a named record, because the task that introduced it declared only `AuditState` and `fold_events` as its units and a second struct would have been an undeclared unit. The tuple is also the whole per-item state today: the derived status and, once resolved, the trusted sha. Upgrade when a task declares the struct — lift it then, because a third per-item field (the opened filing sha, a disposition, a reason) pushed into a positional tuple is where a reader loses which slot means what.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.fold.AuditState",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "verify-feedback-stage",
-  "body": "The verify feedback stage reads a project's transient review files and counts every feedback record by status, refusing the plan verify gate on every open or actioned record.",
+  "body": "The verify feedback stage folds a project's event log and refuses the plan verify gate on every open or actioned item and every item whose recorded sha is behind the current content.",
   "properties": {},
   "out": [
     {

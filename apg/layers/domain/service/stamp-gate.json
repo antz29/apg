@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "stamp-gate",
-  "body": "The deterministic boundary gate derives a boundary's required stamp-name set from the plan's phase states and the branch delta and refuses on any missing or stale name or open Feedback.",
+  "body": "The deterministic boundary gate derives a boundary's required stamp-name set from the plan's phase states and the branch delta and refuses on any missing or stale name or any Feedback item not resolved against the current content.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,16 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.stamp-gate-refuses-through-both-entry-points",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.feedback-on-an-outdated-sha-is-rechecked",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.outdated-feedback-blocks-the-gate",
       "properties": {}
     }
   ],

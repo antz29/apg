@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-target-name-mirrors-store-parse",
+  "body": "`plan_target_name` re-states `plan_cmd::store::phase_number`'s FQN parse inline — a bare `parse::<u32>` of the digits after `plan.phase-`, leading zeros accepted and no lower bound — because `phase_number` is private to the store module. The two must move together: a change to how the store renders or reads a phase number leaves this mapping refusing a target the store still serves, and any new numbered family added under `<project>/plan` falls through to its named error rather than being classified. Upgrade when `phase_number` stops being a bare `u32` parse, when a second numbered family appears under `<project>/plan`, or when the store's helper becomes public — then lift the rule into one shared function rather than editing both.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.plan_target_name",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -3877,6 +3877,165 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// An item the event log opened blocks while its folded status is `open`
+    /// or `actioned`: `apg review add` files it open and appends its
+    /// `feedback-opened` event, a coordinator's action appends the
+    /// `feedback-actioned` one, and the fold — never the transient mirror — is
+    /// what the gate decides on. Both statuses are named by FQN in the one
+    /// refusal, with every stamp issued so the feedback arm is the only blocker.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn plan_verify_blocks_an_open_and_actioned_event_item_naming_it() {
+        let (apg_root, repo, _wt) = fixture("feedback-event-open");
+        let target = "foo/plan.phase-01";
+        let item = "foo/feedback-1";
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+
+        let p = apg::artifacts::parse_args(&[
+            target.to_string(),
+            "--body".to_string(),
+            "needs rework".to_string(),
+        ]);
+        apg::review_cmd::apply_review_add(&apg_root, &p).unwrap();
+
+        let blocks = |label: &str| {
+            let err = plan_verify_at(&apg_root, "foo").unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains(&format!("unresolved review feedback: {item} —")),
+                "the {label} item must be the blocker verify names by FQN: {msg}"
+            );
+            assert!(
+                !msg.contains("required stamp evidence is incomplete"),
+                "every stamp is issued, so the feedback arm is the only blocker: {msg}"
+            );
+        };
+
+        blocks("open");
+        apg::review_cmd::set_feedback_at(&apg_root, item, "foo", "actioned", None).unwrap();
+        blocks("actioned");
+
+        testutil::remove(&repo);
+    }
+
+    /// The gate compares each resolved item's **latest resolve** sha against
+    /// the reviewed target's recomputed content sha: an item resolved before a
+    /// phase-definition edit blocks verify, named by FQN, and resolving it again
+    /// against the moved content passes. A refusing verify is read-only — the
+    /// stamp log gains no event and its bytes are unchanged.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/transient mirrors/stamp log/db.lbug/git/process); run via cargo test-e2e"]
+    fn plan_verify_blocks_a_resolve_behind_the_moved_target_and_passes_once_re_resolved() {
+        let (apg_root, repo, _wt) = fixture("feedback-event-sha");
+        let target = "foo/plan.phase-01";
+        let item = "foo/feedback-1";
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+
+        // File the item open, then resolve it against the target's current
+        // content — the resolve event records that content sha as the trusted one.
+        let p = apg::artifacts::parse_args(&[
+            target.to_string(),
+            "--body".to_string(),
+            "rework the phase".to_string(),
+        ]);
+        apg::review_cmd::apply_review_add(&apg_root, &p).unwrap();
+        apg::review_cmd::set_feedback_at(&apg_root, item, "foo", "resolved", None).unwrap();
+        assert!(
+            plan_verify_at(&apg_root, "foo").is_ok(),
+            "a resolve at the target's current content sha must pass"
+        );
+
+        // Move the reviewed definition through the store's own update helper —
+        // never `save_store` over a fresh record set, which would rewrite the
+        // plans-tier companion where the item and its Reviews edge live.
+        let mut records = load_plan(&apg_root, "foo").unwrap();
+        plan_update_phase_at(
+            &apg_root,
+            "foo",
+            &mut records,
+            1,
+            Some("P1 (renamed after the resolve)"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        write_through(&apg_root, "foo", &records).unwrap();
+        // The edit staled the phase's green review and the plan stamps; restore
+        // both so the feedback arm is the refusal's subject, not the review or
+        // stamp gates.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+
+        // Every read is the log on disk, never a value captured off a write.
+        let log = || -> Vec<(u64, apg::artifacts::stamp::event::StampEvent)> {
+            let store = apg::artifacts::stamp::store::StampStore::open(&apg_root)
+                .unwrap()
+                .expect("the stamp log exists");
+            store.events().unwrap()
+        };
+        let resolve_shas =
+            |events: &[(u64, apg::artifacts::stamp::event::StampEvent)]| -> Vec<String> {
+                events
+                    .iter()
+                    .filter_map(|(_, event)| match event {
+                        apg::artifacts::stamp::event::StampEvent::FeedbackResolved {
+                            sha,
+                            feedback,
+                        } if feedback == item => Some(sha.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+        let first_resolve = resolve_shas(&log());
+        assert_eq!(first_resolve.len(), 1, "one resolve event so far");
+
+        // The definition moved under the recorded resolve sha: verify refuses,
+        // naming the item, and appends nothing to the log.
+        let stamp_log = apg::artifacts::stamp::store::store_path(&apg_root);
+        let before_events = log().len();
+        let before_bytes = std::fs::read(&stamp_log).unwrap();
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!("unresolved review feedback: {item} —")),
+            "the item resolved behind the moved target must be the named blocker: {msg}"
+        );
+        assert!(
+            !msg.contains("required stamp evidence is incomplete")
+                && !msg.contains("phase review gate:"),
+            "the stamps and phase review are current, so the feedback arm is the only blocker: {msg}"
+        );
+        assert_eq!(
+            log().len(),
+            before_events,
+            "a refusing verify appends no stamp event"
+        );
+        assert_eq!(
+            std::fs::read(&stamp_log).unwrap(),
+            before_bytes,
+            "a refusing verify leaves the stamp log byte-unchanged"
+        );
+
+        // Re-resolving against the moved content records the new sha and clears
+        // the gate.
+        apg::review_cmd::set_feedback_at(&apg_root, item, "foo", "resolved", None).unwrap();
+        let second_resolve = resolve_shas(&log());
+        assert_eq!(second_resolve.len(), 2, "the re-resolve appends one event");
+        assert_ne!(
+            second_resolve[1], first_resolve[0],
+            "a resolve after the target moved must name the target's current sha"
+        );
+        assert!(
+            plan_verify_at(&apg_root, "foo").is_ok(),
+            "a resolve against the current content must clear the gate"
+        );
+
+        testutil::remove(&repo);
+    }
+
     // ------------------------------------------------------------------
     // Merge-base delta coverage: the base is merge-base(branch, default) —
     // never the default tip — and a removed edge/node or a re-pointed edge is
@@ -7116,6 +7275,118 @@ mod e2e {
                 .find_branch("foo", git2::BranchType::Local)
                 .is_ok(),
             "a verify refusal must leave the project branch in place"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E: `apg project merge` inherits the sha-aware feedback refusal through
+    /// `plan_verify_at` (the merge's sync step is a no-op on the current
+    /// branch, then the verify gate runs). An item resolved before its reviewed
+    /// plan definition moved is the merge's named blocker, and a refusal there
+    /// leaves the default branch, the project worktree and the project branch
+    /// exactly as they were — the merge never reaches merge-strength, the
+    /// backlog claim or the landing.
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/db.lbug/git/merge); run via cargo test-e2e"]
+    fn merge_refuses_a_resolve_behind_the_moved_target_and_leaves_everything_untouched() {
+        let (apg_root, repo, wt) = fixture("merge-feedback-sha");
+        let target = "foo/plan.phase-01";
+        let item = "foo/feedback-1";
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+
+        // File the item open, then resolve it against the target's current
+        // content — the resolve event records that content sha as trusted.
+        let p = apg::artifacts::parse_args(&[
+            target.to_string(),
+            "--body".to_string(),
+            "rework the phase".to_string(),
+        ]);
+        apg::review_cmd::apply_review_add(&apg_root, &p).unwrap();
+        apg::review_cmd::set_feedback_at(&apg_root, item, "foo", "resolved", None).unwrap();
+        assert!(
+            plan_verify_at(&apg_root, "foo").is_ok(),
+            "a resolve at the target's current content sha must pass"
+        );
+
+        // Move the reviewed definition through the store's own update helper,
+        // then restore the green review and stamps it staled, so the feedback
+        // arm — not the review or stamp gates — is the refusal's subject.
+        let mut records = load_plan(&apg_root, "foo").unwrap();
+        plan_update_phase_at(
+            &apg_root,
+            "foo",
+            &mut records,
+            1,
+            Some("P1 (renamed after the resolve)"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        write_through(&apg_root, "foo", &records).unwrap();
+        plan_review_at(&apg_root, "foo", 1).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+
+        // The pre-merge state a refusal must preserve in full.
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let main_tip_before = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let branch_tip_before = main_repo
+            .find_branch("foo", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+        // The rebuild must never run: the verify gate refuses first.
+        let rebuild = |_: &Path| -> anyhow::Result<()> {
+            panic!("the verify gate must refuse before the main rebuild")
+        };
+        let err = apg::project_cmd::project_merge_at(&repo.apg_root(), "foo", Some(&rebuild))
+            .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!("unresolved review feedback: {item} —")),
+            "the item resolved behind the moved target must be the merge's named blocker: {msg}"
+        );
+        assert!(
+            !msg.contains("required stamp evidence is incomplete")
+                && !msg.contains("phase review gate:"),
+            "the stamps and phase review are current, so the feedback arm is the only blocker: {msg}"
+        );
+
+        assert_eq!(
+            main_repo.head().unwrap().peel_to_commit().unwrap().id(),
+            main_tip_before,
+            "a verify refusal must not move the default branch"
+        );
+        assert_eq!(
+            main_repo
+                .find_branch("foo", git2::BranchType::Local)
+                .unwrap()
+                .get()
+                .peel_to_commit()
+                .unwrap()
+                .id(),
+            branch_tip_before,
+            "a verify refusal must not move the project branch"
+        );
+        assert!(
+            repo.is_clean(),
+            "a verify refusal must leave the main checkout untouched"
+        );
+        assert!(
+            wt.is_dir(),
+            "a verify refusal must leave the worktree in place"
+        );
+        assert!(
+            apg::git::checkout_clean(&wt),
+            "a verify refusal must leave the worktree clean"
+        );
+        assert!(
+            main_repo.find_worktree("foo").is_ok(),
+            "a verify refusal must leave the worktree registered"
         );
 
         testutil::remove(&repo);

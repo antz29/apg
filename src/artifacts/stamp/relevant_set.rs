@@ -8,8 +8,11 @@
 //! [`relevant_prefixes`] its `apg/layers/<dir>` prefixes,
 //! [`relevant_paths`] the tracked paths under them,
 //! [`entry_for_path`] the one per-path encoding, and [`resolve_relevant_set`]
-//! the encoded entries a content sha folds. [`stamp_sha`] is the one public
-//! entry point that folds them under a name.
+//! the encoded entries a content sha folds. [`feedback_target_paths`] selects
+//! the paths a feedback item's reviewed target is filed against, and
+//! [`feedback_target_sha`] folds them into the filing sha through the same
+//! encoder and fold. [`stamp_sha`] is the one public entry point that folds a
+//! named set.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -255,6 +258,157 @@ pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String>
     paths.sort();
     paths.dedup();
     paths
+}
+
+/// The repo-relative paths a feedback item's reviewed target is filed against —
+/// the set a filing sha folds — selected by the target's own class:
+///
+/// - a **located code node** — a `Struct`, `Function` or `File` FQN present in
+///   `code_paths` ([`branch_code_paths`]' FQN → path(s) map) — is the file(s) it
+///   lives in, so a `File` FQN maps to itself and a `Module` to every file it
+///   directly contains;
+/// - a **durable authored node** (`<layer>.<type>.<name>`, via
+///   [`crate::layers::parse_fqn`]) is its own node file under
+///   `apg/layers/<layer>/<type>/<name>.json` — the reviewed node alone, never
+///   its neighbours;
+/// - a **plan-family node** (`<project>/plan…`) is the plan store's content
+///   files, the ones the corresponding plan name's sha reads through
+///   [`WorktreeContent::plan_store_bytes`], with `progress.jsonl` dropped: a
+///   task's status is runtime progress, never plan content.
+///
+/// Pure: the caller hands in the model it already holds — the branch graph's
+/// code-path map and the plan store's own file list rendered repo-relative
+/// ([`crate::specs::plan_files`], which is the store and never the plans-tier
+/// feedback mirror). Nothing here reads a file, a repository or a database, and
+/// an FQN outside all three classes contributes nothing. The result is sorted
+/// and deduplicated.
+pub fn feedback_target_paths(
+    target: &str,
+    project: &str,
+    code_paths: &BTreeMap<String, Vec<String>>,
+    plan_files: &[String],
+) -> Vec<String> {
+    let mut paths: Vec<String> = if let Some(paths) = code_paths.get(target) {
+        paths.clone()
+    } else if target.starts_with(&format!("{project}/plan")) {
+        plan_files
+            .iter()
+            .filter(|path| path.rsplit('/').next() != Some("progress.jsonl"))
+            .cloned()
+            .collect()
+    } else if let Ok((layer, node_type, name)) = crate::layers::parse_fqn(target) {
+        vec![format!(
+            "{LAYOUT}/{LAYERS_DIR}/{}/{node_type}/{name}.json",
+            layer.layer_dir()
+        )]
+    } else {
+        Vec::new()
+    };
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// The [`StampName`] a plan-family feedback target maps to, or `None` when the
+/// target is not plan-family.
+///
+/// The three shapes `apg review add` accepts today — the live `Plan` node, a
+/// `PlanPhase` and a `Task` — map to the stamp name whose definition projection
+/// covers exactly that target's plan content:
+///
+/// - `<project>/plan` → [`StampName::PlanHolistic`];
+/// - `<project>/plan.phase-<n>` → [`StampName::PlanPhase(n)`];
+/// - `<project>/plan.phase-<n>.task-<k>` → [`StampName::PlanPhase(n)`], the
+///   digits between `plan.phase-` and `.task-<k>`.
+///
+/// `<n>` is parsed exactly as [`crate::plan_cmd::store`]'s phase-number rule
+/// does — a bare `u32` parse, so leading zeros are accepted and there is no
+/// lower bound (`plan.phase-00` is creatable and maps to `PlanPhase(0)`, though
+/// no rendered `plan-phase-<n>` stamp name can be issued for it). Any other
+/// `<project>/plan…` shape is a named error quoting the target and the accepted
+/// forms, never a guess.
+fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampName>> {
+    let Some(rest) = target.strip_prefix(&format!("{project}/plan")) else {
+        return Ok(None);
+    };
+    if rest.is_empty() {
+        return Ok(Some(StampName::PlanHolistic));
+    }
+    let refused = || {
+        anyhow::anyhow!(
+            "feedback: plan target `{target}` of project `{project}` is not one of the plan-family forms `{project}/plan`, `{project}/plan.phase-<n>` or `{project}/plan.phase-<n>.task-<k>`"
+        )
+    };
+    let phase = rest.strip_prefix(".phase-").ok_or_else(refused)?;
+    let digits = phase
+        .rsplit_once(".task-")
+        .map_or(phase, |(digits, _)| digits);
+    let number = digits.parse::<u32>().map_err(|_| refused())?;
+    Ok(Some(StampName::PlanPhase(number)))
+}
+
+/// The content sha a feedback item's reviewed target is filed against — the
+/// I/O-bearing twin of [`feedback_target_paths`]: the target's relevant path
+/// set, refused when empty, folded into one content sha.
+///
+/// A **code or durable-node** target folds its selected paths once through
+/// [`entry_for_path`] and [`content_sha`], exactly as a stamp's content identity
+/// is. **An empty path set is refused**, never folded to a defined constant: a
+/// target outside the three classes [`feedback_target_paths`] serves — not
+/// scanned code, not a durable node, not a plan-family node — cannot be filed
+/// against, and a silent constant would file an item that can never go stale.
+/// `apg review add` surfaces the refusal as its own error.
+///
+/// A **plan-family** target never folds the store's raw bytes. The store lives
+/// under gitignored `apg/.trans`, where [`entry_for_path`] sees neither a HEAD
+/// entry nor working-tree content and folds a constant — a plan target's sha
+/// would never move. A raw-byte fold is no better: `apg plan review` writes
+/// `review_status`/`reviewed_revision` into `phase-<n>.jsonl`, so every review
+/// re-record would move every plan target's sha. Instead the target maps to the
+/// [`StampName`] whose definition projection covers exactly it (see
+/// [`plan_target_name`]) and this function delegates to [`stamp_sha`] with the
+/// same `apg_root`, `project`, `content` and `code_paths`, so the store read, the
+/// `progress.jsonl` status exclusion and the projection's clearing of
+/// `plan_phase.status`, `review_status`, `reviewed_revision` and `task.status`
+/// stay that one function's: a definition edit moves the sha while a status flip
+/// or a green `apg plan review` re-record does not.
+///
+/// The plan store's file list is [`crate::specs::plan_files`] under `apg_root`
+/// — the store's own content files, never the plans-tier feedback mirror, which
+/// is where the feedback item itself lives; including it would make the filing
+/// sha self-referential. Each is rendered repo-relative against
+/// `content.repo`'s workdir, the identity [`feedback_target_paths`] compares and
+/// [`entry_for_path`] reads. `project` names the target's project in the
+/// refusal below and selects the plan store's project.
+pub fn feedback_target_sha(
+    target: &str,
+    apg_root: &Path,
+    project: &str,
+    content: &WorktreeContent<'_>,
+    code_paths: &BTreeMap<String, Vec<String>>,
+) -> anyhow::Result<String> {
+    let workdir = content.repo.workdir().ok_or_else(|| {
+        anyhow::anyhow!("feedback: repository for target `{target}` has no working tree")
+    })?;
+    let plan_files: Vec<String> = crate::specs::plan_files(apg_root)
+        .iter()
+        .map(|path| crate::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
+        .collect();
+    let paths = feedback_target_paths(target, project, code_paths, &plan_files);
+    if paths.is_empty() {
+        anyhow::bail!(
+            "feedback: target `{target}` resolves to no tracked file for project `{project}` — it is neither scanned code, a durable layer node, nor a plan node, so there is nothing to file against"
+        );
+    }
+    if let Some(name) = plan_target_name(target, project)? {
+        return stamp_sha(name, apg_root, project, content, code_paths);
+    }
+    Ok(content_sha(
+        &paths
+            .iter()
+            .map(|path| entry_for_path(path, content))
+            .collect::<Vec<_>>(),
+    ))
 }
 
 /// The canonical per-path content entry: `path`'s committed and working-tree

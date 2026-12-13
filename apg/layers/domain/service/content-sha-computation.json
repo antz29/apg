@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "content-sha-computation",
-  "body": "The capability that folds a stamp name's relevant file set — tracked paths through the worktree-aware content identity and transient plan-store files read directly — into one deterministic blake3 sha.",
+  "body": "The capability that folds a relevant file set, a stamp name's or a feedback target's, through the worktree-aware content identity and the plan-store files read directly into one deterministic blake3 sha.",
   "properties": {},
   "out": [
     {
@@ -68,6 +68,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.stamp-issuance-is-tool-attributed",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.feedback-records-the-sha-it-was-filed-against",
       "properties": {}
     }
   ],

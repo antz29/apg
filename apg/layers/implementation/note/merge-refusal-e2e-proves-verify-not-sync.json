@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "merge-refusal-e2e-proves-verify-not-sync",
+  "body": "This scenario proves the merge path inherits the sha-aware refusal through `plan_verify_at`, with the injected panicking rebuild standing as proof the refusal happens before merge-strength and landing. It does **not** separately exercise `sync`'s re-verify: the deliverable's \"branch and worktree untouched\" assertion requires the project branch to already be current, so `project_sync_at` is a no-op before the merge's own verify, and a behind-branch sync refusal would first rebase — legitimately moving the branch and worktree and contradicting the untouched claim. Upgrade with a dedicated sync-refusal test only if the rebase-then-refuse shape itself needs pinning.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.plan_cmd_e2e.e2e.merge_refuses_a_resolve_behind_the_moved_target_and_leaves_everything_untouched",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
