@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "constraints-owner-signs-review-global",
+  "body": "The constraints tier owns `global` constraints through a dedicated constraints-writer, and its constraints-reviewer signs `review:global` for a branch delta that touches `apg/layers/global/**`, ahead of the three spine tiers' reviews.",
+  "properties": {
+    "feature": "spec-tier-pipeline"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-authoring",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    }
+  ]
+}

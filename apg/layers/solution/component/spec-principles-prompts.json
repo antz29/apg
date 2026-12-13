@@ -11,16 +11,6 @@
       "properties": {}
     },
     {
-      "kind": "implemented-by",
-      "target": "opencode-suite/agents/spec-review.md",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "opencode-suite/agents/spec-writer.md",
-      "properties": {}
-    },
-    {
       "kind": "is-role",
       "target": "solution.role.suite-module",
       "properties": {}
@@ -33,6 +23,46 @@
     {
       "kind": "realises",
       "target": "domain.service.spec-authoring",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/agents/requirements-writer.md",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/agents/requirements-reviewer.md",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/agents/domain-writer.md",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/agents/domain-reviewer.md",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/agents/solution-writer.md",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/agents/solution-reviewer.md",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/agents/constraints-writer.md",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/agents/constraints-reviewer.md",
       "properties": {}
     }
   ],

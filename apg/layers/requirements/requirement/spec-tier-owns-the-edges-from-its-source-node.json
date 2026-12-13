@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "spec-tier-owns-the-edges-from-its-source-node",
+  "body": "Each tier writes the edge whose source it owns: the requirements tier `requires`, the domain tier `driven-by`, and the solution tier `realises` and `implemented-by`, whose code target it names but does not own.",
+  "properties": {
+    "feature": "spec-tier-pipeline"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-authoring",
+      "properties": {}
+    }
+  ]
+}

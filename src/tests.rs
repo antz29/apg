@@ -252,8 +252,8 @@ mod unit {
             "the plan-writer prompt must carry the planned-before-code rule"
         );
         assert!(
-            agent("spec-writer.md").contains("divergence discovered during implementation"),
-            "the spec-writer prompt must carry the reconciliation route for discovered divergence"
+            agent("requirements-writer.md").contains("divergence discovered during implementation"),
+            "the requirements-writer prompt must carry the reconciliation route for discovered divergence"
         );
     }
 

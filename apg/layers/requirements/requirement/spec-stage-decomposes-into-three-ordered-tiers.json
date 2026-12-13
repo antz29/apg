@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "spec-stage-decomposes-into-three-ordered-tiers",
+  "body": "The spec stage decomposes top-down into three writer/reviewer tiers along the spine — requirements, then domain, then solution — each written then reviewed before the next begins.",
+  "properties": {
+    "feature": "spec-tier-pipeline"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-authoring",
+      "properties": {}
+    }
+  ]
+}

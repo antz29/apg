@@ -5,27 +5,34 @@
 //! signer may issue. Only reviewer agents hold entries — a trailing `*` covers
 //! the numbered families (`review:plan-phase-<n>` and its siblings). No author,
 //! builder, navigator or researcher may sign, so its stem has no row.
+//!
+//! The three spine reviewers each sign their own tier: `requirements-reviewer`,
+//! `domain-reviewer` and `solution-reviewer` hold that tier's cumulative
+//! `lint:<tier>` check beside its `review:<tier>` verdict. `constraints-reviewer`
+//! is the sole `review:global` holder and holds no lint scope, because
+//! `apg spec lint --tier` ends at `solution`.
 
 /// The names each signer may issue, keyed by `agent.<stem>`.
 ///
-/// `spec-review` signs the spec tiers it reviews — the `lint:` check of each
-/// tier and the `review:` verdict, `global` included because the laws bind every
-/// tier. `plan-review` signs the plan-boundary verdicts: the skeleton, each
-/// phase, the holistic pass and each phase pre-start revalidation.
-/// `implementation-phase-reviewer` signs the per-phase implementation verdict.
+/// `requirements-reviewer`, `domain-reviewer` and `solution-reviewer` each sign
+/// their own tier: its cumulative `lint:<tier>` check beside its
+/// `review:<tier>` verdict. `constraints-reviewer` signs `review:global` alone —
+/// the sole holder of that verdict, carrying no `lint:` scope because
+/// `apg spec lint --tier` has no global tier. `plan-review` signs the
+/// plan-boundary verdicts: the skeleton, each phase, the holistic pass and each
+/// phase pre-start revalidation. `implementation-phase-reviewer` signs the
+/// per-phase implementation verdict.
 pub const GRANTS: &[(&str, &[&str])] = &[
     (
-        "agent.spec-review",
-        &[
-            "lint:requirements",
-            "lint:domain",
-            "lint:solution",
-            "review:requirements",
-            "review:domain",
-            "review:solution",
-            "review:global",
-        ],
+        "agent.requirements-reviewer",
+        &["lint:requirements", "review:requirements"],
     ),
+    ("agent.domain-reviewer", &["lint:domain", "review:domain"]),
+    (
+        "agent.solution-reviewer",
+        &["lint:solution", "review:solution"],
+    ),
+    ("agent.constraints-reviewer", &["review:global"]),
     (
         "agent.plan-review",
         &[
@@ -71,7 +78,7 @@ pub fn signer_from_env() -> anyhow::Result<String> {
         .filter(|value| !value.is_empty())
     else {
         anyhow::bail!(
-            "refused: issuing a stamp needs an agent identity, but `APG_CALLER_AGENT` is unset or empty. Fix: set `APG_CALLER_AGENT` to the signing agent's stem (the suite exports it from the agent definition, e.g. `spec-review`)."
+            "refused: issuing a stamp needs an agent identity, but `APG_CALLER_AGENT` is unset or empty. Fix: set `APG_CALLER_AGENT` to the signing agent's stem (the suite exports it from the agent definition, e.g. `requirements-reviewer`)."
         );
     };
     Ok(if value.starts_with("agent.") {

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "prompt-corpus-model-current",
-  "body": "The ten agent templates state the live durable-spec vocabulary: driven-by, tier-scoped constraints, the event entity kind, actor and role types, acyclic contains, and a task's assigned Agent and operation edges.",
+  "body": "The sixteen agent templates state the live durable-spec vocabulary, and each tier template carries its own tier's edge kind, the `review:<tier>` and `lint:<tier>` names, note confinement, and the body budget.",
   "properties": {
     "feature": "agent-prompt-clarity"
   },

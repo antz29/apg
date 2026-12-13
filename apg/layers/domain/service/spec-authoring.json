@@ -99,6 +99,26 @@
       "kind": "driven-by",
       "target": "requirements.requirement.spec-lint-reports-wording-violations",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-stage-decomposes-into-three-ordered-tiers",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-tier-review-validates-cohesion-and-stamps-its-tier",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-tier-owns-the-edges-from-its-source-node",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.constraints-owner-signs-review-global",
+      "properties": {}
     }
   ],
   "in": [

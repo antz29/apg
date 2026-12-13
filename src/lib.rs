@@ -82,7 +82,7 @@ USAGE:
                               version + .trans/ + .worktrees/ + the
                               changelog-sliced migration-guide.md), scaffold the
                               repo .gitignore for the apg layout entries,
-                              install/update the opencode apg tool suite + ten
+                              install/update the opencode apg tool suite + sixteen
                               distributed agents (including the conflict-resolver
                               that works a dispatched apg/layers merge conflict)
                               + the upgrade guide in ~/.config/opencode/, and warn
@@ -198,7 +198,7 @@ fn print_help() {
 /// `scan`, `plan`, `review`, `spec`, `project`, `node`, `edge`, `stamp`),
 /// prints help for `--help`/no args, and turns a returned error into a
 /// non-zero exit. The binary embeds the apg opencode suite — the tool set
-/// (`SUITE_TOOLS`) and the ten distributed agents (`AGENTS`, including the
+/// (`SUITE_TOOLS`) and the sixteen distributed agents (`AGENTS`, including the
 /// `conflict-resolver` that works a dispatched `apg/layers` merge conflict)
 /// delivered by `apg init` — whose prompts carry the coordinator-mediated
 /// feedback cycle: the owning writer returns an ACTIONED/WONT-FIX claim and

@@ -351,16 +351,28 @@ The project builds a single `apg` binary (package `apg`):
   `~/.config/opencode/plugins/` + `~/.config/opencode/lib/`, merge
   `~/.config/opencode/package.json`'s `@opencode/plugin` dependency to this
   binary's embedded version (other entries preserved), and re-run
-  `bun install` when the installed plugin version differs, plus the **ten
+  `bun install` when the installed plugin version differs, plus the **sixteen
   distributed agents** — `codebase-navigator` (explore code
-  structure through the graph and delegate spec/plan/agent work), `spec-writer`
-  (author the durable spec through `apg_node`/`apg_edge`), `plan-writer` (author
-  the phased plan through the `apg_plan_*` tools), `spec-review` (review the
-  spec and attach Feedback), `plan-review` (review plan phases and their
-  implementations), `implementation-phase-reviewer` (review a phase's code
-  against its plan and spec), `agent-builder` (scaffold a repo's code-writer
-  agents), `migration-agent` (migrate `apg/layers/**` to the running
-  durable-spec model), `researcher` (investigate a research question
+  structure through the graph and delegate spec/plan/agent work),
+  `requirements-writer` (author the requirements tier — the
+  Stakeholder/User/Requirement nodes and their `requires`/`contains` edges —
+  through `apg_node`/`apg_edge`), `domain-writer` (author the domain tier — the
+  group/actor/entity/value/service model and its `driven-by`, `reads`/`writes`,
+  `calls` and event edges — through `apg_node`/`apg_edge`), `solution-writer`
+  (author the solution tier — the System/Container/Component/Person/Role nodes
+  and their `realises`/`implemented-by` edges — through `apg_node`/`apg_edge`),
+  `constraints-writer` (author the global-layer constraint laws,
+  delta-triggered when the branch touches `apg/layers/global/**`),
+  `requirements-reviewer` (review the requirements tier and attach Feedback),
+  `domain-reviewer` (review the domain tier and attach Feedback),
+  `solution-reviewer` (review the solution tier and attach Feedback),
+  `constraints-reviewer` (review the global-layer constraints and attach
+  Feedback), `plan-writer` (author the phased plan through the `apg_plan_*`
+  tools), `plan-review` (review plan phases and their implementations),
+  `implementation-phase-reviewer` (review a phase's code against its plan and
+  spec), `agent-builder` (scaffold a repo's code-writer agents),
+  `migration-agent` (migrate `apg/layers/**` to the running durable-spec
+  model), `researcher` (investigate a research question
   read-only and return a markdown result under `apg/.scratch/`), and
   `conflict-resolver` (resolve a git merge conflict in the durable spec node
   files under `apg/layers/**`, structurally merging base/ours/theirs into one
@@ -1436,8 +1448,9 @@ asserted by the binary.
   and re-points incident edges. On `main` there are no planned nodes — every
   Implementation node is real code and the spine resolves straight through to
   it.
-- The plan-writer never authors spec tiers 1–3 and the spec-writer never
-  authors planned code.
+- The plan-writer never authors spec tiers 1–3, and the tier writers
+  (`requirements-writer`, `domain-writer`, `solution-writer`,
+  `constraints-writer`) never author planned code.
 
 ### Plans, tasks & feedback (transient)
 

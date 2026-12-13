@@ -186,8 +186,10 @@ produces.
 and which one an agent carries is part of its grant.
 
 The generated agents — every scaffolded `*-implementer` and the rest — and every
-distributed template but the researcher (`codebase-navigator`, `spec-writer`,
-`plan-writer`, `spec-review`, `plan-review`, `implementation-phase-reviewer`,
+distributed template but the researcher (`codebase-navigator`,
+`requirements-writer`, `domain-writer`, `solution-writer`, `constraints-writer`,
+`plan-writer`, `requirements-reviewer`, `domain-reviewer`, `solution-reviewer`,
+`constraints-reviewer`, `plan-review`, `implementation-phase-reviewer`,
 `agent-builder`, `migration-agent`, `conflict-resolver`) carry exactly two rules:
 `{resource: "*", effect: "deny"}`
 followed by `{resource: "/tmp/**", effect: "allow"}`. Every generated agent

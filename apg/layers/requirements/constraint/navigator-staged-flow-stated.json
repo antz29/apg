@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "constraint",
   "name": "navigator-staged-flow-stated",
-  "body": "The navigator prompt states the canonical nine-stage change-set lifecycle in order, names each stage's owning subagent, and states that implementation does not begin until the spec and plan reviews are green.",
+  "body": "The navigator prompt presents the spec stage as its delta-triggered constraints tier and its requirements, domain and solution tiers in order, names each stage's owner, and holds implementation until the spec and plan reviews are green.",
   "properties": {},
   "out": [],
   "in": []

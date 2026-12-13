@@ -398,8 +398,8 @@ durable node/edge mutation refuses outside a project worktree.
   main-checkout write: broken scaffold. The fs tools are worktree-only for **every** agent, the `release-agent`
   included.
 - **Discovered work stops the implementer.** A change its task's operation edges do not cover is reported, not
-  implemented: the coordinator routes it to the plan-writer (or spec-writer) and re-dispatches. Discovered work
-  is planned before it is implemented.
+  implemented: the coordinator routes it to the plan-writer (or the tier writer that owns its layer) and
+  re-dispatches. Discovered work is planned before it is implemented.
 - **Ponytail — the lazy-senior-developer discipline (fixed level: `ultra`).** Every implementer body carries it:
   the implementer is a **lazy senior developer**, and the best code is the code never written — it solves the
   whole problem with the **least new code**. The level is **fixed at `ultra`** — no interactive level switch and
@@ -521,8 +521,10 @@ grant stays a `{ action: "edit", resource: "*", effect: "deny" }` base with exac
 `.opencode/agents/**`, `opencode.json`, and `AGENTS.md`.
 
 **Interview it one question at a time** (multiple choice preferred), covering BOTH the agents you are
-scaffolding/updating in this run AND the distributed suite agents — `spec-writer`, `plan-writer`, `spec-review`,
-`plan-review`, `agent-builder`, `implementation-phase-reviewer`, `migration-agent`, `researcher`, and `conflict-resolver`. Record
+scaffolding/updating in this run AND the distributed suite agents — `codebase-navigator`, `requirements-writer`,
+`domain-writer`, `solution-writer`, `constraints-writer`, `requirements-reviewer`, `domain-reviewer`,
+`solution-reviewer`, `constraints-reviewer`, `plan-writer`, `plan-review`, `implementation-phase-reviewer`,
+`agent-builder`, `migration-agent`, `researcher`, and `conflict-resolver`. Record
 each chosen `agents.<name>.model` as the interview produces it; a "no preference" answer writes nothing for that agent.
 Never invent a mapping the coordinator did not choose — a fabricated model name silently breaks the agent at load time.
 
@@ -583,7 +585,7 @@ commit the result on main with the agent files and the model map.
    globs, verified gates, commit-only git) carrying the common shape (read-guard, `question` dropped,
    stop-and-report tool-failure prose, no-internals body); the project-flow facts (agents operate inside the
    project worktree, a task reaches the Agent its `assigned-to` edge names, plan/task state is transient,
-   node-file mutations are the spec-writer's, not theirs); the
+   node-file mutations are the tier writers', not theirs); the
    `opencode.json` merge; and the `AGENTS.md` hygiene edit — the last two on main, committed with the agent files.
 6. **Register** each generated agent into `codebase-navigator.md`'s `subagent` allowlist (deny-all default, named
    allows).

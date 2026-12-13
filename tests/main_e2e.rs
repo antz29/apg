@@ -2114,7 +2114,7 @@ mod e2e {
         // Project-only (a generated agent): not a duplicate.
         std::fs::write(proj.join("agents").join("implementer.md"), "x").unwrap();
         // User-only (a core agent): not a duplicate.
-        std::fs::write(user.join("agents").join("spec-writer.md"), "x").unwrap();
+        std::fs::write(user.join("agents").join("requirements-writer.md"), "x").unwrap();
         // node_modules trees + dep manifests exist in both but are not shadows.
         let shared_dep = proj
             .join("node_modules")
@@ -4927,9 +4927,9 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// The read-guard prose holds for exactly the six prompts:
-    /// the four distributed agents (spec-review/spec-writer/plan-writer/
-    /// plan-review), the distributed
+    /// The read-guard prose holds for exactly the twelve prompts: the eight
+    /// tier templates (the requirements/domain/solution/constraints writer and
+    /// reviewer pairs), plan-writer.md, plan-review.md,
     /// implementation-phase-reviewer.md, and agent-builder.md, whose
     /// common-shape and step-6 verify text make every generated agent inherit
     /// the rule. `codebase-navigator.md` is deliberately excluded (see below).
@@ -4941,8 +4941,14 @@ mod e2e {
         const BLANKET: &str = "You may read any file";
 
         for name in [
-            "spec-review.md",
-            "spec-writer.md",
+            "requirements-writer.md",
+            "requirements-reviewer.md",
+            "domain-writer.md",
+            "domain-reviewer.md",
+            "solution-writer.md",
+            "solution-reviewer.md",
+            "constraints-writer.md",
+            "constraints-reviewer.md",
             "plan-writer.md",
             "plan-review.md",
             "implementation-phase-reviewer.md",
@@ -4953,25 +4959,28 @@ mod e2e {
                 .find(|(n, _)| *n == name)
                 .map(|(_, c)| *c)
                 .unwrap_or_else(|| panic!("{name} is in the embedded AGENTS set"));
+            // Two tier writers wrap the guard sentence, so a raw substring would
+            // fail on a reflow; compare on flattened whitespace.
+            let flat = content.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(
-                content.contains(RULE),
+                flat.contains(RULE),
                 "{name} must state that graph state is reached only through the apg tools"
             );
             assert!(
-                content.contains(NEVER_READ),
+                flat.contains(NEVER_READ),
                 "{name} must state that node/transient files are never read directly"
             );
             assert!(
-                !content.contains(BLANKET),
+                !flat.contains(BLANKET),
                 "{name} must not carry the blanket `{BLANKET}` claim"
             );
         }
 
         // `codebase-navigator.md` is excluded from the assertion above: it is a
-        // seventh entry in the embedded AGENTS set that neither phase edits (it
+        // further entry in the embedded AGENTS set that neither phase edits (it
         // already reaches graph state through the tools and never reads raw
         // files, per codebase-navigator.md's database section), so a literal
-        // whole-set guard would fail on an unchanged file. Only the six
+        // whole-set guard would fail on an unchanged file. Only the twelve
         // in-scope prompts are asserted.
 
         // The inheritance half inspects the agent-builder.md TEMPLATE text
@@ -5279,7 +5288,13 @@ mod e2e {
 
         // The reviewer prompts point the action step at the coordinator: the
         // writer returns a claim, the coordinator actions it.
-        for name in ["spec-review.md", "plan-review.md"] {
+        for name in [
+            "requirements-reviewer.md",
+            "domain-reviewer.md",
+            "solution-reviewer.md",
+            "constraints-reviewer.md",
+            "plan-review.md",
+        ] {
             let prompt = agent(name);
             assert!(
                 prompt.contains("coordinator: apg_review_action"),
@@ -5621,9 +5636,15 @@ mod e2e {
         let mut expected: Vec<(&str, &str, &str)> = vec![("subagent", "*", "deny")];
         for agent in [
             "agent-builder",
-            "spec-writer",
+            "requirements-writer",
+            "domain-writer",
+            "solution-writer",
+            "constraints-writer",
             "plan-writer",
-            "spec-review",
+            "requirements-reviewer",
+            "domain-reviewer",
+            "solution-reviewer",
+            "constraints-reviewer",
             "plan-review",
             "implementer",
             "*-implementer",
@@ -5712,7 +5733,7 @@ mod e2e {
     }
 
     /// The coordinator-mediated cycle's writer side is read-only: the embedded
-    /// spec-writer and plan-writer prompts hold the read-only `apg_review`
+    /// tier writer and plan-writer prompts hold the read-only `apg_review`
     /// channel and do not carry the `apg_review_action` literal anywhere
     /// (they read the transient store and return an ACTIONED/WONT-FIX claim;
     /// the coordinator actions the item), and the agent-builder template
@@ -5729,10 +5750,16 @@ mod e2e {
                 .unwrap_or_else(|| panic!("{name} is in the embedded AGENTS set"))
         }
 
-        // The two writer prompts: the WHOLE embedded prompt text (not a single
+        // The writer prompts: the WHOLE embedded prompt text (not a single
         // frontmatter key) must be free of the action grant and must carry the
         // read-only review channel.
-        for name in ["spec-writer.md", "plan-writer.md"] {
+        for name in [
+            "requirements-writer.md",
+            "domain-writer.md",
+            "solution-writer.md",
+            "constraints-writer.md",
+            "plan-writer.md",
+        ] {
             let prompt = agent(name);
             assert!(
                 !prompt.contains("apg_review_action"),
@@ -5778,14 +5805,13 @@ mod e2e {
         }
     }
 
-    /// The embedded `spec-writer.md` and
-    /// `spec-review.md` prompts state the note-confinement model — a note
-    /// attaches only to implementation-layer code and its `details` edge names
-    /// exactly one code FQN — naming both laws
-    /// (`global.constraint.note-implementation-only` and
+    /// The embedded tier writer and reviewer prompts state the
+    /// note-confinement model — a note attaches only to implementation-layer
+    /// code and its `details` edge names exactly one code FQN — naming both
+    /// laws (`global.constraint.note-implementation-only` and
     /// `global.constraint.note-details-shape`). The needles are pinned as
-    /// literals, not read back from the prompts, and asserted for BOTH the
-    /// authoring (spec-writer) and reviewing (spec-review) prompt.
+    /// literals, not read back from the prompts, and asserted for the
+    /// authoring and the reviewing prompt of every tier.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn spec_prompts_state_note_implementation_only_confinement() {
@@ -5797,7 +5823,16 @@ mod e2e {
                 .unwrap_or_else(|| panic!("{name} is in the embedded AGENTS set"))
         }
 
-        for name in ["spec-writer.md", "spec-review.md"] {
+        for name in [
+            "requirements-writer.md",
+            "requirements-reviewer.md",
+            "domain-writer.md",
+            "domain-reviewer.md",
+            "solution-writer.md",
+            "solution-reviewer.md",
+            "constraints-writer.md",
+            "constraints-reviewer.md",
+        ] {
             let prompt = agent(name);
             for needle in [
                 "global.constraint.note-implementation-only",
@@ -5813,16 +5848,15 @@ mod e2e {
         }
     }
 
-    /// The embedded `spec-writer.md` and
-    /// `spec-review.md` prompts state the structure-over-prose body budget — a
-    /// tier-1–3 authored body is one present-tense sentence of at most 244
-    /// characters, with the detail living in the structure (nodes and edges)
-    /// rather than the prose — naming the law
-    /// `requirements.requirement.spec-body-budget`. The `apg_spec_lint`
-    /// over-budget body is the enforcing mechanism; the prompts carry the rule.
-    /// The needles are pinned as literals, not read back from the prompts, and
-    /// asserted for BOTH the authoring (spec-writer) and reviewing
-    /// (spec-review) prompt.
+    /// The embedded tier writer and reviewer prompts state the
+    /// structure-over-prose body budget — a tier-1–3 authored body is one
+    /// present-tense sentence of at most 244 characters, with the detail
+    /// living in the structure (nodes and edges) rather than the prose —
+    /// naming the law `requirements.requirement.spec-body-budget`. The
+    /// `apg_spec_lint` over-budget body is the enforcing mechanism; the
+    /// prompts carry the rule. The needles are pinned as literals, not read
+    /// back from the prompts, and asserted for the authoring and the reviewing
+    /// prompt of every tier.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn spec_prompts_state_body_budget_rule() {
@@ -5834,7 +5868,16 @@ mod e2e {
                 .unwrap_or_else(|| panic!("{name} is in the embedded AGENTS set"))
         }
 
-        for name in ["spec-writer.md", "spec-review.md"] {
+        for name in [
+            "requirements-writer.md",
+            "requirements-reviewer.md",
+            "domain-writer.md",
+            "domain-reviewer.md",
+            "solution-writer.md",
+            "solution-reviewer.md",
+            "constraints-writer.md",
+            "constraints-reviewer.md",
+        ] {
             let prompt = agent(name);
             for needle in [
                 "requirements.requirement.spec-body-budget",
@@ -5914,7 +5957,7 @@ mod e2e {
     /// Every distributed agent template states the suite's
     /// project binding — a required registered project name, no `directory` or
     /// other path selector, and the `apg project claim` verb for an ownerless
-    /// project. The ten template names are asserted present in the embedded
+    /// project. The sixteen template names are asserted present in the embedded
     /// `AGENTS` set, and the three needles are pinned as literals per prompt.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
@@ -5929,9 +5972,15 @@ mod e2e {
 
         for name in [
             "codebase-navigator.md",
-            "spec-writer.md",
+            "requirements-writer.md",
+            "requirements-reviewer.md",
+            "domain-writer.md",
+            "domain-reviewer.md",
+            "solution-writer.md",
+            "solution-reviewer.md",
+            "constraints-writer.md",
+            "constraints-reviewer.md",
             "plan-writer.md",
-            "spec-review.md",
             "plan-review.md",
             "implementation-phase-reviewer.md",
             "agent-builder.md",
@@ -6042,7 +6091,7 @@ mod e2e {
                 &[
                     "ORDERED nine-stage sequence",
                     "no stage may be skipped, merged, or reordered",
-                    "| 1 | Write the spec | `spec-writer` |",
+                    "| 1 | Write the spec | the tier writer for each tier, in tier order |",
                     "| 9 | Implementation phase review | `implementation-phase-reviewer` |",
                     "Each stage is gated on its predecessor's green review",
                 ][..],
@@ -6791,7 +6840,7 @@ mod e2e {
     /// contract: `help_text` documents that each invocation opens read-only and
     /// a durable write upgrades under the blocking worktree lock for one
     /// critical section, there is no `apg_session` tool, and the
-    /// navigator/agent-builder/spec-writer prompts carry the per-invocation
+    /// navigator/agent-builder/tier-writer prompts carry the per-invocation
     /// guidance.
     ///
     /// The expected strings are PINNED here as literals, not read back from the
@@ -6863,7 +6912,7 @@ mod e2e {
 
         // 3. The distributed agent prompts: the authoring prompts carry the
         // exact command forms; the reviewer prompts name the authoring
-        // vocabulary they do NOT hold (spec-review and the distributed
+        // vocabulary they do NOT hold (the tier reviewers and the distributed
         // implementation-phase-reviewer). The `agent-builder` prompt no longer
         // names those tools — task-1 relocated the reviewer section (and thus
         // this vocabulary) out of the generated roster into the distributed
@@ -6878,18 +6927,18 @@ mod e2e {
         };
         let pinned: &[(&str, &str)] = &[
             (
-                "spec-writer.md",
+                "requirements-writer.md",
                 "apg node add|update|rm <layer> <type> <name> [--body …] [--property k=v]* [--unset-property k]*",
             ),
             (
-                "spec-writer.md",
+                "requirements-writer.md",
                 "apg edge add|update|rm <kind> <from> <to> [--property k=v]* [--unset-property k]*",
             ),
             (
                 "codebase-navigator.md",
                 "`apg node add|update|rm` / `apg edge add|update|rm`",
             ),
-            ("spec-review.md", "`apg_node`/`apg_edge`"),
+            ("requirements-reviewer.md", "`apg_node`/`apg_edge`"),
             (
                 "implementation-phase-reviewer.md",
                 "`apg_node`/`apg_edge`/`apg_plan_add`",
@@ -6898,7 +6947,7 @@ mod e2e {
             // prompts: each carries the heading and the blocking-lock wording,
             // and none carries the retired caller-owned-session lifecycle.
             (
-                "spec-writer.md",
+                "requirements-writer.md",
                 "### Per-invocation writes (no session to manage)",
             ),
             (
@@ -6910,7 +6959,7 @@ mod e2e {
                 "### Per-invocation durable writes (no session daemon)",
             ),
             (
-                "spec-writer.md",
+                "requirements-writer.md",
                 "Inside one critical section the invocation writes the node file, makes **exactly one git commit**",
             ),
             (

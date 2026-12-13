@@ -161,8 +161,9 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
         "apg_plan_verify.ts",
         include_str!("../opencode-suite/tools/apg_plan_verify.ts"),
     ),
-    // Deterministic durable-spec lint (apg spec lint), the read-only pre-pass
-    // the plan-review and spec-review passes run before their semantic review.
+    // Deterministic durable-spec lint (apg spec lint), the read-only pre-pass the
+    // requirements, domain, solution and constraints reviewers run ahead of their
+    // review stamps before their semantic review, beside the plan-review pass.
     (
         "apg_spec_lint.ts",
         include_str!("../opencode-suite/tools/apg_spec_lint.ts"),
@@ -365,26 +366,52 @@ whose version trails the binary is advanced by `apg upgrade`.
 const CODEBASE_NAVIGATOR_AGENT: &str =
     include_str!("../opencode-suite/agents/codebase-navigator.md");
 
-/// The ten distributed agents that `apg init` installs into
-/// `~/.config/opencode/agents/` (SPEC R13/R15): the navigator plus the nine
-/// spec/plan/review/builder/research/migration/conflict-resolution agents —
-/// including the `implementation-phase-reviewer`, the hidden read-only
-/// `researcher` that settles escalated questions, and the `conflict-resolver`
-/// that works a dispatched merge conflict — single-sourced from the repo's
+/// The sixteen distributed agents that `apg init` installs into
+/// `~/.config/opencode/agents/` (SPEC R13/R15): the navigator plus the fifteen —
+/// the four tier writers and their four tier reviewers (requirements, domain,
+/// solution and constraints) beside the spec/plan/review/builder/research/
+/// migration/conflict-resolution agents — including the
+/// `implementation-phase-reviewer`, the hidden read-only `researcher` that
+/// settles escalated questions, and the `conflict-resolver` that works a
+/// dispatched merge conflict — single-sourced from the repo's
 /// `opencode-suite/agents/`.
 pub const AGENTS: &[(&str, &str)] = &[
     ("codebase-navigator.md", CODEBASE_NAVIGATOR_AGENT),
     (
-        "spec-writer.md",
-        include_str!("../opencode-suite/agents/spec-writer.md"),
+        "requirements-writer.md",
+        include_str!("../opencode-suite/agents/requirements-writer.md"),
+    ),
+    (
+        "domain-writer.md",
+        include_str!("../opencode-suite/agents/domain-writer.md"),
+    ),
+    (
+        "solution-writer.md",
+        include_str!("../opencode-suite/agents/solution-writer.md"),
+    ),
+    (
+        "constraints-writer.md",
+        include_str!("../opencode-suite/agents/constraints-writer.md"),
     ),
     (
         "plan-writer.md",
         include_str!("../opencode-suite/agents/plan-writer.md"),
     ),
     (
-        "spec-review.md",
-        include_str!("../opencode-suite/agents/spec-review.md"),
+        "requirements-reviewer.md",
+        include_str!("../opencode-suite/agents/requirements-reviewer.md"),
+    ),
+    (
+        "domain-reviewer.md",
+        include_str!("../opencode-suite/agents/domain-reviewer.md"),
+    ),
+    (
+        "solution-reviewer.md",
+        include_str!("../opencode-suite/agents/solution-reviewer.md"),
+    ),
+    (
+        "constraints-reviewer.md",
+        include_str!("../opencode-suite/agents/constraints-reviewer.md"),
     ),
     (
         "plan-review.md",
@@ -412,20 +439,30 @@ pub const AGENTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The ten distributed agent filenames — the apg-owned names in
-/// `~/.config/opencode/agents/`. `apg init` prunes any of these that a newer release
-/// dropped from the suite (a user's own same-named agent is the accepted edge).
+/// The ever-shipped distributed agent filenames — every apg-owned name in
+/// `~/.config/opencode/agents/` any release has installed: the sixteen shipped
+/// templates plus the retired `spec-writer.md` and `spec-review.md`. `apg init`
+/// prunes any of these that the current release no longer ships (a user's own
+/// same-named agent is the accepted edge).
 const KNOWN_AGENT_FILES: &[&str] = &[
     "codebase-navigator.md",
-    "spec-writer.md",
+    "requirements-writer.md",
+    "domain-writer.md",
+    "solution-writer.md",
+    "constraints-writer.md",
     "plan-writer.md",
-    "spec-review.md",
+    "requirements-reviewer.md",
+    "domain-reviewer.md",
+    "solution-reviewer.md",
+    "constraints-reviewer.md",
     "plan-review.md",
     "implementation-phase-reviewer.md",
     "agent-builder.md",
     "migration-agent.md",
     "researcher.md",
     "conflict-resolver.md",
+    "spec-writer.md",
+    "spec-review.md",
 ];
 
 /// The committed changelog at the repo root, embedded so the binary carries the
@@ -672,7 +709,7 @@ fn missing_suite_lib_imports<'a>(
 /// Installs (or updates) the apg suite into the V2 `opencode_dir` layout: every
 /// `SUITE_TOOLS` plugin file into `plugins/`, the shipped libs + upgrade guide
 /// into `lib/` (beside the plugins, outside opencode's plugin discovery), the
-/// ten distributed agents into `agents/`, and `package.json` at the root —
+/// sixteen distributed agents into `agents/`, and `package.json` at the root —
 /// each written only when missing or changed — then prunes stale apg-owned
 /// files. Returns `(suite files written/updated, agents written/updated, files
 /// pruned)` — the two populations counted separately. `cmd_init` (a fresh
@@ -1075,7 +1112,7 @@ fn ensure_plugin_installed(opencode_dir: &Path) {
 /// (config.json carrying the binary-managed layout `version` + `.trans/` + the
 /// project-worktrees dir + the gitignored `.scratch/` research dir + the
 /// changelog-sliced `migration-guide.md`), install the
-/// opencode apg tool suite + the ten
+/// opencode apg tool suite + the sixteen
 /// distributed agents + the upgrade guide into `~/.config/opencode/`, scaffold the
 /// repo `.gitignore` for the apg layout entries (`apg/.trans/`,
 /// `apg/.worktrees/`, `apg/.scratch/`) and the `.gitattributes` merge-driver

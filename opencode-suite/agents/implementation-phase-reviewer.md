@@ -413,8 +413,9 @@ implementation:
 2. **Examine prior feedback** — an approved wont-fix may be re-flagged and re-raised as
    divergence here.
 3. **Feedback → resolution**: **fix the code** (issue the implementer) or **reconcile the
-   spec** (issue the spec-writer in reconciliation mode to rewrite the spec nodes to present
-   truth, through the spec-review cycle).
+   spec** (issue the tier writer that owns the divergent node's layer — requirements, domain,
+   solution, or constraints for `apg/layers/global/**` — in reconciliation mode to rewrite
+   the spec nodes to present truth, through that tier's reviewer's cycle).
 4. When **all feedback is resolved**, the plan is ready for the **human gate** (the
    navigator summarizes work, gotchas, and deviations still present), then the **verify gate
    + merge** (`apg_plan_verify <project>` → `apg_project merge <name>` from the main

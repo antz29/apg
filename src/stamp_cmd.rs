@@ -39,7 +39,7 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     let signer = grant::signer_from_env()?;
     if !grant::check_grant(&signer, name) {
         anyhow::bail!(
-            "refused: `{signer}` is not granted the stamp name `{name}`. Fix: issue it as a reviewer the grant table covers that name for (`spec-review` for the specification tiers, `plan-review` for the plan bounds, `implementation-phase-reviewer` for an implementation phase), or pick a name `{signer}` holds."
+            "refused: `{signer}` is not granted the stamp name `{name}`. Fix: issue it as a reviewer the grant table covers that name for (`requirements-reviewer` ahead of `review:requirements`, `domain-reviewer` ahead of `review:domain`, `solution-reviewer` ahead of `review:solution`, `agent.constraints-reviewer` as `review:global`'s sole holder and holder of no lint scope, `plan-review` for the plan bounds, `implementation-phase-reviewer` for an implementation phase), or pick a name `{signer}` holds."
         );
     }
     if !relevant_set::artifact_exists(stamp, &apg_root, project)? {

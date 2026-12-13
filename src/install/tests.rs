@@ -250,7 +250,7 @@ Patch only.
             .collect()
     }
 
-    /// The ten shipped agent templates share one prompt shape — a closed
+    /// The sixteen shipped agent templates share one prompt shape — a closed
     /// frontmatter block, then a body carrying exactly the fixed six-section
     /// skeleton. Pinned over the embedded `AGENTS` bytes.
     #[test]
@@ -264,22 +264,28 @@ Patch only.
         ];
         // Each cap is at or just above the template's current body, so a
         // growth edit fails the cap and forces a re-pin rather than silently
-        // eating slack. The corpus cap is a fixed ceiling on the ten bodies
+        // eating slack. The corpus cap is a fixed ceiling on the sixteen bodies
         // together: a single template's growth is caught by its own cap, while
         // a corpus-wide drift fails this aggregate bound.
-        const CAPS: [(&str, usize); 10] = [
-            ("agent-builder.md", 473),
-            ("codebase-navigator.md", 492),
-            ("implementation-phase-reviewer.md", 272),
-            ("spec-writer.md", 167),
+        const CAPS: [(&str, usize); 16] = [
+            ("codebase-navigator.md", 509),
+            ("requirements-writer.md", 163),
+            ("domain-writer.md", 179),
+            ("solution-writer.md", 187),
+            ("constraints-writer.md", 166),
             ("plan-writer.md", 193),
+            ("requirements-reviewer.md", 110),
+            ("domain-reviewer.md", 117),
+            ("solution-reviewer.md", 121),
+            ("constraints-reviewer.md", 129),
             ("plan-review.md", 142),
+            ("implementation-phase-reviewer.md", 272),
+            ("agent-builder.md", 473),
             ("migration-agent.md", 95),
-            ("spec-review.md", 86),
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 2_096;
+        const CORPUS_CAP: usize = 3_012;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -301,15 +307,7 @@ Patch only.
         assert_eq!(
             AGENTS.len(),
             CAPS.len(),
-            "the shipped corpus is exactly the ten capped templates"
-        );
-        // The prune roster must mirror the installed one: `apg init` deletes a
-        // `KNOWN_AGENT_FILES` name `AGENTS` no longer ships, so a stale name
-        // would remove a live agent.
-        assert_eq!(
-            KNOWN_AGENT_FILES.len(),
-            AGENTS.len(),
-            "KNOWN_AGENT_FILES and AGENTS ship the same roster"
+            "the shipped corpus is exactly the sixteen capped templates"
         );
         for &(name, _) in AGENTS {
             assert!(
@@ -317,10 +315,15 @@ Patch only.
                 "{name}: installed by AGENTS but missing from KNOWN_AGENT_FILES"
             );
         }
-        for name in KNOWN_AGENT_FILES {
+        assert_eq!(
+            KNOWN_AGENT_FILES.len(),
+            AGENTS.len() + 2,
+            "KNOWN_AGENT_FILES is the shipped roster plus the retired pair"
+        );
+        for retired in ["spec-writer.md", "spec-review.md"] {
             assert!(
-                AGENTS.iter().any(|(installed, _)| installed == name),
-                "{name}: listed in KNOWN_AGENT_FILES but no longer installed"
+                KNOWN_AGENT_FILES.contains(&retired),
+                "{retired}: the retired name must stay in KNOWN_AGENT_FILES"
             );
         }
         let mut total = 0;
@@ -596,16 +599,17 @@ Patch only.
         }
         assert!(
             total <= CORPUS_CAP,
-            "the ten bodies total {total} lines, over the {CORPUS_CAP}-line corpus cap"
+            "the sixteen bodies total {total} lines, over the {CORPUS_CAP}-line corpus cap"
         );
     }
 
-    /// The research-escalation prose the five stage templates share: the
-    /// request shape (the question, why it blocks, the decision the answer
-    /// changes), the navigator's triage and fresh re-dispatch, and the writer's
-    /// restatement of fetched content as its own sourced present-tense truth,
-    /// never as untrusted durable truth. Pinned as substrings, so a reflow
-    /// cannot fail it.
+    /// The research-escalation prose the stage templates share: the request
+    /// shape (the question, why it blocks, the decision the answer changes) in
+    /// each of the four tier writers and their four reviewers beside the
+    /// plan-writer and plan-review, the navigator's triage and fresh
+    /// re-dispatch, and the writer's restatement of fetched content as its own
+    /// sourced present-tense truth, never as untrusted durable truth. Matching
+    /// collapses each whitespace run, so a reflow cannot fail a pin.
     #[test]
     fn research_escalation_prose_is_pinned_across_the_stage_templates() {
         fn template(name: &str) -> &'static str {
@@ -621,9 +625,12 @@ Patch only.
             content: &str,
             needles: impl IntoIterator<Item = &'static str>,
         ) {
+            // Collapse each whitespace run to one space, so a phrase a template
+            // wraps at its column limit still matches the needle.
+            let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
             for needle in needles {
                 assert!(
-                    content.contains(needle),
+                    normalized.contains(needle),
                     "`{name}` must carry the escalation prose {needle:?}"
                 );
             }
@@ -656,10 +663,22 @@ Patch only.
             "Re-dispatch the requesting stage **fresh**",
         ];
 
-        for name in ["spec-writer.md", "plan-writer.md"] {
+        for name in [
+            "requirements-writer.md",
+            "domain-writer.md",
+            "solution-writer.md",
+            "constraints-writer.md",
+            "plan-writer.md",
+        ] {
             assert_carries(name, template(name), REQUEST.into_iter().chain(WRITER));
         }
-        for name in ["spec-review.md", "plan-review.md"] {
+        for name in [
+            "requirements-reviewer.md",
+            "domain-reviewer.md",
+            "solution-reviewer.md",
+            "constraints-reviewer.md",
+            "plan-review.md",
+        ] {
             assert_carries(name, template(name), REQUEST.into_iter().chain(REVIEWER));
         }
         let navigator = "codebase-navigator.md";

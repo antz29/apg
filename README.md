@@ -227,7 +227,7 @@ apg --help
 In your project directory:
 
 ```sh
-apg init    # creates apg/ (committed config + gitignored .trans/), installs the opencode apg tool suite + ten agents
+apg init    # creates apg/ (committed config + gitignored .trans/), installs the opencode apg tool suite + sixteen agents
 apg scan    # scans the project, writes apg/.trans/db.lbug
 apg query "MATCH (m:Module) RETURN m.fqn LIMIT 10"
 ```
@@ -247,12 +247,18 @@ On a fresh target, `apg init`:
   naming the `@opencode/plugin` dependency — an existing manifest is merged to
   this binary's embedded plugin version (other entries preserved) — and re-runs
   `bun install` when the installed plugin version differs,
-- installs the **ten distributed agents** into `~/.config/opencode/agents/` —
-  the `codebase-navigator` plus nine, each with a one-line purpose:
+- installs the **sixteen distributed agents** into `~/.config/opencode/agents/` —
+  the `codebase-navigator` plus fifteen, each with a one-line purpose:
   - `codebase-navigator` — navigates the graph and dispatches the other agents.
-  - `spec-writer` — authors the four-tier spec and spine as durable nodes.
+  - `requirements-writer` — authors the requirements tier (stakeholders, users, requirements, constraints) as durable nodes.
+  - `domain-writer` — authors the domain tier (groups, actors, entities, values, services, constraints) as durable nodes.
+  - `solution-writer` — authors the solution tier (systems, containers, components, people, roles) and its `implemented-by` claims as durable nodes.
+  - `constraints-writer` — authors the global constraints tier when the branch delta touches `apg/layers/global/**`.
+  - `requirements-reviewer` — reviews the requirements tier via Feedback; never authors it.
+  - `domain-reviewer` — reviews the domain tier via Feedback; never authors it.
+  - `solution-reviewer` — reviews the solution tier via Feedback; never authors it.
+  - `constraints-reviewer` — reviews the global constraints tier via Feedback; never authors it.
   - `plan-writer` — turns a spec into a phased plan with tasks and planned nodes.
-  - `spec-review` — reviews the durable spec via Feedback; never authors it.
   - `plan-review` — reviews the plan and each phase's work via Feedback.
   - `implementation-phase-reviewer` — reviews a phase's code against plan and spec.
   - `agent-builder` — scaffolds a repo's implementer/reviewer agents.

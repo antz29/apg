@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "spec-tier-review-validates-cohesion-and-stamps-its-tier",
+  "body": "Each of the three spine-tier reviewers validates its tier's cross-tier cohesion through the cumulative `apg spec lint --tier` and stamps `review:<tier>` for its own tier.",
+  "properties": {
+    "feature": "spec-tier-pipeline"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-authoring",
+      "properties": {}
+    }
+  ]
+}

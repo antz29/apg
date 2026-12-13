@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "conflict-resolver-agent-distributed",
-  "body": "A conflict-resolver reads and edits durable node files and `apg/backlog/**` items and their worktree mirrors, holds a shell grant staging and continuing its conflict, and sits in the ten-agent install table, prune list and dispatch allowlist.",
+  "body": "A conflict-resolver reads and edits durable node files and `apg/backlog/**` items and worktree mirrors, holds a shell grant staging and continuing its conflict, and sits in the sixteen-agent install table, prune list and dispatch allowlist.",
   "properties": {
     "feature": "conflict-resolution"
   },
