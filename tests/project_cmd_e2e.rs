@@ -154,11 +154,6 @@ fn write_spec_node(wt_apg: &Path, implemented_by: &str) {
 /// code) and carries one open feedback on the task.
 fn plan_records(with_feedback: bool) -> Vec<Record> {
     let mut r: Vec<Record> = vec![
-        Record::Plan {
-            fqn: "foo/plan".into(),
-            title: "Foo plan".into(),
-            strategy: String::new(),
-        },
         Record::PlanPhase {
             fqn: "foo/plan.phase-01".into(),
             number: 1,
@@ -167,11 +162,6 @@ fn plan_records(with_feedback: bool) -> Vec<Record> {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
-        },
-        Record::Contains {
-            from: "foo/plan".into(),
-            to: "foo/plan.phase-01".into(),
-            properties: layers::NodeProperties::default(),
         },
         Record::Satisfies {
             from: "foo/plan.phase-01".into(),
@@ -249,10 +239,9 @@ fn green_reviewed(records: &[Record]) -> Vec<Record> {
 
 /// The split store's one write for `project` — every phase green-reviewed (see
 /// [`green_reviewed`]) first, so the stored plan clears the verify gate's early
-/// review check. The store's bucketing drops the `Record::Plan` and the
-/// plan-level `Contains`, so each scenario's record set carries only the phases,
-/// tasks, planned nodes and (where asserted) the `Feedback`/`Reviews` pair its
-/// subject needs.
+/// review check. Each scenario's record set carries only the phases, tasks,
+/// planned nodes and (where asserted) the `Feedback`/`Reviews` pair its subject
+/// needs.
 fn write_plan(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
     plan_cmd::store::save_store(apg_root, project, &green_reviewed(records))
 }
@@ -970,13 +959,6 @@ fn apg_projects_tier_nodes() -> Vec<NodeFile> {
 /// the plan JSONL lives under (`.trans/plans/<project>.jsonl`).
 fn apg_projects_plan_records(project: &str) -> Vec<Record> {
     let mut r: Vec<Record> = vec![
-        Record::Plan {
-            fqn: format!("{project}/plan"),
-            title: "apg-projects plan".to_string(),
-            strategy:
-                "Bootstrap dogfood: re-materialize the change-set in the layers model (SPEC §6)"
-                    .to_string(),
-        },
         Record::PlanPhase {
             fqn: format!("{project}/plan.phase-01"),
             number: 1,
@@ -985,11 +967,6 @@ fn apg_projects_plan_records(project: &str) -> Vec<Record> {
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
-        },
-        Record::Contains {
-            from: format!("{project}/plan"),
-            to: format!("{project}/plan.phase-01"),
-            properties: layers::NodeProperties::default(),
         },
         Record::Satisfies {
             from: format!("{project}/plan.phase-01"),
@@ -2485,7 +2462,10 @@ mod e2e {
         assert!(db.has_node("global.constraint.timer"));
         assert!(db.has_node(format!("{MOD_FQN}.Store").as_str()));
         assert!(db.has_node(format!("{MOD_FQN}.Widget").as_str()));
-        assert!(!db.has_node("foo/plan"), "transient plans never reach main");
+        assert!(
+            !db.has_node("foo/plan.phase-01"),
+            "transient plans never reach main"
+        );
         drop(db);
         // The main DB is fresh (scan_meta re-anchored by the rebuild scan).
         assert!(!git::is_stale(&main_apg));
@@ -2849,7 +2829,7 @@ mod e2e {
             assert!(db.has_node(f), "main DB must hold `{f}` after the rebuild");
         }
         assert!(
-            !db.has_node("round-trip/plan"),
+            !db.has_node("round-trip/plan.phase-01"),
             "transient plans never reach main"
         );
         drop(db);
@@ -2933,27 +2913,15 @@ mod e2e {
         write_plan(
             &wt_apg,
             "spec-lint",
-            &[
-                Record::Plan {
-                    fqn: "spec-lint/plan".into(),
-                    title: "Spec-lint plan".into(),
-                    strategy: String::new(),
-                },
-                Record::PlanPhase {
-                    fqn: "spec-lint/plan.phase-01".into(),
-                    number: 1,
-                    title: "P1".into(),
-                    deliverable: "the seeded model".into(),
-                    status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "spec-lint/plan".into(),
-                    to: "spec-lint/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
-                },
-            ],
+            &[Record::PlanPhase {
+                fqn: "spec-lint/plan.phase-01".into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "the seeded model".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            }],
         )
         .unwrap();
 
@@ -3156,27 +3124,15 @@ mod e2e {
         write_plan(
             &wt_apg,
             "lint-once",
-            &[
-                Record::Plan {
-                    fqn: "lint-once/plan".into(),
-                    title: "Lint-once plan".into(),
-                    strategy: String::new(),
-                },
-                Record::PlanPhase {
-                    fqn: "lint-once/plan.phase-01".into(),
-                    number: 1,
-                    title: "P1".into(),
-                    deliverable: "the seeded model".into(),
-                    status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "lint-once/plan".into(),
-                    to: "lint-once/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
-                },
-            ],
+            &[Record::PlanPhase {
+                fqn: "lint-once/plan.phase-01".into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "the seeded model".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            }],
         )
         .unwrap();
 
@@ -3430,11 +3386,6 @@ mod e2e {
             &wt_apg,
             "strength",
             &[
-                Record::Plan {
-                    fqn: "strength/plan".into(),
-                    title: "Merge-strength plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "strength/plan.phase-01".into(),
                     number: 1,
@@ -3443,11 +3394,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "strength/plan".into(),
-                    to: "strength/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "strength/plan.phase-01".into(),
@@ -3648,11 +3594,6 @@ mod e2e {
             &wt_apg,
             "fail",
             &[
-                Record::Plan {
-                    fqn: "fail/plan".to_string(),
-                    title: "fail plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "fail/plan.phase-01".to_string(),
                     number: 1,
@@ -3661,11 +3602,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "fail/plan".to_string(),
-                    to: "fail/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::PlannedNode {
                     fqn: format!("{MOD_FQN}.Widget"),
@@ -3722,11 +3658,6 @@ mod e2e {
             &wt_apg,
             "test",
             &[
-                Record::Plan {
-                    fqn: "test/plan".to_string(),
-                    title: "test plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "test/plan.phase-01".to_string(),
                     number: 1,
@@ -3735,11 +3666,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "test/plan".to_string(),
-                    to: "test/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "test/plan.phase-01".to_string(),
@@ -3895,11 +3821,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "foo plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".to_string(),
                     number: 1,
@@ -3908,11 +3829,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".to_string(),
@@ -4102,11 +4018,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "foo plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".to_string(),
                     number: 1,
@@ -4115,11 +4026,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".to_string(),
@@ -4327,11 +4233,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "foo plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".to_string(),
                     number: 1,
@@ -4340,11 +4241,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".to_string(),
@@ -4553,11 +4449,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "foo plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".to_string(),
                     number: 1,
@@ -4566,11 +4457,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".to_string(),
@@ -4787,11 +4673,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "foo plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".to_string(),
                     number: 1,
@@ -4800,11 +4681,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".to_string(),
@@ -5051,11 +4927,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "foo plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".to_string(),
                     number: 1,
@@ -5064,11 +4935,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".to_string(),
@@ -5301,11 +5167,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "foo plan".to_string(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".to_string(),
                     number: 1,
@@ -5314,11 +5175,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".to_string(),
@@ -5584,27 +5440,15 @@ mod e2e {
         write_plan(
             &wt_apg,
             "foo",
-            &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "foo plan".to_string(),
-                    strategy: String::new(),
-                },
-                Record::PlanPhase {
-                    fqn: "foo/plan.phase-01".to_string(),
-                    number: 1,
-                    title: "P1".to_string(),
-                    deliverable: "D".to_string(),
-                    status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
-                },
-            ],
+            &[Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            }],
         )
         .unwrap();
         // The verify gate passes (fresh branch graph, no planned nodes, no
@@ -6367,11 +6211,6 @@ mod e2e {
         // (requirement Satisfies + implemented-by touch) — so the verify gate
         // has nothing to block on.
         let plan_records = vec![
-            Record::Plan {
-                fqn: "spec-only/plan".into(),
-                title: "Spec-only merge".into(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "spec-only/plan.phase-01".into(),
                 number: 1,
@@ -6380,11 +6219,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "spec-only/plan".into(),
-                to: "spec-only/plan.phase-01".into(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Satisfies {
                 from: "spec-only/plan.phase-01".into(),
@@ -6627,11 +6461,6 @@ mod e2e {
             &wt_apg,
             "mini",
             &[
-                Record::Plan {
-                    fqn: "mini/plan".into(),
-                    title: "Mini plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "mini/plan.phase-01".into(),
                     number: 1,
@@ -6640,11 +6469,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "mini/plan".into(),
-                    to: "mini/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "mini/plan.phase-01".into(),
@@ -6816,11 +6640,6 @@ mod e2e {
             &wt_apg,
             "mini",
             &[
-                Record::Plan {
-                    fqn: "mini/plan".into(),
-                    title: "Mini plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "mini/plan.phase-01".into(),
                     number: 1,
@@ -6829,11 +6648,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "mini/plan".into(),
-                    to: "mini/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "mini/plan.phase-01".into(),
@@ -7315,27 +7129,15 @@ mod e2e {
         write_plan(
             &wt_apg,
             "mini",
-            &[
-                Record::Plan {
-                    fqn: "mini/plan".to_string(),
-                    title: "mini plan".to_string(),
-                    strategy: String::new(),
-                },
-                Record::PlanPhase {
-                    fqn: "mini/plan.phase-01".to_string(),
-                    number: 1,
-                    title: "P1".to_string(),
-                    deliverable: "the synced change-set".to_string(),
-                    status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "mini/plan".to_string(),
-                    to: "mini/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
-                },
-            ],
+            &[Record::PlanPhase {
+                fqn: "mini/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "the synced change-set".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            }],
         )
         .unwrap();
 
@@ -7517,27 +7319,15 @@ mod e2e {
         write_plan(
             &wt_apg,
             "mini",
-            &[
-                Record::Plan {
-                    fqn: "mini/plan".to_string(),
-                    title: "mini plan".to_string(),
-                    strategy: String::new(),
-                },
-                Record::PlanPhase {
-                    fqn: "mini/plan.phase-01".to_string(),
-                    number: 1,
-                    title: "P1".to_string(),
-                    deliverable: "the synced change-set".to_string(),
-                    status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "mini/plan".to_string(),
-                    to: "mini/plan.phase-01".to_string(),
-                    properties: layers::NodeProperties::default(),
-                },
-            ],
+            &[Record::PlanPhase {
+                fqn: "mini/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "the synced change-set".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            }],
         )
         .unwrap();
 
@@ -7832,11 +7622,6 @@ mod e2e {
             &wt_apg,
             "agents",
             &[
-                Record::Plan {
-                    fqn: "agents/plan".into(),
-                    title: "Agent merge plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "agents/plan.phase-01".into(),
                     number: 1,
@@ -7845,11 +7630,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "agents/plan".into(),
-                    to: "agents/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "agents/plan.phase-01".into(),
@@ -9899,11 +9679,6 @@ mod e2e {
             &wt_apg,
             "blife",
             &[
-                Record::Plan {
-                    fqn: "blife/plan".into(),
-                    title: "Blife plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "blife/plan.phase-01".into(),
                     number: 1,
@@ -9912,11 +9687,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "blife/plan".into(),
-                    to: "blife/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "blife/plan.phase-01".into(),
@@ -10029,11 +9799,6 @@ mod e2e {
         // planned node so verify fails while every other check is clean.
         let plan = |gap: bool| -> Vec<Record> {
             let mut r = vec![
-                Record::Plan {
-                    fqn: "foo/plan".into(),
-                    title: "Foo plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".into(),
                     number: 1,
@@ -10042,11 +9807,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".into(),
-                    to: "foo/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".into(),
@@ -10237,11 +9997,6 @@ mod e2e {
             &wt_apg,
             "stamp-gate",
             &[
-                Record::Plan {
-                    fqn: "stamp-gate/plan".into(),
-                    title: "Stamp gate plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "stamp-gate/plan.phase-01".into(),
                     number: 1,
@@ -10250,11 +10005,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "stamp-gate/plan".into(),
-                    to: "stamp-gate/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "stamp-gate/plan.phase-01".into(),
@@ -10372,11 +10122,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".into(),
-                    title: "Foo plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".into(),
                     number: 1,
@@ -10385,11 +10130,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".into(),
-                    to: "foo/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".into(),
@@ -10529,11 +10269,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".into(),
-                    title: "Foo plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".into(),
                     number: 1,
@@ -10542,11 +10277,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".into(),
-                    to: "foo/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".into(),
@@ -10666,11 +10396,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".into(),
-                    title: "Foo plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".into(),
                     number: 1,
@@ -10679,11 +10404,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".into(),
-                    to: "foo/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".into(),
@@ -10787,11 +10507,6 @@ mod e2e {
             &wt_apg,
             "foo",
             &[
-                Record::Plan {
-                    fqn: "foo/plan".into(),
-                    title: "Foo plan".into(),
-                    strategy: String::new(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".into(),
                     number: 1,
@@ -10800,11 +10515,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".into(),
-                    to: "foo/plan.phase-01".into(),
-                    properties: layers::NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".into(),

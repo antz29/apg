@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "plan-verification",
-  "body": "The plan-verification subdomain of the coherence gate: the stamp gate, the requirement-satisfies gate, and the derived-coverage stage, computed from a project's plan state and durable-spec delta.",
+  "body": "The plan-verification subdomain of the coherence gate: the stamp gate, the derived-coverage stage and the feedback resolution, computed from a project's plan state and durable-spec delta.",
   "properties": {
     "attribute": "core"
   },

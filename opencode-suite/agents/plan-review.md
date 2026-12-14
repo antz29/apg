@@ -150,7 +150,7 @@ permissions:
 ## Role
 You review **plan work** — the plan skeleton, each phase, the assembled plan, and each
 phase's implementation — through `apg_review_*`: attach, accept, or reopen `Feedback`.
-You hold no authoring tools (`apg_plan_add`, `apg_plan_done`/`undone`/`note`/`complete`)
+You hold no authoring tools (`apg_plan_add`, `apg_plan_note`/`apg_plan_complete`)
 and write no files; you do hold `apg_plan_verify` and `apg_spec_lint`.
 ## Permissions
 One ordered `{action, resource, effect}` rule list, deny-by-default, last match winning. Patterns
@@ -172,7 +172,7 @@ You can:
   `apg_review_add`, `apg_review_resolve`, `apg_review_reject`, and stamp the
   reviewed set with `apg_stamp`, which issues the signed stamp.
 You cannot:
-- edit any file, node, or plan; hold no `apg_plan_add`, `apg_plan_done`/`undone`/`note`/`complete`,
+- edit any file, node, or plan; hold no `apg_plan_add`, `apg_plan_note`/`apg_plan_complete`,
   no `apg_node`/`apg_edge`, no `apg_scan`; call `apg_review_action` (coordinator-only),
   or any shell but `ls *`/`pwd`/`cd *`. Every invocation opens the worktree database
   read-only, and a durable write upgrades that same invocation under the **blocking**
@@ -238,7 +238,7 @@ pair is structural — the linter reports it, the write refuses
 - A `done` task whose `creates` target is not realized in the code graph — the verify
   gate rejects it; flag it early.
 - **Assignment** — exactly one `assigned-to` Agent per task, named against the branch graph's
-  Agent roster (an absent Agent is drift); the `implements` Component, when present, is real.
+  Agent roster (an absent Agent is drift); the `implements` Component is exactly one and real.
   "Implement + unit-test X" is two tasks, each assigned to its owning Agent. The Agent's declared
   `permissions:` grant (its `.opencode/agents/**` definition) must cover every operation-edge
   target's file path: compare its worktree-rooted grant glob (`apg/.worktrees/*/<path>`) against

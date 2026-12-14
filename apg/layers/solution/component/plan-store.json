@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "plan-store",
-  "body": "The plan store in each worktree's `apg/.trans/plan/`: per-phase metadata files, per-phase task files, one plan-wide planned-node file, one progress file, and the project-to-worktree resolution every plan command reads it through.",
+  "body": "The plan store in each worktree's `apg/.trans/plan/`: per-phase metadata and task files, one planned-node file, one progress file, the project-to-worktree resolution every plan command reads, and the completed-phase immutability refusal.",
   "properties": {},
   "out": [
     {

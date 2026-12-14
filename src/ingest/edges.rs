@@ -10,7 +10,7 @@ use crate::schema::Record;
 
 /// Whether a `(from, to)` kind pair is a valid `Contains` edge (SPEC §7, R2,
 /// R21): the code pairs (including the language-rooted Language ⊃ File for a
-/// namespace-less projectless C# file), the two plan pairs, the requirements tree
+/// namespace-less projectless C# file), the plan pair, the requirements tree
 /// (Requirement ⊃ Requirement; a Stakeholder/User roots a Requirement through
 /// `requires`), the plain-named domain hierarchy (Group ⊃ Group/Entity/Service
 /// and Entity ⊃ Value), and the solution hierarchy (System ⊃ Container ⊃
@@ -26,7 +26,6 @@ pub(crate) fn valid_contains_pair(a: &NodeKind, b: &NodeKind) -> bool {
             | (NodeKind::File, NodeKind::Function)
             | (NodeKind::Struct, NodeKind::Struct)
             | (NodeKind::Struct, NodeKind::Function)
-            | (NodeKind::Plan, NodeKind::PlanPhase)
             | (NodeKind::PlanPhase, NodeKind::Task)
             // New-model §3.3 `contains` rows (apg-projects): the requirement
             // tree and the plain-named domain hierarchy.

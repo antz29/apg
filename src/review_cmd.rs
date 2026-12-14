@@ -38,6 +38,29 @@ fn project_of(fqn: &str) -> Option<String> {
     fqn.split('/').next().map(|s| s.to_string())
 }
 
+/// The project of a bare `<project>/plan` feedback target, or `None` for every
+/// other shape (a `<project>/plan.phase-<n>`/`.task-<k>` target included).
+///
+/// The plan is implicit and has no node in the graph — no `Record::Plan` and no
+/// `Plan` table — so this one shape is recognised before the `node_label`
+/// lookup and its existence proved through the plan store instead.
+fn bare_plan_project(target: &str) -> Option<&str> {
+    let (project, rest) = target.split_once('/')?;
+    (!project.is_empty() && rest == "plan").then_some(project)
+}
+
+/// The refusal for a target that resolves to no graph node and no live plan:
+/// name the searched project context beside the target, so it reads distinctly
+/// from the project-context refusal, which fires earlier at the CLI.
+fn absent_review_target(apg_root: &Path, target: &str) -> anyhow::Result<anyhow::Error> {
+    let identity = crate::git::repo_identity(apg_root)?;
+    Ok(anyhow::anyhow!(
+        "review target `{target}` does not exist in the graph searched at project root {} on branch `{}`",
+        identity.checkout_root.display(),
+        identity.branch.as_deref().unwrap_or("<detached>")
+    ))
+}
+
 fn require_apg_root() -> anyhow::Result<PathBuf> {
     let start = std::env::current_dir()?;
     specs::find_apg_root(&start)
@@ -110,20 +133,35 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     // accepted for CLI compatibility and ignored.
     let _ = p.get("kind");
 
-    // Discriminate a code target from an authored (durable/plan) target by
-    // its DB node label: code nodes (Module/Struct/Function/File/
-    // UnresolvedTarget) need an explicit `--project`; plan-family targets
-    // (`<project>/plan…`) derive the project from their FQN's first segment;
-    // durable layer nodes (`<layer>.<type>.<name>` — no project prefix, the
-    // old `<project>/spec.*` vocabulary is gone) also need an explicit
-    // `--project` to route the feedback's `<project>/feedback-<n>` fqn.
+    // Discriminate a code target from an authored (durable/plan) target. Every
+    // target but one is resolved by its DB node label: code nodes (Module/
+    // Struct/Function/File/UnresolvedTarget) need an explicit `--project`;
+    // plan-phase/task targets (`<project>/plan.phase-…`) derive the project
+    // from their FQN's first segment; durable layer nodes
+    // (`<layer>.<type>.<name>` — no project prefix, the old `<project>/spec.*`
+    // vocabulary is gone) also need an explicit `--project` to route the
+    // feedback's `<project>/feedback-<n>` fqn.
+    //
+    // The bare `<project>/plan` target is the exception: the plan is implicit
+    // and has no node in the graph, so it is recognised before the label
+    // lookup and its existence proved through the named project's plan store.
     //
     // The routing DB is scoped so it is dropped before the write-through
     // re-ingest below: opening a second `Database` on the same `db.lbug` while
     // a first is still live corrupts the file (lbug checkpoint from a stale
     // buffer-manager view) — the Feedback node vanishes and later write-throughs
     // SIGSEGV in the engine.
-    let (project, tier) = {
+    let (project, tier) = if let Some(plan_project) = bare_plan_project(target) {
+        // `load_plan` resolves the named project and requires a `PlanPhase`, so
+        // a ghost project's (or a phase-less store's) bare target still refuses
+        // as absent.
+        if crate::plan_cmd::envelope::load_plan(apg_root, plan_project).is_err() {
+            return Err(absent_review_target(apg_root, target)?);
+        }
+        let proj = plan_project.to_string();
+        let tier = feedback_tier(target, &proj);
+        (proj, tier)
+    } else {
         let db = artifacts::ArtifactDb::open(apg_root)?;
         match db.node_label(target) {
             Some(l) if crate::load::is_code_label(l) => {
@@ -156,17 +194,7 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
                 let tier = feedback_tier(target, &proj);
                 (proj, tier)
             }
-            None => {
-                // Name the searched project context beside the target: a
-                // genuinely absent target reads distinctly from the
-                // project-context refusal, which fires earlier at the CLI.
-                let identity = crate::git::repo_identity(apg_root)?;
-                anyhow::bail!(
-                    "review target `{target}` does not exist in the graph searched at project root {} on branch `{}`",
-                    identity.checkout_root.display(),
-                    identity.branch.as_deref().unwrap_or("<detached>")
-                );
-            }
+            None => return Err(absent_review_target(apg_root, target)?),
         }
     };
 
@@ -610,7 +638,11 @@ pub fn prune_feedback_for_departed_targets(
 /// visible; a target absent from the layer store and the code graph (absent
 /// from the DB projection) is marked `(removed target)` in the reviewed-target
 /// column, and an item carrying no `Reviews` reference at all is marked
-/// `(no target)` — every surviving record is reported, never skipped.
+/// `(no target)` — every surviving record is reported, never skipped. The bare
+/// `<project>/plan` target is the exception: its `Plan` node is retired from the
+/// DB projection, so it lists as itself while the plan store still holds a
+/// `PlanPhase`, and reads `(removed target)` only for a phase-less store. A
+/// phase/task target resolves through the DB as before.
 ///
 /// The reviewed-target read-model is read through the **read-only** database
 /// class ([`artifacts::ArtifactDb::open_read_only`]), so listing feedback takes
@@ -649,6 +681,12 @@ fn review_list(args: &[String]) -> anyhow::Result<()> {
     // `review list` is a verdict read; the read-only class keeps a concurrent
     // `apg query`/`plan verify` read unblocked.
     let db = artifacts::ArtifactDb::open_read_only(&apg_root)?;
+    // The bare `<project>/plan` target no longer has a `Plan` node in the DB
+    // projection, but the plan store's own phase records prove the plan exists.
+    let bare_plan = format!("{project}/plan");
+    let plan_store_has_phases = records
+        .iter()
+        .any(|r| matches!(r, Record::PlanPhase { .. }));
     println!("f.fqn,f.status,f.disposition,n.fqn");
     for r in &records {
         let Record::Feedback {
@@ -674,6 +712,9 @@ fn review_list(args: &[String]) -> anyhow::Result<()> {
         }
         let shown = match target {
             None => "(no target)".to_string(),
+            Some(target) if target == bare_plan.as_str() && plan_store_has_phases => {
+                target.to_string()
+            }
             Some(target) if db.node_label(target).is_none() => {
                 format!("{target} (removed target)")
             }

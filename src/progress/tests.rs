@@ -57,7 +57,6 @@ mod unit {
             NodeKind::Requirement,
             NodeKind::Note,
             NodeKind::Feedback,
-            NodeKind::Plan,
             NodeKind::PlanPhase,
             NodeKind::Task,
             NodeKind::Scan,

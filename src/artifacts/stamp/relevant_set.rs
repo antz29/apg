@@ -312,11 +312,12 @@ pub fn feedback_target_paths(
 /// The [`StampName`] a plan-family feedback target maps to, or `None` when the
 /// target is not plan-family.
 ///
-/// The three shapes `apg review add` accepts today — the live `Plan` node, a
-/// `PlanPhase` and a `Task` — map to the stamp name whose definition projection
-/// covers exactly that target's plan content:
+/// The three `<project>/plan…` shapes — the whole plan, a `PlanPhase` and a
+/// `Task` — map to the stamp name whose definition projection covers exactly
+/// that target's plan content:
 ///
-/// - `<project>/plan` → [`StampName::PlanHolistic`];
+/// - `<project>/plan` → [`StampName::PlanHolistic`], recognised from the FQN
+///   shape alone rather than a live `Plan` node — the plan is implicit;
 /// - `<project>/plan.phase-<n>` → [`StampName::PlanPhase(n)`];
 /// - `<project>/plan.phase-<n>.task-<k>` → [`StampName::PlanPhase(n)`], the
 ///   digits between `plan.phase-` and `.task-<k>`.
@@ -566,8 +567,10 @@ pub fn resolve_plan_relevant_set(
 }
 
 /// Parses plan-store JSONL text into records — the pure, path-free twin of
-/// [`crate::specs::read_jsonl`]: one [`Record`] per trimmed non-blank line,
-/// blank and whitespace-only lines skipped, and a malformed line failing loudly
+/// [`crate::specs::read_jsonl`]: one [`Record`] per trimmed non-blank line
+/// through the same line-level helper, blank and whitespace-only lines skipped,
+/// a line whose `type` names a retired plan-store record kind skipped by name
+/// (never widened to any unknown `type`), and a malformed line failing loudly
 /// naming its 1-based line number and the offending text (never silently
 /// dropped). No filesystem access: the caller hands in the text, so the plan
 /// projection is drivable from a fixed string.
@@ -578,9 +581,10 @@ pub fn parse_plan_records(text: &str) -> anyhow::Result<Vec<Record>> {
         if line.is_empty() {
             continue;
         }
-        let rec = serde_json::from_str::<Record>(line)
-            .map_err(|e| anyhow::anyhow!("line {}: bad record: {e}\n{line}", i + 1))?;
-        out.push(rec);
+        let at = format!("line {}", i + 1);
+        if let Some(rec) = crate::specs::parse_jsonl_line::<Record>(line, &at)? {
+            out.push(rec);
+        }
     }
     Ok(out)
 }
@@ -672,13 +676,13 @@ fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec
 /// - [`StampName::PlanHolistic`] — every phase and every task with all their
 ///   edges and every planned node.
 ///
-/// The `plan` record (title / strategy) is excluded from all three arms: the
-/// names scope the definition to phase metadata and task definitions, so the
-/// plan-level record is no phase's. `feedback` and `reviews` records are
-/// dropped entirely. Progress is **cleared, not omitted** —
-/// `plan_phase.status`, `review_status` and `reviewed_revision`, and
-/// `task.status` — so the projection still shows the definition while a status
-/// or review flip changes nothing in the text.
+/// The three tree-hash arms select the plan definition tree alone — phase
+/// metadata and task definitions — with no plan record: a plan is identified
+/// by its project, so no arm carries a plan-level title or strategy. `feedback`
+/// and `reviews` records are dropped entirely. Progress is **cleared, not
+/// omitted** — `plan_phase.status`, `review_status` and `reviewed_revision`,
+/// and `task.status` — so the projection still shows the definition while a
+/// status or review flip changes nothing in the text.
 pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
     match name {
         StampName::PlanSkeleton

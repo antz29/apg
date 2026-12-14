@@ -1,17 +1,17 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgPlanUndoneInput = { project: string; task: string }
+type ApgPlanStartInput = { project: string; task: string }
 
 export default Plugin.define({
-  id: "apg_plan_undone",
+  id: "apg_plan_start",
   async setup(ctx) {
     await ctx.tool.transform((editor) => {
       editor.add({
-        name: "apg_plan_undone",
+        name: "apg_plan_start",
         options: { codemode: false },
         description:
-          "Flip a done plan task back to pending: `apg plan undone <project> <task-fqn>`. A checklist correction only — it does not recreate retired planned nodes (the code stays in the present).",
+          "Mark a plan task started: `apg plan start <project> <task-fqn>`. Moves a `planned` task to `started`; every other source status is refused. Run `apg_plan_done` when the work is complete.",
         input: {
           type: "object",
           properties: {
@@ -29,7 +29,7 @@ export default Plugin.define({
           additionalProperties: false,
         },
         async execute(raw, context) {
-          const input = raw as ApgPlanUndoneInput
+          const input = raw as ApgPlanStartInput
           const merged: ToolContext = {
             agent: context.agent,
             sessionID: context.sessionID,
@@ -43,7 +43,7 @@ export default Plugin.define({
           const { project, task } = input
           if (!project || !task) return { content: "Error: project and task are required" }
           const fqn = task.includes("/") ? task : `${project}/${task}`
-          return { content: await runInProject(merged, ["plan", "undone", project, fqn]) }
+          return { content: await runInProject(merged, ["plan", "start", project, fqn]) }
         },
       })
     })

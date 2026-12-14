@@ -1,5 +1,5 @@
 //! The `apg plan` status surface: the assertion/milestone commands
-//! (`done`/`undone`/`note`/`complete`) over the transient plan JSONL.
+//! (`done`/`note`/`complete`) over the transient plan JSONL.
 
 use std::path::Path;
 
@@ -154,12 +154,27 @@ pub fn phase_review_revision(records: &[Record], phase_number: u32) -> String {
     crate::cache::digest_str(&buf)
 }
 
+/// Whether a task may move from status `from` to status `to` — the four-value
+/// task-status matrix: `planned` may begin (`started`) or be abandoned
+/// (`cancelled`), `started` may finish (`done`) or be abandoned (`cancelled`),
+/// and every other move is refused, `done` and `cancelled` being terminal. Pure
+/// — no filesystem, database, git or process — so the status write cores share
+/// one definition of the legal transitions.
+pub fn task_status_transition_allowed(from: &str, to: &str) -> bool {
+    matches!(
+        (from, to),
+        ("planned", "started")
+            | ("planned", "cancelled")
+            | ("started", "done")
+            | ("started", "cancelled")
+    )
+}
+
 /// `apg plan done <project> <task-fqn>` — the implementer's
 /// assertion. Marks a task done with NO promotion and NO code-graph
 /// verification: the plan's planned nodes stay declared until the
 /// apply act (PlanCompletion-SPEC.md), whose coherence gate verifies every
 /// planned node is realized against the merged graph before applying.
-/// `apg plan undone` remains the reversal.
 pub(crate) fn plan_done(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let (Some(project), Some(task_fqn)) = (p.positional.first(), p.positional.get(1)) else {
@@ -169,8 +184,10 @@ pub(crate) fn plan_done(args: &[String]) -> anyhow::Result<()> {
     plan_done_at(&apg_root, project, task_fqn)
 }
 
-/// Core of `plan_done`: flips a task's status to `done` in the transient plan
-/// JSONL (assertion only — no promotion, no graph verification).
+/// Core of `plan_done`: flips a task's status from `started` to `done` in the
+/// transient plan JSONL (assertion only — no promotion, no graph verification).
+/// The move is admitted by [`task_status_transition_allowed`], so a task that
+/// was never started is refused rather than silently marked done.
 pub fn plan_done_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
     let mut records = load_plan(apg_root, project)?;
@@ -178,6 +195,11 @@ pub fn plan_done_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::R
     for r in &mut records {
         match r {
             Record::Task { fqn, status, .. } if fqn == task_fqn => {
+                if !task_status_transition_allowed(status, "done") {
+                    anyhow::bail!(
+                        "task `{task_fqn}` is `{status}` — only a `started` task may be done"
+                    );
+                }
                 *status = "done".to_string();
                 found = true;
             }
@@ -192,26 +214,34 @@ pub fn plan_done_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::R
     Ok(())
 }
 
-/// `apg plan undone <project> <task-fqn>` — a checklist correction; does not
-/// recreate retired planned nodes (the code is already in the present).
-pub(crate) fn plan_undone(args: &[String]) -> anyhow::Result<()> {
+/// `apg plan start <project> <task-fqn>` — marks a task started. The status
+/// write goes through [`plan_start_at`], which admits it from `planned` only.
+pub(crate) fn plan_start(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let (Some(project), Some(task_fqn)) = (p.positional.first(), p.positional.get(1)) else {
-        anyhow::bail!("usage: apg plan undone <project> <task-fqn>");
+        anyhow::bail!("usage: apg plan start <project> <task-fqn>");
     };
     let apg_root = project_apg_root(&require_apg_root()?, project)?;
-    plan_undone_at(&apg_root, project, task_fqn)
+    plan_start_at(&apg_root, project, task_fqn)
 }
 
-/// Core of `plan_undone`: flips a task's status back to `pending`.
-pub fn plan_undone_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
+/// Core of `plan_start`: flips a task's status to `started` in the transient
+/// plan JSONL, but only from `planned` — the move is admitted by
+/// [`task_status_transition_allowed`], so every other move is refused rather
+/// than silently overwritten.
+pub fn plan_start_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
     let mut records = load_plan(apg_root, project)?;
     let mut found = false;
     for r in &mut records {
         match r {
             Record::Task { fqn, status, .. } if fqn == task_fqn => {
-                *status = "pending".to_string();
+                if !task_status_transition_allowed(status, "started") {
+                    anyhow::bail!(
+                        "task `{task_fqn}` is `{status}` — only a `planned` task may start"
+                    );
+                }
+                *status = "started".to_string();
                 found = true;
             }
             _ => {}
@@ -221,7 +251,49 @@ pub fn plan_undone_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow:
         anyhow::bail!("task `{task_fqn}` not found in plan `{project}`");
     }
     write_through(apg_root, project, &records)?;
-    println!("Task undone: {task_fqn}");
+    println!("Task started: {task_fqn}");
+    Ok(())
+}
+
+/// `apg plan cancel <project> <task-fqn>` — abandons a task. The status write
+/// goes through [`plan_cancel_at`], which admits it from `planned` or
+/// `started` only.
+pub(crate) fn plan_cancel(args: &[String]) -> anyhow::Result<()> {
+    let p = parse_args(args);
+    let (Some(project), Some(task_fqn)) = (p.positional.first(), p.positional.get(1)) else {
+        anyhow::bail!("usage: apg plan cancel <project> <task-fqn>");
+    };
+    let apg_root = project_apg_root(&require_apg_root()?, project)?;
+    plan_cancel_at(&apg_root, project, task_fqn)
+}
+
+/// Core of `plan_cancel`: flips a task's status to `cancelled` in the transient
+/// plan JSONL, but only from `planned` or `started` — the move is admitted by
+/// [`task_status_transition_allowed`], so a `done` or already-`cancelled` task
+/// is refused rather than silently overwritten.
+pub fn plan_cancel_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
+    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    let mut records = load_plan(apg_root, project)?;
+    let mut found = false;
+    for r in &mut records {
+        match r {
+            Record::Task { fqn, status, .. } if fqn == task_fqn => {
+                if !task_status_transition_allowed(status, "cancelled") {
+                    anyhow::bail!(
+                        "task `{task_fqn}` is `{status}` — only a `planned` or `started` task may be cancelled"
+                    );
+                }
+                *status = "cancelled".to_string();
+                found = true;
+            }
+            _ => {}
+        }
+    }
+    if !found {
+        anyhow::bail!("task `{task_fqn}` not found in plan `{project}`");
+    }
+    write_through(apg_root, project, &records)?;
+    println!("Task cancelled: {task_fqn}");
     Ok(())
 }
 

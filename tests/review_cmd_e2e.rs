@@ -95,6 +95,25 @@ fn write_layer_node(
     layers::write_node(apg_root, &node).unwrap();
 }
 
+/// Author the plan fixture's mandatory `implements` Component: one real
+/// `solution.component.<name>` node in the scenario's own worktree — the
+/// target `validate_task_assignment` resolves out of the solution layer — with
+/// the new node projected and the recorded scan re-anchored, because the node
+/// file moves the tree's authored identity and a following plan write-through
+/// would otherwise read the branch graph as stale.
+fn author_component(apg_root: &Path, name: &str) {
+    write_layer_node(apg_root, layers::Layer::Solution, "component", name, "");
+    let (scanned, planned) = artifacts::code_universes(apg_root).unwrap();
+    let records = layers::ingest_tree(apg_root, &scanned, &planned).unwrap();
+    artifacts::reingest_layers(apg_root, &std::collections::BTreeSet::new(), &records).unwrap();
+    testutil::write_scan_meta(
+        apg_root,
+        Some(&wt_head(apg_root.parent().unwrap())),
+        false,
+        "2026-09-07T00:00:00Z",
+    );
+}
+
 /// Builds the fixture's code-only database at `dir/apg/.trans/db.lbug` from its
 /// load files: a minimal code graph plus the Agent the plan fixtures assign a
 /// task to. The durable-layer projection is `db_at`'s half; a plan fixture needs
@@ -422,12 +441,7 @@ mod e2e {
 
         // A transient plan with a task, plus an open Feedback reviewing it.
         let path = specs::plan_jsonl_path(&apg_root, "foo");
-        let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "Foo".to_string(),
-                strategy: String::new(),
-            },
+        let records = [
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -449,11 +463,6 @@ mod e2e {
             Record::ModuleModify {
                 from: "foo/plan.phase-01.task-1".to_string(),
                 to: "github.com/x/y".to_string(),
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Contains {
                 from: "foo/plan.phase-01".to_string(),
@@ -797,11 +806,6 @@ mod e2e {
         // A transient plan with one task, seeded into the split store (a plan
         // target's filing sha reads the store, not the companion).
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "Foo".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -823,11 +827,6 @@ mod e2e {
             Record::ModuleModify {
                 from: "foo/plan.phase-01.task-1".to_string(),
                 to: "github.com/x/y".to_string(),
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Contains {
                 from: "foo/plan.phase-01".to_string(),
@@ -1119,7 +1118,7 @@ mod e2e {
                 loaded.iter().any(|r| matches!(
                     r,
                     Record::Task { fqn, title: t, status, .. }
-                        if fqn == task && t == title && status == "pending"
+                        if fqn == task && t == title && status == "planned"
                 )),
                 "task {task} must load from the store with its definition"
             );
@@ -1166,6 +1165,7 @@ mod e2e {
 
         // A store rewrite — a second task added to phase 1 through `apg plan
         // add` — leaves the companion byte-identical and repeats no record.
+        author_component(&apg_root, "implementer");
         let companion_bytes = std::fs::read(&companion).unwrap();
         let added = spawn_apg(
             &[
@@ -1179,6 +1179,8 @@ mod e2e {
                 "T1b",
                 "--assigned-to",
                 "agent.implementer",
+                "--implements",
+                "solution.component.implementer",
             ],
             &wt,
         );
@@ -1299,6 +1301,13 @@ mod e2e {
             revision,
             "the recorded revision must be the one the phase's records derive"
         );
+        // `plan done` admits only a `started` task, so start it first.
+        let started = spawn_apg(&["plan", "start", "foo", "foo/plan.phase-02.task-1"], &wt);
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
         let done = spawn_apg(&["plan", "done", "foo", "foo/plan.phase-02.task-1"], &wt);
         assert!(
             done.status.success(),
@@ -1344,9 +1353,22 @@ mod e2e {
         );
 
         // A task-definition edit moves the revision: the recorded review is
-        // stale, while the companion stays untouched by the store write.
+        // stale, while the companion stays untouched by the store write. The
+        // fixture's seeded task carries no stored implements edge, so the
+        // update names the authored Component — a task implements exactly one.
         let retitled = spawn_apg(
-            &["plan", "update", "foo", "task", "2", "1", "--title", "T2b"],
+            &[
+                "plan",
+                "update",
+                "foo",
+                "task",
+                "2",
+                "1",
+                "--title",
+                "T2b",
+                "--implements",
+                "solution.component.implementer",
+            ],
             &wt,
         );
         assert!(
@@ -1378,7 +1400,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git); run via cargo test-e2e"]
     fn review_add_routes_to_transient_mirrors_and_never_commits() {
         // Transience enforcement (SPEC §5): a review of a durable layer node,
-        // a code node, and a plan node each lands its Feedback + Reviews
+        // a code node, and a plan task each lands its Feedback + Reviews
         // halves under `apg/.trans/` — the tier mirror of the attached node
         // (requirements/implementation) or the plan store — never in
         // `apg/specs/`/`apg/notes/`, never polluting the committed node file,
@@ -1410,11 +1432,6 @@ mod e2e {
         // split store a plan target's filing sha reads.
         let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "Foo".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -1436,11 +1453,6 @@ mod e2e {
             Record::ModuleModify {
                 from: "foo/plan.phase-01.task-1".to_string(),
                 to: "github.com/x/y".to_string(),
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Contains {
                 from: "foo/plan.phase-01".to_string(),
@@ -1627,22 +1639,6 @@ mod e2e {
         let (apg_root, repo, wt) = fixture("all-tiers");
         let head_before = repo.head_sha();
         let branch_head_before = wt_head(&wt);
-
-        // Seed the plan store (the realistic project shape — a plan exists
-        // before any review) so the shared feedback namespace starts at
-        // `feedback-1` (the task-1 fixture does the same).
-        let plan_path = specs::plan_jsonl_path(&apg_root, "foo");
-        artifacts::write_jsonl_and_reingest(
-            &apg_root,
-            &plan_path,
-            "foo",
-            &[Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "Foo".to_string(),
-                strategy: String::new(),
-            }],
-        )
-        .unwrap();
 
         // One review per untested tier mirror (the fixture DB carries one
         // durable node per file-backed tier).
@@ -2136,11 +2132,6 @@ mod e2e {
         testutil::touch_db(&apg_root);
 
         let records = vec![
-            Record::Plan {
-                fqn: "main/plan".to_string(),
-                title: "Main plan".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "main/plan.phase-01".to_string(),
                 number: 1,
@@ -2149,11 +2140,6 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "main/plan".to_string(),
-                to: "main/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Feedback {
                 fqn: "main/feedback-1".to_string(),
@@ -2189,6 +2175,73 @@ mod e2e {
             out.lines()
                 .any(|l| l == "main/feedback-1,open,,main/plan.phase-01"),
             "main's own branch-local Feedback must be listed with its reviewed target: {out}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// `apg review add <project>/plan` — the bare whole-plan target — attaches
+    /// on a real plan store even though the plan is implicit and has no `Plan`
+    /// node: existence is proved through the store's `PlanPhase`, the item lands
+    /// in the plans-tier companion, and `apg review list` shows the target as
+    /// itself rather than as a removed target.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn review_add_bare_plan_target_attaches_and_lists_as_itself() {
+        use apg::plan_cmd::store::save_store;
+
+        let (apg_root, repo, wt) = plan_fixture("bare-plan");
+        save_store(
+            &apg_root,
+            "foo",
+            &feedback_sha_plan_records("P1", "P2", "T1", "pending"),
+        )
+        .unwrap();
+
+        let added = spawn_apg(&["review", "add", "foo/plan", "--body", "whole plan"], &wt);
+        assert!(
+            added.status.success(),
+            "review add foo/plan must attach on a real store: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+
+        let listed = spawn_apg(&["review", "list"], &wt);
+        assert!(
+            listed.status.success(),
+            "review list must succeed in the project worktree: {}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let out = String::from_utf8(listed.stdout).unwrap();
+        assert!(
+            out.lines().any(|l| l == "foo/feedback-1,open,,foo/plan"),
+            "the bare plan target must list as itself: {out}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// A ghost project's bare `<project>/plan` target refuses: the plan store
+    /// resolves the named project and requires a `PlanPhase`, so the missing
+    /// project reads as a genuinely absent target naming the target — never as
+    /// a shape accepted without a live plan.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn review_add_ghost_bare_plan_target_refuses_naming_it() {
+        let (_apg_root, repo, wt) = fixture("ghost-bare-plan");
+
+        let out = spawn_apg(&["review", "add", "ghost/plan", "--body", "x"], &wt);
+        assert!(
+            !out.status.success(),
+            "a ghost project's bare plan target must refuse"
+        );
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            msg.contains("ghost/plan"),
+            "the refusal must name the target: {msg}"
+        );
+        assert!(
+            msg.contains("does not exist in the graph"),
+            "the refusal must be the absent-target one: {msg}"
         );
 
         testutil::remove(&repo);
@@ -2295,11 +2348,6 @@ mod e2e {
         // no `--project`.
         let path = specs::plan_jsonl_path(&apg_root, "foo");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "Foo".to_string(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -2321,11 +2369,6 @@ mod e2e {
             Record::ModuleModify {
                 from: "foo/plan.phase-01.task-1".to_string(),
                 to: "github.com/x/y".to_string(),
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: layers::NodeProperties::default(),
             },
             Record::Contains {
                 from: "foo/plan.phase-01".to_string(),

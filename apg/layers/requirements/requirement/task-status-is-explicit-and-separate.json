@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "task-status-is-explicit-and-separate",
+  "body": "A task's status is `planned`, `started`, `done`, or `cancelled`, moves only from `planned` to `started` or `cancelled` and from `started` to `done` or `cancelled`, and lives apart from the task definition.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

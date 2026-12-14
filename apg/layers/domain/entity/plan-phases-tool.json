@@ -2,14 +2,14 @@
   "layer": "domain",
   "type": "entity",
   "name": "plan-phases-tool",
-  "body": "The suite tool that reports plan-phase health for one project — phases lacking tasks, phases done under review, gate cycles, and requirement satisfaction — scoped to the current project and branch.",
+  "body": "A plan's phase-health report for one project branch: each phase's review state and derived stage, its completed and total task counts, and findings of a phase with no tasks, of tasks done under unresolved review, and of a Gates cycle.",
   "properties": {
     "kind": "entity"
   },
   "out": [
     {
       "kind": "contains",
-      "target": "domain.value.project-requirement-scope",
+      "target": "domain.value.phase-health-row",
       "properties": {}
     }
   ],

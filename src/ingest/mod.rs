@@ -1411,20 +1411,6 @@ fn ingest_records(
                     },
                     None,
                 ),
-                Record::Plan {
-                    fqn,
-                    title,
-                    strategy,
-                } => insert_node(
-                    &mut graph,
-                    fqn,
-                    Node {
-                        title: Some(title),
-                        strategy: opt(strategy),
-                        ..spec_node(NodeKind::Plan)
-                    },
-                    None,
-                ),
                 Record::PlanPhase {
                     fqn,
                     number,
@@ -2314,7 +2300,7 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
     // Drop edges whose endpoints do not exist (dangling ids, blacklisted nodes).
     // Containment is a strict tree: the code pairs (Language→Module,
     // Module→Module, Module→File, File→Struct, File→Function, Struct→Struct,
-    // Struct→Function), the plan pairs (Plan→PlanPhase, PlanPhase→Task), the
+    // Struct→Function), the plan pair (PlanPhase→Task), the
     // requirement decomposition (Requirement→Requirement), the domain
     // ownership pairs (Group→Group/Entity/Service, Entity→Value), and the
     // solution hierarchy (System→Container→Component) (SPEC §7, R2, R21).

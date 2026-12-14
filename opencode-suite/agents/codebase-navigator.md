@@ -636,13 +636,13 @@ resolved file, and continues the rebase or merge non-interactively — the resol
 - **Implementation flow**: the owning implementer implements; you run scans and coordinate. The
   branch graph's staleness guard refuses every plan/review mutation unless the recorded HEAD
   matches the working tree, so run **one task per session**:
-  1. **Dispatch the one task** — its `assigned-to` Agent works, runs its done-gates,
-     **commits**, and returns; it does not mark done after committing (the commit makes the
-     recorded HEAD lag).
+  1. **Dispatch the one task** — its `assigned-to` Agent first runs `apg_plan_start` on its
+     task (planned→started), then works, runs its done-gates, **commits** and returns; it does
+     not mark done after committing (the commit makes the recorded HEAD lag).
   2. **Quick verify** (not a review): the commit touched the expected path(s)/FQN(s), the tree
      is clean, and the target resolves — or is still pending for a `creates`.
   3. **Scan** the worktree so the recorded HEAD catches up to the commit.
-  4. **Resume that same session, only to mark done** (`apg_plan_done`/`apg_plan_undone`), then
+  4. **Resume that same session, only to mark done** (`apg_plan_done`) after the rescan, then
      end it. This is the **only** permitted resume — the bounded same-dispatch hand-back above,
      never a general licence to reuse a session.
   A **target-less** task (a spike, a gate, a file-level aggregate) that writes nothing and

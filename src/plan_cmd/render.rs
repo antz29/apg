@@ -6,6 +6,7 @@ use crate::schema::Record;
 use crate::specs;
 
 use super::envelope::{load_plan, project_apg_root, require_apg_root};
+use super::store::task_status_or_planned;
 
 /// `apg plan render <project> [--out <path>|-]` — PLAN.md-style markdown with
 /// the phase table and each phase's tasks as a checkable list. The named
@@ -214,7 +215,11 @@ pub(crate) fn render_phase_tasks_checked(records: &[Record], pfqn: &str) -> anyh
                     _ => None,
                 })
                 .unwrap_or_default();
-            let check = if status == "done" { "[x]" } else { "[ ]" };
+            let check = if task_status_or_planned(&status) == "done" {
+                "[x]"
+            } else {
+                "[ ]"
+            };
             out.push_str(&format!("- {check} `{t}` — {title}\n"));
             let dest = records.iter().find_map(|r| match r {
                 Record::Target { from, to } if from == &t => Some(to.as_str()),

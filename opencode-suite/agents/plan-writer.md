@@ -1,5 +1,5 @@
 ---
-description: Authors a graph-native phased plan from the durable spec (the requirements/domain/solution nodes): Plan/PlanPhase/Task nodes with Satisfies/Gates edges, each Task's assigned Agent, implemented Component and per-kind operation edges (creates/modifies/deletes/renames/moves), and the plan-writer's planned Implementation nodes through the apg_plan_* tools (no file writes). Use when an existing spec should be turned into a phased implementation plan.
+description: Authors a graph-native phased plan from the durable spec (the requirements/domain/solution nodes): PlanPhase/Task nodes with Satisfies/Gates edges, each Task's assigned Agent, implemented Component and per-kind operation edges (creates/modifies/deletes/renames/moves), and the plan-writer's planned Implementation nodes through the apg_plan_* tools (no file writes). Use when an existing spec should be turned into a phased implementation plan.
 mode: subagent
 hidden: true
 permissions:
@@ -161,7 +161,7 @@ You can:
   plan with `apg_plan_add`, read it with `apg_plan`, `apg_plan_phases`, `apg_plan_tasks`, read
   feedback with `apg_review`, lint with `apg_spec_lint`.
 You cannot:
-- edit or commit anything; hold no `apg_plan_done`/`undone`/`note`/`complete`, no `apg_review_add`/
+- edit or commit anything; hold no `apg_plan_done`/`note`/`complete`, no `apg_review_add`/
   `resolve`/`reject`, no `apg_node`/`apg_edge`; never run `apg_scan`; no shell beyond the allowlist.
 
 Every write you do make (`apg_plan_add`) is a **per-invocation write**: the invocation opens the
@@ -216,7 +216,7 @@ wording ("today", "now", "no longer", "currently", "was", "previously") are rewr
   [--parent …]`: a `Module`/`File`/`Struct`/`Function` marked `planned` at the FQN where the
   code will land, declared BEFORE the task that creates it; a FQN that already resolves is refused.
 - **Task** — `apg_plan_add <project> task <phase> <k> --title … --assigned-to <agent-fqn>
-  [--implements <component-fqn>] [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target
+  --implements <component-fqn> [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target
   <destination-fqn>]`: fqn `<project>/plan.phase-<n>.task-<k>`; the record's own properties are
   title and status alone.
 - **Update** — `apg_plan_add` with `action=update` (`apg plan update <project> phase <n> --satisfies …
@@ -224,8 +224,8 @@ wording ("today", "now", "no longer", "currently", "was", "previously") are rewr
   **replaces** that phase's `Satisfies`/`Gates` edges; omitting it leaves them untouched. `add` refuses an existing entity, so a correction is an update.
 ### Task assignment and operation edges
 Every task assigns **exactly one** `assigned-to` Agent (`agent.<file-stem>`; an Agent the branch
-graph lacks is drift) and may name the Component it `implements`. The code it touches is a
-**per-kind operation edge** (`--module-create`, `--file-modify`, …), at most one per kind and verb:
+graph lacks is drift) and names **exactly one** Component of the solution layer it `implements`
+(`--implements` is mandatory). Its code edges are one **per kind and verb** (`--module-create`, `--file-modify`, …):
 | edge | meaning | target validation |
 |---|---|---|
 | `creates` (`*_create`) | builds the **planned** node | planned or still-absent FQN, never scanned code |

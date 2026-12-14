@@ -17,7 +17,7 @@ use super::{
 /// `apg plan update <project> phase <n> [--title …] [--deliverable …]
 /// [--prereq <n>]* [--satisfies <req>]*` /
 /// `apg plan update <project> task <phase> <k> [--title …]
-/// [--assigned-to <agent-fqn>] [--implements <component-fqn>]
+/// [--assigned-to <agent-fqn>] --implements <component-fqn>
 /// [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target …]` /
 /// `apg plan update <project> planned <fqn> [--kind …] [--name …] [--parent …]`.
 ///
@@ -35,8 +35,10 @@ use super::{
 /// the planned arm repoints the parent `Contains` edge. Every arm refuses an
 /// absent target. On the task arm a supplied
 /// `--assigned-to`/`--implements`/operation flag set replaces that edge
-/// dimension (an omitted one leaves the existing edges untouched); a
-/// renames/moves operation edge takes its destination from `--target`.
+/// dimension (an omitted one leaves the existing edges untouched); a task
+/// always names exactly one `implements` Component, so an update may neither
+/// clear nor empty it. A renames/moves operation edge takes its destination
+/// from `--target`.
 /// `apg plan link` is retired: its bridge set-semantics live here (`phase` +
 /// `--satisfies`/`--prereq`).
 pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
@@ -85,14 +87,21 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
                 p.positional.get(3).and_then(|s| s.parse::<u32>().ok()),
             ) else {
                 anyhow::bail!(
-                    "usage: apg plan update <project> task <phase> <k> [--title …] [--assigned-to <agent-fqn>] [--implements <component-fqn>] [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target <destination-fqn>]"
+                    "usage: apg plan update <project> task <phase> <k> [--title …] [--assigned-to <agent-fqn>] --implements <component-fqn> [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target <destination-fqn>]"
                 );
             };
             // An omitted dimension leaves its edge set untouched; a supplied
             // one replaces it (an empty operation set is a target-less
             // activity).
             let assigned = p.has("assigned-to").then(|| p.all("assigned-to"));
-            let implements = p.get("implements");
+            let implements = p.all("implements");
+            if implements.len() > 1 {
+                anyhow::bail!(
+                    "a task implements exactly one Component — pass --implements <component-fqn> once (got {})",
+                    implements.len()
+                );
+            }
+            let implements = implements.into_iter().next();
             let operations = task_operations_supplied(&p)
                 .then(|| parse_task_operations(&p))
                 .transpose()?;
@@ -230,7 +239,9 @@ pub fn plan_update_phase_at(
 /// target-less activity, an omitted slice leaves the edges untouched). Every
 /// effective dimension is re-validated exactly as `add` does — see
 /// [`validate_task_assignment`] and [`validate_task_operations`] — so an update
-/// can never introduce a dangling assignment or an invalid operation. An absent
+/// can never introduce a dangling assignment or an invalid operation, and the
+/// effective `implements` Component must name exactly one solution Component
+/// (a cleared or empty value is refused before any mutation). An absent
 /// task is refused before any mutation.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_update_task_at(
@@ -295,12 +306,10 @@ pub fn plan_update_task_at(
     }
     if let Some(component) = implements {
         records.retain(|r| !matches!(r, Record::Implements { from, .. } if from == &fqn));
-        if !component.is_empty() {
-            records.push(Record::Implements {
-                from: fqn.clone(),
-                to: component.to_string(),
-            });
-        }
+        records.push(Record::Implements {
+            from: fqn.clone(),
+            to: component.to_string(),
+        });
     }
     if let Some(operations) = operations {
         records.retain(|r| {
@@ -512,8 +521,7 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
     let companion = specs::plan_jsonl_path(apg_root, project);
     fn plan_family(r: &Record) -> Option<&str> {
         match r {
-            Record::Plan { fqn, .. }
-            | Record::PlanPhase { fqn, .. }
+            Record::PlanPhase { fqn, .. }
             | Record::Task { fqn, .. }
             | Record::PlannedNode { fqn, .. } => Some(fqn.as_str()),
             _ => None,
@@ -880,14 +888,21 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                 p.positional.get(3).and_then(|s| s.parse::<u32>().ok()),
             ) else {
                 anyhow::bail!(
-                    "usage: apg plan add <project> task <phase> <k> --title … --assigned-to <agent-fqn> [--implements <component-fqn>] [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target <destination-fqn>]"
+                    "usage: apg plan add <project> task <phase> <k> --title … --assigned-to <agent-fqn> --implements <component-fqn> [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target <destination-fqn>]"
                 );
             };
             let Some(title) = p.get("title") else {
                 anyhow::bail!("task requires --title");
             };
             let assigned = p.all("assigned-to");
-            let implements = p.get("implements");
+            let implements = p.all("implements");
+            if implements.len() > 1 {
+                anyhow::bail!(
+                    "a task implements exactly one Component — pass --implements <component-fqn> once (got {})",
+                    implements.len()
+                );
+            }
+            let implements = implements.into_iter().next();
             let operations = parse_task_operations(&p)?;
             plan_add_task_at(
                 &apg_root,
@@ -987,7 +1002,7 @@ pub fn plan_add_phase_at(
 ///
 /// The Task record stores its title+status alone; the assignment and the
 /// operation ride beside it as the SCHEMA.md task edges: exactly one
-/// `assigned-to` Agent, at most one `implements` Component, and one per-kind
+/// `assigned-to` Agent, exactly one `implements` Component, and one per-kind
 /// operation edge per operation — `creates` → `{kind}_create` to the planned
 /// destination, `modifies` → `{kind}_modify` to the target, which may be a
 /// planned node licensed at verify by an earlier `creates` of the same FQN,
@@ -1031,7 +1046,7 @@ pub fn plan_add_task_at(
     let mut recs = vec![Record::Task {
         fqn: fqn.clone(),
         title: title.to_string(),
-        status: "pending".to_string(),
+        status: "planned".to_string(),
     }];
     for agent in assigned {
         recs.push(Record::AssignedTo {
@@ -1039,7 +1054,7 @@ pub fn plan_add_task_at(
             to: agent.clone(),
         });
     }
-    if let Some(component) = implements.filter(|c| !c.is_empty()) {
+    if let Some(component) = implements {
         recs.push(Record::Implements {
             from: fqn.clone(),
             to: component.to_string(),
@@ -1137,7 +1152,7 @@ pub struct TaskOperation {
 /// Validate a task's assignment: exactly one `assigned-to` Agent (any Agent is
 /// assignable to any task — the roster is not partitioned by role), that Agent
 /// present in the branch graph's Agent roster (the assigned-to drift universe),
-/// and an optional `implements` Component drawn from the solution layer.
+/// and exactly one `implements` Component drawn from the solution layer.
 pub(crate) fn validate_task_assignment(
     assigned: &[String],
     implements: Option<&str>,
@@ -1159,9 +1174,12 @@ pub(crate) fn validate_task_assignment(
             "assigned Agent `{agent}` is drift — it is absent from the branch graph's Agent roster (route the task to the agent-builder)"
         );
     }
-    if let Some(component) = implements
-        && !components.contains(component)
-    {
+    let Some(component) = implements.filter(|c| !c.is_empty()) else {
+        anyhow::bail!(
+            "a task implements exactly one Component — pass --implements <component-fqn>"
+        );
+    };
+    if !components.contains(component) {
         anyhow::bail!("implements target `{component}` is not a Component of the solution layer");
     }
     Ok(())

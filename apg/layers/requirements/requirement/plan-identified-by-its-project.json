@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-identified-by-its-project",
+  "body": "The plan carries no title or strategy, is identified by its project and worktree, and renders a header synthesized from the project name.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.plan-writer-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

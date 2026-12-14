@@ -25,7 +25,7 @@ impl ArtifactDb {
     /// `status = 'planned'`: after a branch scan realizes a planned FQN as real
     /// code there is no PlannedNode row left (the scan replaced it), so a naive
     /// `DETACH DELETE` by FQN would drop the REAL code node and its incident
-    /// edges. Non-Implementation labels (Requirement, Plan, PlanPhase, Task,
+    /// edges. Non-Implementation labels (Requirement, PlanPhase, Task,
     /// Feedback, …) delete by FQN alone — several legitimately carry their own
     /// `status` (`pending`/`done`/`open`/…), which must never be read as the
     /// code planned marker. `UnresolvedTarget`/`Scan` are code-graph nodes,
@@ -375,16 +375,6 @@ fn node_merge(
             ],
             None,
         )),
-        Record::Plan {
-            fqn,
-            title,
-            strategy,
-        } => Some((
-            "Plan",
-            fqn,
-            vec![("title", title.clone()), ("strategy", strategy.clone())],
-            None,
-        )),
         Record::PlanPhase {
             fqn,
             number,
@@ -718,7 +708,6 @@ pub fn node_fqn(r: &Record) -> Option<&str> {
         | Record::PlannedNode { fqn, .. }
         | Record::Note { fqn, .. }
         | Record::Feedback { fqn, .. }
-        | Record::Plan { fqn, .. }
         | Record::PlanPhase { fqn, .. }
         | Record::Task { fqn, .. }
         | Record::Stakeholder { fqn, .. }

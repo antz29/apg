@@ -2,14 +2,9 @@
   "layer": "domain",
   "type": "service",
   "name": "plan-tooling",
-  "body": "The capability that gives each project worktree one implicit plan store of per-phase metadata, per-phase tasks, plan-wide planned nodes and task progress, and reports that plan against the durable spec and the branch's requirements.",
+  "body": "The capability that gives each project worktree one implicit plan store of per-phase metadata, per-phase tasks, plan-wide planned nodes and task progress, and reports that plan against the durable spec and its tasks' implemented Components.",
   "properties": {},
   "out": [
-    {
-      "kind": "driven-by",
-      "target": "requirements.requirement.plan-phases-project-scoping",
-      "properties": {}
-    },
     {
       "kind": "driven-by",
       "target": "requirements.requirement.task-assigned-to-names-a-scanned-agent",
@@ -68,6 +63,21 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.plan-store-file-set",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-identified-by-its-project",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-task-implements-a-component",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.task-status-is-explicit-and-separate",
       "properties": {}
     }
   ],

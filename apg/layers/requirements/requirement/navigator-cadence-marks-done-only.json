@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "navigator-cadence-marks-done-only",
-  "body": "The navigator's per-task mark-done resume names the plan-done and plan-undone tools alone, and its cadence prose omits every plan-note reference.",
+  "body": "The navigator's per-task mark-done resume names the task-status verb alone, and its cadence prose omits every plan-note reference.",
   "properties": {
     "feature": "spec-model-enforcement"
   },

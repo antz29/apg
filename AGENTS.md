@@ -464,18 +464,20 @@ The project builds a single `apg` binary (package `apg`):
   dependents remain on `rm`), and the plan-level forms refuse — a plan is not
   created or removed, it is implicit. `update` (`phase <n>`/`task <phase> <k>`/
   `planned <fqn>`; edge-preserving, and sets/replaces a phase's
-  `Satisfies`/`Gates` via `--satisfies`/`--prereq`), `done`/`undone`
-  (assertion-only), `note` (task notes — **banned**, see *Plan notes are
+  `Satisfies`/`Gates` via `--satisfies`/`--prereq`), `start`/`done`/`cancel`
+  (task status transitions), `note` (task notes — **banned**, see *Plan notes are
   banned* below), `complete` (milestone-only), `render`, `verify` (the pre-merge
   coherence gate; the binary applies nothing). A task's edge set is set with
   `--assigned-to <agent-fqn>` (exactly one Agent from the branch graph's
-  roster), `--implements <component-fqn>`, and one repeated
-  `--<kind>-<verb> <fqn>` flag per operation (`kind` is
-  module/file/struct/function; `verb` is create/modify/delete/move/rename —
-  `--module-create`, `--function-rename`, …), with
-  `--target <destination-fqn>` supplying a renames/moves destination; `add`
-  requires `--assigned-to`, while `update` takes the same task flags and leaves
-  an omitted dimension unchanged (see *Plans, tasks & feedback*).
+  roster), `--implements <component-fqn>` (exactly one Component, on `add` and
+  on `update` alike), and one repeated `--<kind>-<verb> <fqn>` flag per
+  operation (`kind` is module/file/struct/function; `verb` is
+  create/modify/delete/move/rename — `--module-create`, `--function-rename`,
+  …), with `--target <destination-fqn>` supplying a renames/moves destination;
+  `add` requires both `--assigned-to` and `--implements`, and `update` takes the
+  same task flags and leaves an omitted dimension unchanged except the effective
+  `implements` Component, which must still name exactly one — an absent, empty
+  or cleared value is refused (see *Plans, tasks & feedback*).
 - `apg project <sub> …` — project contexts (worktrees, git2-operated), resolved
   through the main checkout's binary-owned project registry
   (`<main>/apg/.trans/projects.db`):
@@ -577,7 +579,7 @@ machine-readable follow-up advice), `apg_node` / `apg_edge` (durable
 node-file add/update/rm mutations), `apg_spec_lint` (deterministic durable-spec
 lint), `apg_plan_add`
 (the plan add/update/rm
-authoring surface), `apg_plan` (+ phases/tasks/verify/done/undone/note/complete/
+authoring surface), `apg_plan` (+ phases/tasks/verify/start/done/cancel/note/complete/
 render), `apg_review` (+ add/action/resolve/reject), the backlog queue's
 `apg_backlog` (board/list) plus `apg_backlog_add` / `apg_backlog_move` /
 `apg_backlog_update` / `apg_backlog_rm` / `apg_backlog_promote` / `apg_backlog_complete`, `apg_context`
@@ -1357,8 +1359,8 @@ The workspace has a LadybugDB graph database at `apg/.trans/db.lbug` containing 
   `Service`, `System`, `Container` (`kind` app/service/db/queue),
   `Component`, `Person`, `Role` (the `solution.role` type; `applies-to`
   container|component|both), `Constraint` (prose; tier-scoped — its layer
-  is its scope, it names no node), `Note`. Transient labels: `Plan`,
-  `PlanPhase`, `Task` (title/status — see *Plans, tasks & feedback*),
+  is its scope, it names no node), `Note`. Transient labels: `PlanPhase`,
+  `Task` (title/status — see *Plans, tasks & feedback*),
   `Feedback` (body/status/disposition). The four Implementation kinds may
   carry `status: planned` for not-yet-built code (see "Planned Implementation
   nodes" below).
@@ -1455,7 +1457,7 @@ asserted by the binary.
 ### Plans, tasks & feedback (transient)
 
 - `Task {fqn, title, status}` carries `title` and `status` as its own
-  properties; its model is edges: exactly one `assigned-to` Agent, an optional
+  properties; its model is edges: exactly one `assigned-to` Agent, exactly one
   `implements` Component, and its per-kind operation edges —
   `creates`/`modifies`/`deletes`/`renames`/`moves`, each rendered
   `module_`/`file_`/`struct_`/`function_`-prefixed (`module_create`, …).

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "user",
   "name": "plan-writer-agent",
-  "body": "The distributed plan-writer agent, which authors and revises a project's phased plan through the `apg_plan_add` tool and sets, replaces, and clears each phase's `Satisfies` and `Gates` sets.",
+  "body": "The distributed plan-writer agent, which authors and revises a project's phased plan through the `apg_plan_add` tool, giving each phase its deliverable and tasks and each task its assigned agent, implementing component and operation edges.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,16 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.plan-store-file-set",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-task-implements-a-component",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-identified-by-its-project",
       "properties": {}
     }
   ],

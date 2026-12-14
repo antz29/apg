@@ -115,7 +115,6 @@ pub enum NodeKind {
     Requirement,
     Note,
     Feedback,
-    Plan,
     PlanPhase,
     Task,
     // --- The §3.1 node catalog (apg-projects). ---
@@ -205,13 +204,12 @@ pub struct Node {
     pub sub_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deliverable: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub strategy: Option<String>,
     /// The node's lifecycle status. For the four Implementation node kinds a
     /// `Some("planned")` marks a plan-writer-authored placeholder (the code
     /// does not exist yet; the scanner replaces it on realization); the
-    /// scanner never emits a planned node. Feedback/PlanPhase/Task carry their
-    /// own statuses (open/actioned/resolved, pending/done).
+    /// scanner never emits a planned node. Feedback carries
+    /// open/actioned/resolved, PlanPhase pending/done, and Task
+    /// planned/started/done/cancelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// A PlanPhase's recorded green review state; `None` until the phase is
@@ -268,7 +266,6 @@ impl Default for Node {
             number: None,
             sub_kind: None,
             deliverable: None,
-            strategy: None,
             status: None,
             review_status: None,
             reviewed_revision: None,

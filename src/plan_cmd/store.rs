@@ -75,7 +75,7 @@ pub fn project_store_dir(apg_root_hint: &Path, project: &str) -> anyhow::Result<
 /// `title` fields (carried so the flat merge never blanks a definition) are
 /// ignored.
 ///
-/// A task has at most one line: a task absent from the file reads `pending`,
+/// A task has at most one line: a task absent from the file reads `planned`,
 /// and if an FQN ever repeats the last line wins. A line's meaning is its
 /// status only — editing a task's title never changes it.
 ///
@@ -88,7 +88,7 @@ pub struct ProgressRecord {
 }
 
 /// Folds `progress.jsonl`'s lines into one status per task FQN — last line
-/// wins, so a re-done or re-undone task ends on its final line.
+/// wins, so a task whose status is re-applied ends on its final line.
 ///
 /// A folded map may name an FQN no task record exists for; the store read
 /// ignores such an orphan because it only applies statuses to the `Task`
@@ -101,16 +101,23 @@ pub(crate) fn fold_progress(lines: Vec<ProgressRecord>) -> BTreeMap<String, Stri
     statuses
 }
 
+/// The shared read-side status normaliser: a stored task status that is absent
+/// (the empty string) or the legacy `pending` reads `planned`, and every other
+/// status passes through unchanged.
+pub(crate) fn task_status_or_planned(status: &str) -> &str {
+    match status {
+        "" | "pending" => "planned",
+        other => other,
+    }
+}
+
 /// Writes the folded statuses into the `Task` records, so a task's stored status
 /// is always the fold's value and never the (absent) task-definition copy. A
-/// task with no progress line reads `pending`.
+/// task with no progress line reads `planned`.
 fn apply_progress(records: &mut [Record], statuses: &BTreeMap<String, String>) {
     for record in records {
         if let Record::Task { fqn, status, .. } = record {
-            *status = statuses
-                .get(fqn)
-                .map(String::as_str)
-                .unwrap_or("pending")
+            *status = task_status_or_planned(statuses.get(fqn).map(String::as_str).unwrap_or(""))
                 .to_string();
         }
     }
@@ -124,14 +131,15 @@ fn apply_progress(records: &mut [Record], statuses: &BTreeMap<String, String>) {
 /// phase's `tasks-<n>.jsonl` definitions and the plan-wide `planned.jsonl`.
 /// `progress.jsonl`, when present, is read through [`ProgressRecord`] and
 /// folded into each [`Record::Task`]'s `status`: a task with no progress line
-/// reads `pending`, a progress line naming no task is ignored, and the task's
+/// reads `planned`, a progress line naming no task is ignored, and the task's
 /// stored status is whatever the fold yields (the task file never carries one).
 ///
 /// The plans-tier companion [`specs::plan_jsonl_path`] is appended last and
 /// contributes its `Feedback` records and their `Reviews` edges and **only**
-/// those: a legacy single-file plan's `Plan`/`PlanPhase`/`Task`/`PlannedNode`
-/// records in that file are dropped on read, so a worktree whose only plan is
-/// the legacy file reads as an empty store (no migration, no dual read).
+/// those: a legacy single-file plan's retired `plan` line is skipped by name on
+/// read, and its `PlanPhase`/`Task`/`PlannedNode` records are filtered out, so a
+/// worktree whose only plan is the legacy file reads as an empty store (no
+/// migration, no dual read).
 ///
 /// An absent store directory and an absent companion file are both a successful
 /// (possibly empty) read, never a `no plan` refusal — the empty-store refusal
@@ -215,7 +223,7 @@ fn task_phase(fqn: &str) -> Option<u32> {
 /// - `Phase`/`Satisfies`/`Gates`/`Contains` sourced by a phase FQN → that
 ///   phase's file (so the phase→task containment lives with the phase);
 /// - `Task` → its phase's task file, status emptied, plus a status-bearing
-///   progress record (an unset status reads `pending`);
+///   progress record (an unset status reads `planned`);
 /// - `assigned-to`/`implements`/`target`/per-kind operation records sourced by
 ///   a task FQN → that task's phase's task file;
 /// - `PlannedNode` and any `Contains` targeting a planned FQN → `planned.jsonl`
@@ -223,8 +231,8 @@ fn task_phase(fqn: &str) -> Option<u32> {
 /// - `Feedback`/`Reviews` → the plans-tier companion.
 ///
 /// Dropped, with no store home: `Note`/`Details` (the plan-note ban — a note is
-/// never persisted), `Record::Plan` and a plan-level `Contains` (source
-/// `<project>/plan` — the plan is implicit), and any other record.
+/// never persisted), a plan-level `Contains` (source `<project>/plan` — the
+/// plan is implicit), and any other record.
 pub(crate) fn bucket_records(project: &str, records: &[Record]) -> StoreBuckets {
     let mut buckets = StoreBuckets::default();
     let planned_fqns: BTreeSet<&str> = records
@@ -237,7 +245,7 @@ pub(crate) fn bucket_records(project: &str, records: &[Record]) -> StoreBuckets 
     let plan_fqn = format!("{project}/plan");
     for record in records {
         match record {
-            Record::Plan { .. } | Record::Note { .. } | Record::Details { .. } => {}
+            Record::Note { .. } | Record::Details { .. } => {}
             Record::PlanPhase { number, .. } => {
                 buckets
                     .phases
@@ -257,11 +265,7 @@ pub(crate) fn bucket_records(project: &str, records: &[Record]) -> StoreBuckets 
                 buckets.progress.push(Record::Task {
                     fqn: fqn.clone(),
                     title: title.clone(),
-                    status: if status.is_empty() {
-                        "pending".to_string()
-                    } else {
-                        status.clone()
-                    },
+                    status: task_status_or_planned(status).to_string(),
                 });
             }
             Record::Contains { from, to, .. } => {
@@ -378,22 +382,25 @@ fn bucket_number(path: &Path) -> Option<(bool, u32)> {
 /// byte-identical (its file untouched, never reprojected).
 ///
 /// The write is **fail-closed against a legacy plan**: when the plans-tier
-/// companion exists and holds any record that is not `Feedback`/`Reviews`, the
-/// save returns an error naming the companion and the store dir and writes
-/// nothing. [`bucket_records`] gives a legacy `Plan`/`PlanPhase`/`Task`/
-/// `PlannedNode` no companion home and [`bucket_changed`] reads an empty bucket
-/// as "desired state = no file", so without the guard a save would delete (or,
-/// carrying feedback, overwrite) the user's plan. The guard reads the file,
-/// never the in-memory bucket, so both cases refuse; a feedback-only companion
-/// is unaffected.
+/// companion exists and holds a line that is not `Feedback`/`Reviews` — the
+/// retired `plan` line included, which `specs::parse_jsonl_line` skips on
+/// every ordinary read — the save returns an error naming the companion and the
+/// store dir and writes nothing. [`bucket_records`] gives a legacy
+/// `plan`/`PlanPhase`/`Task`/`PlannedNode` no companion home and
+/// [`bucket_changed`] reads an empty bucket as "desired state = no file", so
+/// without the guard a save would delete (or, carrying feedback, overwrite) the
+/// user's plan. The guard reads the file line by line, never the masked
+/// `read_jsonl` result and never the in-memory bucket, so a skipped `plan` line
+/// counts as legacy-plan-present and both cases refuse; a feedback-only
+/// companion is unaffected.
 ///
 /// An emptied bucket is one funnel call with an empty slice, which deletes its
 /// file and detaches its nodes — so a bucket the map no longer has (a phase's
 /// last task removed, or the phase itself) leaves neither its file nor its
 /// graph rows behind. Once the store directory holds no file it is removed
-/// too, so a fully emptied plan leaves no directory behind. `Note`/`Details`,
-/// `Record::Plan` and a plan-level `Contains` have no bucket and are dropped
-/// (see [`bucket_records`]).
+/// too, so a fully emptied plan leaves no directory behind. `Note`/`Details` and
+/// a plan-level `Contains` have no bucket and are dropped (see
+/// [`bucket_records`]).
 pub fn save_store(apg_root_hint: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
     let project_root = super::envelope::project_apg_root(apg_root_hint, project)?;
     let store_dir = project_store_dir(apg_root_hint, project)?;
@@ -402,20 +409,35 @@ pub fn save_store(apg_root_hint: &Path, project: &str, records: &[Record]) -> an
     // Fail closed before any write: the companion may still be an
     // installed-binary plan, and its records have no companion bucket, so an
     // empty bucket would delete it and a feedback-carrying one overwrite it.
-    if companion.exists()
-        && specs::read_jsonl::<Record>(&companion)?
-            .iter()
-            .any(|record| !matches!(record, Record::Feedback { .. } | Record::Reviews { .. }))
-    {
-        anyhow::bail!(
-            "plan write refused: the plans-tier companion `{}` holds a legacy single-file plan, \
-             not plans-tier feedback — the plan store never migrates or deletes a legacy plan. \
-             Migrate its plan into the split store `{}` (`phase-<n>.jsonl`, `tasks-<n>.jsonl`, \
-             `planned.jsonl`, `progress.jsonl`) or delete `{}` explicitly, then retry.",
-            companion.display(),
-            store_dir.display(),
-            companion.display()
-        );
+    // The helper is consulted line by line, not through the masked `read_jsonl`
+    // result: a retired `plan` line (skipped as `None` on every ordinary read)
+    // counts as legacy-plan-present, so the guard never becomes a silent pass.
+    if companion.exists() {
+        let mut legacy = false;
+        for (i, line) in std::fs::read_to_string(&companion)?.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let at = format!("{}:{}", companion.display(), i + 1);
+            if !matches!(
+                specs::parse_jsonl_line::<Record>(line, &at)?,
+                Some(Record::Feedback { .. } | Record::Reviews { .. })
+            ) {
+                legacy = true;
+            }
+        }
+        if legacy {
+            anyhow::bail!(
+                "plan write refused: the plans-tier companion `{}` holds a legacy single-file plan, \
+                 not plans-tier feedback — the plan store never migrates or deletes a legacy plan. \
+                 Migrate its plan into the split store `{}` (`phase-<n>.jsonl`, `tasks-<n>.jsonl`, \
+                 `planned.jsonl`, `progress.jsonl`) or delete `{}` explicitly, then retry.",
+                companion.display(),
+                store_dir.display(),
+                companion.display()
+            );
+        }
     }
 
     let buckets = bucket_records(project, records);

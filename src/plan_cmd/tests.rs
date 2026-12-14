@@ -6,7 +6,9 @@ use crate::testutil::{nf, task_recs};
 /// rendering, edge linking, coverage semantics).
 mod unit {
     use super::*;
-    use crate::plan_cmd::store::{ProgressRecord, bucket_records, fold_progress};
+    use crate::plan_cmd::store::{
+        ProgressRecord, bucket_records, fold_progress, task_status_or_planned,
+    };
     use std::collections::BTreeMap;
 
     /// The whole-branch-delta fixture adapter: with no pre-existing spec the
@@ -130,12 +132,20 @@ mod unit {
         assert_eq!(satisfies, vec!["requirements.requirement.R9"]);
     }
 
-    /// A task's assignment contract: exactly one `assigned-to` Agent, any Agent
-    /// in the branch graph's roster assignable (the roster is not partitioned by
-    /// role), an assigned Agent the roster lacks classified as drift, and an
-    /// `implements` target that must be a Component of the solution layer. Pure
-    /// in-memory: the roster is the `BTreeSet` of `agent.<file-stem>` FQNs the
-    /// branch graph's Agent nodes carry.
+    /// A task's assignment contract: exactly one `assigned-to` Agent and exactly
+    /// one `implements` Component drawn from the solution layer. Any Agent in
+    /// the branch graph's roster is assignable (the roster is not partitioned by
+    /// role), and an assigned Agent the roster lacks is classified as drift.
+    ///
+    /// The validator takes the already-narrowed effective Component as an
+    /// `Option<&str>`, so "none" (`None`) and "empty" (`Some("")`) are the two
+    /// zero-Component shapes it refuses; a second Component cannot reach it
+    /// because the CLI wrappers refuse a repeated `--implements` before the
+    /// effective value is narrowed.
+    ///
+    /// Pure in-memory: the roster is the `BTreeSet` of `agent.<file-stem>` FQNs
+    /// the branch graph's Agent nodes carry, the components the solution
+    /// layer's Component FQNs.
     #[test]
     fn task_assignment_validation() {
         let roster: BTreeSet<String> = [
@@ -143,59 +153,66 @@ mod unit {
             "agent.reviewer".to_string(),
         ]
         .into();
-        let components: BTreeSet<String> = ["solution.component.app".to_string()].into();
+        let components: BTreeSet<String> = [
+            "solution.component.app".to_string(),
+            "solution.component.other".to_string(),
+        ]
+        .into();
         let assign = |agent: &str| vec![agent.to_string()];
+        let app = Some("solution.component.app");
 
-        // Exactly one assigned-to Agent, and it must name an Agent FQN.
-        assert!(
+        // The accepted shape: one roster Agent beside one solution Component.
+        validate_task_assignment(&assign("agent.implementer"), app, &roster, &components).unwrap();
+
+        // No implements Component is refused — every task names exactly one.
+        let err =
             validate_task_assignment(&assign("agent.implementer"), None, &roster, &components)
-                .is_ok()
-        );
-        assert!(validate_task_assignment(&[], None, &roster, &components).is_err());
-        assert!(validate_task_assignment(&assign(""), None, &roster, &components).is_err());
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("exactly one Component"), "{err}");
+
+        // An empty Component FQN is refused too — it names no Component.
+        let err =
+            validate_task_assignment(&assign("agent.implementer"), Some(""), &roster, &components)
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("exactly one Component"), "{err}");
+
+        // A Component outside the solution layer is refused.
+        let err = validate_task_assignment(
+            &assign("agent.implementer"),
+            Some("solution.component.ghost"),
+            &roster,
+            &components,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("is not a Component"), "{err}");
+
+        // Any roster Agent is assignable to any task.
+        validate_task_assignment(&assign("agent.reviewer"), app, &roster, &components).unwrap();
+
+        // Exactly one assigned-to Agent: none, empty and two are refused.
+        assert!(validate_task_assignment(&[], app, &roster, &components).is_err());
+        assert!(validate_task_assignment(&assign(""), app, &roster, &components).is_err());
         assert!(
             validate_task_assignment(
                 &[
                     "agent.implementer".to_string(),
                     "agent.reviewer".to_string()
                 ],
-                None,
+                app,
                 &roster,
                 &components
             )
             .is_err()
-        );
-
-        // Any Agent is assignable to any task.
-        assert!(
-            validate_task_assignment(&assign("agent.reviewer"), None, &roster, &components).is_ok()
         );
 
         // An assigned Agent absent from the branch graph's Agent roster is drift.
-        let err = validate_task_assignment(&assign("agent.ghost"), None, &roster, &components)
+        let err = validate_task_assignment(&assign("agent.ghost"), app, &roster, &components)
             .unwrap_err()
             .to_string();
         assert!(err.contains("drift"), "{err}");
-
-        // The implements target must be a Component of the solution layer.
-        assert!(
-            validate_task_assignment(
-                &assign("agent.implementer"),
-                Some("solution.component.app"),
-                &roster,
-                &components
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_task_assignment(
-                &assign("agent.implementer"),
-                Some("solution.component.ghost"),
-                &roster,
-                &components
-            )
-            .is_err()
-        );
     }
 
     /// A task's operation contract (SPEC §5): an empty edge set is a valid
@@ -416,8 +433,8 @@ mod unit {
 
     /// The phase section's review/stage lines read the phase's recorded green
     /// review (its status and short revision), its task statuses and its
-    /// outstanding (not `resolved`) feedback: a green review with tasks still
-    /// pending is at `implement`, while every task done is at
+    /// outstanding (not `resolved`) feedback: a green review with tasks not yet
+    /// done is at `implement`, while every task done is at
     /// `implementation review`. Only unresolved feedback is counted.
     #[test]
     fn render_phase_tasks_reports_review_state_and_stage_position() {
@@ -428,7 +445,7 @@ mod unit {
         let complete_task = "foo/plan.phase-03.task-1";
         let records = vec![
             // A green review on a content revision; the render shows its short
-            // form. One task is done and one pending, so the stage is
+            // form. One task is done and one planned, so the stage is
             // `implement`.
             Record::PlanPhase {
                 fqn: mixed_phase.into(),
@@ -457,7 +474,7 @@ mod unit {
             Record::Task {
                 fqn: open_task.into(),
                 title: "B".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
             // One outstanding feedback on the phase, one resolved on a task:
             // only the outstanding item is counted.
@@ -552,7 +569,7 @@ mod unit {
             records.push(Record::Task {
                 fqn,
                 title: title.into(),
-                status: "pending".into(),
+                status: "planned".into(),
             });
         }
 
@@ -593,7 +610,7 @@ mod unit {
                 Record::Task {
                     fqn: task_fqn.into(),
                     title: "T".into(),
-                    status: "pending".into(),
+                    status: "planned".into(),
                 },
             ]
         };
@@ -641,7 +658,7 @@ mod unit {
             Record::Task {
                 fqn: task_fqn.into(),
                 title: "T".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
         ];
 
@@ -920,7 +937,7 @@ mod unit {
             let mut recs = vec![Record::Task {
                 fqn: fqn.to_string(),
                 title: "T".to_string(),
-                status: "pending".to_string(),
+                status: "planned".to_string(),
             }];
             let op = match verb {
                 "modifies" => Some(Record::StructModify {
@@ -1322,7 +1339,7 @@ mod unit {
         let task = |phase: u32, k: u32| Record::Task {
             fqn: task_fqn(phase, k),
             title: "T".into(),
-            status: "pending".into(),
+            status: "planned".into(),
         };
         let creates = |phase: u32, k: u32| Record::FunctionCreate {
             from: task_fqn(phase, k),
@@ -1417,7 +1434,7 @@ mod unit {
             Record::Task {
                 fqn: removed.clone(),
                 title: "T1".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
             Record::Feedback {
                 fqn: "foo/feedback-1".into(),
@@ -1540,7 +1557,7 @@ mod unit {
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
                 title: "T1".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
             Record::FileModify {
                 from: "foo/plan.phase-01.task-1".into(),
@@ -1554,7 +1571,7 @@ mod unit {
             Record::Task {
                 fqn: "foo/plan.phase-02.task-1".into(),
                 title: "T2".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
         ]
     }
@@ -1719,7 +1736,7 @@ mod unit {
         );
 
         // Both transition directions leave the revision identical.
-        for status in ["done", "pending"] {
+        for status in ["done", "cancelled"] {
             let mut records = base.clone();
             if let Record::Task { status: s, .. } = &mut records[t1] {
                 *s = status.into();
@@ -1758,7 +1775,7 @@ mod unit {
             Record::Task {
                 fqn: "foo/plan.phase-03.task-1".into(),
                 title: "T3".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
         ]);
         assert_eq!(phase_review_revision(&with_third, 1), rev);
@@ -1893,11 +1910,11 @@ mod unit {
     fn progress_record_serializes_exact_keys() {
         let rec = ProgressRecord {
             fqn: "foo/plan.phase-01.task-1".into(),
-            status: "pending".into(),
+            status: "planned".into(),
         };
         assert_eq!(
             serde_json::to_string(&rec).unwrap(),
-            r#"{"fqn":"foo/plan.phase-01.task-1","status":"pending"}"#
+            r#"{"fqn":"foo/plan.phase-01.task-1","status":"planned"}"#
         );
     }
 
@@ -1919,13 +1936,13 @@ mod unit {
     }
 
     /// Folding progress lines keeps the last line per FQN, and a task with no
-    /// line stays absent (the store reads it as `pending`).
+    /// line stays absent (the store reads it as `planned`).
     #[test]
     fn progress_record_fold_is_last_wins_per_fqn() {
         let statuses = fold_progress(vec![
             ProgressRecord {
                 fqn: "foo/plan.phase-01.task-1".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
             ProgressRecord {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -1939,21 +1956,99 @@ mod unit {
         assert!(!statuses.contains_key("foo/plan.phase-01.task-2"));
     }
 
+    /// The four-status task matrix admits exactly the four legal moves —
+    /// `planned`→`started`, `planned`→`cancelled`, `started`→`done` and
+    /// `started`→`cancelled` — and refuses every other pair, both terminal
+    /// statuses included, so an unknown or retired status is no legal source.
+    #[test]
+    fn task_status_transition_matrix_admits_only_the_four_legal_moves() {
+        let statuses = ["planned", "started", "done", "cancelled"];
+        let allowed = [
+            ("planned", "started"),
+            ("planned", "cancelled"),
+            ("started", "done"),
+            ("started", "cancelled"),
+        ];
+        for from in statuses {
+            for to in statuses {
+                assert_eq!(
+                    task_status_transition_allowed(from, to),
+                    allowed.contains(&(from, to)),
+                    "{from}→{to}"
+                );
+            }
+        }
+        // The retired `pending` and an absent status are neither source nor
+        // destination of a legal move.
+        assert!(!task_status_transition_allowed("pending", "started"));
+        assert!(!task_status_transition_allowed("", "started"));
+    }
+
+    /// The read-side normaliser maps a task with no stored status (the empty
+    /// string) and the legacy stored `pending` to `planned`, passing every live
+    /// status through unchanged.
+    #[test]
+    fn task_status_or_planned_reads_unset_and_legacy_pending_as_planned() {
+        assert_eq!(task_status_or_planned(""), "planned");
+        assert_eq!(task_status_or_planned("pending"), "planned");
+        assert_eq!(task_status_or_planned("planned"), "planned");
+        assert_eq!(task_status_or_planned("started"), "started");
+        assert_eq!(task_status_or_planned("done"), "done");
+        assert_eq!(task_status_or_planned("cancelled"), "cancelled");
+    }
+
+    /// The task render reads a status through the shared normaliser, so a
+    /// record carrying no status (the empty string) and a task stored `planned`
+    /// both render as not-done, while a `done` task ticks its box.
+    #[test]
+    fn render_phase_tasks_renders_a_planned_status_without_done_check() {
+        let phase = "foo/plan.phase-01";
+        let mut records = vec![Record::PlanPhase {
+            fqn: phase.into(),
+            number: 1,
+            title: "P".into(),
+            deliverable: "D".into(),
+            status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
+        for (k, status) in [(1, ""), (2, "planned"), (3, "done")] {
+            let fqn = format!("{phase}.task-{k}");
+            records.push(Record::Contains {
+                from: phase.into(),
+                to: fqn.clone(),
+                properties: NodeProperties::default(),
+            });
+            records.push(Record::Task {
+                fqn,
+                title: format!("T{k}"),
+                status: status.into(),
+            });
+        }
+        let out = render_phase_tasks(&records, phase);
+        assert!(
+            out.contains("- [ ] `foo/plan.phase-01.task-1` — T1"),
+            "{out}"
+        );
+        assert!(
+            out.contains("- [ ] `foo/plan.phase-01.task-2` — T2"),
+            "{out}"
+        );
+        assert!(
+            out.contains("- [x] `foo/plan.phase-01.task-3` — T3"),
+            "{out}"
+        );
+    }
+
     /// The store write splits a flat record set by owning file: a phase's
     /// metadata and edges, a task's definition and edges (status emptied) plus
     /// its progress line, the plan-wide planned bucket, and the companion's
-    /// feedback — while a note, the plan record and a plan-level `Contains`
-    /// have no store home.
+    /// feedback — while a note and a plan-level `Contains` have no store home.
     #[test]
     fn bucket_records_splits_the_store_and_drops_notes_and_plan_level_records() {
         let phase = "foo/plan.phase-01";
         let task = "foo/plan.phase-01.task-2";
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "P".into(),
-                strategy: "S".into(),
-            },
             Record::PlanPhase {
                 fqn: phase.into(),
                 number: 1,

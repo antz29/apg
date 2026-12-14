@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "render-normalises-status-only-for-done",
+  "body": "`render_phase_tasks_checked` normalises a task's status through `task_status_or_planned` but compares the result only against `done`, so an unset or legacy `pending` status renders `[ ]` exactly as `planned` does, and `phase_review_and_counts` still counts done from the raw status. The normalisation is therefore load-bearing only for the checkbox. Upgrade when a second status marker is rendered, or when the done count must agree with the checkbox under a stored legacy status.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.render.render_phase_tasks_checked",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

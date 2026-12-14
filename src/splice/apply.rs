@@ -74,7 +74,7 @@ use super::seed::{SeededDb, cell, cypher_escape, query_rows};
 // ## Authored/transient seed assumption
 //
 // The seed already holds the CURRENT authored/transient tables (Requirement/
-// Entity/Note/Constraint/Plan/PlanPhase/Task/Feedback and their rels) by
+// Entity/Note/Constraint/PlanPhase/Task/Feedback and their rels) by
 // write-through: every durable/transient mutation synchronously projects into
 // `db.lbug`. The splice writes no authored row — `graph` carries the ingested
 // authored/transient records only so the seed-equivalence digest can judge them

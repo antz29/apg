@@ -2754,8 +2754,8 @@ mod e2e {
     /// `domain.constraint.db-splice-equivalence`, enumerated, with the authored
     /// and transient tiers populated: the seed's authored identity is read from
     /// the DATABASE (`PreviousScan`'s capture), the previous DB and the
-    /// assembled graph carry the SAME Stakeholder/Requirement/Plan/PlanPhase/
-    /// Task/Note rows and the `Requires`/`Contains`/`Details` edges they
+    /// assembled graph carry the SAME Stakeholder/Requirement/PlanPhase/Task/
+    /// Note rows and the `Requires`/`Contains`/`Details` edges they
     /// author, and the spliced DB's reused tables agree with a full rebuild of
     /// the same assembled graph on EVERY authored, transient and code table —
     /// so the seed path's database read leaves no table behind.
@@ -2769,8 +2769,8 @@ mod e2e {
         let c = "/x/c.go".to_string();
 
         // The same authored/transient rows on both sides: a Stakeholder and a
-        // Requirement joined by `requires`, a Plan ⊃ PlanPhase ⊃ Task
-        // `Contains` chain, and a Note whose `details` edge names real code.
+        // Requirement joined by `requires`, a PlanPhase ⊃ Task `Contains`
+        // chain, and a Note whose `details` edge names real code.
         let authored_rows = |g: &mut Graph| {
             g.nodes.insert(
                 "requirements.stakeholder.alice".into(),
@@ -2797,15 +2797,6 @@ mod e2e {
             ));
 
             g.nodes.insert(
-                "plans.plan.demo".into(),
-                Node {
-                    kind: NodeKind::Plan,
-                    title: Some("Demo".into()),
-                    strategy: Some("the strategy".into()),
-                    ..Node::default()
-                },
-            );
-            g.nodes.insert(
                 "plans.plan.demo.phase-01".into(),
                 Node {
                     kind: NodeKind::PlanPhase,
@@ -2825,8 +2816,6 @@ mod e2e {
                     ..Node::default()
                 },
             );
-            g.contains
-                .insert(("plans.plan.demo".into(), "plans.plan.demo.phase-01".into()));
             g.contains.insert((
                 "plans.plan.demo.phase-01".into(),
                 "plans.plan.demo.phase-01.task-1".into(),
@@ -2896,14 +2885,7 @@ mod e2e {
         // Prove the authored/transient half is NON-VACUOUS: the seed path must
         // reuse these populated tables, or the whole-map equality above says
         // nothing about them.
-        for label in [
-            "Stakeholder",
-            "Requirement",
-            "Plan",
-            "PlanPhase",
-            "Task",
-            "Note",
-        ] {
+        for label in ["Stakeholder", "Requirement", "PlanPhase", "Task", "Note"] {
             assert!(
                 spliced_counts.get(label).is_some_and(|&n| n > 0),
                 "the oracle must enumerate the populated {label} node table: {spliced_counts:?}"
@@ -4003,6 +3985,25 @@ mod e2e {
 
         run(&repo.root, &["init", "."]);
         repo.commit_all("apg init");
+        // The tasks' mandatory `implements` Component: a real solution-layer
+        // node committed before the main scan, so the branch graph and the
+        // worktree layer tree carry it from the start (the authoring core reads
+        // `read_existing_nodes`). Its `implemented-by` edges are added after the
+        // tasks, once the planned FQNs exist to carry them.
+        repo.write(
+            "apg/layers/solution/component/incident-edges.json",
+            &serde_json::to_string_pretty(&apg::layers::NodeFile {
+                layer: "solution".into(),
+                node_type: "component".into(),
+                name: "incident-edges".into(),
+                body: String::new(),
+                properties: Default::default(),
+                out: Vec::new(),
+                in_edges: Vec::new(),
+            })
+            .unwrap(),
+        );
+        repo.commit_all("author the implements Component");
         // Main's full scan includes the `agent` stream so the branch graph
         // carries the Agent roster a task assignment resolves against.
         let main_scan = run(&repo.root, &["scan", "."]);
@@ -4073,6 +4074,8 @@ mod e2e {
                 format!("{kind} incident edge"),
                 "--assigned-to".into(),
                 "agent.implementer".into(),
+                "--implements".into(),
+                COMPONENT_FQN.into(),
                 create,
                 fqn.into(),
                 rename,
@@ -4084,9 +4087,9 @@ mod e2e {
         }
 
         // --- Author the durable incident families against the same planned
-        // FQNs: a Component `implemented-by` each kind and a Note `details`
-        // each kind, projected through the same reingest seam the write-through
-        // path uses.
+        // FQNs: the committed Component gains an `implemented-by` edge to each
+        // kind, and a Note carries `details` to each kind; both are projected
+        // through the same reingest seam the write-through path uses.
         let solution = apg::layers::NodeFile {
             layer: "solution".into(),
             node_type: "component".into(),
@@ -4103,6 +4106,24 @@ mod e2e {
                 .collect(),
             in_edges: Vec::new(),
         };
+        let solution_path = apg::layers::node_file_path(
+            &apg_root,
+            apg::layers::Layer::Solution,
+            &solution.node_type,
+            &solution.name,
+        );
+        std::fs::write(
+            &solution_path,
+            serde_json::to_string_pretty(&solution).unwrap(),
+        )
+        .unwrap();
+        let mut layer_files = vec![
+            solution_path
+                .strip_prefix(&wt)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ];
         let note = apg::layers::NodeFile {
             layer: "implementation".into(),
             node_type: "note".into(),
@@ -4119,21 +4140,21 @@ mod e2e {
                 .collect(),
             in_edges: Vec::new(),
         };
-        let mut layer_files = Vec::new();
-        for (layer, node) in [
-            (apg::layers::Layer::Solution, &solution),
-            (apg::layers::Layer::Implementation, &note),
-        ] {
-            let path = apg::layers::node_file_path(&apg_root, layer, &node.node_type, &node.name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, serde_json::to_string_pretty(node).unwrap()).unwrap();
-            layer_files.push(
-                path.strip_prefix(&wt)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
+        let note_path = apg::layers::node_file_path(
+            &apg_root,
+            apg::layers::Layer::Implementation,
+            &note.node_type,
+            &note.name,
+        );
+        std::fs::create_dir_all(note_path.parent().unwrap()).unwrap();
+        std::fs::write(&note_path, serde_json::to_string_pretty(&note).unwrap()).unwrap();
+        layer_files.push(
+            note_path
+                .strip_prefix(&wt)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
         let planned: BTreeSet<String> = [MODULE_FQN, FILE_FQN, STRUCT_FQN, FUNCTION_FQN]
             .iter()
             .map(|s| (*s).to_string())
@@ -4485,6 +4506,25 @@ mod e2e {
 
         run(&repo.root, &["init", "."]);
         repo.commit_all("apg init");
+        // The task's mandatory `implements` Component: a real solution-layer
+        // node committed before the main scan, so the branch graph and the
+        // worktree layer tree carry it from the start (the authoring core reads
+        // `read_existing_nodes`). Its `implemented-by` edge is added after the
+        // task, once the planned FQN exists to carry it.
+        repo.write(
+            "apg/layers/solution/component/still-planned-ghost.json",
+            &serde_json::to_string_pretty(&apg::layers::NodeFile {
+                layer: "solution".into(),
+                node_type: "component".into(),
+                name: "still-planned-ghost".into(),
+                body: String::new(),
+                properties: Default::default(),
+                out: Vec::new(),
+                in_edges: Vec::new(),
+            })
+            .unwrap(),
+        );
+        repo.commit_all("author the implements Component");
         // Main's full scan includes the `agent` stream so the branch graph
         // carries the Agent roster a task assignment resolves against.
         let main_scan = run(&repo.root, &["scan", "."]);
@@ -4542,7 +4582,8 @@ mod e2e {
             run(&wt, &args.iter().map(String::as_str).collect::<Vec<_>>());
         }
         // The task operation family: one `module_create` on the still-planned
-        // Module, assigned to the scratch roster's sole Agent.
+        // Module, assigned to the scratch roster's sole Agent and implementing
+        // the Component authored above.
         run(
             &wt,
             &[
@@ -4556,14 +4597,17 @@ mod e2e {
                 "the ghost module stays planned",
                 "--assigned-to",
                 "agent.implementer",
+                "--implements",
+                COMPONENT_FQN,
                 "--module-create",
                 GHOST_MODULE,
             ],
         );
 
-        // --- Author the durable incident families against the same FQN: a
-        // Component `implemented-by` and a Note `details`, projected through
-        // the same reingest seam the write-through path uses.
+        // --- Author the durable incident families against the same FQN: the
+        // committed Component gains an `implemented-by` edge and a Note carries
+        // `details`, both projected through the same reingest seam the
+        // write-through path uses.
         let solution = apg::layers::NodeFile {
             layer: "solution".into(),
             node_type: "component".into(),
@@ -4577,6 +4621,24 @@ mod e2e {
             }],
             in_edges: Vec::new(),
         };
+        let solution_path = apg::layers::node_file_path(
+            &apg_root,
+            apg::layers::Layer::Solution,
+            &solution.node_type,
+            &solution.name,
+        );
+        std::fs::write(
+            &solution_path,
+            serde_json::to_string_pretty(&solution).unwrap(),
+        )
+        .unwrap();
+        let mut layer_files = vec![
+            solution_path
+                .strip_prefix(&wt)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ];
         let note = apg::layers::NodeFile {
             layer: "implementation".into(),
             node_type: "note".into(),
@@ -4590,21 +4652,21 @@ mod e2e {
             }],
             in_edges: Vec::new(),
         };
-        let mut layer_files = Vec::new();
-        for (layer, node) in [
-            (apg::layers::Layer::Solution, &solution),
-            (apg::layers::Layer::Implementation, &note),
-        ] {
-            let path = apg::layers::node_file_path(&apg_root, layer, &node.node_type, &node.name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, serde_json::to_string_pretty(node).unwrap()).unwrap();
-            layer_files.push(
-                path.strip_prefix(&wt)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
-        }
+        let note_path = apg::layers::node_file_path(
+            &apg_root,
+            apg::layers::Layer::Implementation,
+            &note.node_type,
+            &note.name,
+        );
+        std::fs::create_dir_all(note_path.parent().unwrap()).unwrap();
+        std::fs::write(&note_path, serde_json::to_string_pretty(&note).unwrap()).unwrap();
+        layer_files.push(
+            note_path
+                .strip_prefix(&wt)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
         let planned: BTreeSet<String> =
             [GHOST_MODULE, GHOST_FILE_A, GHOST_FILE_B, LANDING_FUNCTION]
                 .iter()
@@ -6373,11 +6435,6 @@ mod e2e {
         // The branch-local plan store (gitignored, so not part of the git delta
         // between the two scans): one task assigned to the fixture's agent.
         let plan_records = [
-            Record::Plan {
-                fqn: "delta-authored/plan".into(),
-                title: "Delta plan".into(),
-                strategy: "s".into(),
-            },
             Record::PlanPhase {
                 fqn: "delta-authored/plan.phase-01".into(),
                 number: 1,
@@ -6386,11 +6443,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "delta-authored/plan".into(),
-                to: "delta-authored/plan.phase-01".into(),
-                properties: NodeProperties::default(),
             },
             Record::Task {
                 fqn: TASK.into(),
@@ -6691,7 +6743,7 @@ mod e2e {
         }
 
         /// The authored/transient rows both sides carry: a `Service` driven by a
-        /// `Requirement`, and a `Plan` ⊃ `PlanPhase` ⊃ `Task` chain whose `Task`
+        /// `Requirement`, and a `PlanPhase` ⊃ `Task` chain whose `Task`
         /// is assigned to the tier-4 `Agent`.
         fn authored(g: &mut Graph) {
             g.nodes.insert(
@@ -6718,15 +6770,6 @@ mod e2e {
                 "requirements.requirement.req".into(),
             ));
             g.nodes.insert(
-                "delta-graph/plan".into(),
-                Node {
-                    kind: NodeKind::Plan,
-                    title: Some("Delta plan".into()),
-                    strategy: Some("the strategy".into()),
-                    ..Node::default()
-                },
-            );
-            g.nodes.insert(
                 "delta-graph/plan.phase-01".into(),
                 Node {
                     kind: NodeKind::PlanPhase,
@@ -6747,10 +6790,6 @@ mod e2e {
                     ..Node::default()
                 },
             );
-            g.contains.insert((
-                "delta-graph/plan".into(),
-                "delta-graph/plan.phase-01".into(),
-            ));
             g.contains
                 .insert(("delta-graph/plan.phase-01".into(), task.into()));
             g.assigned_to
@@ -6972,7 +7011,6 @@ mod e2e {
             "NODE:Scan:",
             "NODE:Requirement:",
             "NODE:Service:",
-            "NODE:Plan:",
             "NODE:PlanPhase:",
             "NODE:Task:",
             "REL:Contains:",
@@ -7398,11 +7436,6 @@ mod e2e {
         // between the two scans): one task assigned to the definition the delta
         // deletes.
         let plan_records = [
-            Record::Plan {
-                fqn: "deleted-agent/plan".into(),
-                title: "Deleted agent plan".into(),
-                strategy: "s".into(),
-            },
             Record::PlanPhase {
                 fqn: "deleted-agent/plan.phase-01".into(),
                 number: 1,
@@ -7411,11 +7444,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "deleted-agent/plan".into(),
-                to: "deleted-agent/plan.phase-01".into(),
-                properties: NodeProperties::default(),
             },
             Record::Task {
                 fqn: TASK.into(),
@@ -8345,11 +8373,6 @@ mod e2e {
         // between the scans): two Agent-assigned tasks, a real-code `modify`, a
         // planned `create`, and one `implements` onto the Component.
         let plan_records = [
-            Record::Plan {
-                fqn: "adf/plan".into(),
-                title: "Authored-digest fallback".into(),
-                strategy: "s".into(),
-            },
             Record::PlanPhase {
                 fqn: "adf/plan.phase-01".into(),
                 number: 1,
@@ -8359,15 +8382,10 @@ mod e2e {
                 review_status: None,
                 reviewed_revision: None,
             },
-            Record::Contains {
-                from: "adf/plan".into(),
-                to: "adf/plan.phase-01".into(),
-                properties: NodeProperties::default(),
-            },
             Record::Task {
                 fqn: TASK1.into(),
                 title: "Reproduce".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
             Record::Contains {
                 from: "adf/plan.phase-01".into(),
@@ -8377,7 +8395,7 @@ mod e2e {
             Record::Task {
                 fqn: TASK2.into(),
                 title: "Verify".into(),
-                status: "pending".into(),
+                status: "planned".into(),
             },
             Record::Contains {
                 from: "adf/plan.phase-01".into(),
@@ -8429,7 +8447,9 @@ mod e2e {
             "the cold scan has no seed to splice: {cold_log}"
         );
 
-        // (2) The plan mutation the last scan never saw (the bug's step 1).
+        // (2) The plan mutation the last scan never saw (the bug's step 1): a
+        // task moves `planned` → `started` → `done`.
+        let _ = apg_cli(&wt, &home_s, &["plan", "start", PROJECT, TASK1]);
         let _ = apg_cli(&wt, &home_s, &["plan", "done", PROJECT, TASK1]);
         let done_status: Vec<serde_json::Value> = query_json(
             &wt,
@@ -8493,13 +8513,6 @@ mod e2e {
         let mut tree_plan_rows: BTreeSet<String> = BTreeSet::new();
         for record in apg::plan_cmd::store::load_store(&apg_root, PROJECT).expect("plan store") {
             match record {
-                Record::Plan {
-                    fqn,
-                    title,
-                    strategy,
-                } => {
-                    tree_plan_rows.insert(format!("N:Plan:{fqn}|{title}|{strategy}"));
-                }
                 Record::PlanPhase {
                     fqn,
                     number,
@@ -8520,11 +8533,7 @@ mod e2e {
         }
         let published_plan_rows: BTreeSet<String> = fallback_rows
             .iter()
-            .filter(|row| {
-                row.starts_with("N:Plan:")
-                    || row.starts_with("N:PlanPhase:")
-                    || row.starts_with("N:Task:")
-            })
+            .filter(|row| row.starts_with("N:PlanPhase:") || row.starts_with("N:Task:"))
             .cloned()
             .collect();
         let transient_diverging = row_diff(
@@ -8613,6 +8622,7 @@ mod e2e {
         );
 
         // End-to-end: the worktree stays mutable — a real plan mutation lands.
+        let _ = apg_cli(&wt, &home_s, &["plan", "start", PROJECT, TASK2]);
         let _ = apg_cli(&wt, &home_s, &["plan", "done", PROJECT, TASK2]);
 
         let _ = std::fs::remove_dir_all(&repo.root);
@@ -8705,11 +8715,6 @@ mod e2e {
         // two Agent-assigned tasks, a real-code `modify`, a planned `create`,
         // and one `implements` onto the Component.
         let plan_records = [
-            Record::Plan {
-                fqn: "adfm/plan".into(),
-                title: "Authored-digest matrix".into(),
-                strategy: "s".into(),
-            },
             Record::PlanPhase {
                 fqn: "adfm/plan.phase-01".into(),
                 number: 1,
@@ -8718,11 +8723,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "adfm/plan".into(),
-                to: "adfm/plan.phase-01".into(),
-                properties: NodeProperties::default(),
             },
             Record::Task {
                 fqn: TASK1.into(),

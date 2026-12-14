@@ -54,7 +54,6 @@ mod unit {
             r#"{"type":"planned_node","fqn":"github.com/foundry/flow.Store","kind":"struct","name":"Store","parent":"github.com/foundry/flow"}"#,
             r#"{"type":"note","fqn":"workitem-timer/note-1","body":"Prose","kind":"background"}"#,
             r#"{"type":"feedback","fqn":"workitem-timer/feedback-1","body":"Split R1","status":"open"}"#,
-            r#"{"type":"plan","fqn":"workitem-timer/plan","title":"Plan","strategy":"Layer-first"}"#,
             r#"{"type":"plan_phase","fqn":"workitem-timer/plan.phase-01","number":1,"title":"P1","deliverable":"Schema"}"#,
             r#"{"type":"task","fqn":"workitem-timer/plan.phase-01.task-1","title":"Add RootStore","status":"pending"}"#,
         ];
@@ -92,7 +91,7 @@ mod unit {
         // A task persists its title and status alone: the Agent it is assigned
         // to, the Component it implements and the code it touches are the
         // SCHEMA.md task edges below, not task properties.
-        let r = parse(lines[6]);
+        let r = parse(lines[5]);
         match &r {
             Record::Task { fqn, title, status } => {
                 assert_eq!(fqn, "workitem-timer/plan.phase-01.task-1");
@@ -102,7 +101,7 @@ mod unit {
             other => panic!("expected task, got {other:?}"),
         }
         let wire = serde_json::to_string(&r).unwrap();
-        assert_eq!(wire, lines[6], "a task serializes title+status alone");
+        assert_eq!(wire, lines[5], "a task serializes title+status alone");
         for retired in ["kind", "tier", "verb", "target", "new_fqn"] {
             assert!(
                 !wire.contains(&format!(r#""{retired}""#)),
@@ -150,6 +149,39 @@ mod unit {
                 "task edge `{wire}` must round-trip its exact wire name"
             );
         }
+
+        // A predecessor-written plan-store line whose `type` is the retired
+        // `plan` kind is skipped by name on read — never returned, so it never
+        // reaches the pure `bucket_records` predicate and is never bucketed or
+        // written — while the neighbouring real `plan_phase` record still
+        // loads and a genuinely unknown `type` still fails loudly naming the
+        // line. No filesystem access: the pure line helper only.
+        let retired_plan = r#"{"type":"plan","fqn":"workitem-timer/plan","title":"Plan","strategy":"Layer-first"}"#;
+        assert!(
+            crate::specs::parse_jsonl_line::<Record>(retired_plan, "line 1")
+                .unwrap()
+                .is_none(),
+            "a retired `plan` line is skipped on read"
+        );
+        assert!(
+            matches!(
+                crate::specs::parse_jsonl_line::<Record>(lines[4], "line 2")
+                    .unwrap()
+                    .expect("the neighbouring plan_phase record still loads"),
+                Record::PlanPhase { ref fqn, .. } if fqn == "workitem-timer/plan.phase-01"
+            ),
+            "the neighbouring PlanPhase must survive the skipped `plan` line"
+        );
+        let err = crate::specs::parse_jsonl_line::<Record>(
+            r#"{"type":"nonsense","fqn":"workitem-timer/nonsense"}"#,
+            "line 3",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.starts_with("line 3: bad record: "),
+            "a genuinely unknown `type` still fails loudly naming the line: {err}"
+        );
     }
 
     #[test]

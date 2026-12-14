@@ -105,10 +105,47 @@ pub fn transient_feedback_path(apg_root: &Path, project: &str, tier: Layer) -> P
         .join(format!("{project}.jsonl"))
 }
 
+/// The plan-store record `type` tags a plan-store JSONL reader skips by name on
+/// read — a kind the [`Record`] enum no longer carries. Only `"plan"` is listed:
+/// a plan-store kind the enum still understands is never skipped, and the
+/// `satisfies` kind joins this const only in the commit that removes
+/// `Record::Satisfies` (plan.phase-04.task-36). This list is plan-store-only:
+/// the scanner spool (one strict `serde_json::from_str::<Record>` per frontend
+/// line) and the durable `apg/layers/**` node tree keep their own strict
+/// readers, so an unknown *frontend* record type still fails loudly.
+const RETIRED_PLAN_RECORD_TYPES: &[&str] = &["plan"];
+
+/// Parses one trimmed, non-empty raw JSONL line into `T`, or `None` when the
+/// line's `type` names a retired plan-store kind ([`RETIRED_PLAN_RECORD_TYPES`]).
+///
+/// The `type` is peeked as a raw `serde_json::Value`, never as a [`Record`]:
+/// [`read_jsonl`] is generic over every `DeserializeOwned` line shape, so only
+/// the line's `type` can decide the skip. A non-skipped line is deserialized
+/// with the caller's `at` context, the same `{at}: bad record: {e}\n{line}`
+/// loud error as before — never silently dropped.
+pub(crate) fn parse_jsonl_line<T: serde::de::DeserializeOwned>(
+    line: &str,
+    at: &str,
+) -> anyhow::Result<Option<T>> {
+    if let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(line)
+        && let Some(serde_json::Value::String(kind)) = fields.get("type")
+        && RETIRED_PLAN_RECORD_TYPES.contains(&kind.as_str())
+    {
+        return Ok(None);
+    }
+    let rec = serde_json::from_str::<T>(line)
+        .map_err(|e| anyhow::anyhow!("{at}: bad record: {e}\n{line}"))?;
+    Ok(Some(rec))
+}
+
 /// Parses one JSONL file into records of `T` — `Record` for the plan/spec
 /// streams, any `DeserializeOwned` type for a typed sidecar file. Empty lines
-/// are skipped; a malformed record fails loudly with its line number (never
-/// silently dropped).
+/// are skipped, and so is any line whose `type` names a retired plan-store
+/// record kind (`RETIRED_PLAN_RECORD_TYPES`, `"plan"` alone), so a
+/// predecessor-written plan store degrades to skipped-by-name on read with no
+/// migration. Every other line is deserialized strictly, and a malformed record
+/// still fails loudly with its file and 1-based line number (never silently
+/// dropped).
 pub fn read_jsonl<T: serde::de::DeserializeOwned>(path: &Path) -> anyhow::Result<Vec<T>> {
     let text = std::fs::read_to_string(path)?;
     let mut out = Vec::new();
@@ -117,10 +154,10 @@ pub fn read_jsonl<T: serde::de::DeserializeOwned>(path: &Path) -> anyhow::Result
         if line.is_empty() {
             continue;
         }
-        let rec = serde_json::from_str::<T>(line).map_err(|e| {
-            anyhow::anyhow!("{}:{}: bad record: {e}\n{line}", path.display(), i + 1)
-        })?;
-        out.push(rec);
+        let at = format!("{}:{}", path.display(), i + 1);
+        if let Some(rec) = parse_jsonl_line::<T>(line, &at)? {
+            out.push(rec);
+        }
     }
     Ok(out)
 }

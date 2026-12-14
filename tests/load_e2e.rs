@@ -448,9 +448,7 @@ mod e2e {
         std::fs::write(
             &plan_path,
             concat!(
-                "{\"type\":\"plan\",\"fqn\":\"task-edge-db/plan\",\"title\":\"Task edges\",\"strategy\":\"fixture\"}\n",
                 "{\"type\":\"plan_phase\",\"fqn\":\"task-edge-db/plan.phase-01\",\"number\":1,\"title\":\"P1\",\"deliverable\":\"D\",\"status\":\"pending\"}\n",
-                "{\"type\":\"contains\",\"from\":\"task-edge-db/plan\",\"to\":\"task-edge-db/plan.phase-01\"}\n",
                 // task-1: modifies live code, implemented by a real Component.
                 "{\"type\":\"task\",\"fqn\":\"task-edge-db/plan.phase-01.task-1\",\"title\":\"Modify live\",\"status\":\"pending\"}\n",
                 "{\"type\":\"assigned-to\",\"from\":\"task-edge-db/plan.phase-01.task-1\",\"to\":\"agent.go-frontend-implementer\"}\n",
@@ -622,9 +620,7 @@ mod e2e {
         std::fs::write(
             &plan_path,
             concat!(
-                "{\"type\":\"plan\",\"fqn\":\"task-verb-db/plan\",\"title\":\"Task edges\",\"strategy\":\"fixture\"}\n",
                 "{\"type\":\"plan_phase\",\"fqn\":\"task-verb-db/plan.phase-01\",\"number\":1,\"title\":\"P1\",\"deliverable\":\"D\",\"status\":\"pending\"}\n",
-                "{\"type\":\"contains\",\"from\":\"task-verb-db/plan\",\"to\":\"task-verb-db/plan.phase-01\"}\n",
                 // task-1: modifies live code.
                 "{\"type\":\"task\",\"fqn\":\"task-verb-db/plan.phase-01.task-1\",\"title\":\"Modify live\",\"status\":\"pending\"}\n",
                 "{\"type\":\"struct_modify\",\"from\":\"task-verb-db/plan.phase-01.task-1\",\"to\":\"go.fixture.mod.Store\"}\n",

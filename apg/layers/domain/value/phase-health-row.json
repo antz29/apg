@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "phase-health-row",
+  "body": "One row of a plan's phase-health report: a phase's review state and derived stage, its completed and total task counts, and its findings.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.plan-phases-tool",
+      "properties": {}
+    }
+  ]
+}

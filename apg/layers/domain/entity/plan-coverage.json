@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "plan-coverage",
-  "body": "The coverage rule of the plan-verify gate: the obligation set is the change-set delta's changed implementation claims, each affected code identity touched by a plan task, with the same delta scoping the requirement gate.",
+  "body": "The coverage rule of the plan-verify gate: the obligation set is the change-set delta's changed implementation claims, each affected code identity touched by a plan task, scoped by the same merge-base delta as the gate.",
   "properties": {
     "kind": "entity"
   },

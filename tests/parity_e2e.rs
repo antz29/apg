@@ -125,23 +125,16 @@ fn seed_durable_spec(repo: &Repo) {
     }
 }
 
-/// Seeds the transient plan store (`.trans/plans/<project>.jsonl`) with a plan
-/// row and its planned-node placeholder at a FQN no source declares — the same
-/// records `apg plan add` / `apg plan add <project> planned` write.
+/// Seeds the transient plan store (`.trans/plans/<project>.jsonl`) with its
+/// planned-node placeholder at a FQN no source declares — the record
+/// `apg plan add <project> planned` writes.
 fn seed_plan(repo: &Repo) {
-    let records = [
-        Record::Plan {
-            fqn: format!("{PLAN_PROJECT}/plan"),
-            title: "Parity".to_string(),
-            strategy: "spec and plan neutrality across scan paths".to_string(),
-        },
-        Record::PlannedNode {
-            fqn: PLANNED_FQN.to_string(),
-            kind: "struct".to_string(),
-            name: "pending".to_string(),
-            parent: String::new(),
-        },
-    ];
+    let records = [Record::PlannedNode {
+        fqn: PLANNED_FQN.to_string(),
+        kind: "struct".to_string(),
+        name: "pending".to_string(),
+        parent: String::new(),
+    }];
     let path = apg::specs::plan_jsonl_path(&repo.apg_root(), PLAN_PROJECT);
     apg::specs::write_jsonl(&path, &records)
         .unwrap_or_else(|e| panic!("write plan store {}: {e:#}", path.display()));

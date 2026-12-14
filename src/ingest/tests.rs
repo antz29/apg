@@ -1814,7 +1814,6 @@ mod unit {
             ("solution.component.ingestor", NodeKind::Component),
             ("global.constraint.lazy", NodeKind::Constraint),
             ("implementation.note.scan-speed", NodeKind::Note),
-            ("demo", NodeKind::Plan),
             ("demo/plan.phase-01", NodeKind::PlanPhase),
             ("demo/plan.phase-01.task-1", NodeKind::Task),
             ("demo/feedback-1", NodeKind::Feedback),

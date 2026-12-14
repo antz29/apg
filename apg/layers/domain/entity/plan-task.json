@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "plan-task",
-  "body": "One unit of plan work: the record whose title is its definition and whose status is a progress record, bound to one Agent by assigned-to, one Component by implements, and the code it touches by per-kind operation edges.",
+  "body": "One unit of plan work: a title-only definition, a `planned`/`started`/`done`/`cancelled` status in the progress record, one Agent by assigned-to, one Component by implements, and the code it touches by per-kind operation edges.",
   "properties": {
     "kind": "entity"
   },

@@ -1285,7 +1285,7 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// R18/§5: `.trans` plans (Plan/PlanPhase/Task/PlannedNode) and feedback
+    /// R18/§5: `.trans` plans (PlanPhase/Task/PlannedNode) and feedback
     /// still ingest through the scan and pair against durable node-file nodes.
     /// The task is a title+status record alone, with its assignment and
     /// operation edge records written beside it (SCHEMA.md's task edges).
@@ -1301,7 +1301,7 @@ mod e2e {
             &repo.apg_root(),
             &[node("requirements", "requirement", "timer")],
         );
-        // The transient side: the plan store (plan/phase/task/planned-node)
+        // The transient side: the plan store (phase/task/planned-node)
         // plus the feedback mirror — a review of the durable requirement
         // lives in `.trans/requirements/foo.jsonl` with both halves (the
         // Feedback record AND its Reviews edge) in `.trans`.
@@ -1311,11 +1311,6 @@ mod e2e {
             .join("plans")
             .join("foo.jsonl");
         let records = vec![
-            Record::Plan {
-                fqn: "foo/plan".to_string(),
-                title: "Foo".to_string(),
-                strategy: "G".to_string(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
@@ -1324,11 +1319,6 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".to_string(),
-                to: "foo/plan.phase-01".to_string(),
-                properties: NodeProperties::default(),
             },
             // The task's own record is title+status alone; its assignment and
             // its `creates` operation edge are the SCHEMA.md task edges
@@ -1385,7 +1375,6 @@ mod e2e {
 
         let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
         for f in [
-            "foo/plan",
             "foo/plan.phase-01",
             "foo/plan.phase-01.task-1",
             "foo/feedback-1",
@@ -1777,11 +1766,6 @@ mod e2e {
         // --- transient sources: plan store + feedback mirror ---
         let plan_path = apg::specs::plan_jsonl_path(&wt_apg, "foo");
         let plan_records = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "Foo".into(),
-                strategy: "S".into(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
                 number: 1,
@@ -1799,16 +1783,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-01".into(),
-                properties: NodeProperties::default(),
-            },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-02".into(),
-                properties: NodeProperties::default(),
             },
             Record::Gates {
                 from: "foo/plan.phase-02".into(),
@@ -1863,11 +1837,10 @@ mod e2e {
             .collect();
 
         // --- db → observed sets, scoped to the metadata labels/tables ---
-        const METADATA_LABELS: [&str; 19] = [
+        const METADATA_LABELS: [&str; 18] = [
             "Requirement",
             "Note",
             "Feedback",
-            "Plan",
             "PlanPhase",
             "Task",
             "Stakeholder",

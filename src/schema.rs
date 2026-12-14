@@ -352,14 +352,6 @@ pub enum Record {
         disposition: String,
     },
 
-    /// `{"type":"plan","fqn":"<project>/plan","title":"...","strategy":"..."}`
-    Plan {
-        fqn: String,
-        title: String,
-        #[serde(default)]
-        strategy: String,
-    },
-
     /// `{"type":"plan_phase","fqn":"<project>/plan.phase-<n>","number":1,"title":"...","deliverable":"...","status":"pending|done"}`
     /// `status` is the durable phase milestone: `pending` until `apg plan
     /// complete` marks the phase `done` (PlanExecution-SPEC.md) — a completed
@@ -384,11 +376,12 @@ pub enum Record {
         reviewed_revision: Option<String>,
     },
 
-    /// `{"type":"task","fqn":"<project>/plan.phase-<n>.task-<k>","title":"...","status":"pending"}`
-    /// A task's own storage is its title+status record; its owning
-    /// classification, the Agent it is assigned to, the Component it
-    /// implements and its operation verbs/targets are the SCHEMA.md task
-    /// edges (`assigned-to`, `implements`, `target` and the per-kind
+    /// `{"type":"task","fqn":"<project>/plan.phase-<n>.task-<k>","title":"...","status":"planned"}`
+    /// A task's status is one of `planned` (the unset default), `started`,
+    /// `done` or `cancelled`; its own storage is its title+status record, while
+    /// its owning classification, the Agent it is assigned to, the Component it
+    /// implements and its operation verbs/targets are the SCHEMA.md task edges
+    /// (`assigned-to`, `implements`, `target` and the per-kind
     /// create/modify/delete/move/rename records).
     Task {
         fqn: String,

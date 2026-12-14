@@ -173,11 +173,6 @@ fn fixture_plan_records(project: &str) -> Vec<Record> {
         reviewed_revision: None,
     };
     vec![
-        Plan {
-            fqn: format!("{project}/plan"),
-            title: "Fixture plan".to_string(),
-            strategy: "e2e".to_string(),
-        },
         phase_record(1, "Phase one"),
         phase_record(2, "Phase two"),
         Satisfies {

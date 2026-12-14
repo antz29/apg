@@ -761,8 +761,9 @@ branch, with no plan-level `apg plan add` create and no plan-level
 `apg plan rm` removal. Feedback lives in the `.trans/<tier>/`
 mirrors (in the tier dir of the attached node). Both die with the branch —
 nothing is committed. A task's own properties are **title** and **status**;
-everything else about it is edges: exactly one **assigned-to** Agent, an
-optional **implements** Component, and its per-kind operation edges —
+everything else about it is edges: exactly one **assigned-to** Agent, exactly
+one **implements** Component (every task names the one Component it
+implements), and its per-kind operation edges —
 `creates` (a planned node), `modifies` (existing code, or a planned node
 licensed at verify by a `creates` of the same FQN in an earlier plan phase),
 `deletes` (existing code only), `renames`/`moves` (the live source, plus a

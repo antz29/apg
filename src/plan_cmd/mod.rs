@@ -52,7 +52,9 @@ pub use verify::*;
 pub(crate) use authoring::{plan_add, plan_rm, plan_update};
 pub(crate) use envelope::{plan_project, require_apg_root};
 pub(crate) use render::plan_render;
-pub(crate) use status::{plan_complete, plan_done, plan_note, plan_review, plan_undone};
+pub(crate) use status::{
+    plan_cancel, plan_complete, plan_done, plan_note, plan_review, plan_start,
+};
 pub(crate) use verify::{plan_verify, spec_has_requirement};
 
 #[cfg(test)]
@@ -73,7 +75,7 @@ use std::collections::BTreeSet;
 pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         anyhow::bail!(
-            "usage: apg plan <add|update|rm> <project> <phase|task|planned> … | apg plan <done|undone|note|complete|review> … | apg plan <render|verify> <project>"
+            "usage: apg plan <add|update|rm> <project> <phase|task|planned> … | apg plan <start|cancel|done|note|complete|review> … | apg plan <render|verify> <project>"
         );
     };
     match sub {
@@ -82,7 +84,7 @@ pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
         // or the worktree's plan store first — an absent context refuses as
         // such, never as `no plan for project …`, a registry refusal or a
         // store read.
-        "add" | "update" | "rm" | "done" | "undone" | "note" | "complete" | "review" => {
+        "add" | "update" | "rm" | "start" | "cancel" | "done" | "note" | "complete" | "review" => {
             let apg_root = require_apg_root()?;
             crate::git::require_project_context(&apg_root)?;
             // The plan is implicit — born with the worktree, one per branch,
@@ -101,8 +103,9 @@ pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
                 "add" => plan_add(&args[1..]),
                 "update" => plan_update(&args[1..]),
                 "rm" => plan_rm(&args[1..]),
+                "start" => plan_start(&args[1..]),
+                "cancel" => plan_cancel(&args[1..]),
                 "done" => plan_done(&args[1..]),
-                "undone" => plan_undone(&args[1..]),
                 "note" => plan_note(&args[1..]),
                 "review" => plan_review(&args[1..]),
                 _ => plan_complete(&args[1..]),

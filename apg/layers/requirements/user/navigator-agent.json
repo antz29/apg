@@ -679,6 +679,11 @@
       "kind": "requires",
       "target": "requirements.requirement.outdated-feedback-blocks-the-gate",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.task-status-is-explicit-and-separate",
+      "properties": {}
     }
   ],
   "in": []

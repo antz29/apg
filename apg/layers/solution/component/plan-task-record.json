@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "plan-task-record",
-  "body": "The transient plan task record: its title-only definition and progress-carried status, the assigned-to, implements, and per-kind operation edges, the markdown list, and the listing's status filter and truncation report.",
+  "body": "The transient plan task record: a title-only definition, a `planned`/`started`/`done`/`cancelled` status carried apart from it, a single assigned-to and implements edge, per-kind operation edges, and the status-filtered listing.",
   "properties": {},
   "out": [
     {

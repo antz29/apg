@@ -104,7 +104,8 @@ export default Plugin.define({
             },
             status: {
               type: "string",
-              description: 'Only tasks in this state: "pending" or "done".',
+              enum: ["planned", "started", "done", "cancelled"],
+              description: 'Only tasks in this state: "planned", "started", "done" or "cancelled".',
             },
             limit: { type: "string", description: "Max rows (default 500)." },
           },

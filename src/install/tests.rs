@@ -1034,11 +1034,11 @@ Patch only.
     /// same tool set: every `apg_*` tool the body invokes has a permission rule
     /// of effect `allow` or `ask` (an `ask` grant counts — `apg_scan` is
     /// deliberately `ask`, with only a `deny` or an absent rule ungranted). The
-    /// forbidden filesystem mutators and the two mark-done assertions the
-    /// resumed implementer owns are excluded. The D18 case (`apg_context`,
-    /// named in the body and granted in the frontmatter) and the seven
-    /// `apg_backlog*` tools are asserted present on both sides so the pin
-    /// cannot pass vacuously.
+    /// forbidden filesystem mutators and the resumed implementer's
+    /// `apg_plan_start`/`apg_plan_done` status assertions are excluded. The D18
+    /// case (`apg_context`, named in the body and granted in the frontmatter)
+    /// and the seven `apg_backlog*` tools are asserted present on both sides so
+    /// the pin cannot pass vacuously.
     #[test]
     fn navigator_template_grants_every_suite_tool_its_instructions_invoke() {
         const NAME: &str = "codebase-navigator.md";
@@ -1106,14 +1106,15 @@ Patch only.
             .collect();
 
         // The tools the navigator deliberately does not hold: the forbidden
-        // filesystem mutators, and the two mark-done assertions that belong to
-        // the resumed implementer (granted in `.opencode/agents/implementer.md`).
+        // filesystem mutators plus the resumed implementer's `apg_plan_start`/
+        // `apg_plan_done` status assertions (granted in
+        // `.opencode/agents/implementer.md`).
         const EXCEPTIONS: [&str; 5] = [
             "apg_rm",
             "apg_mv",
             "apg_cp",
             "apg_plan_done",
-            "apg_plan_undone",
+            "apg_plan_start",
         ];
         for &tool in &invoked {
             if EXCEPTIONS.contains(&tool) {

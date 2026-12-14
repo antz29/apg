@@ -37,11 +37,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.plan-phases-project-scoping",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.planned-node-kind-survives-realization",
       "properties": {}
     },

@@ -157,7 +157,7 @@ pub fn seed_key_matches(seed: Option<&str>, expected: Option<&str>) -> bool {
 
 /// The canonical digest of the assembled graph's **authored/transient** rows —
 /// the layer/plan/feedback node kinds (`Requirement`, `Note`, `Feedback`,
-/// `Plan`, `PlanPhase`, `Task`, `Stakeholder`, `User`, `DomainGroup`, `Entity`,
+/// `PlanPhase`, `Task`, `Stakeholder`, `User`, `DomainGroup`, `Entity`,
 /// `Value`, `Service`, `System`, `Container`, `Component`, `Person`,
 /// `Constraint`) and the edges those nodes author — the identity the seed
 /// equivalence guard ([`seed_checked`]) compares against a seed DB's own
@@ -242,13 +242,6 @@ pub(crate) fn assembled_authored_identity_with_previous(
                 row.push(empty(&node.body));
                 row.push(empty(&node.status));
                 row.push(empty(&node.disposition));
-            }
-            NodeKind::Plan => {
-                row.push("N".into());
-                row.push("Plan".into());
-                row.push(fqn.into());
-                row.push(empty(&node.title));
-                row.push(empty(&node.strategy));
             }
             NodeKind::PlanPhase => {
                 row.push("N".into());
@@ -373,7 +366,6 @@ pub(crate) fn assembled_authored_identity_with_previous(
             NodeKind::Requirement
                 | NodeKind::Note
                 | NodeKind::Feedback
-                | NodeKind::Plan
                 | NodeKind::PlanPhase
                 | NodeKind::Task
                 | NodeKind::Stakeholder
@@ -507,7 +499,7 @@ fn snapshot_code_kind(label: &str) -> Option<NodeKind> {
 ///
 /// Opens `previous` read-only and reproduces, from the DB's own rows, the exact
 /// canonical form [`assembled_authored_identity`] computes from an assembled
-/// [`Graph`]: one row per authored/transient node — the nineteen
+/// [`Graph`]: one row per authored/transient node — the eighteen
 /// layer/plan/feedback tables, whose columns are projected in `create_schema`
 /// order — and one row per edge in the authored/transient rel tables (the
 /// shared code rels plus [`load::tables::TASK_EDGE_TABLES`]) whose SOURCE FQN
@@ -533,11 +525,10 @@ pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
 
     // Every authored/transient node table and its columns in `create_schema`
     // order — the exact table/column vocabulary `build_load_files` writes.
-    let node_tables: [(&str, &[&str]); 19] = [
+    let node_tables: [(&str, &[&str]); 18] = [
         ("Requirement", &["fqn", "id", "title", "body", "feature"]),
         ("Note", &["fqn", "body", "kind"]),
         ("Feedback", &["fqn", "body", "status", "disposition"]),
-        ("Plan", &["fqn", "title", "strategy"]),
         (
             "PlanPhase",
             &[

@@ -1,0 +1,51 @@
+import { Plugin } from "@opencode/plugin"
+import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
+
+type ApgPlanCancelInput = { project: string; task: string }
+
+export default Plugin.define({
+  id: "apg_plan_cancel",
+  async setup(ctx) {
+    await ctx.tool.transform((editor) => {
+      editor.add({
+        name: "apg_plan_cancel",
+        options: { codemode: false },
+        description:
+          "Abandon a plan task: `apg plan cancel <project> <task-fqn>`. Moves a `planned` or `started` task to `cancelled`; every other source status is refused. `cancelled` is terminal.",
+        input: {
+          type: "object",
+          properties: {
+            project: {
+              type: "string",
+              description: "The registered project name (as recorded by `apg project start` / `apg init`). The tool resolves it to that project's worktree.",
+            },
+            task: {
+              type: "string",
+              description:
+                "Task FQN or short id, e.g. <project>/plan.phase-01.task-1 or plan.phase-01.task-1 (required).",
+            },
+          },
+          required: ["project", "task"],
+          additionalProperties: false,
+        },
+        async execute(raw, context) {
+          const input = raw as ApgPlanCancelInput
+          const merged: ToolContext = {
+            agent: context.agent,
+            sessionID: context.sessionID,
+            messageID: context.messageID,
+            id: context.id,
+            location: ctx.location,
+            ancestors: await sessionAncestors(ctx.session, context.sessionID),
+          }
+          merged.projectName = input.project
+          merged.worktree = await resolveProjectWorktree(merged, input.project)
+          const { project, task } = input
+          if (!project || !task) return { content: "Error: project and task are required" }
+          const fqn = task.includes("/") ? task : `${project}/${task}`
+          return { content: await runInProject(merged, ["plan", "cancel", project, fqn]) }
+        },
+      })
+    })
+  },
+})

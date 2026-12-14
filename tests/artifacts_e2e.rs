@@ -106,17 +106,11 @@ fn db_at(dir: &Path) {
     drop(db);
 }
 
-/// The committed baseline records for the `foo` project: a transient plan
-/// with one phase and one healthy note (Details → Plan). The funnel's
-/// durable spec/note halves are gone — it now serves the `.trans` plan/
-/// review writers only.
+/// The committed baseline records for the `foo` project: a transient phase
+/// with one healthy note (Details → code). The funnel's durable spec/note
+/// halves are gone — it now serves the `.trans` plan/review writers only.
 fn baseline_records() -> Vec<Record> {
     vec![
-        Record::Plan {
-            fqn: "foo/plan".into(),
-            title: "Foo".into(),
-            strategy: "G".into(),
-        },
         Record::PlanPhase {
             fqn: "foo/plan.phase-01".into(),
             number: 1,
@@ -126,11 +120,6 @@ fn baseline_records() -> Vec<Record> {
             review_status: None,
             reviewed_revision: None,
         },
-        Record::Contains {
-            from: "foo/plan".into(),
-            to: "foo/plan.phase-01".into(),
-            properties: NodeProperties::default(),
-        },
         Record::Note {
             fqn: "foo/note-1".into(),
             body: "first".into(),
@@ -139,7 +128,7 @@ fn baseline_records() -> Vec<Record> {
         },
         Record::Details {
             from: "foo/note-1".into(),
-            to: "foo/plan".into(),
+            to: "github.com/x/y.Store".into(),
             properties: NodeProperties::default(),
         },
     ]
@@ -549,7 +538,6 @@ mod e2e {
         write_jsonl_and_reingest(&apg_root, &path, "foo", &baseline).unwrap();
         {
             let db = ArtifactDb::open(&apg_root).unwrap();
-            assert!(db.has_node("foo/plan"));
             assert!(db.has_node("foo/note-1"));
             assert_eq!(orphan_notes(&db), 0);
         }
@@ -601,7 +589,7 @@ mod e2e {
         let out = db
             .conn()
             .unwrap()
-            .query("MATCH (:Note {fqn: 'foo/note-1'})-[:Details]->(p:Plan) RETURN count(*)")
+            .query("MATCH (:Note {fqn: 'foo/note-1'})-[:Details]->(:Struct) RETURN count(*)")
             .unwrap()
             .to_string();
         assert!(out.lines().last() == Some("1"), "healthy edge: {out}");
@@ -623,17 +611,16 @@ mod e2e {
         // even though the file did not exist before this call).
         assert_eq!(specs::read_jsonl::<Record>(&path).unwrap(), recs);
         let db = ArtifactDb::open(&apg_root).unwrap();
-        assert!(db.has_node("foo/plan"));
         assert!(db.has_node("foo/plan.phase-01"));
         assert!(db.has_node("foo/note-1"));
         assert_eq!(orphan_notes(&db), 0);
         let out = db
             .conn()
             .unwrap()
-            .query("MATCH (:Note)-[:Details]->(p:Plan) RETURN p.fqn")
+            .query("MATCH (:Note)-[:Details]->(p:Struct) RETURN p.fqn")
             .unwrap()
             .to_string();
-        assert!(out.contains("foo/plan"), "details edge: {out}");
+        assert!(out.contains("github.com/x/y.Store"), "details edge: {out}");
         drop(db);
 
         testutil::remove(&repo);
@@ -652,7 +639,6 @@ mod e2e {
         write_jsonl_and_reingest(&apg_root, &path, "foo", &baseline_records()).unwrap();
         {
             let db = ArtifactDb::open(&apg_root).unwrap();
-            assert!(db.has_node("foo/plan"));
             assert!(db.has_node("foo/note-1"));
         }
 
@@ -665,7 +651,6 @@ mod e2e {
             .collect();
         assert!(leftovers.is_empty(), "temp residue: {leftovers:?}");
         let db = ArtifactDb::open(&apg_root).unwrap();
-        assert!(!db.has_node("foo/plan"), "the plan row must be detached");
         assert!(!db.has_node("foo/plan.phase-01"));
         assert!(!db.has_node("foo/note-1"));
         drop(db);
@@ -913,7 +898,7 @@ mod e2e {
         assert!(loaded.iter().any(|r| matches!(
             r,
             Record::Task { fqn, status, .. }
-                if fqn == "foo/plan.phase-01.task-1" && status == "pending"
+                if fqn == "foo/plan.phase-01.task-1" && status == "planned"
         )));
         assert!(
             !loaded.iter().any(|r| match r {
@@ -978,11 +963,6 @@ mod e2e {
         let path = specs::plan_jsonl_path(&apg_root, "foo");
         let task = "foo/plan.phase-01.task-1".to_string();
         let mut recs = vec![
-            Record::Plan {
-                fqn: "foo/plan".into(),
-                title: "Foo".into(),
-                strategy: String::new(),
-            },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
                 number: 1,
@@ -991,11 +971,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Contains {
-                from: "foo/plan".into(),
-                to: "foo/plan.phase-01".into(),
-                properties: NodeProperties::default(),
             },
             // The durable Component the task's `implements` edge joins — it is
             // part of the record set the merge projects, like the assignment.
@@ -1314,7 +1289,6 @@ mod e2e {
         // The write-through landed in both the durable JSONL and the live DB.
         assert_eq!(specs::read_jsonl::<Record>(&path).unwrap(), recs);
         let db = ArtifactDb::open(&apg_root).unwrap();
-        assert!(db.has_node("foo/plan"));
         assert!(db.has_node("foo/note-1"));
         assert_eq!(orphan_notes(&db), 0);
         drop(db);
@@ -1816,7 +1790,7 @@ mod e2e {
             });
             r.push(Record::Details {
                 from: "foo/note-2".into(),
-                to: "foo/plan".into(),
+                to: "github.com/x/y.Store".into(),
                 properties: NodeProperties::default(),
             });
             r
@@ -1833,7 +1807,7 @@ mod e2e {
             assert_eq!(
                 count(
                     &db.db,
-                    "MATCH (:Note {fqn: 'foo/note-2'})-[:Details]->(:Plan) RETURN count(*)"
+                    "MATCH (:Note {fqn: 'foo/note-2'})-[:Details]->(:Struct) RETURN count(*)"
                 ),
                 1
             );
@@ -1897,7 +1871,7 @@ mod e2e {
             assert_eq!(
                 count(
                     &db.db,
-                    "MATCH (:Note {fqn: 'foo/note-2'})-[:Details]->(:Plan) RETURN count(*)"
+                    "MATCH (:Note {fqn: 'foo/note-2'})-[:Details]->(:Struct) RETURN count(*)"
                 ),
                 1,
                 "remove-then-add must not duplicate the edge"
@@ -1932,7 +1906,7 @@ mod e2e {
         });
         mutated.push(Record::Details {
             from: "foo/note-2".into(),
-            to: "foo/plan".into(),
+            to: "github.com/x/y.Store".into(),
             properties: NodeProperties::default(),
         });
 
@@ -4235,11 +4209,6 @@ mod e2e {
         specs::write_jsonl(
             &plan_path,
             &[
-                Record::Plan {
-                    fqn: "foo/plan".to_string(),
-                    title: "Foo".to_string(),
-                    strategy: "converge".to_string(),
-                },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-01".to_string(),
                     number: 1,
@@ -4257,16 +4226,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-01".to_string(),
-                    properties: NodeProperties::default(),
-                },
-                Record::Contains {
-                    from: "foo/plan".to_string(),
-                    to: "foo/plan.phase-02".to_string(),
-                    properties: NodeProperties::default(),
                 },
                 Record::Satisfies {
                     from: "foo/plan.phase-01".to_string(),

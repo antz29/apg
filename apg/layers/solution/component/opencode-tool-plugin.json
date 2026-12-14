@@ -112,11 +112,6 @@
     },
     {
       "kind": "implemented-by",
-      "target": "opencode-suite/tools/apg_plan_undone.ts",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "opencode-suite/tools/apg_plan_verify.ts",
       "properties": {}
     },

@@ -431,10 +431,10 @@ durable node/edge mutation refuses outside a project worktree.
     as an implementation-layer graph Note. **Do not write the `shortcut:` comment into source.**
   - **Return contract:** end the report to the coordinator with one or two lines stating what was **skipped** or
     not checked, and any **risk** the coordinator must know.
-- **`apg_plan_done` / `apg_plan_undone`** mark plan tasks done as they complete, and reverse that assertion.
-- **Gate ownership.** Name the gate-owning implementer and state the rule in its body: it runs the
-  repo gate and marks a gate task done only on an observed green run; a red gate means the
-  phase is not done.
+- **`apg_plan_start`/`apg_plan_done`**: the implementer starts its own task before working and marks it done when complete; its grant list names every plan verb its cadence invokes,
+  per `solution.constraint.prompt-grants-cover-invoked-suite-tools` (a delegated tool stays ungranted), so no `apg_plan_cancel`; the repo's own `.opencode/agents/**` are out-of-band consumer artifacts regenerated after a release.
+- **Gate ownership.** Name the gate-owning implementer and state the rule in its body: it runs the repo gate
+  and marks a gate task done only on an observed green run; a red gate means the phase is not done.
 - **`apg_review`** is read-only: the implementer never actions Feedback — when it addresses an item it returns a
   claim (fixed/wont-fix) to the coordinator, who performs the shallow claim-vs-change check and then actions it.
 - **git: `add` + `commit` only** — no `push`/`tag` grant (absent verbs are denied by deny-by-default); git runs
@@ -474,7 +474,7 @@ durable node/edge mutation refuses outside a project worktree.
   **source denied** (deny both the root `src/**` and the bare root-relative test form — never a root-relative
   allow).
 - Same grant shape as the implementer — the explicit read-only apg suite enumeration, the plan read tools
-  `apg_plan`/`apg_plan_phases`/`apg_plan_tasks`, `apg_plan_done`/`apg_plan_undone`, read-only `apg_review`,
+  `apg_plan`/`apg_plan_phases`/`apg_plan_tasks`, `apg_plan_start`/`apg_plan_done`, read-only `apg_review`,
   git add+commit, verified gates, **never `apg_plan_render`, never `apg_plan_note`** — including the
   worktree-only rule: every test glob is `apg/.worktrees/*/<glob>` and every deny is worktree-rooted too. Like
   the implementer it never actions Feedback — it returns a claim and the coordinator actions the item.

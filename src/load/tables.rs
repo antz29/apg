@@ -82,9 +82,6 @@ pub fn build_load_files(graph: &Graph, dir: &Path) -> anyhow::Result<()> {
     let mut feedback_body = Vec::new();
     let mut feedback_status = Vec::new();
     let mut feedback_disposition = Vec::new();
-    let mut plan_fqn = Vec::new();
-    let mut plan_title = Vec::new();
-    let mut plan_strategy = Vec::new();
     let mut planphase_fqn = Vec::new();
     let mut planphase_number = Vec::new();
     let mut planphase_title = Vec::new();
@@ -229,11 +226,6 @@ pub fn build_load_files(graph: &Graph, dir: &Path) -> anyhow::Result<()> {
                 feedback_body.push(node.body.clone().unwrap_or_default());
                 feedback_status.push(node.status.clone().unwrap_or_default());
                 feedback_disposition.push(node.disposition.clone().unwrap_or_default());
-            }
-            NodeKind::Plan => {
-                plan_fqn.push(fqn.clone());
-                plan_title.push(node.title.clone().unwrap_or_default());
-                plan_strategy.push(node.strategy.clone().unwrap_or_default());
             }
             NodeKind::PlanPhase => {
                 planphase_fqn.push(fqn.clone());
@@ -451,14 +443,6 @@ pub fn build_load_files(graph: &Graph, dir: &Path) -> anyhow::Result<()> {
             ("body", Col::Str(feedback_body)),
             ("status", Col::Str(feedback_status)),
             ("disposition", Col::Str(feedback_disposition)),
-        ],
-    )?;
-    write_parquet(
-        &dir.join("plan.parquet"),
-        &[
-            ("fqn", Col::Str(plan_fqn)),
-            ("title", Col::Str(plan_title)),
-            ("strategy", Col::Str(plan_strategy)),
         ],
     )?;
     write_parquet(
@@ -999,7 +983,6 @@ fn contains_pairs() -> Vec<(NodeKind, NodeKind)> {
         (File, Function),
         (Struct, Struct),
         (Struct, Function),
-        (Plan, PlanPhase),
         (PlanPhase, Task),
         // New-model §3.3 `contains` rows (apg-projects): the requirement tree
         // (Requirement ⊃ Requirement), the plain-named domain hierarchy
@@ -1074,7 +1057,6 @@ pub(crate) fn spec_rel_pairs() -> Vec<(&'static str, NodeKind, NodeKind)> {
         Struct,
         File,
         Requirement,
-        Plan,
         PlanPhase,
         Task,
         Stakeholder,
@@ -1097,7 +1079,6 @@ pub(crate) fn spec_rel_pairs() -> Vec<(&'static str, NodeKind, NodeKind)> {
         Struct,
         File,
         Requirement,
-        Plan,
         PlanPhase,
         Task,
         Stakeholder,
@@ -1198,7 +1179,6 @@ fn kind_slug(k: NodeKind) -> &'static str {
         NodeKind::Requirement => "requirement",
         NodeKind::Note => "note",
         NodeKind::Feedback => "feedback",
-        NodeKind::Plan => "plan",
         NodeKind::PlanPhase => "plan_phase",
         NodeKind::Task => "task",
         NodeKind::Scan => "scan",
@@ -1277,7 +1257,6 @@ pub fn node_labels() -> &'static [&'static str] {
         "Requirement",
         "Note",
         "Feedback",
-        "Plan",
         "PlanPhase",
         "Task",
         "Stakeholder",
@@ -1320,7 +1299,6 @@ pub fn label_of(k: NodeKind) -> &'static str {
         NodeKind::Requirement => "Requirement",
         NodeKind::Note => "Note",
         NodeKind::Feedback => "Feedback",
-        NodeKind::Plan => "Plan",
         NodeKind::PlanPhase => "PlanPhase",
         NodeKind::Task => "Task",
         NodeKind::Scan => "Scan",
@@ -1383,7 +1361,6 @@ pub fn create_schema(conn: &Connection) -> anyhow::Result<()> {
     conn.query(
         "CREATE NODE TABLE Feedback(fqn STRING PRIMARY KEY, body STRING, status STRING, disposition STRING)",
     )?;
-    conn.query("CREATE NODE TABLE Plan(fqn STRING PRIMARY KEY, title STRING, strategy STRING)")?;
     conn.query(
         "CREATE NODE TABLE PlanPhase(fqn STRING PRIMARY KEY, number INT64, title STRING, deliverable STRING, status STRING, review_status STRING, reviewed_revision STRING)",
     )?;
@@ -1440,7 +1417,7 @@ pub fn create_schema(conn: &Connection) -> anyhow::Result<()> {
     // (`Reviews`/`Gates`/`Satisfies`) and the code-only
     // `UnresolvedCall`/`UnresolvedUse` stay uncolumned.
     conn.query(
-        "CREATE REL TABLE Contains(FROM Language TO Module, FROM Language TO File, FROM Module TO Module, FROM Module TO File, FROM File TO Struct, FROM File TO Function, FROM Struct TO Struct, FROM Struct TO Function, FROM Plan TO PlanPhase, FROM PlanPhase TO Task, FROM Requirement TO Requirement, FROM DomainGroup TO DomainGroup, FROM DomainGroup TO Entity, FROM DomainGroup TO Service, FROM Entity TO Value, FROM System TO Container, FROM Container TO Component, properties STRING)",
+        "CREATE REL TABLE Contains(FROM Language TO Module, FROM Language TO File, FROM Module TO Module, FROM Module TO File, FROM File TO Struct, FROM File TO Function, FROM Struct TO Struct, FROM Struct TO Function, FROM PlanPhase TO Task, FROM Requirement TO Requirement, FROM DomainGroup TO DomainGroup, FROM DomainGroup TO Entity, FROM DomainGroup TO Service, FROM Entity TO Value, FROM System TO Container, FROM Container TO Component, properties STRING)",
     )?;
     conn.query(
         "CREATE REL TABLE Calls(FROM Function TO Function, FROM Service TO Service, FROM Actor TO Service, properties STRING)",
@@ -1455,10 +1432,10 @@ pub fn create_schema(conn: &Connection) -> anyhow::Result<()> {
         "CREATE REL TABLE UnresolvedUse(FROM Function TO UnresolvedTarget, FROM Struct TO UnresolvedTarget)",
     )?;
     conn.query(
-        "CREATE REL TABLE Details(FROM Note TO Module, FROM Note TO Function, FROM Note TO Struct, FROM Note TO File, FROM Note TO Requirement, FROM Note TO Plan, FROM Note TO PlanPhase, FROM Note TO Task, FROM Note TO Stakeholder, FROM Note TO Entity, FROM Note TO System, FROM Note TO Container, FROM Note TO Component, FROM Note TO User, FROM Note TO DomainGroup, FROM Note TO Value, FROM Note TO Service, FROM Note TO Person, FROM Note TO Constraint, properties STRING)",
+        "CREATE REL TABLE Details(FROM Note TO Module, FROM Note TO Function, FROM Note TO Struct, FROM Note TO File, FROM Note TO Requirement, FROM Note TO PlanPhase, FROM Note TO Task, FROM Note TO Stakeholder, FROM Note TO Entity, FROM Note TO System, FROM Note TO Container, FROM Note TO Component, FROM Note TO User, FROM Note TO DomainGroup, FROM Note TO Value, FROM Note TO Service, FROM Note TO Person, FROM Note TO Constraint, properties STRING)",
     )?;
     conn.query(
-        "CREATE REL TABLE Reviews(FROM Feedback TO Module, FROM Feedback TO Function, FROM Feedback TO Struct, FROM Feedback TO File, FROM Feedback TO Requirement, FROM Feedback TO Plan, FROM Feedback TO PlanPhase, FROM Feedback TO Task, FROM Feedback TO Stakeholder, FROM Feedback TO Entity, FROM Feedback TO System, FROM Feedback TO Container, FROM Feedback TO Component, FROM Feedback TO User, FROM Feedback TO DomainGroup, FROM Feedback TO Value, FROM Feedback TO Service, FROM Feedback TO Person, FROM Feedback TO Constraint, FROM Feedback TO Note)",
+        "CREATE REL TABLE Reviews(FROM Feedback TO Module, FROM Feedback TO Function, FROM Feedback TO Struct, FROM Feedback TO File, FROM Feedback TO Requirement, FROM Feedback TO PlanPhase, FROM Feedback TO Task, FROM Feedback TO Stakeholder, FROM Feedback TO Entity, FROM Feedback TO System, FROM Feedback TO Container, FROM Feedback TO Component, FROM Feedback TO User, FROM Feedback TO DomainGroup, FROM Feedback TO Value, FROM Feedback TO Service, FROM Feedback TO Person, FROM Feedback TO Constraint, FROM Feedback TO Note)",
     )?;
     conn.query("CREATE REL TABLE Gates(FROM PlanPhase TO PlanPhase)")?;
     conn.query("CREATE REL TABLE Satisfies(FROM PlanPhase TO Requirement)")?;
@@ -1532,7 +1509,7 @@ pub fn copy_from(conn: &Connection, dir: &Path) -> anyhow::Result<()> {
         conn.query(&stmt)?;
         Ok(())
     };
-    let stmts: [(&str, String); 44] = [
+    let stmts: [(&str, String); 43] = [
         (
             "module.parquet",
             format!(r#"COPY Module FROM "{}""#, p("module.parquet")),
@@ -1583,10 +1560,6 @@ pub fn copy_from(conn: &Connection, dir: &Path) -> anyhow::Result<()> {
         (
             "feedback.parquet",
             format!(r#"COPY Feedback FROM "{}""#, p("feedback.parquet")),
-        ),
-        (
-            "plan.parquet",
-            format!(r#"COPY Plan FROM "{}""#, p("plan.parquet")),
         ),
         (
             "plan_phase.parquet",

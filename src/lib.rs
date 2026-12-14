@@ -101,7 +101,7 @@ USAGE:
                                apg/.trans/db.lbug (found by walking up from
                                cwd); CSV by default, --json for JSON rows
   apg plan <sub> …            The phased execution plan (transient, branch-local):
-                              add/update/rm/done/undone/note/complete/review/render/verify
+                              add/update/rm/start/cancel/done/note/complete/review/render/verify
                               (add <project> creates the plan, then authors
                               phases, tasks, and planned Implementation nodes —
                               module/file/struct/function marked planned at the

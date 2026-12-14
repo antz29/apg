@@ -97,29 +97,26 @@ pub fn write_through(apg_root: &Path, project: &str, records: &[Record]) -> anyh
 }
 
 /// The project a plan record set belongs to — the leading segment of a
-/// plan-qualified FQN (`<project>/plan`, `<project>/plan.phase-<n>`,
-/// `<project>/plan.phase-<n>.task-<k>`, `<project>/feedback-<n>`), not a
-/// plan-level `Plan` record's suffix: the split store never holds one. Any
-/// phase, task or feedback record therefore names the project. Names the
-/// follow-up `update`/`rm` commands in `plan_add_planned_at`'s refusal (that
-/// core takes no separate `project` argument). A planned node's FQN is real
-/// code (`/todo/app.ts`), never project-qualified, so it cannot supply the
+/// plan-qualified FQN (`<project>/plan.phase-<n>`,
+/// `<project>/plan.phase-<n>.task-<k>`, `<project>/feedback-<n>`). Any phase,
+/// task or feedback record therefore names the project. Names the follow-up
+/// `update`/`rm` commands in `plan_add_planned_at`'s refusal (that core takes
+/// no separate `project` argument). A planned node's FQN is real code
+/// (`/todo/app.ts`), never project-qualified, so it cannot supply the
 /// segment; a slice with no qualified record reads `""`.
 pub(crate) fn plan_project(records: &[Record]) -> String {
     records
         .iter()
         .find_map(|r| {
             let fqn = match r {
-                Record::Plan { fqn, .. }
-                | Record::PlanPhase { fqn, .. }
+                Record::PlanPhase { fqn, .. }
                 | Record::Task { fqn, .. }
                 | Record::Feedback { fqn, .. } => fqn,
                 Record::Reviews { from, .. } => from,
                 _ => return None,
             };
             let (project, rest) = fqn.split_once('/')?;
-            let qualified = rest == "plan"
-                || rest.strip_prefix("plan.").is_some_and(|r| !r.is_empty())
+            let qualified = rest.strip_prefix("plan.").is_some_and(|r| !r.is_empty())
                 || rest
                     .strip_prefix("feedback-")
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));

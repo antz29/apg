@@ -954,8 +954,8 @@ type DurableNodeTable = (
 /// (requirements, domain, solution, implementation, global) — with the metadata
 /// columns a node file's `properties` map carries and the serialized-properties
 /// column that carries the full map (including arbitrary keys and an `Entity`'s
-/// `kind`). The transient `.trans` tables (`Feedback`, `Plan`, `PlanPhase`,
-/// `Task`) are not node files and are absent.
+/// `kind`). The transient `.trans` tables (`Feedback`, `PlanPhase`, `Task`) are
+/// not node files and are absent.
 const DURABLE_NODE_TABLES: &[DurableNodeTable] = &[
     (
         "Requirement",
