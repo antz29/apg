@@ -1928,6 +1928,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             // A second phase gated by the first, so the Gates projection
             // `apg_plan_phases` reads for cycle detection has real rows — the
@@ -1940,6 +1941,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             schema::Record::Gates {
                 from: "main/plan.phase-01".to_string(),
@@ -17299,6 +17301,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             schema::Record::Task {
                 fqn: "foo/plan.phase-01.task-9".to_string(),

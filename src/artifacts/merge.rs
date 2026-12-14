@@ -385,6 +385,7 @@ fn node_merge(
             status,
             review_status,
             reviewed_revision,
+            ..
         } => Some((
             "PlanPhase",
             fqn,

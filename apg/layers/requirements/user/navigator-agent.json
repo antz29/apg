@@ -689,6 +689,11 @@
       "kind": "requires",
       "target": "requirements.requirement.phase-completion-is-derived",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.phase-completion-latches",
+      "properties": {}
     }
   ],
   "in": []

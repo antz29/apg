@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "plan-complete-phase-is-immutable",
-  "body": "A complete phase is immutable: the plan store refuses every task add, update, removal and status change on it, and no re-validation returns it to review.",
+  "body": "A complete phase is terminal: the plan store refuses every write to its phase and task records, adding or rejecting Feedback on it is refused, and its recorded completion never returns to incomplete.",
   "properties": {},
   "out": [],
   "in": []

@@ -79,6 +79,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.review-store-survives-a-rebuild",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.completed-phase-feedback-is-frozen",
+      "properties": {}
     }
   ],
   "in": [

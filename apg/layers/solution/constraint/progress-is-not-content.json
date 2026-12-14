@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "constraint",
   "name": "progress-is-not-content",
-  "body": "Task status and the tracked change-set log are inert bookkeeping, so no plan-name content sha folds them and no plan stamp is invalidated by a progress edit or a log append.",
+  "body": "Task status, a phase's completion latch and the tracked change-set log are inert progress bookkeeping, so no plan-name content sha folds them and no plan stamp is invalidated by a status flip, a latch flip, or a log append.",
   "properties": {},
   "out": [],
   "in": []

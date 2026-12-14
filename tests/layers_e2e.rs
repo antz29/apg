@@ -1319,6 +1319,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             // The task's own record is title+status alone; its assignment and
             // its `creates` operation edge are the SCHEMA.md task edges
@@ -1774,6 +1775,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -1783,6 +1785,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Gates {
                 from: "foo/plan.phase-02".into(),

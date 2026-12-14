@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "completed-phase-feedback-is-frozen",
+  "body": "Adding Feedback to a complete phase or its tasks is refused and rejecting a Feedback item there is refused, while resolving or actioning an existing item is allowed.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ]
+}

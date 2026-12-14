@@ -54,6 +54,11 @@
       "kind": "requires",
       "target": "requirements.requirement.outdated-feedback-blocks-the-gate",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.completed-phase-feedback-is-frozen",
+      "properties": {}
     }
   ],
   "in": []

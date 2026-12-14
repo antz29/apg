@@ -6443,6 +6443,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: TASK.into(),
@@ -7444,6 +7445,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: TASK.into(),
@@ -8381,6 +8383,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: TASK1.into(),
@@ -8723,6 +8726,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: TASK1.into(),

@@ -49,6 +49,49 @@ fn bare_plan_project(target: &str) -> Option<&str> {
     (!project.is_empty() && rest == "plan").then_some(project)
 }
 
+/// The plan phase a feedback target concerns: a phase FQN is its own phase, a
+/// task FQN's phase is the FQN minus its `.task-<k>` suffix, and the implicit
+/// plan (a bare `<project>/plan` target) names no single phase. `None` for every
+/// other shape, so only a phase/task target ever reads the plan store.
+fn feedback_target_phase<'a>(target: &'a str, project: &str) -> Option<&'a str> {
+    let phase = target
+        .rsplit_once(".task-")
+        .map_or(target, |(phase, _)| phase);
+    let n = phase.strip_prefix(project)?.strip_prefix("/plan.phase-")?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(phase)
+}
+
+/// Refuse attaching a Feedback item to a latched phase or to one of its tasks:
+/// a phase carrying its stored completion latch is complete (terminal)
+/// (`domain.constraint.plan-complete-phase-is-immutable`), so no new review item
+/// may land on it. The guard is per target phase, so an unlatched phase still
+/// accepts one, and a target outside the plan family is never checked.
+fn refuse_latched_feedback_target(
+    apg_root: &Path,
+    project: &str,
+    target: &str,
+) -> anyhow::Result<()> {
+    let Some(phase_fqn) = feedback_target_phase(target, project) else {
+        return Ok(());
+    };
+    let records = crate::plan_cmd::envelope::load_plan(apg_root, project)?;
+    if records.iter().any(|r| {
+        matches!(
+            r,
+            Record::PlanPhase {
+                fqn,
+                completion: Some(true),
+                ..
+            } if fqn.as_str() == phase_fqn
+        )
+    }) {
+        anyhow::bail!(
+            "review add on `{target}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so no Feedback may be attached to it or its tasks"
+        );
+    }
+    Ok(())
+}
+
 /// The refusal for a target that resolves to no graph node and no live plan:
 /// name the searched project context beside the target, so it reads distinctly
 /// from the project-context refusal, which fires earlier at the CLI.
@@ -197,6 +240,11 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
             None => return Err(absent_review_target(apg_root, target)?),
         }
     };
+
+    // A phase carrying its stored completion latch is terminal
+    // (`domain.constraint.plan-complete-phase-is-immutable`): no review item may
+    // be attached to it or to one of its tasks.
+    refuse_latched_feedback_target(apg_root, &project, target)?;
 
     // File the item against the reviewed target's current content identity: the
     // sha its relevant set folds, resolved through the one shared feedback
@@ -426,6 +474,21 @@ fn set_feedback(
 /// status is immediately queryable by a separate `apg query` process with no
 /// scan. The delta is computed inside the funnel.
 ///
+/// **The latched phase freezes its items**: a reject — which reopens the item —
+/// is refused when the reviewed target is a phase carrying its stored
+/// completion latch or one of its tasks, while a resolve (which clears the
+/// blocking item) and an action (which never clears one) stay allowed. A
+/// resolve of a **plan-family feedback target** (the plan itself or one of its
+/// phases/tasks) then loads that plan store and persists the derived latch
+/// through its one write in the same invocation, so resolving the last
+/// blocking item latches the phase immediately. Whether there is a plan to
+/// latch is read **before** the event append and the mirror write, so no
+/// refusal can land after the resolution is persisted: a plan-family target
+/// whose store holds no phase — the bare `<project>/plan` item a `plan rm …
+/// --force` cascade leaves behind, since it removes only a departing
+/// phase/task/planned target's items — has no phase to latch and writes
+/// nothing to the plan store, while any other target never touches it.
+///
 /// Public so the e2e crates reach it as
 /// `apg::review_cmd::set_feedback_at`.
 pub fn set_feedback_at(
@@ -475,6 +538,31 @@ pub fn set_feedback_at(
             )
         })?;
 
+    // A phase carrying its stored completion latch is complete (terminal)
+    // (`domain.constraint.plan-complete-phase-is-immutable`), so its review
+    // items are frozen: a reject — which reopens the item — is refused, while a
+    // resolve (which clears the item) and an action (which never clears a
+    // blocking one) stay allowed.
+    if status == "open"
+        && let Some(phase_fqn) = feedback_target_phase(&target, project)
+    {
+        let plan = crate::plan_cmd::envelope::load_plan(apg_root, project)?;
+        if plan.iter().any(|r| {
+            matches!(
+                r,
+                Record::PlanPhase {
+                    fqn,
+                    completion: Some(true),
+                    ..
+                } if fqn.as_str() == phase_fqn
+            )
+        }) {
+            anyhow::bail!(
+                "review reject `{fqn}` on `{target}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so its Feedback may no longer be reopened"
+            );
+        }
+    }
+
     // The event names the target's *current* content identity, resolved through
     // the same shared fold `review add` files against. A durable layer node is
     // its own node file; scanned code and a plan target's touched-file set read
@@ -504,6 +592,16 @@ pub fn set_feedback_at(
         };
         relevant_set::feedback_target_sha(&target, apg_root, project, &content, &code_paths)?
     };
+
+    // Whether this resolve must latch its plan's phase is read BEFORE anything
+    // is persisted, so a refusal can never follow the event append: a
+    // plan-family target whose store holds no phase has no phase to latch and
+    // persists nothing.
+    let latches = status == "resolved"
+        && feedback_tier(&target, project) == Layer::Plans
+        && crate::plan_cmd::store::load_store(apg_root, project)?
+            .iter()
+            .any(|record| matches!(record, Record::PlanPhase { .. }));
 
     // Append the transition through the one typed append entry point, then read
     // the item's status back out of the log: the requested verb is only the
@@ -557,6 +655,18 @@ pub fn set_feedback_at(
         anyhow::bail!("feedback `{fqn}` not found");
     }
     artifacts::write_jsonl_and_reingest(apg_root, &file, project, &records)?;
+
+    // A resolve leaves the blocking set, so the phase it reviewed may now
+    // derive complete: the same invocation re-derives the latch by loading the
+    // plan store (the mirror write above is already on disk) and persisting it
+    // through the store's one write. Gated on the pre-write read above, so a
+    // plan-family target with no phase — and any other target — never touches
+    // the plan store.
+    if latches && derived == "resolved" {
+        let plan = crate::plan_cmd::envelope::load_plan(apg_root, project)?;
+        crate::plan_cmd::envelope::write_through(apg_root, project, &plan)?;
+    }
+
     println!(
         "Feedback {fqn} → {derived}{}",
         disposition.map(|d| format!(" ({d})")).unwrap_or_default()

@@ -162,6 +162,7 @@ fn plan_records(with_feedback: bool) -> Vec<Record> {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         },
         Record::Task {
             fqn: "foo/plan.phase-01.task-1".into(),
@@ -256,6 +257,7 @@ fn plan_with_deliverable(project: &str, deliverable: &str) -> Vec<Record> {
         status: "pending".to_string(),
         review_status: None,
         reviewed_revision: None,
+        completion: None,
     }]
 }
 
@@ -962,6 +964,7 @@ fn apg_projects_plan_records(project: &str) -> Vec<Record> {
         status: "pending".to_string(),
         review_status: None,
         reviewed_revision: None,
+        completion: None,
     }];
     for (i, code) in IMPL_FQNS.iter().enumerate() {
         let task = format!("{project}/plan.phase-01.task-{}", i + 1);
@@ -2905,6 +2908,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             }],
         )
         .unwrap();
@@ -3116,6 +3120,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             }],
         )
         .unwrap();
@@ -3378,6 +3383,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "strength/plan.phase-01.task-1".into(),
@@ -3582,6 +3588,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::PlannedNode {
                     fqn: format!("{MOD_FQN}.Widget"),
@@ -3646,6 +3653,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "test/plan.phase-01.task-1".to_string(),
@@ -3805,6 +3813,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -3998,6 +4007,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4209,6 +4219,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4421,6 +4432,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4641,6 +4653,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4891,6 +4904,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -5127,6 +5141,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -5396,6 +5411,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             }],
         )
         .unwrap();
@@ -6166,6 +6182,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "spec-only/plan.phase-01.task-1".into(),
@@ -6411,6 +6428,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "mini/plan.phase-01.task-1".into(),
@@ -6586,6 +6604,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "mini/plan.phase-01.task-1".into(),
@@ -7071,6 +7090,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             }],
         )
         .unwrap();
@@ -7261,6 +7281,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             }],
         )
         .unwrap();
@@ -7563,6 +7584,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "agents/plan.phase-01.task-1".into(),
@@ -9616,6 +9638,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "blife/plan.phase-01.task-1".into(),
@@ -9732,6 +9755,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
@@ -9925,6 +9949,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "stamp-gate/plan.phase-01.task-1".into(),
@@ -10046,6 +10071,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
@@ -10189,6 +10215,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
@@ -10312,6 +10339,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
@@ -10419,6 +10447,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
@@ -10618,6 +10647,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "life/plan.phase-01.task-1".into(),
@@ -10723,6 +10753,7 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: "landed/plan.phase-01.task-1".into(),

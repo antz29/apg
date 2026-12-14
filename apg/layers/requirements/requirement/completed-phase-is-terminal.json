@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "completed-phase-is-terminal",
+  "body": "A latched-complete phase is terminal: every write to its phase and task records is refused — task add, update and removal, every task-status change, every phase title, deliverable, `--prereq` and review-record edit, and phase removal.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.plan-writer-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

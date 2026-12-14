@@ -67,6 +67,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -76,6 +77,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             // A later phase gating this one: incoming edge, must survive.
             Record::Gates {
@@ -337,6 +339,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Contains {
                 from: "foo/plan.phase-01".into(),
@@ -433,6 +436,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: Some("green".into()),
                 reviewed_revision: Some("deadbeefcafebabe".into()),
+                completion: None,
             },
             Record::Contains {
                 from: mixed_phase.into(),
@@ -486,6 +490,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: Some("green".into()),
                 reviewed_revision: Some("0123456789abcdef".into()),
+                completion: None,
             },
             Record::Contains {
                 from: complete_phase.into(),
@@ -570,6 +575,7 @@ mod unit {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
         for (k, status) in [(1, "done"), (2, "cancelled"), (3, "planned")] {
             let fqn = format!("{phase}.task-{k}");
@@ -608,6 +614,7 @@ mod unit {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
         // Deliberately out of order, with `task-10` listed before `task-9`.
         for (k, title) in [(10, "T10"), (2, "T2"), (9, "T9"), (1, "T1")] {
@@ -652,6 +659,7 @@ mod unit {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Contains {
                     from: phase.into(),
@@ -700,6 +708,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Contains {
                 from: fqn.into(),
@@ -740,6 +749,7 @@ mod unit {
                 status: String::new(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -749,6 +759,7 @@ mod unit {
                 status: String::new(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-03".into(),
@@ -758,6 +769,7 @@ mod unit {
                 status: String::new(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Gates {
                 from: "foo/plan.phase-02".into(),
@@ -1309,6 +1321,7 @@ mod unit {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         };
         let task_fqn = |phase: u32, k: u32| format!("foo/plan.phase-{phase:02}.task-{k}");
         let task = |phase: u32, k: u32| Record::Task {
@@ -1506,6 +1519,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -1515,6 +1529,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Gates {
                 from: "foo/plan.phase-02".into(),
@@ -1724,6 +1739,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Contains {
                 from: "foo/plan.phase-03".into(),
@@ -1737,6 +1753,22 @@ mod unit {
             },
         ]);
         assert_eq!(phase_review_revision(&with_third, 1), rev);
+    }
+
+    /// The stored completion latch is a milestone, not plan content: flipping it
+    /// from `None` to `Some(true)` leaves `phase_review_revision` unchanged, so
+    /// a review recorded before the latch stays green at its current revision.
+    #[test]
+    fn phase_review_revision_ignores_a_stored_completion_latch() {
+        let base = review_fixture();
+        let rev = phase_review_revision(&base, 1);
+        let p1 = find(&base, |r| matches!(r, Record::PlanPhase { number: 1, .. }));
+
+        let mut latched = base.clone();
+        if let Record::PlanPhase { completion, .. } = &mut latched[p1] {
+            *completion = Some(true);
+        }
+        assert_eq!(phase_review_revision(&latched, 1), rev);
     }
 
     /// `green_review_gate` is empty only when every phase is green at its current
@@ -1899,6 +1931,7 @@ mod unit {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
         review_green_at_current(&mut records, 1);
         let err = phase_completion(&records, &BTreeSet::new(), 1).unwrap_err();
@@ -1964,6 +1997,49 @@ mod unit {
         );
     }
 
+    /// The stored latch short-circuits every derived condition: a phase with no
+    /// tasks, no review and an unresolved `Feedback` on it fails all three
+    /// reasons unlatched, and reads complete the moment it carries its latch.
+    #[test]
+    fn phase_completion_accepts_a_latched_phase_with_every_condition_failing() {
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".into(),
+                number: 1,
+                title: "P1".into(),
+                deliverable: "D1".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+                completion: None,
+            },
+            Record::Reviews {
+                from: "foo/feedback-phase".into(),
+                to: "foo/plan.phase-01".into(),
+            },
+        ];
+        let blocking: BTreeSet<String> = ["foo/feedback-phase".to_string()].into();
+        // Unlatched, all three derived conditions fail at once.
+        assert_eq!(
+            phase_completion(&records, &blocking, 1),
+            Err(vec![
+                "phase 1 has no tasks — a phase whose task set is empty is never complete"
+                    .to_string(),
+                "phase 1 has no green review at its current revision".to_string(),
+                "feedback `foo/feedback-phase` blocks phase 1".to_string(),
+            ])
+        );
+
+        let mut latched = records;
+        let p1 = find(&latched, |r| {
+            matches!(r, Record::PlanPhase { number: 1, .. })
+        });
+        if let Record::PlanPhase { completion, .. } = &mut latched[p1] {
+            *completion = Some(true);
+        }
+        assert_eq!(phase_completion(&latched, &blocking, 1), Ok(()));
+    }
+
     /// The `PlanPhase` record's review fields are optional on the wire: an old
     /// JSONL line without them loads as `None`, an unreviewed record omits them
     /// on serialize, and a reviewed record round-trips both.
@@ -1999,6 +2075,7 @@ mod unit {
             status: "pending".into(),
             review_status: Some("green".into()),
             reviewed_revision: Some("abc123".into()),
+            completion: None,
         };
         let json = serde_json::to_string(&reviewed).unwrap();
         assert_eq!(serde_json::from_str::<Record>(&json).unwrap(), reviewed);
@@ -2122,6 +2199,7 @@ mod unit {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
         for (k, status) in [(1, ""), (2, "planned"), (3, "done"), (4, "cancelled")] {
             let fqn = format!("{phase}.task-{k}");
@@ -2172,6 +2250,7 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Gates {
                 from: phase.into(),

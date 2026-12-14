@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "green-review-fixtures-must-rewrite-after-mutation",
-  "body": "A plan fixture that records a green review at write time must re-record it after any later mutation of the phase or its tasks (title, deliverable, status, Gates, or task changes), because green_review_gate compares the recorded revision to the recomputed one and would refuse a stale review. bare_plan()'s revision is valid only for the bare phase; extending or mutating it requires write_plan_jsonl, write_through_green, or a fresh plan_review_at.",
+  "body": "`write_plan_jsonl` and `write_through_green` green-review every phase in the same `save_store` write, and the scan publishes each `PlanPhase` node's `completion` cell from `phase_completion` over those records, so a phase latches exactly when all four clauses hold: its task set is non-empty, every task is `done` or `cancelled`, its recorded review is green at the revision `phase_review_revision` recomputes now, and no unresolved Feedback names the phase or one of its tasks; a fixture that needs a phase mutated after a green review records the review at the revision the phase holds after its last mutation, or keeps a task non-terminal or an open Feedback on the phase or a task so the phase stays derived-incomplete and unlatched.",
   "properties": {},
   "out": [
     {

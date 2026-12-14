@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stamp-gate-requires-the-plan-boundary-names",
-  "body": "The aggregate gate requires `review:plan-skeleton` and `review:plan-holistic` while the plan holds any phase that is not derived-complete.",
+  "body": "The aggregate gate requires `review:plan-skeleton` and `review:plan-holistic` while the plan holds any phase that is not latched-complete.",
   "properties": {
     "feature": "stamp-gate"
   },

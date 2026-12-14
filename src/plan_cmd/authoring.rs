@@ -143,7 +143,10 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
 ///
 /// `prereqs` is `Option` so an omitted flag leaves the phase's outgoing `Gates`
 /// set untouched while a passed set replaces it (via [`link_phase_edges`]). An
-/// absent phase is refused.
+/// absent phase is refused, and so is any update of a phase carrying its stored
+/// completion latch: a complete (terminal) phase keeps the title, deliverable
+/// and prereqs it completed with. The guard is per target phase, so another,
+/// unlatched phase still updates.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_update_phase_at(
     project: &str,
@@ -160,6 +163,23 @@ pub fn plan_update_phase_at(
     {
         anyhow::bail!(
             "update phase: `{fqn}` is not a phase of `{project}` (author it first with `apg plan add {project} phase {n} …`)"
+        );
+    }
+    // A phase carrying its stored completion latch is frozen before any
+    // mutation: its title, deliverable and prereqs are the ones it completed
+    // with. The guard is per target phase, so another phase still updates.
+    if records.iter().any(|r| {
+        matches!(
+            r,
+            Record::PlanPhase {
+                fqn: pf,
+                completion: Some(true),
+                ..
+            } if pf == &fqn
+        )
+    }) {
+        anyhow::bail!(
+            "update phase {n} of `{project}` — `{fqn}` is complete (terminal): its stored completion latch is set, so its title, deliverable and prereqs may no longer be updated"
         );
     }
     // In-place title/deliverable update: no remove/re-add, so the phase record
@@ -199,7 +219,11 @@ pub fn plan_update_phase_at(
 /// can never introduce a dangling assignment or an invalid operation, and the
 /// effective `implements` Component must name exactly one solution Component
 /// (a cleared or empty value is refused before any mutation). An absent
-/// task is refused before any mutation.
+/// task is refused before any mutation, and so is any update of a task whose
+/// target phase carries its stored completion latch (a complete/terminal phase
+/// is frozen — title, assignment, implements and every operation edge alike;
+/// the guard is per target phase, so a task of a different, unlatched phase
+/// still updates).
 #[allow(clippy::too_many_arguments)]
 pub fn plan_update_task_at(
     apg_root: &Path,
@@ -219,6 +243,24 @@ pub fn plan_update_task_at(
     {
         anyhow::bail!(
             "update task: `{fqn}` is not a task of `{project}` (author it first with `apg plan add {project} task {phase} {k} …`)"
+        );
+    }
+    // A task of a terminal (latched) phase is frozen before any validation or
+    // mutation; the guard is per target phase, so a task of a different,
+    // unlatched phase still updates.
+    let phase_fqn = format!("{project}/plan.phase-{phase:02}");
+    if records.iter().any(|r| {
+        matches!(
+            r,
+            Record::PlanPhase {
+                fqn: pf,
+                completion: Some(true),
+                ..
+            } if pf == &phase_fqn
+        )
+    }) {
+        anyhow::bail!(
+            "task {k} under phase {phase} of `{project}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so its title, assignment, implements and operation edges may no longer be updated"
         );
     }
     // Effective dimensions: each supplied value, else the stored edge set.
@@ -551,7 +593,9 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
     Ok(())
 }
 
-/// Core of the `rm phase` arm: refuse while the phase still has any task
+/// Core of the `rm phase` arm: refuse a phase carrying its stored completion
+/// latch (a complete/terminal phase is frozen — the removal is refused on both
+/// paths, `--force` included), then refuse while the phase still has any task
 /// (naming the task and the `--force` escape). BOTH paths cascade the phase plus
 /// every incident edge and every Note orphaned by the removal, then delete each
 /// Feedback whose `Reviews` target was removed, together with that `Reviews`
@@ -568,6 +612,22 @@ pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> 
         .any(|r| matches!(r, Record::PlanPhase { fqn, .. } if fqn == &phase_fqn))
     {
         anyhow::bail!("no phase {n} in plan `{project}` — nothing to remove (`{phase_fqn}`)");
+    }
+    // A phase carrying its stored completion latch is terminal: the latch's
+    // whole point is that the completed phase stays, so no cascade removes it.
+    if records.iter().any(|r| {
+        matches!(
+            r,
+            Record::PlanPhase {
+                fqn,
+                completion: Some(true),
+                ..
+            } if fqn == &phase_fqn
+        )
+    }) {
+        anyhow::bail!(
+            "phase {n} of `{project}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so it may no longer be removed"
+        );
     }
     let task_prefix = format!("{phase_fqn}.task-");
     let tasks: Vec<String> = records
@@ -591,7 +651,10 @@ pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> 
     persist_rm(apg_root, project, &records)
 }
 
-/// Core of the `rm task` arm: refuse when the task is `done` or has ANY
+/// Core of the `rm task` arm: refuse a task whose target phase carries its
+/// stored completion latch (a complete/terminal phase is frozen — the guard is
+/// per target phase, so a task of a different, unlatched phase still removes),
+/// then refuse when the task is `done` or has ANY
 /// incident Feedback (naming the status/Feedback and the `--force` escape);
 /// `--force` cascades the task, its Contains edge, and any Note orphaned by the
 /// removal, then deletes each Feedback whose `Reviews` target was the removed
@@ -615,6 +678,23 @@ pub fn plan_rm_task_at(
     }) else {
         anyhow::bail!("no task {k} in phase {phase} of `{project}` — nothing to remove (`{fqn}`)");
     };
+    // A task of a terminal (latched) phase is frozen: the phase's completion
+    // latch stays meaningful only while its task set does.
+    let phase_fqn = format!("{project}/plan.phase-{phase:02}");
+    if records.iter().any(|r| {
+        matches!(
+            r,
+            Record::PlanPhase {
+                fqn: pf,
+                completion: Some(true),
+                ..
+            } if pf == &phase_fqn
+        )
+    }) {
+        anyhow::bail!(
+            "task {k} under phase {phase} of `{project}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so the task may no longer be removed"
+        );
+    }
     let feedback: Vec<String> = records
         .iter()
         .filter_map(|r| match r {
@@ -905,6 +985,7 @@ pub fn plan_add_phase_at(
         status: "pending".to_string(),
         review_status: None,
         reviewed_revision: None,
+        completion: None,
     }];
     recs.push(Record::Contains {
         from: plan_fqn.to_string(),
@@ -924,7 +1005,10 @@ pub fn plan_add_phase_at(
 
 /// Core of the `task` add arm: verifies the target
 /// phase exists (a task under a nonexistent `plan.phase-NN` is rejected
-/// before any write), refuses an existing task (no implicit upsert), validates
+/// before any write), refuses a target phase carrying its stored completion
+/// latch (a complete/terminal phase takes no new task — the guard is per
+/// target phase, so a task under a different, unlatched phase still lands),
+/// refuses an existing task (no implicit upsert), validates
 /// the task's assignment and its operation edge set, and appends the Task +
 /// `assigned-to`/`implements` + per-kind operation records + Contains.
 ///
@@ -951,12 +1035,21 @@ pub fn plan_add_task_at(
 ) -> anyhow::Result<()> {
     let fqn = format!("{project}/plan.phase-{phase:02}.task-{k}");
     let phase_fqn = format!("{project}/plan.phase-{phase:02}");
-    if !records
-        .iter()
-        .any(|r| matches!(r, Record::PlanPhase { fqn: pf, .. } if pf == &phase_fqn))
-    {
+    let Some(completion) = records.iter().find_map(|r| match r {
+        Record::PlanPhase {
+            fqn: pf,
+            completion,
+            ..
+        } if pf == &phase_fqn => Some(*completion),
+        _ => None,
+    }) else {
         anyhow::bail!(
             "task under phase {phase} of `{project}` — no such phase: `{phase_fqn}` (author the phase first with `apg plan add {project} phase {phase} …`)"
+        );
+    };
+    if completion == Some(true) {
+        anyhow::bail!(
+            "task under phase {phase} of `{project}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so no task may be added to it"
         );
     }
     crate::layers::refuse_if_present(

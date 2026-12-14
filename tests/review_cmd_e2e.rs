@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 fn fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("review-{name}"));
     let wt = repo.start_project("foo");
+    // The registry row `apg project start` writes: a project worktree always
+    // has one, and the plan-store seam a plan-family review reaches resolves
+    // the named project through it.
+    register_project(&repo, "foo");
     db_at(&wt);
     // The fixture's durable `apg/layers/**` node files are untracked, so the
     // worktree is legitimately DIRTY. Record the scan as dirty so the
@@ -249,6 +253,7 @@ fn feedback_sha_plan_records(
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         },
         Record::Task {
             fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -263,6 +268,7 @@ fn feedback_sha_plan_records(
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         },
         Record::Task {
             fqn: "foo/plan.phase-02.task-1".to_string(),
@@ -332,6 +338,35 @@ mod e2e {
 
         let (apg_root, repo, _wt) = plan_fixture("feedback-sha");
 
+        // Phase 1 carries a second, permanently non-done task: recording the
+        // green review below can never derive the phase complete, so its one-way
+        // completion latch never flips and the phase file gains no `completion`
+        // field — the definition fold this test pins stays clean.
+        let records = |phase_one_title: &str,
+                       phase_two_title: &str,
+                       task_one_title: &str,
+                       task_one_status: &str| {
+            let mut records = feedback_sha_plan_records(
+                phase_one_title,
+                phase_two_title,
+                task_one_title,
+                task_one_status,
+            );
+            records.push(Record::Task {
+                fqn: "foo/plan.phase-01.task-2".to_string(),
+                title: "guard".to_string(),
+                status: "planned".to_string(),
+            });
+            for task in ["foo/plan.phase-01.task-1", "foo/plan.phase-01.task-2"] {
+                records.push(Record::Contains {
+                    from: "foo/plan.phase-01".to_string(),
+                    to: task.to_string(),
+                    properties: layers::NodeProperties::default(),
+                });
+            }
+            records
+        };
+
         let targets = ["foo/plan.phase-01.task-1", "foo/plan.phase-01", "foo/plan"];
         let shas = |records: &[Record]| {
             save_store(&apg_root, "foo", records).unwrap();
@@ -339,12 +374,12 @@ mod e2e {
         };
 
         // The authored definition.
-        let before = shas(&feedback_sha_plan_records("P1", "P2", "T1", "pending"));
+        let before = shas(&records("P1", "P2", "T1", "pending"));
 
         // Editing the sibling phase moves only the whole-plan fold: the bare
         // `<project>/plan` target folds every phase and task, while phase 1's
         // target and its task's target see nothing.
-        let sibling = shas(&feedback_sha_plan_records("P1", "P2b", "T1", "pending"));
+        let sibling = shas(&records("P1", "P2b", "T1", "pending"));
         assert_ne!(
             sibling[2], before[2],
             "the whole-plan target must fold phase 2's definition"
@@ -360,7 +395,7 @@ mod e2e {
 
         // A task-definition edit moves every plan target: the task's own sha, its
         // phase's and the whole-plan fold.
-        let edited = shas(&feedback_sha_plan_records("P1", "P2b", "T1b", "pending"));
+        let edited = shas(&records("P1", "P2b", "T1b", "pending"));
         for (i, target) in targets.iter().enumerate() {
             assert_ne!(
                 edited[i], before[i],
@@ -369,7 +404,7 @@ mod e2e {
         }
 
         // A `progress.jsonl` status flip is not content: no target moves.
-        let flipped = shas(&feedback_sha_plan_records("P1", "P2b", "T1b", "done"));
+        let flipped = shas(&records("P1", "P2b", "T1b", "done"));
         assert_eq!(
             flipped, edited,
             "a progress.jsonl status flip must move no plan target"
@@ -450,6 +485,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -565,12 +601,19 @@ mod e2e {
         use apg::artifacts::stamp::event::StampEvent;
         use apg::artifacts::stamp::fold::fold_events;
         use apg::artifacts::stamp::store::StampStore;
+        use apg::plan_cmd::store::save_store;
 
         let (apg_root, repo, wt) = plan_fixture("lifecycle");
-        seed_plan_store(
+        // The store's own bucket layout, not a flat phase-1 file: a resolve on
+        // the plan-family item re-derives the latch through the store's one
+        // write, which rebuckets the whole store — a canonical seed keeps every
+        // re-seed beside it free of a duplicate phase record.
+        save_store(
             &apg_root,
+            "foo",
             &feedback_sha_plan_records("P1", "P2", "T1", "pending"),
-        );
+        )
+        .unwrap();
         let target = "foo/plan.phase-01.task-1";
         let fqn = "foo/feedback-1";
         let mirror = specs::transient_feedback_path(&apg_root, "foo", layers::Layer::Plans);
@@ -654,11 +697,12 @@ mod e2e {
         assert_eq!(feedback_status(&mirror, fqn).0, "resolved");
 
         // rejected — the reviewed target's definition moved first, so the event
-        // must name the *current* sha, and the fold reopens the item.
-        seed_plan_store(
-            &apg_root,
-            &feedback_sha_plan_records("P1", "P2", "T1b", "pending"),
-        );
+        // must name the *current* sha, and the fold reopens the item. The store
+        // write carries the companion's live item beside the moved definition,
+        // so re-seeding never drops the Feedback it is about to reject.
+        let mut reseeded: Vec<Record> = specs::read_jsonl(&mirror).unwrap();
+        reseeded.extend(feedback_sha_plan_records("P1", "P2", "T1b", "pending"));
+        save_store(&apg_root, "foo", &reseeded).unwrap();
         set_feedback_at(&apg_root, fqn, "foo", "open", Some("rejected".to_string())).unwrap();
         let events = events_at(4);
         match &events[3].1 {
@@ -690,6 +734,124 @@ mod e2e {
             out.lines()
                 .any(|l| l == "foo/feedback-1,open,rejected,foo/plan.phase-01.task-1"),
             "the reopened item must list as open: {out}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// Resolving the **bare** `<project>/plan` item survives the plan store
+    /// losing its phase records: `apg plan rm … --force` cascades only a
+    /// departing phase/task/planned target's items, so the bare-plan item and a
+    /// plan-wide planned node no task names stay behind. The resolve must still
+    /// succeed, persisting the resolution with no plan-store write — the latch
+    /// read runs before the event append, and a store holding no phase has
+    /// nothing to latch.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn bare_plan_resolve_without_a_phase_persists_the_resolution_and_latches_nothing() {
+        use apg::artifacts::stamp::event::StampEvent;
+        use apg::artifacts::stamp::store::StampStore;
+        use apg::plan_cmd::store::{load_store, save_store};
+
+        let (apg_root, repo, wt) = plan_fixture("bare-plan-resolve");
+        // One phase with one task, so `plan rm --force` can empty the phase
+        // records — beside a plan-wide planned node no task names, which the
+        // removal leaves behind (the store stays non-empty and phase-free).
+        save_store(
+            &apg_root,
+            "foo",
+            &[
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".to_string(),
+                    number: 1,
+                    title: "P1".to_string(),
+                    deliverable: "D1".to_string(),
+                    status: "pending".to_string(),
+                    review_status: None,
+                    reviewed_revision: None,
+                    completion: None,
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".to_string(),
+                    title: "T1".to_string(),
+                    status: String::new(),
+                },
+                Record::PlannedNode {
+                    fqn: "github.com/x/y.Future".to_string(),
+                    kind: "struct".to_string(),
+                    name: "Future".to_string(),
+                    parent: "github.com/x/y".to_string(),
+                },
+            ],
+        )
+        .unwrap();
+        let fqn = "foo/feedback-1";
+        let mirror = specs::transient_feedback_path(&apg_root, "foo", layers::Layer::Plans);
+
+        // The implicit plan is the target: no phase record names it.
+        let p = parse_args(&[
+            "foo/plan".to_string(),
+            "--body".to_string(),
+            "plan review".to_string(),
+        ]);
+        apply_review_add(&apg_root, &p).unwrap();
+
+        // `--force` removes the store's only phase; the item on the bare plan
+        // target survives, because the cascade removes only a departing
+        // phase/task/planned target's items.
+        let removed = spawn_apg(&["plan", "rm", "foo", "phase", "1", "--force"], &wt);
+        assert!(
+            removed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&removed.stderr)
+        );
+        assert!(
+            !load_store(&apg_root, "foo")
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r, Record::PlanPhase { .. })),
+            "the store must hold no phase after the forced removal"
+        );
+        assert_eq!(feedback_status(&mirror, fqn).0, "open");
+
+        // The store's content before the resolve: the resolve must add nothing.
+        let store_dir = specs::plan_store_dir(&apg_root);
+        let snapshot = || -> Vec<(PathBuf, Vec<u8>)> {
+            specs::jsonl_files(&store_dir)
+                .into_iter()
+                .map(|path| {
+                    let bytes = std::fs::read(&path).unwrap();
+                    (path, bytes)
+                })
+                .collect()
+        };
+        let before = snapshot();
+        assert!(
+            !before.is_empty(),
+            "the phase-free store must still hold the planned node"
+        );
+
+        set_feedback_at(&apg_root, fqn, "foo", "resolved", None).unwrap();
+
+        // The resolution is persisted once — never a write followed by a refusal.
+        let events = StampStore::open(&apg_root)
+            .unwrap()
+            .expect("the event log exists")
+            .events()
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(_, e)| matches!(e, StampEvent::FeedbackResolved { .. }))
+                .count(),
+            1,
+            "the resolve must append exactly one event"
+        );
+        assert_eq!(feedback_status(&mirror, fqn).0, "resolved");
+        assert_eq!(
+            snapshot(),
+            before,
+            "a plan-family resolve with no phase has nothing to latch and writes nothing to the plan store"
         );
 
         testutil::remove(&repo);
@@ -814,6 +976,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -999,6 +1162,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -1026,6 +1190,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-02.task-1".to_string(),
@@ -1440,6 +1605,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -2140,6 +2306,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Feedback {
                 fqn: "main/feedback-1".to_string(),
@@ -2356,6 +2523,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),

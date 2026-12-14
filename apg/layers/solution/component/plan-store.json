@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "plan-store",
-  "body": "The plan store in each worktree's `apg/.trans/plan/`: per-phase metadata and task files, one planned-node file, one progress file, the project-to-worktree resolution every plan command reads, and the completed-phase immutability refusal.",
+  "body": "The plan store in a worktree's `apg/.trans/plan/`: per-phase metadata and task files, one planned-node file, one progress file, the project resolution, the latched completion verdict, and a complete phase's terminal refusal.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.specs.read_jsonl",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.plan_cmd.status.phase_completion",
       "properties": {}
     }
   ],

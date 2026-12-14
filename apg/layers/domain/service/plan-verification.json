@@ -119,6 +119,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.phase-completion-is-derived",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.phase-completion-latches",
+      "properties": {}
     }
   ],
   "in": [

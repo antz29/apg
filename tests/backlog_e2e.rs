@@ -501,6 +501,7 @@ fn merge_plan(project: &str) -> Vec<Record> {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         },
         Record::Task {
             fqn: task.clone(),

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "stamp-gate",
-  "body": "The verify gate's stamp arm derives the aggregate required name set from the plan's phase states and the branch delta and refuses on any name whose effective stamp is absent or stale.",
+  "body": "The verify gate's stamp arm derives the aggregate required name set from the plan's latched phase completion and the branch delta and refuses on any name whose effective stamp is absent or stale.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,11 @@
     {
       "kind": "implemented-by",
       "target": "src/plan_cmd/verify.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.stamp.gate.required_stamp_names",
       "properties": {}
     }
   ],

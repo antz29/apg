@@ -119,6 +119,7 @@ fn baseline_records() -> Vec<Record> {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         },
         Record::Note {
             fqn: "foo/note-1".into(),
@@ -702,6 +703,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Contains {
                 from: "foo/plan.phase-01".into(),
@@ -783,6 +785,7 @@ mod e2e {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         };
         let phase_two = Record::PlanPhase {
             fqn: "foo/plan.phase-02".into(),
@@ -792,6 +795,7 @@ mod e2e {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         };
         let task_one = Record::Task {
             fqn: "foo/plan.phase-01.task-1".into(),
@@ -932,7 +936,9 @@ mod e2e {
     /// assignment and per-kind operation edges lands a `Task` row carrying only
     /// fqn/title/status, with the matching `AssignedTo`/`Implements`/`Target`
     /// and per-kind operation rel rows joining the Agent, Component and
-    /// live/planned code nodes the records name.
+    /// live/planned code nodes the records name. A phase re-merge writes no
+    /// `completion` cell: the column is scan-projected, so re-merging the phase
+    /// record over a stored verdict leaves that column untouched.
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn write_through_projects_task_verb_fields() {
@@ -967,6 +973,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             // The durable Component the task's `implements` edge joins — it is
             // part of the record set the merge projects, like the assignment.
@@ -1221,6 +1228,26 @@ mod e2e {
         ] {
             assert!(out.contains(dest), "target destination `{dest}`: {out}");
         }
+
+        // The phase record carries no `completion` property in `node_merge`: the
+        // column is the scan-projected verdict, so re-merging the phase record
+        // over a stored value must leave that column untouched rather than
+        // defaulting it. Seed the projected cell, re-run the same re-merge the
+        // write-through applies, and assert the stored verdict survives.
+        db.q("MATCH (n:PlanPhase {fqn: 'foo/plan.phase-01'}) SET n.completion = 'true'")
+            .unwrap();
+        {
+            let conn = db.conn().unwrap();
+            db.merge_records(&conn, &recs).unwrap();
+        }
+        let out = db
+            .q("MATCH (n:PlanPhase {fqn: 'foo/plan.phase-01'}) RETURN n.completion")
+            .unwrap();
+        assert_eq!(
+            out.lines().last().map(str::trim),
+            Some("true"),
+            "the scan-projected completion must survive the phase re-merge: {out}"
+        );
         drop(db);
 
         testutil::remove(&repo);
@@ -4213,6 +4240,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::PlanPhase {
                     fqn: "foo/plan.phase-02".to_string(),
@@ -4222,6 +4250,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Gates {
                     from: "foo/plan.phase-02".to_string(),

@@ -1468,6 +1468,7 @@ fn ingest_records(
                     status,
                     review_status,
                     reviewed_revision,
+                    ..
                 } => insert_node(
                     &mut graph,
                     fqn,

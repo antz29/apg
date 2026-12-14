@@ -680,9 +680,10 @@ fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec
 /// metadata and task definitions — with no plan record: a plan is identified
 /// by its project, so no arm carries a plan-level title or strategy. `feedback`
 /// and `reviews` records are dropped entirely. Progress is **cleared, not
-/// omitted** — `plan_phase.status`, `review_status` and `reviewed_revision`,
-/// and `task.status` — so the projection still shows the definition while a
-/// status or review flip changes nothing in the text.
+/// omitted** — `plan_phase.status`, `review_status`, `reviewed_revision` and
+/// `completion`, and `task.status` — so the projection still shows the
+/// definition while a status, review or completion-latch flip changes nothing
+/// in the text.
 pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
     match name {
         StampName::PlanSkeleton
@@ -759,11 +760,13 @@ pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
                     status,
                     review_status,
                     reviewed_revision,
+                    completion,
                     ..
                 } => {
                     status.clear();
                     *review_status = None;
                     *reviewed_revision = None;
+                    *completion = None;
                 }
                 Record::Task { status, .. } => status.clear(),
                 _ => {}

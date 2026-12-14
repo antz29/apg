@@ -86,6 +86,18 @@ fn progress_has(bytes: &[u8], task: &str, status: &str) -> bool {
         .any(|line| line["fqn"] == task && line["status"] == status)
 }
 
+/// The parsed JSON objects of a JSONL byte buffer. The phase-file comparison
+/// reads the stored record, never only its bytes: the one-way completion latch
+/// is the only field a status save may add.
+fn jsonl_values(bytes: &[u8]) -> Vec<serde_json::Value> {
+    std::str::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
 /// The projected `Task` row's `status` in the worktree's branch DB — the last
 /// line of the one-column query output, empty when the row is absent.
 fn db_task_status(apg_root: &Path, task: &str) -> String {
@@ -408,6 +420,7 @@ fn write_plan(apg_root: &Path) -> PathBuf {
         status: "pending".to_string(),
         review_status: None,
         reviewed_revision: None,
+        completion: None,
     }];
     records.extend(task_recs("", "", "", ""));
     records.push(Record::Contains {
@@ -491,6 +504,7 @@ fn bare_plan() -> Vec<Record> {
         status: "pending".to_string(),
         review_status: None,
         reviewed_revision: None,
+        completion: None,
     }])
 }
 
@@ -634,9 +648,12 @@ mod e2e {
         // Mark the task done.
         plan_done_at(&apg_root, "foo", TASK).unwrap();
 
-        // The status-apart invariant, end to end on the raw split store:
-        // `tasks-1.jsonl` is byte-identical, every other file is untouched and
-        // `progress.jsonl` is the one that gained the `done` line.
+        // The status-apart invariant, end to end on the raw split store: the
+        // task definition and every other bucket are byte-identical, and
+        // `progress.jsonl` is the one that gained the `done` line. The done
+        // assertion is also phase 1's completion evidence, so the phase file may
+        // gain its stored one-way latch beside the unchanged definition.
+        let phase_path = specs::plan_store_dir(&apg_root).join("phase-1.jsonl");
         let after_done = store_snapshot(&apg_root);
         assert_eq!(
             after_done.keys().collect::<Vec<_>>(),
@@ -648,15 +665,46 @@ mod e2e {
             "a status transition must not rewrite the task definition"
         );
         for (path, bytes) in &before {
-            if path != &progress_path {
-                assert_eq!(
-                    &after_done[path],
-                    bytes,
-                    "a status transition must touch only progress.jsonl: {}",
-                    path.display()
-                );
+            if path == &progress_path || path == &phase_path {
+                continue;
             }
+            assert_eq!(
+                &after_done[path],
+                bytes,
+                "a status transition must touch only progress.jsonl and the phase latch: {}",
+                path.display()
+            );
         }
+        // The phase file may gain only the stored latch: every line is
+        // identical except the `plan_phase` record, which gains
+        // `completion: true` (the phase file also carries the phase's
+        // `contains` edges, and those stay untouched).
+        let before_phase = jsonl_values(&before[&phase_path]);
+        let after_phase = jsonl_values(&after_done[&phase_path]);
+        assert_eq!(
+            before_phase.len(),
+            after_phase.len(),
+            "the latch adds no phase file line"
+        );
+        let mut latched = 0;
+        for (old, new) in before_phase.iter().zip(after_phase.iter()) {
+            if new["type"] != "plan_phase" {
+                assert_eq!(old, new, "the phase file may gain only the stored latch");
+                continue;
+            }
+            latched += 1;
+            assert_eq!(
+                new.get("completion"),
+                Some(&serde_json::Value::Bool(true)),
+                "the done assertion must store the phase's completion latch: {new}"
+            );
+            let mut old = old.clone();
+            let mut new = new.clone();
+            old.as_object_mut().unwrap().remove("completion");
+            new.as_object_mut().unwrap().remove("completion");
+            assert_eq!(old, new, "the phase file may gain only the stored latch");
+        }
+        assert_eq!(latched, 1, "phase 1 carries exactly one plan-phase record");
         assert_ne!(
             after_done[&progress_path], before[&progress_path],
             "progress.jsonl must gain the done line"
@@ -749,6 +797,404 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// E2E: a phase carrying its stored completion latch is terminal
+    /// (`domain.constraint.plan-complete-phase-is-immutable`). Every plan-store
+    /// mutation that would move its definition, its task set, a task status or
+    /// its review is refused naming the terminal phase, and no Feedback item may
+    /// be attached to the phase or one of its tasks, nor reopened once latched —
+    /// while a resolve and an action, which never reopen an item, stay allowed.
+    /// The guard is per phase: a task still lands on an unlatched phase, and
+    /// `apg plan add <project> phase <n>` stays legal because authoring a new
+    /// phase is not a write into the latched one.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn terminal_latch_refuses_plan_writes_but_allows_phase_add() {
+        const TASK: &str = "foo/plan.phase-01.task-1";
+        let (apg_root, repo, wt) = fixture("terminal-latch");
+        author_component(&apg_root, "implementer");
+
+        // Phase 1 latches: its one task is done under a green review at the
+        // phase's current revision. Phase 2 stays unlatched (no tasks).
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+                completion: None,
+            },
+            Record::Task {
+                fqn: TASK.to_string(),
+                title: "T".to_string(),
+                status: "done".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: TASK.to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".to_string(),
+                number: 2,
+                title: "P2".to_string(),
+                deliverable: "D2".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+                completion: None,
+            },
+        ];
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+        let latched = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            latched.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase {
+                    number: 1,
+                    completion: Some(true),
+                    ..
+                }
+            )),
+            "a done task under a green review must latch phase 1: {latched:?}"
+        );
+        let before = store_snapshot(&apg_root);
+
+        let terminal = "complete (terminal)";
+        let refused = |res: anyhow::Result<()>, what: &str| {
+            let err = res.unwrap_err().to_string();
+            assert!(
+                err.contains(terminal),
+                "{what} must name the terminal phase: {err}"
+            );
+        };
+
+        // Every definition write into the latched phase is refused.
+        let mut recs = latched.clone();
+        refused(
+            plan_update_phase_at("foo", &mut recs, 1, Some("P1b"), Some("D1b"), None),
+            "a phase update",
+        );
+        refused(
+            plan_add_task_at(
+                &apg_root,
+                "foo",
+                &mut recs,
+                1,
+                2,
+                "T2",
+                &assigned_agent(),
+                Some(IMPLEMENTS),
+                &[],
+            ),
+            "a task add",
+        );
+        refused(
+            plan_update_task_at(
+                &apg_root,
+                "foo",
+                &mut recs,
+                1,
+                1,
+                Some("T1b"),
+                None,
+                None,
+                None,
+            ),
+            "a task update",
+        );
+        refused(
+            plan_rm_task_at(&apg_root, "foo", 1, 1, true),
+            "a task removal",
+        );
+        // Status moves and a re-review are frozen with the phase.
+        refused(plan_start_at(&apg_root, "foo", TASK), "a start");
+        refused(plan_done_at(&apg_root, "foo", TASK), "a done");
+        refused(plan_cancel_at(&apg_root, "foo", TASK), "a cancel");
+        let err = plan_review_at(&apg_root, "foo", 1).unwrap_err().to_string();
+        assert!(
+            err.contains(terminal),
+            "a phase review must name the terminal phase: {err}"
+        );
+        // The phase itself: --force cannot cascade a terminal phase.
+        refused(
+            plan_rm_phase_at(&apg_root, "foo", 1, false),
+            "a phase removal",
+        );
+        refused(
+            plan_rm_phase_at(&apg_root, "foo", 1, true),
+            "a forced phase removal",
+        );
+        assert_eq!(
+            store_snapshot(&apg_root),
+            before,
+            "every refused write must leave the plan store byte-identical"
+        );
+
+        // No Feedback may be attached to the terminal phase or its task.
+        let p = apg::artifacts::parse_args(&[
+            "foo/plan.phase-01".to_string(),
+            "--body".to_string(),
+            "late review".to_string(),
+        ]);
+        let err = apg::review_cmd::apply_review_add(&apg_root, &p)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(terminal), "{err}");
+        let p = apg::artifacts::parse_args(&[
+            TASK.to_string(),
+            "--body".to_string(),
+            "late review".to_string(),
+        ]);
+        let err = apg::review_cmd::apply_review_add(&apg_root, &p)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(terminal), "{err}");
+        assert_eq!(store_snapshot(&apg_root), before);
+
+        // An item filed before the latch is frozen against a reopen, while a
+        // resolve (which clears it) and an action (which never reopens one)
+        // stay allowed.
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        recs.push(Record::Feedback {
+            fqn: "foo/feedback-1".to_string(),
+            body: "filed before the latch".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        });
+        recs.push(Record::Reviews {
+            from: "foo/feedback-1".to_string(),
+            to: "foo/plan.phase-01".to_string(),
+        });
+        write_through(&apg_root, "foo", &recs).unwrap();
+        let filed = store_snapshot(&apg_root);
+        let err = apg::review_cmd::set_feedback_at(
+            &apg_root,
+            "foo/feedback-1",
+            "foo",
+            "open",
+            Some("rejected".to_string()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(terminal), "{err}");
+        assert_eq!(
+            store_snapshot(&apg_root),
+            filed,
+            "a refused reject writes nothing"
+        );
+        apg::review_cmd::set_feedback_at(
+            &apg_root,
+            "foo/feedback-1",
+            "foo",
+            "actioned",
+            Some("fixed".to_string()),
+        )
+        .unwrap();
+        apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-1", "foo", "resolved", None)
+            .unwrap();
+
+        // The guard is per phase, not plan-wide: a task still lands on the
+        // unlatched phase 2, and its definition still updates.
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        plan_add_task_at(
+            &apg_root,
+            "foo",
+            &mut recs,
+            2,
+            1,
+            "T1",
+            &assigned_agent(),
+            Some(IMPLEMENTS),
+            &[],
+        )
+        .unwrap();
+        plan_update_phase_at("foo", &mut recs, 2, Some("P2b"), None, None).unwrap();
+        assert!(recs.iter().any(|r| matches!(
+            r,
+            Record::Task { fqn, .. } if fqn == "foo/plan.phase-02.task-1"
+        )));
+
+        // `apg plan add <project> phase <n>` stays legal while a phase is
+        // latched: authoring a sibling phase is not a write into the terminal
+        // one, so a blanket guard over the authoring surface would wrongly
+        // refuse it.
+        let out = testutil::spawn_apg(&["plan", "add", "foo", "phase", "3", "--title", "P3"], &wt);
+        assert!(
+            out.status.success(),
+            "plan add phase beside a latched phase: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let recs = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            recs.iter()
+                .any(|r| matches!(r, Record::PlanPhase { number: 3, .. })),
+            "the added sibling phase must land: {recs:?}"
+        );
+        assert!(
+            recs.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase {
+                    number: 1,
+                    completion: Some(true),
+                    ..
+                }
+            )),
+            "the latched phase stays latched: {recs:?}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2E: resolving the last blocking Feedback latches its phase in the same
+    /// invocation through the store's one write, and the latched verdict then
+    /// survives a tree change into the re-scanned database's projected
+    /// `PlanPhase.completion` column — the terminal phase refusing phase and
+    /// task writes throughout.
+    ///
+    /// The phase is derived-incomplete only because an open item reviews it: its
+    /// one task is terminal under a green review, so the stored latch stays
+    /// absent and the projection reads `false`. `apg review resolve` of that
+    /// item clears the blocking set and the same invocation re-derives the latch
+    /// through `save_store`; the projected column flips to `true`. A tree change
+    /// and a hermetic re-scan then re-project the column from the persisted
+    /// latch — still `true` — and the phase is terminal, refusing a phase update
+    /// and a task update.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/transient mirrors/db.lbug/git/scan); run via cargo test-e2e"]
+    fn resolving_the_last_blocking_feedback_latches_the_phase_across_a_rescan() {
+        const TASK: &str = "foo/plan.phase-01.task-1";
+        let (apg_root, repo, wt) = fixture("resolve-latch-rescan");
+        let db_path = apg_root.join(specs::TRANS).join("db.lbug");
+
+        // Phase 1 derives incomplete only because `foo/feedback-1` is open: its
+        // one task is terminal under the green review `write_through_green`
+        // records at the phase's current revision.
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+                completion: None,
+            },
+            Record::Task {
+                fqn: TASK.to_string(),
+                title: "T".to_string(),
+                status: "done".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: TASK.to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Feedback {
+                fqn: "foo/feedback-1".to_string(),
+                body: "rework before the phase may close".to_string(),
+                status: "open".to_string(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-1".to_string(),
+                to: "foo/plan.phase-01".to_string(),
+            },
+        ];
+        write_through_green(&apg_root, "foo", &records).unwrap();
+
+        // Blocked by the open item: the stored latch is absent and the
+        // projection reads the phase incomplete.
+        let unlatched = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            unlatched.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase {
+                    number: 1,
+                    completion: None,
+                    ..
+                }
+            )),
+            "the open Feedback must keep the phase from latching: {unlatched:?}"
+        );
+        assert_eq!(
+            db_completion_cells(&db_path),
+            vec![("1".to_string(), "false".to_string())],
+            "a phase still blocked by an open item projects incomplete"
+        );
+
+        // Resolving the last blocking item latches the phase in the same
+        // invocation through the store's one write.
+        apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-1", "foo", "resolved", None)
+            .unwrap();
+        let latched = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            latched.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase {
+                    number: 1,
+                    completion: Some(true),
+                    ..
+                }
+            )),
+            "the resolve must persist the stored completion latch: {latched:?}"
+        );
+        assert_eq!(
+            db_completion_cells(&db_path),
+            vec![("1".to_string(), "true".to_string())],
+            "the same invocation must project the newly latched phase complete"
+        );
+
+        // A tree change and a re-scan: the projected column is scan-derived from
+        // the persisted latch, not the in-process predicate.
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(
+            wt.join("src/store.go.scan.jsonl"),
+            testutil::code_payload("example.com/x", "src/store.go", &["Store"]),
+        )
+        .unwrap();
+        testutil::scan_checkout(&wt).unwrap();
+        assert_eq!(
+            db_completion_cells(&db_path),
+            vec![("1".to_string(), "true".to_string())],
+            "the re-scanned projection must still read the phase complete from its stored latch"
+        );
+
+        // Terminal: phase and task writes are refused.
+        let terminal = "complete (terminal)";
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        let err = plan_update_phase_at("foo", &mut recs, 1, Some("P1b"), None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(terminal),
+            "a phase update must name the terminal phase: {err}"
+        );
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        let err = plan_update_task_at(
+            &apg_root,
+            "foo",
+            &mut recs,
+            1,
+            1,
+            Some("T1b"),
+            None,
+            None,
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(terminal),
+            "a task update must name the terminal phase: {err}"
+        );
+
+        testutil::remove(&repo);
+    }
+
     /// E2E: the four-status transition matrix through the CLI — `apg plan
     /// start` admits `planned`→`started`, `apg plan done` admits
     /// `started`→`done`, and `apg plan cancel` admits `planned` and `started`
@@ -770,6 +1216,7 @@ mod e2e {
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
         for (k, task) in [T1, T2, T3].into_iter().enumerate() {
             records.push(Record::Task {
@@ -1047,6 +1494,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -1085,6 +1533,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -1142,6 +1591,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -1161,6 +1611,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-02.task-1".to_string(),
@@ -1404,6 +1855,7 @@ mod e2e {
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         });
         write_through(&apg_root, "foo", &records).unwrap();
         {
@@ -1434,6 +1886,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -1476,6 +1929,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -1530,6 +1984,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -1539,6 +1994,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-03".into(),
@@ -1548,6 +2004,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -1692,6 +2149,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -1878,6 +2336,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -2117,6 +2576,7 @@ mod e2e {
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
 
         // A `struct creates` edge against an FQN absent from the scanned graph —
@@ -2308,6 +2768,7 @@ mod e2e {
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
 
         // `github.com/x/y.Store` is a real Struct in the fixture DB — a
@@ -2543,6 +3004,7 @@ mod e2e {
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
 
         // modifies/deletes with an unresolvable (drift) FQN are refused.
@@ -2666,6 +3128,7 @@ mod e2e {
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
         let before = records.len();
 
@@ -2876,6 +3339,7 @@ mod e2e {
             status: "pending".to_string(),
             review_status: None,
             reviewed_revision: None,
+            completion: None,
         }];
 
         // Unknown verb refused.
@@ -3416,6 +3880,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -3425,6 +3890,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-03".into(),
@@ -3434,6 +3900,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-04".into(),
@@ -3443,6 +3910,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -3607,6 +4075,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlannedNode {
                 fqn: "github.com/x/y.Missing".to_string(),
@@ -4153,6 +4622,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".to_string(),
@@ -4162,6 +4632,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4176,12 +4647,18 @@ mod e2e {
         ];
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
-        plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        // Record the green review before completing: completion is derived, so
-        // the milestone validates the phase's current verdict rather than
-        // flipping a status that would stale the review.
+        // Record the green review while the phase is still unlatched: a
+        // completed phase keeps the review it completed with.
         plan_review_at(&apg_root, "foo", 1).unwrap();
+        plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
+        // Completion is derived, so the milestone validates the phase's current
+        // verdict rather than flipping a status that would stale the review.
         plan_complete_at(&apg_root, "foo", 1).unwrap();
+
+        // The done assertion stored phase 1's terminal latch, so the review it
+        // completed with is final: a re-review is refused.
+        let err = plan_review_at(&apg_root, "foo", 1).unwrap_err();
+        assert!(err.to_string().contains("complete (terminal)"), "{err}");
 
         // The helper derives the set through the gate's own
         // `required_stamp_names`: exactly the reduced set is issued.
@@ -4218,18 +4695,19 @@ mod e2e {
     }
 
     /// The stamp gate's required-name set keys each phase's openness on the
-    /// derived completion predicate, never the stored `status` (every phase
-    /// here stays `pending`): a cancelled-out phase contributes no per-phase
+    /// completion predicate (every phase here stays `pending`): a cancelled-out
+    /// phase is derived complete, so it latches and contributes no per-phase
     /// name, a zero-task phase always keeps its own (a phase with no task set is
-    /// never complete), an unresolved `Feedback` naming the phase keeps it, and
-    /// resolving that last blocking item drops it. The plan boundary's
-    /// names follow the same predicate, so once every phase is derived complete
-    /// they drop out too.
+    /// never complete), and the stored latch short-circuits the derived verdict
+    /// — an open `Feedback` written straight to the store after the latch cannot
+    /// bring that name back, and resolving it keeps the phase latched. The plan
+    /// boundary's names follow the same predicate; the all-latched boundary arm
+    /// belongs to the phase-2 stamp gate.
     ///
     /// The final clause reads the branch DB's projected `PlanPhase.completion`
-    /// cell across `apg review resolve`: the verdict flips in that one write's
-    /// own invocation, with no rescan. That re-projection lands with task 19
-    /// (`src/artifacts/db.rs`); this case pins it and is unverified until then.
+    /// cell across `apg review resolve`: the re-projection lands in that one
+    /// write's own invocation, with no rescan, and phase 1 reads its latched
+    /// `true` before the resolve as well as after it.
     ///
     /// It also pins the gate's green report line — `Phase completion
     /// (derived): …` — over the same two phases: the cancelled-out phase
@@ -4251,6 +4729,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4270,6 +4749,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
         ];
         write_through_green(&apg_root, "foo", &records).unwrap();
@@ -4315,8 +4795,9 @@ mod e2e {
             "the report line must name the complete phase and the zero-task incomplete phase:\n{stdout}"
         );
 
-        // An unresolved Feedback naming phase 1 blocks it again: the name
-        // returns although every task stays terminal.
+        // An unresolved Feedback written straight to the store after phase 1
+        // latched cannot reopen it: the stored latch short-circuits the derived
+        // verdict, so the name stays dropped although the item is open.
         let mut records = load_plan(&apg_root, "foo").unwrap();
         records.push(Record::Feedback {
             fqn: "foo/feedback-1".to_string(),
@@ -4332,23 +4813,24 @@ mod e2e {
 
         let names = required(&apg_root);
         assert!(
-            names.contains("review:plan-phase-1"),
-            "an unresolved Feedback on the phase keeps its per-phase name: {names:?}"
+            !names.contains("review:plan-phase-1"),
+            "a latched phase keeps its per-phase name dropped even under an open Feedback: {names:?}"
         );
 
-        // The verdict the branch DB already carries: both phases blocked,
-        // phase 1 by the open item.
+        // The verdict the branch DB already carries: phase 1 reads its stored
+        // latch `true` (an open item cannot reopen a latched phase), phase 2
+        // stays incomplete.
         assert_eq!(
             db_completion_cells(&db_path),
             vec![
-                ("1".to_string(), "false".to_string()),
+                ("1".to_string(), "true".to_string()),
                 ("2".to_string(), "false".to_string())
             ],
-            "the projection must carry each phase's blocked verdict before the resolve"
+            "the projection must carry phase 1's stored latch before the resolve"
         );
 
         // `apg review resolve` of the last blocking item — the same invocation,
-        // no scan — flips phase 1's projected verdict to complete...
+        // no scan — keeps phase 1 complete...
         apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-1", "foo", "resolved", None)
             .unwrap();
         assert_eq!(
@@ -4357,15 +4839,15 @@ mod e2e {
                 ("1".to_string(), "true".to_string()),
                 ("2".to_string(), "false".to_string())
             ],
-            "resolving the phase's last blocking item re-projects it complete in the same invocation"
+            "resolving the phase's last blocking item keeps its stored latch projected complete in the same invocation"
         );
 
-        // ... and the required-name set follows the predicate: phase 1 drops
-        // while the zero-task phase keeps the boundary names alive.
+        // ... and the required-name set follows the predicate: phase 1 stays
+        // dropped while the zero-task phase keeps the boundary names alive.
         let names = required(&apg_root);
         assert!(
             !names.contains("review:plan-phase-1"),
-            "the resolved phase drops its per-phase name: {names:?}"
+            "the latched phase keeps its per-phase name dropped: {names:?}"
         );
         assert!(
             names.contains("review:plan-phase-2"),
@@ -4376,8 +4858,108 @@ mod e2e {
             "a phase is still open, so the boundary stays required: {names:?}"
         );
 
-        // With the zero-task phase gone every remaining phase is derived
-        // complete, so the plan boundary's own names drop out too.
+        // A third phase the predicate would latch — one terminal task under a
+        // green review — written beside an open Feedback that names it: its
+        // live verdict is derived-incomplete, so the store keeps no latch on
+        // it, it keeps its per-phase name, and the plan boundary's names stay
+        // required beside the zero-task phase's.
+        let mut records = load_plan(&apg_root, "foo").unwrap();
+        records.push(Record::PlanPhase {
+            fqn: "foo/plan.phase-03".to_string(),
+            number: 3,
+            title: "P3".to_string(),
+            deliverable: "D3".to_string(),
+            status: "pending".to_string(),
+            review_status: None,
+            reviewed_revision: None,
+            completion: None,
+        });
+        records.push(Record::Task {
+            fqn: "foo/plan.phase-03.task-1".to_string(),
+            title: "T3".to_string(),
+            status: "done".to_string(),
+        });
+        records.push(Record::Contains {
+            from: "foo/plan.phase-03".to_string(),
+            to: "foo/plan.phase-03.task-1".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        records.push(Record::Feedback {
+            fqn: "foo/feedback-2".to_string(),
+            body: "rework the third phase".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        });
+        records.push(Record::Reviews {
+            from: "foo/feedback-2".to_string(),
+            to: "foo/plan.phase-03".to_string(),
+        });
+        write_through_green(&apg_root, "foo", &records).unwrap();
+
+        assert!(
+            load_plan(&apg_root, "foo")
+                .unwrap()
+                .iter()
+                .any(|r| matches!(
+                    r,
+                    Record::PlanPhase {
+                        number: 3,
+                        completion: None,
+                        ..
+                    }
+                )),
+            "the live verdict is derived-incomplete, so the store keeps no latch on phase 3"
+        );
+        let names = required(&apg_root);
+        assert!(
+            names.contains("review:plan-phase-3"),
+            "the open Feedback leaves the phase unlatched, so its per-phase name stays: {names:?}"
+        );
+        assert!(
+            names.contains("review:plan-phase-2"),
+            "the zero-task phase stays unlatched: {names:?}"
+        );
+        assert!(
+            names.contains("review:plan-skeleton") && names.contains("review:plan-holistic"),
+            "the plan boundary stays required while one phase lacks the latch: {names:?}"
+        );
+
+        // Resolving that phase's item through the reviewer path re-derives the
+        // latch in the same invocation, with no scan: the phase latches, drops
+        // its per-phase name, and the plan boundary stays required because the
+        // zero-task phase is still unlatched.
+        apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-2", "foo", "resolved", None)
+            .unwrap();
+        assert!(
+            load_plan(&apg_root, "foo")
+                .unwrap()
+                .iter()
+                .any(|r| matches!(
+                    r,
+                    Record::PlanPhase {
+                        number: 3,
+                        completion: Some(true),
+                        ..
+                    }
+                )),
+            "resolving the phase's last blocking item latches it in the same invocation"
+        );
+        let names = required(&apg_root);
+        assert!(
+            !names.contains("review:plan-phase-3"),
+            "the newly latched phase drops its per-phase name: {names:?}"
+        );
+        assert!(
+            names.contains("review:plan-phase-2"),
+            "the zero-task phase is still unlatched, so its per-phase name stays: {names:?}"
+        );
+        assert!(
+            names.contains("review:plan-skeleton") && names.contains("review:plan-holistic"),
+            "the zero-task phase keeps the plan boundary required: {names:?}"
+        );
+
+        // With the zero-task phase gone every remaining phase is complete, so
+        // the plan boundary's own names drop out too.
         let records: Vec<Record> = load_plan(&apg_root, "foo")
             .unwrap()
             .into_iter()
@@ -4387,7 +4969,18 @@ mod e2e {
             records
                 .iter()
                 .any(|r| matches!(r, Record::PlanPhase { number: 1, .. })),
-            "phase 1 is the surviving derived-complete phase"
+            "phase 1 is the surviving latched phase"
+        );
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase {
+                    number: 3,
+                    completion: Some(true),
+                    ..
+                }
+            )),
+            "phase 3 is the other surviving phase, and it carries its latch"
         );
         write_through_green(&apg_root, "foo", &records).unwrap();
 
@@ -4395,7 +4988,7 @@ mod e2e {
         assert!(!names.contains("review:plan-phase-1"), "{names:?}");
         assert!(
             !names.contains("review:plan-skeleton") && !names.contains("review:plan-holistic"),
-            "once every phase is derived complete the plan boundary names drop out: {names:?}"
+            "once every phase is complete the plan boundary names drop out: {names:?}"
         );
 
         testutil::remove(&repo);
@@ -5273,6 +5866,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -5353,24 +5947,34 @@ mod e2e {
     /// The coherence gate spans every feedback scope under
     /// `feedback-follows-its-target`, in four arms:
     ///
-    /// 1. An open Feedback in a project's tier mirror (here a durable-node
-    ///    review in `.trans/requirements/foo.jsonl`) blocks verify and is
-    ///    named; a reviewer's resolution clears the gate.
-    /// 2. The milestone-only `plan complete` stays phase-scoped — it reads only
-    ///    the plan store, so feedback outside its phase/tasks does not gate it.
-    /// 3. A forced plan-family cascade deletes the Feedback reviewing the
+    /// 1. A forced plan-family cascade deletes the Feedback reviewing the
     ///    removed target together with its `Reviews` edge — the item does not
-    ///    survive its target — so verify passes with none outstanding.
+    ///    survive its target — so verify passes with none outstanding. It runs
+    ///    while the phase is still unlatched (one task done, one started): the
+    ///    forced removal and the re-review after it must reach their own guards,
+    ///    and the second task is then finished to store the phase's latch.
+    /// 2. The milestone-only `plan complete` stays phase-scoped — it reads only
+    ///    the plan store, so an open Feedback outside its phase/tasks does not
+    ///    gate it.
+    /// 3. That same open item in the requirements tier mirror does block
+    ///    verify, named by FQN, and a reviewer's resolution clears the gate.
     /// 4. A retained item the law does not police (the crash window: an open or
     ///    actioned Feedback whose reviewed target the store no longer holds)
-    ///    still blocks verify, named by FQN, until a reviewer resolves it.
+    ///    still blocks verify, named by FQN, until a reviewer resolves it. It is
+    ///    filed straight into the store because its target is a latched phase's
+    ///    task slot — attaching or reopening an item on a latched target is the
+    ///    terminal refusal pinned by `terminal_latch_refuses_plan_writes_…` —
+    ///    and only action/resolve, which never reopen it, drive the reviewer
+    ///    surface.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_verify_gates_feedback_in_tier_mirrors() {
         let (apg_root, repo, _wt) = fixture("verify-tiers");
 
-        // Plan store: a completed phase/task, and a realized planned node so
-        // verify has no blocker of its own.
+        // Plan store: phase 1 owns two tasks — one done, one still started — so
+        // it is not derived-complete and carries no latch yet, keeping the
+        // forced task cascade below on an unlatched phase. A realized planned
+        // node keeps verify free of its own realization blocker.
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
@@ -5380,11 +5984,17 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
                 title: "T".to_string(),
                 status: "done".to_string(),
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-2".to_string(),
+                title: "guard".to_string(),
+                status: "started".to_string(),
             },
             Record::PlannedNode {
                 fqn: "github.com/x/y.Store".to_string(),
@@ -5397,8 +6007,67 @@ mod e2e {
                 to: "foo/plan.phase-01.task-1".to_string(),
                 properties: layers::NodeProperties::default(),
             },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-2".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
         ];
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+
+        // A plan-family review item dies with its target: the forced task
+        // cascade removes the reviewed task, the Feedback that reviewed it and
+        // that Feedback's Reviews edge — nothing is retained to keep blocking.
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        recs.push(Record::Feedback {
+            fqn: "foo/feedback-orphan".to_string(),
+            body: "plan issue".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        });
+        recs.push(Record::Reviews {
+            from: "foo/feedback-orphan".to_string(),
+            to: "foo/plan.phase-01.task-1".to_string(),
+        });
+        write_through(&apg_root, "foo", &recs).unwrap();
+
+        plan_rm_task_at(&apg_root, "foo", 1, 1, true).unwrap();
+        // Removing the task changes the phase's content revision, so re-review
+        // it; the phase is still unlatched (task 2 is not terminal), so the
+        // re-review lands and verify passes on the emptied cascade, not a stale
+        // gate.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
+        let recs = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            !recs.iter().any(|r| matches!(
+                r,
+                Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"
+            )),
+            "the reviewed task must be gone"
+        );
+        assert!(
+            !recs.iter().any(|r| matches!(
+                r,
+                Record::Feedback { fqn, .. } if fqn == "foo/feedback-orphan"
+            )),
+            "the feedback must be deleted with its target, never retained"
+        );
+        assert!(
+            !recs.iter().any(|r| matches!(
+                r,
+                Record::Reviews { from, .. } if from == "foo/feedback-orphan"
+            )),
+            "the deleted feedback's Reviews edge must be gone too"
+        );
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        assert!(
+            plan_verify_at(&apg_root, "foo").is_ok(),
+            "verify must pass once the cascade left no feedback outstanding"
+        );
+
+        // Finish the remaining task: the phase now derives complete and stores
+        // its one-way latch, so the milestone below reads a terminal phase.
+        seed_task_status(&apg_root, "foo/plan.phase-01.task-2", "done");
 
         // A durable-node review lands in the requirements tier mirror — NOT the
         // plan store, so the old plan-store-only check never saw it.
@@ -5418,15 +6087,13 @@ mod e2e {
         ];
         artifacts::write_jsonl_and_reingest(&apg_root, &mirror, "foo", &feedback).unwrap();
 
-        // `plan complete` is phase-scoped: feedback outside the phase/its tasks
-        // does not gate the milestone.
+        // `plan complete` is phase-scoped: the open item in the requirements
+        // tier mirror is outside the phase/its tasks, so it does not gate the
+        // milestone even though verify still sees it.
         assert!(
             plan_complete_at(&apg_root, "foo", 1).is_ok(),
             "phase milestone must ignore feedback outside its scope"
         );
-        // The phase's recorded review stays current — the milestone writes no
-        // status and the tier-mirror feedback is not part of the phase's content
-        // revision — so the intended blocker is the feedback, not the review.
 
         // The coherence gate DOES see it: verify refuses, naming the FQN.
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
@@ -5461,55 +6128,13 @@ mod e2e {
             "verify must pass once every tier-mirror Feedback is resolved"
         );
 
-        // A plan-family review item dies with its target: the forced task
-        // cascade removes the reviewed task, the Feedback that reviewed it and
-        // that Feedback's Reviews edge — nothing is retained to keep blocking.
-        let mut recs = load_plan(&apg_root, "foo").unwrap();
-        recs.push(Record::Feedback {
-            fqn: "foo/feedback-orphan".to_string(),
-            body: "plan issue".to_string(),
-            status: "open".to_string(),
-            disposition: String::new(),
-        });
-        recs.push(Record::Reviews {
-            from: "foo/feedback-orphan".to_string(),
-            to: "foo/plan.phase-01.task-1".to_string(),
-        });
-        write_through(&apg_root, "foo", &recs).unwrap();
-
-        plan_rm_task_at(&apg_root, "foo", 1, 1, true).unwrap();
-        // Removing the task changes the phase's content revision, so re-review
-        // it; verify must then pass on the emptied cascade, not the stale gate.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
-        let recs = load_plan(&apg_root, "foo").unwrap();
-        assert!(
-            !recs.iter().any(|r| matches!(r, Record::Task { .. })),
-            "the reviewed task must be gone"
-        );
-        assert!(
-            !recs.iter().any(|r| matches!(
-                r,
-                Record::Feedback { fqn, .. } if fqn == "foo/feedback-orphan"
-            )),
-            "the feedback must be deleted with its target, never retained"
-        );
-        assert!(
-            !recs.iter().any(|r| matches!(
-                r,
-                Record::Reviews { from, .. } if from == "foo/feedback-orphan"
-            )),
-            "the deleted feedback's Reviews edge must be gone too"
-        );
-        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
-        assert!(
-            plan_verify_at(&apg_root, "foo").is_ok(),
-            "verify must pass once the cascade left no feedback outstanding"
-        );
-
         // The crash window is the one retained case the law does not police: an
         // item whose reviewed target the store does not hold (here a task the
         // store never held) still blocks verify while open or actioned, named by
-        // FQN, and clears only when a reviewer resolves it.
+        // FQN, and clears only when a reviewer resolves it. The item is written
+        // straight to the store: its target names the latched phase's task slot,
+        // so a reopen (the reject verb) would be refused, while an action and a
+        // resolve stay allowed.
         let mut recs = load_plan(&apg_root, "foo").unwrap();
         recs.push(Record::Feedback {
             fqn: "foo/feedback-kept".to_string(),
@@ -5523,16 +6148,18 @@ mod e2e {
         });
         write_through(&apg_root, "foo", &recs).unwrap();
 
-        for status in ["open", "actioned"] {
-            apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-kept", "foo", status, None)
-                .unwrap();
+        let blocks = |label: &str| {
             let err = plan_verify_at(&apg_root, "foo").unwrap_err();
             assert!(
                 err.to_string().contains("unresolved review feedback"),
-                "{err}"
+                "the {label} item must block verify: {err}"
             );
             assert!(err.to_string().contains("foo/feedback-kept"), "{err}");
-        }
+        };
+        blocks("open");
+        apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-kept", "foo", "actioned", None)
+            .unwrap();
+        blocks("actioned");
 
         apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-kept", "foo", "resolved", None)
             .unwrap();
@@ -6184,6 +6811,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -6191,9 +6819,22 @@ mod e2e {
 
                 status: "started".to_string(),
             },
+            // A second, permanently non-terminal task keeps the phase unlatched,
+            // so the done assertion below reaches the `done` refusal rather than
+            // the terminal-latch one.
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-2".to_string(),
+                title: "T2".to_string(),
+                status: "started".to_string(),
+            },
             Record::Contains {
                 from: "foo/plan.phase-01".to_string(),
                 to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-2".to_string(),
                 properties: layers::NodeProperties::default(),
             },
             Record::ModuleCreate {
@@ -6311,6 +6952,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".to_string(),
@@ -6320,6 +6962,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Gates {
                 from: "foo/plan.phase-02".to_string(),
@@ -6600,6 +7243,19 @@ mod e2e {
         // removed, so the surviving-store assertions exercise a non-empty store.
         let mut recs = load_plan(&apg_root, "foo").unwrap();
         plan_add_phase_at("foo", &mut recs, "foo/plan", 2, "P2", "D2", &[]).unwrap();
+        // A second, permanently non-terminal task under phase 1 keeps it
+        // unlatched: the done assertion below must reach the `done` refusal, not
+        // the terminal-latch one.
+        recs.push(Record::Task {
+            fqn: "foo/plan.phase-01.task-2".to_string(),
+            title: "T2".to_string(),
+            status: "started".to_string(),
+        });
+        recs.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-2".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
         write_through(&apg_root, "foo", &recs).unwrap();
         // A done assertion needs a started task: seed the transition's source.
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
@@ -6633,7 +7289,8 @@ mod e2e {
             );
             assert!(err.to_string().contains("--force"), "{err}");
 
-            // A done task refuses without --force, cascades with it.
+            // A done task refuses without --force, cascades with it. The phase's
+            // second task is non-terminal, so the phase itself is not latched.
             plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
             let err = cmd_plan(&[
                 "rm".to_string(),
@@ -6650,6 +7307,16 @@ mod e2e {
                 "task".to_string(),
                 "1".to_string(),
                 "1".to_string(),
+                "--force".to_string(),
+            ])
+            .unwrap();
+            // Empty the phase for the plain phase rm below.
+            cmd_plan(&[
+                "rm".to_string(),
+                "foo".to_string(),
+                "task".to_string(),
+                "1".to_string(),
+                "2".to_string(),
                 "--force".to_string(),
             ])
             .unwrap();
@@ -6741,6 +7408,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -6750,6 +7418,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-03".into(),
@@ -6759,6 +7428,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-04".into(),
@@ -6768,6 +7438,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
@@ -7021,6 +7692,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".into(),
@@ -7030,10 +7702,19 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
                 title: "T".into(),
+                status: "started".into(),
+            },
+            // A second, permanently non-terminal task keeps phase 1 unlatched:
+            // the done assertion below must reach the `done` refusal, not the
+            // terminal-latch one.
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-2".into(),
+                title: "T2".into(),
                 status: "started".into(),
             },
             Record::ModuleCreate {
@@ -7043,6 +7724,11 @@ mod e2e {
             Record::Contains {
                 from: "foo/plan.phase-01".into(),
                 to: "foo/plan.phase-01.task-1".into(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".into(),
+                to: "foo/plan.phase-01.task-2".into(),
                 properties: layers::NodeProperties::default(),
             },
             Record::PlannedNode {
@@ -7159,6 +7845,8 @@ mod e2e {
                 "Deleted 1 feedback record(s) reviewing removed plan nodes",
                 "the task cascade must report its one deleted feedback item"
             );
+            // Empty the phase: the second, non-terminal task goes the same way.
+            cascade(&["plan", "rm", "foo", "task", "1", "2", "--force"]);
             let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(!recs.iter().any(|r| matches!(r, Record::Task { .. })));
             assert!(
@@ -7375,6 +8063,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -7473,6 +8162,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -7565,6 +8255,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             });
             for k in TASK_SEED {
                 let task = format!("foo/plan.phase-{n:02}.task-{k}");
@@ -8307,6 +8998,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::PlanPhase {
                     fqn: "demo/plan.phase-02".to_string(),
@@ -8316,6 +9008,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::PlannedNode {
                     fqn: PLANNED.to_string(),
@@ -8830,6 +9523,7 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             }],
         )
         .unwrap();
@@ -8965,6 +9659,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::PlanPhase {
                 fqn: "foo/plan.phase-02".to_string(),
@@ -8974,6 +9669,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -9092,6 +9788,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: TASK.to_string(),
@@ -9119,6 +9816,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-02.task-1".to_string(),
@@ -9265,10 +9963,11 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2E, phase-4 parity: a `done` recorded after `apg plan review` leaves the
-    /// phase's `reviewed_revision` valid — a task status is not plan-review
-    /// content — so `verify` still passes, while a task-title edit (plan
-    /// content) invalidates the review and makes `verify` refuse it as stale.
+    /// E2E, phase-4 parity: a task-title edit (plan content) invalidates the
+    /// phase's `reviewed_revision` and makes `verify` refuse it as stale — it
+    /// runs while the phase is still unlatched; a re-review then fixes the
+    /// revision, and a `done` recorded after it (a task status, not plan-review
+    /// content) leaves that revision valid so `verify` still passes.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/db.lbug/process); run via cargo test-e2e"]
     fn split_store_review_survives_status_but_not_a_task_title_edit() {
@@ -9287,6 +9986,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: TASK.to_string(),
@@ -9328,35 +10028,9 @@ mod e2e {
             .unwrap();
         assert_eq!(phase_review_revision(&reviewed, 1), recorded);
 
-        // A `done` after the review leaves the revision valid.
-        let out = testutil::spawn_apg(&["plan", "done", "foo", TASK], &wt);
-        assert!(
-            out.status.success(),
-            "plan done: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let after_done = load_plan(&apg_root, "foo").unwrap();
-        assert_eq!(
-            phase_review_revision(&after_done, 1),
-            recorded,
-            "a task status must not move the reviewed revision"
-        );
-        // A status flip moves `progress.jsonl` only, not plan content, so the
-        // plan stamps issued for the review stay current.
-        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
-        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
-        assert!(
-            out.status.success(),
-            "verify after done: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-
-        // A task-title edit is plan content: it invalidates the review.
+        // A task-title edit is plan content: it invalidates the review. The
+        // edit runs while the phase is still unlatched — the done assertion
+        // below stores its terminal latch.
         let out = testutil::spawn_apg(
             &[
                 "plan",
@@ -9393,6 +10067,55 @@ mod e2e {
             String::from_utf8_lossy(&out.stderr)
         );
 
+        // Re-record the review at the edited revision, then a `done` after it
+        // (a task status, which is not plan-review content) leaves that
+        // revision valid.
+        let out = testutil::spawn_apg(&["plan", "review", "foo", "1"], &wt);
+        assert!(
+            out.status.success(),
+            "re-review after the edit: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let re_reviewed = load_plan(&apg_root, "foo").unwrap();
+        let recorded = re_reviewed
+            .iter()
+            .find_map(|r| match r {
+                Record::PlanPhase {
+                    reviewed_revision, ..
+                } => reviewed_revision.clone(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(phase_review_revision(&re_reviewed, 1), recorded);
+
+        let out = testutil::spawn_apg(&["plan", "done", "foo", TASK], &wt);
+        assert!(
+            out.status.success(),
+            "plan done: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let after_done = load_plan(&apg_root, "foo").unwrap();
+        assert_eq!(
+            phase_review_revision(&after_done, 1),
+            recorded,
+            "a task status must not move the reviewed revision"
+        );
+        // A status flip moves `progress.jsonl` only, not plan content. The
+        // latch flip the done assertion stores is re-issued against below, so
+        // the plan stamps stay current.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
+        assert!(
+            out.status.success(),
+            "verify after done: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+
         testutil::remove(&repo);
     }
 
@@ -9414,6 +10137,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -9433,6 +10157,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             },
             Record::Task {
                 fqn: "foo/plan.phase-02.task-1".to_string(),
@@ -9522,6 +10247,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             });
         }
         // Tasks 1, 2 and 10 under phase 1, seeded out of order.
@@ -9668,6 +10394,7 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
+                    completion: None,
                 },
                 Record::Task {
                     fqn: task.clone(),

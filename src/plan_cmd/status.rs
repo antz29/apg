@@ -142,11 +142,15 @@ pub fn phase_review_revision(records: &[Record], phase_number: u32) -> String {
     crate::cache::digest_str(&buf)
 }
 
-/// The derived completion verdict for one phase, pure — no filesystem,
+/// The completion verdict for one phase, pure — no filesystem,
 /// database, git or process: `Ok(())` when every condition holds, otherwise
 /// every blocking reason, so a caller can name all of them at once.
 ///
-/// A phase is complete when it owns at least one task, every task is terminal
+/// A phase carrying its stored completion latch (`completion: Some(true)`) is
+/// complete unconditionally — the latch is returned before any condition is
+/// re-derived, so a phase that once held stays terminal after the evidence that
+/// completed it has gone. An unlatched phase (`None`) is completed when it owns
+/// at least one task, every task is terminal
 /// (`done` or `cancelled` — each status read through
 /// [`crate::plan_cmd::store::task_status_or_planned`], so an unfolded
 /// definition record reads `planned`), its recorded review is green at the
@@ -165,12 +169,21 @@ pub fn phase_completion(
     blocking: &BTreeSet<String>,
     phase: u32,
 ) -> Result<(), Vec<String>> {
-    let Some(phase_fqn) = records.iter().find_map(|r| match r {
-        Record::PlanPhase { fqn, number, .. } if *number == phase => Some(fqn.as_str()),
+    let Some((phase_fqn, completion)) = records.iter().find_map(|r| match r {
+        Record::PlanPhase {
+            fqn,
+            number,
+            completion,
+            ..
+        } if *number == phase => Some((fqn.as_str(), *completion)),
         _ => None,
     }) else {
         return Err(vec![format!("phase {phase} is not in the plan")]);
     };
+
+    if completion == Some(true) {
+        return Ok(());
+    }
 
     let mut tasks: Vec<&str> = records
         .iter()
@@ -268,6 +281,42 @@ pub(crate) fn plan_blocking_feedback(records: &[Record]) -> BTreeSet<String> {
         .collect()
 }
 
+/// Folds the stored completion latch into a record set for the store's one
+/// write: every phase whose [`phase_completion`] verdict holds right now gains
+/// `completion: Some(true)`, and a phase already carrying the latch keeps it.
+///
+/// The verdict derives over [`plan_blocking_feedback`] — the transient mirror's
+/// unresolved set that the scan projection and `apg plan complete` derive over —
+/// never `plan verify`'s sha-aware set. The latch is one-way: this helper only
+/// ever writes `Some(true)`, so a save can never clear a latch or reset it to
+/// `None`, and a phase that once held stays terminal. Pure — no filesystem,
+/// database, git or process.
+pub(crate) fn latch_completed_phases(records: &[Record]) -> Vec<Record> {
+    let blocking = plan_blocking_feedback(records);
+    let mut latched: BTreeSet<u32> = BTreeSet::new();
+    for record in records {
+        if let Record::PlanPhase { number, .. } = record
+            && phase_completion(records, &blocking, *number).is_ok()
+        {
+            latched.insert(*number);
+        }
+    }
+    records
+        .iter()
+        .map(|record| {
+            let mut record = record.clone();
+            if let Record::PlanPhase {
+                number, completion, ..
+            } = &mut record
+                && latched.contains(number)
+            {
+                *completion = Some(true);
+            }
+            record
+        })
+        .collect()
+}
+
 /// Whether a task may move from status `from` to status `to` — the four-value
 /// task-status matrix: `planned` may begin (`started`) or be abandoned
 /// (`cancelled`), `started` may finish (`done`) or be abandoned (`cancelled`),
@@ -282,6 +331,38 @@ pub fn task_status_transition_allowed(from: &str, to: &str) -> bool {
             | ("started", "done")
             | ("started", "cancelled")
     )
+}
+
+/// Refuse a status move of a task whose target phase carries its stored
+/// completion latch: a complete (terminal) phase's tasks are frozen, whatever
+/// their own status. The guard is per target phase, so a task of a different,
+/// unlatched phase still moves. Pure — the phase FQN is the task FQN minus its
+/// `.task-<k>` suffix, so `task_fqn` naming no phase (or a phase FQN passed
+/// where a task FQN belongs) falls through to the caller's own not-found
+/// refusal.
+fn refuse_latched_task_phase(
+    records: &[Record],
+    task_fqn: &str,
+    action: &str,
+) -> anyhow::Result<()> {
+    let Some((phase_fqn, _)) = task_fqn.rsplit_once(".task-") else {
+        return Ok(());
+    };
+    if records.iter().any(|r| {
+        matches!(
+            r,
+            Record::PlanPhase {
+                fqn: pf,
+                completion: Some(true),
+                ..
+            } if pf == phase_fqn
+        )
+    }) {
+        anyhow::bail!(
+            "task `{task_fqn}` — its phase `{phase_fqn}` is complete (terminal): its stored completion latch is set, so the task may no longer be {action}"
+        );
+    }
+    Ok(())
 }
 
 /// `apg plan done <project> <task-fqn>` — the implementer's
@@ -301,10 +382,13 @@ pub(crate) fn plan_done(args: &[String]) -> anyhow::Result<()> {
 /// Core of `plan_done`: flips a task's status from `started` to `done` in the
 /// transient plan JSONL (assertion only — no promotion, no graph verification).
 /// The move is admitted by [`task_status_transition_allowed`], so a task that
-/// was never started is refused rather than silently marked done.
+/// was never started is refused rather than silently marked done. A task whose
+/// target phase carries its stored completion latch is refused before the
+/// transition is considered — see [`refuse_latched_task_phase`].
 pub fn plan_done_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
     let mut records = load_plan(apg_root, project)?;
+    refuse_latched_task_phase(&records, task_fqn, "done")?;
     let mut found = false;
     for r in &mut records {
         match r {
@@ -342,10 +426,13 @@ pub(crate) fn plan_start(args: &[String]) -> anyhow::Result<()> {
 /// Core of `plan_start`: flips a task's status to `started` in the transient
 /// plan JSONL, but only from `planned` — the move is admitted by
 /// [`task_status_transition_allowed`], so every other move is refused rather
-/// than silently overwritten.
+/// than silently overwritten. A task whose target phase carries its stored
+/// completion latch is refused before the transition is considered — see
+/// [`refuse_latched_task_phase`].
 pub fn plan_start_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
     let mut records = load_plan(apg_root, project)?;
+    refuse_latched_task_phase(&records, task_fqn, "started")?;
     let mut found = false;
     for r in &mut records {
         match r {
@@ -384,10 +471,13 @@ pub(crate) fn plan_cancel(args: &[String]) -> anyhow::Result<()> {
 /// Core of `plan_cancel`: flips a task's status to `cancelled` in the transient
 /// plan JSONL, but only from `planned` or `started` — the move is admitted by
 /// [`task_status_transition_allowed`], so a `done` or already-`cancelled` task
-/// is refused rather than silently overwritten.
+/// is refused rather than silently overwritten. A task whose target phase
+/// carries its stored completion latch is refused before the transition is
+/// considered — see [`refuse_latched_task_phase`].
 pub fn plan_cancel_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
     let mut records = load_plan(apg_root, project)?;
+    refuse_latched_task_phase(&records, task_fqn, "cancelled")?;
     let mut found = false;
     for r in &mut records {
         match r {
@@ -513,10 +603,26 @@ pub(crate) fn plan_review(args: &[String]) -> anyhow::Result<()> {
 /// [`phase_review_revision`] helper — the same derivation the verify gate
 /// recomputes — so a later change to the phase (title, deliverable, status,
 /// Gates, or a task) makes the recorded revision stale and verify
-/// refuses it. Returns the recorded revision for the CLI wrapper to print.
+/// refuses it. Returns the recorded revision for the CLI wrapper to print. A
+/// phase carrying its stored completion latch is complete (terminal) and keeps
+/// the review it completed with, so a re-review is refused; an unlatched phase
+/// still records one.
 pub fn plan_review_at(apg_root: &Path, project: &str, phase: u32) -> anyhow::Result<String> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
     let mut records = load_plan(apg_root, project)?;
+    if let Some(phase_fqn) = records.iter().find_map(|r| match r {
+        Record::PlanPhase {
+            fqn,
+            number,
+            completion: Some(true),
+            ..
+        } if *number == phase => Some(fqn.as_str()),
+        _ => None,
+    }) {
+        anyhow::bail!(
+            "review phase {phase} of `{project}` — `{phase_fqn}` is complete (terminal): its stored completion latch is set, so its review may no longer be recorded"
+        );
+    }
     let revision = phase_review_revision(&records, phase);
     let mut marked = false;
     for r in &mut records {

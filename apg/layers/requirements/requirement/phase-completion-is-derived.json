@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "phase-completion-is-derived",
-  "body": "Phase completion is derived, not stored in `PlanPhase.status` — all tasks done or cancelled, green review at current revision, no unresolved phase/task Feedback — shown in render, phase-health, verify, sidebar; `apg plan complete` validates it",
+  "body": "Phase completion is derived — all tasks done or cancelled, green review at current revision, no unresolved phase/task Feedback — and latched once it holds; shown in render, phase-health, verify, sidebar; `apg plan complete` validates it.",
   "properties": {
     "feature": "plan-tooling"
   },

@@ -4,8 +4,9 @@
 //! [`required_stamp_names`] derives the aggregate set of names the plan's phase
 //! state and the branch's spec delta require: the three tiers' `lint:` and
 //! `review:` names, `review:global` when the merge-base delta touches
-//! `apg/layers/global/**`, and — while any planned phase remains — the plan
-//! boundary's skeleton, holistic and per-phase names. [`global_delta_touched`]
+//! `apg/layers/global/**`, and — while any phase lacks its stored completion
+//! latch — the plan boundary's skeleton, holistic and per-phase names.
+//! [`global_delta_touched`]
 //! reads that merge-base delta. [`gate_refusal`] compares each required name's
 //! effective stamp — the highest-`seq` log entry whose recorded name denotes the
 //! same stamp under [`relevant_set::parse_name`] — against a fresh recomputation
@@ -21,7 +22,6 @@ use anyhow::Context;
 use crate::artifacts::db::ArtifactDb;
 use crate::git::{RepoStatusSource, StatusSource};
 use crate::layers::Layer;
-use crate::plan_cmd::status::{phase_completion, plan_blocking_feedback};
 use crate::schema::Record;
 use crate::specs;
 
@@ -35,15 +35,14 @@ use super::store::StampStore;
 ///
 /// The membership is exactly: the three tiers' `lint:` and `review:` names;
 /// `review:global` if and only if `global_touched`; and, while any
-/// [`Record::PlanPhase`] is open, the plan boundary's
-/// `review:plan-skeleton` and `review:plan-holistic` plus one
-/// `review:plan-phase-<n>` per open phase. A phase is open iff its derived
-/// completion verdict is not `Ok` — the same
-/// [`phase_completion`](crate::plan_cmd::status::phase_completion) predicate
-/// over [`plan_blocking_feedback`](crate::plan_cmd::status::plan_blocking_feedback)
-/// `apg plan complete` and `apg plan verify` apply, never the stored
-/// `status`. A derived-complete phase contributes no per-phase name, and once
-/// every phase is derived complete the three plan-boundary names drop out too.
+/// [`Record::PlanPhase`] lacks the stored completion latch
+/// (`completion != Some(true)`), the plan boundary's `review:plan-skeleton` and
+/// `review:plan-holistic` plus one `review:plan-phase-<n>` per unlatched phase.
+/// A phase is open iff it is not latched: `completion == Some(true)` is the
+/// stored latch, so this set never consults the derived completion predicate:
+/// a derived-complete phase that is not yet latched keeps its name. A latched
+/// phase contributes no per-phase name, and once every phase is latched the
+/// three plan-boundary names drop out too.
 ///
 /// The map carries both halves the gate needs: the rendered string is exactly
 /// the spelling [`super::relevant_set::parse_name`] accepts, while the typed name
@@ -70,13 +69,10 @@ pub fn required_stamp_names(
     if global_touched {
         names.insert("review:global".to_owned(), StampName::Global);
     }
-    let blocking = plan_blocking_feedback(records);
     let mut open_phases = records.iter().filter_map(|record| match record {
-        Record::PlanPhase { number, .. }
-            if phase_completion(records, &blocking, *number).is_err() =>
-        {
-            Some(*number)
-        }
+        Record::PlanPhase {
+            number, completion, ..
+        } if *completion != Some(true) => Some(*number),
         _ => None,
     });
     if let Some(first) = open_phases.next() {

@@ -379,7 +379,11 @@ fn bucket_number(path: &Path) -> Option<(bool, u32)> {
 /// **last**, so a removed phase's files are gone before the final projection
 /// carries the true statuses. A status-only transition therefore rewrites
 /// `progress.jsonl` alone, and an unrelated save leaves every other bucket
-/// byte-identical (its file untouched, never reprojected).
+/// byte-identical (its file untouched, never reprojected). The one exception is
+/// a phase's one-way completion latch: a save that first derives a phase
+/// complete adds only `completion` to that phase's file (see
+/// [`super::status::latch_completed_phases`]), leaving an unlatched phase's
+/// wire form unchanged.
 ///
 /// The write is **fail-closed against a legacy plan**: when the plans-tier
 /// companion exists and holds a line that is not `Feedback`/`Reviews` — the
@@ -440,7 +444,11 @@ pub fn save_store(apg_root_hint: &Path, project: &str, records: &[Record]) -> an
         }
     }
 
-    let buckets = bucket_records(project, records);
+    // One-way latch: a phase whose verdict holds gains `completion: Some(true)`
+    // and an already-latched phase keeps it, so an unlatched phase still
+    // serializes exactly as before.
+    let records = super::status::latch_completed_phases(records);
+    let buckets = bucket_records(project, &records);
 
     let mut phases: BTreeSet<u32> = buckets.phases.keys().copied().collect();
     let mut tasks: BTreeSet<u32> = buckets.tasks.keys().copied().collect();

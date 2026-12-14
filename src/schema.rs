@@ -363,6 +363,12 @@ pub enum Record {
     /// phase is reviewed) and `reviewed_revision` is the phase content revision
     /// that review recorded — the verify gate recomputes the same revision and
     /// refuses a stale review.
+    ///
+    /// `completion` is the stored completion latch: `Some(true)` once the
+    /// phase's completion verdict has held, never cleared, so a completed phase
+    /// stays terminal after the evidence that completed it has gone. It is
+    /// absent until latched, and absent values keep the record's wire form
+    /// unchanged.
     PlanPhase {
         fqn: String,
         number: u32,
@@ -375,6 +381,8 @@ pub enum Record {
         review_status: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reviewed_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completion: Option<bool>,
     },
 
     /// `{"type":"task","fqn":"<project>/plan.phase-<n>.task-<k>","title":"...","status":"planned"}`

@@ -183,6 +183,7 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             }],
         )
         .unwrap();
@@ -519,6 +520,7 @@ mod e2e {
                 status: String::new(),
                 review_status: None,
                 reviewed_revision: None,
+                completion: None,
             }],
         )
         .unwrap();

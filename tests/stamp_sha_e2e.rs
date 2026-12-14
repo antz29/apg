@@ -171,6 +171,7 @@ fn fixture_plan_records(project: &str) -> Vec<Record> {
         status: "pending".to_string(),
         review_status: None,
         reviewed_revision: None,
+        completion: None,
     };
     vec![
         phase_record(1, "Phase one"),
@@ -837,6 +838,108 @@ mod e2e {
             &after,
             [false, false, false, false],
             "an apg/logs append",
+        );
+        testutil::remove(&repo);
+    }
+
+    /// Flipping a phase's completion latch in the real split plan store moves no
+    /// plan-name content sha: the phase's tasks go terminal while its recorded
+    /// green review stays valid at the revision the predicate itself computes,
+    /// so the store's own `save_store` derives the latch and writes it into the
+    /// phase file — and the skeleton, per-phase and holistic definition
+    /// projections clear it beside status and review, exactly as they already
+    /// do for a status flip.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
+    fn plan_name_fold_is_invariant_under_a_stored_completion_latch() {
+        let repo = Repo::new("plan-latch-fold");
+        let project = "proj";
+        repo.write("src/touched.rs", "touched v1\n");
+        repo.write("src/source.rs", "source v1\n");
+        repo.write("src/landing.rs", "landing v1\n");
+        repo.write("apg/layers/global/constraint.fixture.md", "law v1\n");
+        repo.commit_all("plan-latch fixture");
+
+        let apg_root = plan_project(&repo, project);
+        let mut records = fixture_plan_records(project);
+        // A phase's task set is its `contains` edges — the fixture builder
+        // declares the tasks but leaves the containment to the authoring
+        // surface, so phase 1 gains one edge per task it owns.
+        for task in 1..=3 {
+            records.push(Record::Contains {
+                from: format!("{project}/plan.phase-01"),
+                to: format!("{project}/plan.phase-01.task-{task}"),
+                properties: BTreeMap::new(),
+            });
+        }
+        // Every task starts, so the verdict is incomplete and the store writes
+        // no latch; the green review records the phase's live revision, so only
+        // the task statuses have to move for the latch to hold.
+        for record in &mut records {
+            if let Record::Task { fqn, status, .. } = record
+                && fqn.starts_with(&format!("{project}/plan.phase-01."))
+            {
+                *status = "started".to_string();
+            }
+        }
+        let revision = apg::plan_cmd::phase_review_revision(&records, 1);
+        for record in &mut records {
+            if let Record::PlanPhase {
+                number: 1,
+                review_status,
+                reviewed_revision,
+                ..
+            } = record
+            {
+                *review_status = Some("green".to_string());
+                *reviewed_revision = Some(revision.clone());
+            }
+        }
+        write_plan_store(&apg_root, project, &records);
+
+        // Phase 1's stored latch, read back through the store's own reader.
+        let latch = |apg_root: &Path| -> Option<bool> {
+            apg::plan_cmd::store::load_store(apg_root, project)
+                .expect("the fixture plan store loads")
+                .into_iter()
+                .find_map(|record| match record {
+                    Record::PlanPhase {
+                        number: 1,
+                        completion,
+                        ..
+                    } => Some(completion),
+                    _ => None,
+                })
+                .expect("phase 1 is in the store")
+        };
+        assert_eq!(
+            latch(&apg_root),
+            None,
+            "a started task leaves phase 1 derived-incomplete and unlatched"
+        );
+        let before = plan_shas(&repo, project);
+
+        // The flip: every task terminal, so the same store write derives the
+        // latch and persists it — a real completion verdict, never a
+        // hand-written field.
+        for record in &mut records {
+            if let Record::Task { fqn, status, .. } = record
+                && fqn.starts_with(&format!("{project}/plan.phase-01."))
+            {
+                *status = "done".to_string();
+            }
+        }
+        write_plan_store(&apg_root, project, &records);
+        assert_eq!(
+            latch(&apg_root),
+            Some(true),
+            "the store derives and persists phase 1's completion latch"
+        );
+        assert_moved(
+            &before,
+            &plan_shas(&repo, project),
+            [false, false, false, false],
+            "a phase completion-latch flip",
         );
         testutil::remove(&repo);
     }

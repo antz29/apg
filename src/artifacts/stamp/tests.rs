@@ -91,6 +91,7 @@ fn phase(project: &str, number: u32, status: &str, review: Option<(&str, &str)>)
         status: status.into(),
         review_status: review.map(|(review_status, _)| review_status.into()),
         reviewed_revision: review.map(|(_, revision)| revision.into()),
+        completion: None,
     }
 }
 
@@ -125,6 +126,17 @@ fn derived_complete_phase(project: &str, number: u32, k: u32) -> Vec<Record> {
     ];
     let revision = crate::plan_cmd::status::phase_review_revision(&records, number);
     records[0] = phase(project, number, "pending", Some(("green", &revision)));
+    records
+}
+
+/// The derived-complete records for phase `number` carrying the stored
+/// `completion` latch — the state a phase reaches once its last blocking
+/// `Feedback` resolves.
+fn latched_complete_phase(project: &str, number: u32, k: u32) -> Vec<Record> {
+    let mut records = derived_complete_phase(project, number, k);
+    if let Record::PlanPhase { completion, .. } = &mut records[0] {
+        *completion = Some(true);
+    }
     records
 }
 
@@ -425,6 +437,28 @@ mod unit {
         }
     }
 
+    /// The stored completion latch is cleared beside status and review, so a
+    /// latch flip never moves any arm's text — the two fixtures differ only in
+    /// `completion`.
+    #[test]
+    fn completion_latch_never_moves_a_plan_names_definition() {
+        let unlatched = derived_complete_phase("demo", 1, 1);
+        let latched = latched_complete_phase("demo", 1, 1);
+
+        for name in [
+            StampName::PlanSkeleton,
+            StampName::PlanPhase(1),
+            StampName::PlanHolistic,
+        ] {
+            let text = plan_definition_text(name, &unlatched);
+            assert_eq!(
+                text,
+                plan_definition_text(name, &latched),
+                "{name:?}: flipping the completion latch moved the definition"
+            );
+        }
+    }
+
     /// The holistic arm's definition is a superset of each single phase's: every
     /// line a phase name projects is present in the whole-plan projection.
     #[test]
@@ -661,12 +695,13 @@ mod unit {
         );
     }
 
-    /// A phase whose only task is `done` and whose review is green at its
-    /// current revision is derived complete: it drops its own per-phase name
-    /// while the remaining open phases and both whole-plan names still require
-    /// theirs — the stored `status` still says `pending`.
+    /// The membership keys on the stored completion latch alone: a phase whose
+    /// derived verdict is already complete but which carries no latch keeps its
+    /// per-phase name, as do the remaining open phases and both whole-plan
+    /// names — derived completeness never drops a name, and the stored `status`
+    /// still says `pending`.
     #[test]
-    fn a_derived_complete_phase_drops_only_its_own_per_phase_name() {
+    fn an_unlatched_derived_complete_phase_keeps_its_per_phase_name() {
         let mut records = derived_complete_phase("demo", 1, 1);
         records.extend([
             phase("demo", 2, "pending", None),
@@ -675,8 +710,8 @@ mod unit {
 
         let names = required_stamp_names(&records, false);
 
-        assert!(!names.contains_key("review:plan-phase-1"));
         for rendered in [
+            "review:plan-phase-1",
             "review:plan-phase-2",
             "review:plan-phase-3",
             "review:plan-holistic",
@@ -686,9 +721,9 @@ mod unit {
         }
     }
 
-    /// A stored `done` phase with no done task under a current green review is
-    /// not derived complete: it keeps its per-phase name and the whole boundary,
-    /// so a legacy status flip names nothing the predicate would drop.
+    /// A stored `done` phase carrying no latch keeps its per-phase name and the
+    /// whole boundary: the stored `status` never drops a name, only the latch
+    /// does.
     #[test]
     fn a_stored_done_phase_without_a_current_green_review_keeps_its_name() {
         let records = [
@@ -708,8 +743,9 @@ mod unit {
         }
     }
 
-    /// An unresolved `Feedback` reviewing an otherwise derived-complete phase
-    /// makes it open again, so it keeps its per-phase name and the plan boundary.
+    /// An unresolved `Feedback` keeps an otherwise derived-complete phase
+    /// unlatched, so it never drops its per-phase name — the stored latch is
+    /// what drops it, never derived completeness alone.
     #[test]
     fn an_unresolved_feedback_keeps_a_derived_complete_phases_name() {
         let mut records = derived_complete_phase("demo", 1, 1);
@@ -735,6 +771,81 @@ mod unit {
         ] {
             assert!(names.contains_key(rendered), "{rendered} dropped");
         }
+    }
+
+    /// The stored latch wins over an unresolved `Feedback`: a latched phase drops
+    /// its per-phase name even while an open item names it, while the remaining
+    /// unlatched phase keeps its own name and the whole plan boundary.
+    #[test]
+    fn a_latched_phase_drops_its_name_under_an_unresolved_feedback() {
+        let mut records = latched_complete_phase("demo", 1, 1);
+        records.extend([
+            phase("demo", 2, "pending", None),
+            Record::Feedback {
+                fqn: "demo/feedback-1".into(),
+                body: "a review item".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "demo/feedback-1".into(),
+                to: "demo/plan.phase-01".into(),
+            },
+        ]);
+
+        let names = required_stamp_names(&records, false);
+
+        assert!(
+            !names.contains_key("review:plan-phase-1"),
+            "a latched phase kept its per-phase name under an unresolved Feedback"
+        );
+        for rendered in [
+            "review:plan-phase-2",
+            "review:plan-holistic",
+            "review:plan-skeleton",
+        ] {
+            assert!(names.contains_key(rendered), "{rendered} dropped");
+        }
+    }
+
+    /// The plan boundary is required while any phase lacks the latch — a latched
+    /// phase beside an unlatched one keeps both whole-plan names — and drops only
+    /// once every phase is latched, when the set is the six tier names alone.
+    #[test]
+    fn the_plan_boundary_drops_only_once_every_phase_is_latched() {
+        let mut mixed = latched_complete_phase("demo", 1, 1);
+        mixed.push(phase("demo", 2, "pending", None));
+
+        let names = required_stamp_names(&mixed, false);
+
+        assert!(
+            !names.contains_key("review:plan-phase-1"),
+            "a latched phase kept its per-phase name beside an unlatched one"
+        );
+        for rendered in [
+            "review:plan-phase-2",
+            "review:plan-holistic",
+            "review:plan-skeleton",
+        ] {
+            assert!(names.contains_key(rendered), "{rendered} dropped");
+        }
+
+        let mut every = latched_complete_phase("demo", 1, 1);
+        every.extend(latched_complete_phase("demo", 2, 1));
+
+        let names = required_stamp_names(&every, false);
+
+        assert_eq!(
+            names.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "lint:domain",
+                "lint:requirements",
+                "lint:solution",
+                "review:domain",
+                "review:requirements",
+                "review:solution",
+            ]
+        );
     }
 
     /// `review:global` tracks the flag exactly — present when the global layer

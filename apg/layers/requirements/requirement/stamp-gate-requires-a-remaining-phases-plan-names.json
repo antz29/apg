@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stamp-gate-requires-a-remaining-phases-plan-names",
-  "body": "A derived-complete phase contributes no name to the aggregate set, and a remaining phase contributes its live `review:plan-phase-<n>`.",
+  "body": "A latched-complete phase contributes no name to the aggregate set, and a remaining phase contributes its live `review:plan-phase-<n>`, so another phase's tracked-tree change cannot stale a completed phase's stamp.",
   "properties": {
     "feature": "stamp-gate"
   },
