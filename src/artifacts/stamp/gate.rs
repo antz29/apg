@@ -21,6 +21,7 @@ use anyhow::Context;
 use crate::artifacts::db::ArtifactDb;
 use crate::git::{RepoStatusSource, StatusSource};
 use crate::layers::Layer;
+use crate::plan_cmd::status::{phase_completion, plan_blocking_feedback};
 use crate::schema::Record;
 use crate::specs;
 
@@ -34,11 +35,15 @@ use super::store::StampStore;
 ///
 /// The membership is exactly: the three tiers' `lint:` and `review:` names;
 /// `review:global` if and only if `global_touched`; and, while any
-/// [`Record::PlanPhase`] is not `done`, the plan boundary's
+/// [`Record::PlanPhase`] is open, the plan boundary's
 /// `review:plan-skeleton` and `review:plan-holistic` plus one
-/// `review:plan-phase-<n>` per phase that is not `done`. A completed phase
-/// contributes no per-phase name, and once every phase is `done` the three
-/// plan-boundary names drop out too.
+/// `review:plan-phase-<n>` per open phase. A phase is open iff its derived
+/// completion verdict is not `Ok` — the same
+/// [`phase_completion`](crate::plan_cmd::status::phase_completion) predicate
+/// over [`plan_blocking_feedback`](crate::plan_cmd::status::plan_blocking_feedback)
+/// `apg plan complete` and `apg plan verify` apply, never the stored
+/// `status`. A derived-complete phase contributes no per-phase name, and once
+/// every phase is derived complete the three plan-boundary names drop out too.
 ///
 /// The map carries both halves the gate needs: the rendered string is exactly
 /// the spelling [`super::relevant_set::parse_name`] accepts, while the typed name
@@ -65,8 +70,13 @@ pub fn required_stamp_names(
     if global_touched {
         names.insert("review:global".to_owned(), StampName::Global);
     }
+    let blocking = plan_blocking_feedback(records);
     let mut open_phases = records.iter().filter_map(|record| match record {
-        Record::PlanPhase { number, status, .. } if status != "done" => Some(*number),
+        Record::PlanPhase { number, .. }
+            if phase_completion(records, &blocking, *number).is_err() =>
+        {
+            Some(*number)
+        }
         _ => None,
     });
     if let Some(first) = open_phases.next() {

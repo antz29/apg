@@ -7,8 +7,11 @@
 import { Plugin } from "@opencode/plugin/tui"
 import {
   csvToRows,
+  isQueryError,
   lit,
   mainCheckoutRoot,
+  phaseComplete,
+  planPhaseColumn,
   runCli,
   runCypher,
   type ToolContext,
@@ -36,7 +39,7 @@ export async function buildSidebarModel(input: {
 }): Promise<{
   project: string
   buckets: { later: number; next: number; now: number; doing: number; done: number }
-  phases: { number: number; title: string; status: string; tasks: number; done: number }[]
+  phases: { number: number; title: string; status: string; complete: boolean; tasks: number; done: number }[]
   plan: { phases: number; tasks: number; done: number }
   feedback: { open: number; actioned: number; resolved: number }
   planned: number
@@ -48,7 +51,7 @@ export async function buildSidebarModel(input: {
   const model = {
     project: "",
     buckets: { later: 0, next: 0, now: 0, doing: 0, done: 0 },
-    phases: [] as { number: number; title: string; status: string; tasks: number; done: number }[],
+    phases: [] as { number: number; title: string; status: string; complete: boolean; tasks: number; done: number }[],
     plan: { phases: 0, tasks: 0, done: 0 },
     feedback: { open: 0, actioned: 0, resolved: 0 },
     planned: 0,
@@ -93,32 +96,47 @@ export async function buildSidebarModel(input: {
   // a row per planned code node across the four code labels that can carry the
   // `planned` status.
   const project = model.project
+  // `completion` is the scan-projected derived verdict and a database built by
+  // an older binary lacks the column, so probe the table once and project an
+  // empty literal in its place — the recorded `status` then answers the
+  // verdict, exactly as `apg_plan_phases` does.
+  const planColumns = await runCypher(context, "CALL table_info('PlanPhase') RETURN name")
+  const columns = isQueryError(planColumns) ? new Set<string>() : new Set(csvToRows(planColumns).slice(1).map((row) => row[0]))
+  const completion = planPhaseColumn(columns)
   const planQuery = [
-    `MATCH (t:Task) WHERE t.fqn STARTS WITH ${lit(`${project}/plan.`)} RETURN 'task' AS kind, t.fqn AS name, t.status AS status, t.title AS title, 0 AS number`,
-    `MATCH (p:PlanPhase) WHERE p.fqn STARTS WITH ${lit(`${project}/plan.`)} RETURN 'phase' AS kind, p.fqn AS name, p.status AS status, p.title AS title, p.number AS number`,
-    `MATCH (f:Feedback) WHERE f.fqn STARTS WITH ${lit(`${project}/`)} RETURN 'feedback' AS kind, f.fqn AS name, f.status AS status, '' AS title, 0 AS number`,
-    `MATCH (n:Function) WHERE n.status = 'planned' RETURN 'planned' AS kind, n.fqn AS name, n.status AS status, '' AS title, 0 AS number`,
-    `MATCH (n:Struct) WHERE n.status = 'planned' RETURN 'planned' AS kind, n.fqn AS name, n.status AS status, '' AS title, 0 AS number`,
-    `MATCH (n:Module) WHERE n.status = 'planned' RETURN 'planned' AS kind, n.fqn AS name, n.status AS status, '' AS title, 0 AS number`,
-    `MATCH (n:File) WHERE n.status = 'planned' RETURN 'planned' AS kind, n.fqn AS name, n.status AS status, '' AS title, 0 AS number`,
+    `MATCH (t:Task) WHERE t.fqn STARTS WITH ${lit(`${project}/plan.`)} RETURN 'task' AS kind, t.fqn AS name, t.status AS status, t.title AS title, 0 AS number, '' AS completion`,
+    `MATCH (p:PlanPhase) WHERE p.fqn STARTS WITH ${lit(`${project}/plan.`)} RETURN 'phase' AS kind, p.fqn AS name, p.status AS status, p.title AS title, p.number AS number, ${completion} AS completion`,
+    `MATCH (f:Feedback) WHERE f.fqn STARTS WITH ${lit(`${project}/`)} RETURN 'feedback' AS kind, f.fqn AS name, f.status AS status, '' AS title, 0 AS number, '' AS completion`,
+    `MATCH (n:Function) WHERE n.status = 'planned' RETURN 'planned' AS kind, n.fqn AS name, n.status AS status, '' AS title, 0 AS number, '' AS completion`,
+    `MATCH (n:Struct) WHERE n.status = 'planned' RETURN 'planned' AS kind, n.fqn AS name, n.status AS status, '' AS title, 0 AS number, '' AS completion`,
+    `MATCH (n:Module) WHERE n.status = 'planned' RETURN 'planned' AS kind, n.fqn AS name, n.status AS status, '' AS title, 0 AS number, '' AS completion`,
+    `MATCH (n:File) WHERE n.status = 'planned' RETURN 'planned' AS kind, n.fqn AS name, n.status AS status, '' AS title, 0 AS number, '' AS completion`,
   ].join(" UNION ALL ")
   // Task FQNs embed their phase (`<project>/plan.phase-02.task-3`), which is
   // the only link between a Task and its PlanPhase node, so tally tasks into a
   // per-phase-number map and attach the counts to the phase rows afterwards.
   const taskByPhase = new Map<number, { tasks: number; done: number }>()
   try {
-    for (const [kind, name, status, title, number] of csvToRows(await runCypher(context, planQuery)).slice(1)) {
+    for (const [kind, name, status, title, number, completion] of csvToRows(await runCypher(context, planQuery)).slice(1)) {
       if (kind === "phase") {
-        model.phases.push({ number: Number(number) || 0, title, status, tasks: 0, done: 0 })
+        model.phases.push({
+          number: Number(number) || 0,
+          title,
+          status,
+          complete: phaseComplete(completion, status),
+          tasks: 0,
+          done: 0,
+        })
       } else if (kind === "task") {
         model.plan.tasks += 1
-        if (status === "done") model.plan.done += 1
+        // `cancelled` is terminal too, as the Rust render's counts and stage are.
+        if (status === "done" || status === "cancelled") model.plan.done += 1
         const phase = /plan\.phase-(\d+)/.exec(name)
         if (phase) {
           const key = Number(phase[1])
           const tally = taskByPhase.get(key) ?? { tasks: 0, done: 0 }
           tally.tasks += 1
-          if (status === "done") tally.done += 1
+          if (status === "done" || status === "cancelled") tally.done += 1
           taskByPhase.set(key, tally)
         }
       } else if (kind === "feedback") {
@@ -224,14 +242,15 @@ export default Plugin.define({
         const view = model.view
         if (view.updatedAt === 0) return <text>apg status: loading…</text>
         if (view.error) return <text>{`apg status: ${view.error}`}</text>
+        const completePhases = view.phases.filter((phase) => phase.complete).length
         return (
           <box>
             <text>{`apg · ${view.project}`}</text>
             <text>{`later ${view.buckets.later} · next ${view.buckets.next} · now ${view.buckets.now}`}</text>
             <text>{`doing ${view.buckets.doing} · done ${view.buckets.done}`}</text>
-            <text>{`plan ${view.plan.done}/${view.plan.tasks} tasks · ${view.plan.phases} phases`}</text>
+            <text>{`plan ${completePhases}/${view.plan.phases} phases complete · ${view.plan.done}/${view.plan.tasks} tasks`}</text>
             {view.phases.map((phase) => (
-              <text>{`  phase ${phase.number} ${phase.done}/${phase.tasks}${phase.status === "done" ? " ✓" : ""}`}</text>
+              <text>{`  phase ${phase.number} ${phase.done}/${phase.tasks}${phase.complete ? " ✓" : ""}`}</text>
             ))}
             <text>{`verify ${view.verify} · ${view.planned} planned left`}</text>
             <text>{`feedback ${view.feedback.open} open · ${view.feedback.actioned} actioned · ${view.feedback.resolved} resolved`}</text>

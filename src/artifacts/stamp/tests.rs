@@ -103,6 +103,31 @@ fn task(project: &str, number: u32, k: u32, status: &str) -> Record {
     }
 }
 
+/// A phase→task `contains` record — the edge [`phase_completion`] derives a
+/// phase's task set from.
+fn contains(project: &str, number: u32, k: u32) -> Record {
+    Record::Contains {
+        from: format!("{project}/plan.phase-{number:02}"),
+        to: format!("{project}/plan.phase-{number:02}.task-{k}"),
+        properties: Default::default(),
+    }
+}
+
+/// A phase `number`, stored `pending`, with one `done` task `k` and a green
+/// review recorded at the revision
+/// [`phase_review_revision`](crate::plan_cmd::status::phase_review_revision)
+/// computes from the assembled records — the derived-complete state.
+fn derived_complete_phase(project: &str, number: u32, k: u32) -> Vec<Record> {
+    let mut records = vec![
+        phase(project, number, "pending", None),
+        contains(project, number, k),
+        task(project, number, k, "done"),
+    ];
+    let revision = crate::plan_cmd::status::phase_review_revision(&records, number);
+    records[0] = phase(project, number, "pending", Some(("green", &revision)));
+    records
+}
+
 /// A `planned_node` record of `kind` at `fqn`, under `parent`.
 fn planned(fqn: &str, kind: &str, parent: &str) -> Record {
     Record::PlannedNode {
@@ -636,15 +661,17 @@ mod unit {
         );
     }
 
-    /// A `done` phase contributes no per-phase name while the remaining phases
-    /// and both whole-plan names still do.
+    /// A phase whose only task is `done` and whose review is green at its
+    /// current revision is derived complete: it drops its own per-phase name
+    /// while the remaining open phases and both whole-plan names still require
+    /// theirs — the stored `status` still says `pending`.
     #[test]
-    fn a_completed_phase_drops_only_its_own_per_phase_name() {
-        let records = [
-            phase("demo", 1, "done", None),
+    fn a_derived_complete_phase_drops_only_its_own_per_phase_name() {
+        let mut records = derived_complete_phase("demo", 1, 1);
+        records.extend([
             phase("demo", 2, "pending", None),
             phase("demo", 3, "pending", None),
-        ];
+        ]);
 
         let names = required_stamp_names(&records, false);
 
@@ -659,10 +686,11 @@ mod unit {
         }
     }
 
-    /// Once every phase is `done` the whole plan boundary drops out, leaving the
-    /// six tier names alone.
+    /// A stored `done` phase with no done task under a current green review is
+    /// not derived complete: it keeps its per-phase name and the whole boundary,
+    /// so a legacy status flip names nothing the predicate would drop.
     #[test]
-    fn every_phase_done_leaves_only_the_tier_names() {
+    fn a_stored_done_phase_without_a_current_green_review_keeps_its_name() {
         let records = [
             phase("demo", 1, "done", None),
             phase("demo", 2, "done", None),
@@ -670,17 +698,43 @@ mod unit {
 
         let names = required_stamp_names(&records, false);
 
-        assert_eq!(
-            names.keys().map(String::as_str).collect::<Vec<_>>(),
-            [
-                "lint:domain",
-                "lint:requirements",
-                "lint:solution",
-                "review:domain",
-                "review:requirements",
-                "review:solution",
-            ]
-        );
+        for rendered in [
+            "review:plan-phase-1",
+            "review:plan-phase-2",
+            "review:plan-holistic",
+            "review:plan-skeleton",
+        ] {
+            assert!(names.contains_key(rendered), "{rendered} dropped");
+        }
+    }
+
+    /// An unresolved `Feedback` reviewing an otherwise derived-complete phase
+    /// makes it open again, so it keeps its per-phase name and the plan boundary.
+    #[test]
+    fn an_unresolved_feedback_keeps_a_derived_complete_phases_name() {
+        let mut records = derived_complete_phase("demo", 1, 1);
+        records.extend([
+            Record::Feedback {
+                fqn: "demo/feedback-1".into(),
+                body: "a review item".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "demo/feedback-1".into(),
+                to: "demo/plan.phase-01".into(),
+            },
+        ]);
+
+        let names = required_stamp_names(&records, false);
+
+        for rendered in [
+            "review:plan-phase-1",
+            "review:plan-holistic",
+            "review:plan-skeleton",
+        ] {
+            assert!(names.contains_key(rendered), "{rendered} dropped");
+        }
     }
 
     /// `review:global` tracks the flag exactly — present when the global layer

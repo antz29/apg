@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_plan_complete",
         options: { codemode: false },
         description:
-          "Complete a plan phase: `apg plan complete <project> <phase-n>`. A MILESTONE only — requires every phase task done AND all phase/task feedback resolved, then marks the phase complete. Nothing is materialized and the plan is not retired: the plan survives until the verify gate (`apg plan verify`) and the merge act (`apg project merge` from the main checkout).",
+          "Complete a plan phase: `apg plan complete <project> <phase-n>`. A MILESTONE only — validates the derived completion predicate: every phase task `done` or `cancelled`, a green review at the phase's current revision, and no unresolved phase/task `Feedback` (a zero-task phase is never complete). It reports that verdict and writes no `status` — completion is derived, never stored. Nothing is materialized and the plan is not retired: the plan survives until the verify gate (`apg plan verify`) and the merge act (`apg project merge` from the main checkout).",
         input: {
           type: "object",
           properties: {

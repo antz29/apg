@@ -105,16 +105,20 @@ pub fn recorded_content_key(previous: &Path) -> anyhow::Result<Option<String>> {
 ///
 /// `assembled` is the assembled graph's authored/transient identity
 /// ([`assembled_authored_identity`]). Once the content key matches, the seed DB
-/// must ALSO represent the assembled authored/transient rows: the splice
-/// writes no authored row, so a same-content seed that lacks those rows would
-/// publish a DB that cannot answer like a full rebuild. When the seed's own
-/// digest ([`seed_authored_identity`]) differs, the seed is refused with
-/// [`SeedFallback::UnrepresentedAuthored`] and the caller runs the full load.
+/// must ALSO carry this binary's schema ([`validate_compatible`]) and represent
+/// the assembled authored/transient rows: the splice writes no authored row, so
+/// a same-content seed that lacks those rows would publish a DB that cannot
+/// answer like a full rebuild. A database predating a column the identity
+/// folds — `completion`, say — is refused as [`SeedFallback::IncompatibleSchema`]
+/// here rather than failing the authored-identity read with a binder error on
+/// the absent property. When the seed's own digest ([`seed_authored_identity`])
+/// differs, the seed is refused with [`SeedFallback::UnrepresentedAuthored`] and
+/// the caller runs the full load.
 ///
 /// Every failure is a [`SeedFallback`], never a panic: an unopenable seed DB on
 /// the authored-identity read falls back to the full load rather than
-/// propagating. Refusal ordering is content-key first (`StaleSeed`), then
-/// authored identity.
+/// propagating. Refusal ordering is content-key first (`StaleSeed`), then schema
+/// compatibility (`IncompatibleSchema`), then authored identity.
 pub fn seed_checked(previous: &Path, expected: Option<&str>, assembled: &str) -> SeedDecision {
     if !previous.exists() {
         return SeedDecision::FullLoad(SeedFallback::MissingPrevious);
@@ -128,6 +132,13 @@ pub fn seed_checked(previous: &Path, expected: Option<&str>, assembled: &str) ->
             seed: seed_key.unwrap_or_else(|| "(none)".to_string()),
             recorded: expected.unwrap_or("(none)").to_string(),
         });
+    }
+    // Schema compatibility BEFORE the authored-identity read — the order
+    // `git::state`'s freshness probe already uses. A database predating a
+    // column the digest folds must fall to the full load with its shape
+    // reported, not surface as an `Unreadable` binder error on that property.
+    if let Err(fallback) = validate_compatible(previous) {
+        return SeedDecision::FullLoad(fallback);
     }
     // Content key matches: the tree content is the same, but the seed must also
     // represent the assembled graph's authored/transient rows. A read failure is
@@ -180,7 +191,9 @@ pub fn seed_key_matches(seed: Option<&str>, expected: Option<&str>) -> bool {
 ///   in `create_schema` order, so the digest is reproducible from the seed DB's
 ///   own rows. A missing property is normalized to exactly what
 ///   `build_load_files` writes: the empty string for an absent string, `0` for
-///   an absent `PlanPhase.number`;
+///   an absent `PlanPhase.number`. `PlanPhase.completion` folds as the
+///   `true`/`false`/empty-string spelling that column carries — the derived
+///   verdict `ingest` projects, never a second boolean vocabulary;
 /// * edge — `["E", <DB rel table>, <from>, <to>]`. The source-kind filter
 ///   excludes the code pairs of the shared `Contains`/`Calls`/`Uses` tables and
 ///   includes `Details`/`Reviews`/`SpecImplementedBy` edges whose target is a
@@ -253,6 +266,9 @@ pub(crate) fn assembled_authored_identity_with_previous(
                 row.push(empty(&node.status));
                 row.push(empty(&node.review_status));
                 row.push(empty(&node.reviewed_revision));
+                // The derived verdict, in the `git_clean` true/false/empty
+                // spelling `build_load_files` writes for that column.
+                row.push(node.completion.map(|c| c.to_string()).unwrap_or_default());
             }
             NodeKind::Task => {
                 row.push("N".into());
@@ -538,6 +554,7 @@ pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
                 "status",
                 "review_status",
                 "reviewed_revision",
+                "completion",
             ],
         ),
         ("Task", &["fqn", "title", "status"]),

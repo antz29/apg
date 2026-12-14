@@ -114,6 +114,11 @@
       "kind": "calls",
       "target": "domain.service.content-sha-computation",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.phase-completion-is-derived",
+      "properties": {}
     }
   ],
   "in": [

@@ -99,8 +99,30 @@ fn db_task_status(apg_root: &Path, task: &str) -> String {
     out.lines().last().unwrap_or_default().trim().to_string()
 }
 
+/// The projected `completion` cell of every `PlanPhase` in `db_path`, keyed by
+/// its `number` — the seed-side spelling the authored digest folds.
+fn db_completion_cells(db_path: &Path) -> Vec<(String, String)> {
+    let db = lbug::Database::new(db_path, testutil::fixture_db_config().read_only(true)).unwrap();
+    let conn = Connection::new(&db).unwrap();
+    let (_, rows) = apg::splice::seed::query_rows(
+        &conn,
+        "MATCH (p:PlanPhase) RETURN p.number, p.completion ORDER BY p.number",
+    )
+    .unwrap();
+    rows.iter()
+        .map(|row| {
+            (
+                apg::splice::seed::cell(row, 0),
+                apg::splice::seed::cell(row, 1),
+            )
+        })
+        .collect()
+}
+
 /// The authored/transient DB labels a full tree re-projection detaches before
-/// re-merging — the code graph's own labels are never touched.
+/// re-merging — the code graph's own labels are never touched. `PlanPhase` is
+/// deliberately absent: its `completion` cell is scan-projected and the phase
+/// record's re-merge never writes that column, so the row is updated in place.
 const AUTHORED_LABELS: &[&str] = &[
     "Requirement",
     "Stakeholder",
@@ -115,7 +137,6 @@ const AUTHORED_LABELS: &[&str] = &[
     "Component",
     "Person",
     "Constraint",
-    "PlanPhase",
     "Task",
     "Feedback",
 ];
@@ -885,18 +906,75 @@ mod e2e {
         let _path = write_plan(&apg_root);
         assert!(plan_complete_at(&apg_root, "foo", 1).is_err());
 
-        // Mark the task done (from a seeded started status), add resolved
-        // feedback to prove the gate accepts.
+        // Mark the task done (from a seeded started status) so the derived
+        // verdict holds; the recorded green review already covers the phase.
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         plan_complete_at(&apg_root, "foo", 1).unwrap();
 
-        // Milestone-only: the plan store survives (no retirement) — the phase's
-        // durable `status` in `phase-1.jsonl` flipped to done, nothing
+        // Milestone-only: the plan store survives (no retirement) — the phase
+        // validates its derived verdict and writes no `status`, nothing
         // materialized elsewhere.
         assert!(specs::plan_store_dir(&apg_root).exists());
         let recs = load_plan(&apg_root, "foo").unwrap();
-        assert!(recs.iter().any(|r| matches!(r, Record::PlanPhase { .. })));
+        let status = recs
+            .iter()
+            .find_map(|r| match r {
+                Record::PlanPhase { fqn, status, .. } if fqn == "foo/plan.phase-01" => {
+                    Some(status.as_str())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            status, "pending",
+            "complete must never write a phase status"
+        );
+        assert!(
+            phase_completion(&recs, &BTreeSet::new(), 1).is_ok(),
+            "the milestone's verdict is the derived predicate, not the stored status"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn plan_complete_accepts_a_cancelled_phase() {
+        // A terminal phase counts whether its tasks finished or were abandoned:
+        // a cancelled task satisfies the derived verdict beside the recorded
+        // green review and the empty blocking-feedback set.
+        let (apg_root, repo, _wt) = fixture("complete-cancelled");
+        let _path = write_plan(&apg_root);
+        plan_cancel_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
+
+        let recs = load_plan(&apg_root, "foo").unwrap();
+        assert!(
+            recs.iter()
+                .any(|r| matches!(r, Record::Task { status, .. } if status == "cancelled")),
+            "the task must be terminal as cancelled"
+        );
+        assert!(
+            phase_completion(&recs, &BTreeSet::new(), 1).is_ok(),
+            "a cancelled task is terminal"
+        );
+        plan_complete_at(&apg_root, "foo", 1).unwrap();
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn plan_complete_refuses_a_zero_task_phase() {
+        // A phase owning no task is never complete, however green its review:
+        // the derived predicate names the empty task set and complete refuses.
+        let (apg_root, repo, _wt) = fixture("complete-zero-tasks");
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
+
+        let err = plan_complete_at(&apg_root, "foo", 1).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("has no tasks"), "{msg}");
+        assert!(msg.contains("never complete"), "{msg}");
 
         testutil::remove(&repo);
     }
@@ -1035,6 +1113,151 @@ mod e2e {
         // Green: every planned node is realized, all feedback resolved.
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
+
+        testutil::remove(&repo);
+    }
+
+    /// A seed DB's authored digest folds the same `PlanPhase.completion`
+    /// vocabulary a full rebuild's assembled digest does — the derived
+    /// `true`/`false` verdict `ingest` projects and the empty string
+    /// `build_load_files` writes for an absent one — so the seed guard's
+    /// eligibility test cannot diverge from the tree on a plan-only change-set.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/load files/db.lbug); run via cargo test-e2e"]
+    fn seed_and_tree_authored_identity_agree_on_each_phases_derived_completion() {
+        let repo = Repo::new("plan-completion-digest");
+        let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
+        let apg_root = wt.join(specs::LAYOUT);
+
+        // The store: phase 1's task is terminal under the green review
+        // `write_plan_jsonl` records at the phase's current revision, so the
+        // phase derives complete; phase 2's task is still `planned`.
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D1".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".to_string(),
+                title: "T1".to_string(),
+                status: "done".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".to_string(),
+                number: 2,
+                title: "P2".to_string(),
+                deliverable: "D2".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-02.task-1".to_string(),
+                title: "T2".to_string(),
+                status: "planned".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-02".to_string(),
+                to: "foo/plan.phase-02.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+
+        // The branch DB a full scan's load produces: assemble the tree's
+        // authored records, ingest (which projects each phase's derived
+        // completion), then write and COPY the load files.
+        let mut load_records =
+            layers::ingest_tree(&apg_root, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+        for file in specs::plan_files(&apg_root) {
+            load_records.extend(specs::read_jsonl(&file).unwrap());
+        }
+        let (graph, _) = apg::ingest::ingest(
+            load_records,
+            &apg::ingest::IngestOptions {
+                blacklist: &[],
+                language: "",
+                config: None,
+                base: None,
+                ignore: None,
+            },
+            None,
+        );
+        let db_path = apg_root.join(specs::TRANS).join("db.lbug");
+        let ldir = apg_root.join(specs::TRANS).join("load");
+        std::fs::create_dir_all(&ldir).unwrap();
+        load::build_load_files(&graph, &ldir).unwrap();
+        let db = testutil::schema_db_at(&db_path);
+        let conn = Connection::new(&db).unwrap();
+        load::copy_from(&conn, &ldir).unwrap();
+        drop(conn);
+        drop(db);
+
+        // The seed's own digest equals the tree's with both derived values in
+        // play: the seed-side column list carries `completion`.
+        assert_eq!(
+            apg::splice::seed::seed_authored_identity(&db_path).unwrap(),
+            apg::splice::seed::tree_authored_identity(&apg_root).unwrap(),
+            "the seed DB must fold each phase's derived completion like the tree"
+        );
+        // ... and those cells are the projected verdicts, not two matching
+        // blanks: the complete phase and the incomplete one each keep their own.
+        assert_eq!(
+            db_completion_cells(&db_path),
+            vec![
+                ("1".to_string(), "true".to_string()),
+                ("2".to_string(), "false".to_string())
+            ],
+            "each phase's projected completion cell must be the derived verdict"
+        );
+
+        // The absent shape: a `PlanPhase` graph node carrying no completion
+        // folds to the empty-string cell `build_load_files` writes for an
+        // absent property — the same cell on both sides of the digest.
+        let mut absent = Graph::default();
+        absent.nodes.insert(
+            "foo/plan.phase-01".to_string(),
+            Node {
+                kind: NodeKind::PlanPhase,
+                number: Some(1),
+                title: Some("P1".to_string()),
+                deliverable: Some("D1".to_string()),
+                status: Some("pending".to_string()),
+                completion: None,
+                ..Node::default()
+            },
+        );
+        let absent_root = wt.join("absent");
+        let absent_ldir = absent_root.join("load");
+        std::fs::create_dir_all(&absent_ldir).unwrap();
+        load::build_load_files(&absent, &absent_ldir).unwrap();
+        let absent_db = absent_root.join("db.lbug");
+        let db = testutil::schema_db_at(&absent_db);
+        let conn = Connection::new(&db).unwrap();
+        load::copy_from(&conn, &absent_ldir).unwrap();
+        drop(conn);
+        drop(db);
+        assert_eq!(
+            db_completion_cells(&absent_db),
+            vec![("1".to_string(), String::new())],
+            "an absent completion is written as the empty string"
+        );
+        assert_eq!(
+            apg::splice::seed::seed_authored_identity(&absent_db).unwrap(),
+            apg::splice::seed::assembled_authored_identity(&absent),
+            "a PlanPhase carrying no completion must fold the same empty cell on both sides"
+        );
 
         testutil::remove(&repo);
     }
@@ -3301,10 +3524,11 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_complete_writes_durable_phase_status() {
+    fn plan_complete_validates_and_writes_no_phase_status() {
         let (apg_root, repo, _wt) = fixture("durable-phase");
 
-        // Pending task → the phase-complete gate rejects (nothing written).
+        // Pending task → the derived completion predicate rejects (nothing
+        // written).
         let _path = write_plan(&apg_root);
         assert!(plan_complete_at(&apg_root, "foo", 1).is_err());
         let recs = load_plan(&apg_root, "foo").unwrap();
@@ -3322,9 +3546,9 @@ mod e2e {
             "a rejected complete must not flip status"
         );
 
-        // Gate green → the milestone is durably recorded: status flips to done
-        // in the JSONL (distinguishable from tasks-done + feedback-resolved).
-
+        // Gate green → the milestone validates the derived verdict and writes
+        // no `status`: the stored phase stays `pending` while the predicate
+        // reports completion from its tasks and its review.
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         plan_complete_at(&apg_root, "foo", 1).unwrap();
@@ -3338,9 +3562,17 @@ mod e2e {
                 _ => None,
             })
             .unwrap();
-        assert_eq!(status, "done", "complete must write the durable milestone");
+        assert_eq!(
+            status, "pending",
+            "complete must never write the durable milestone"
+        );
+        assert!(
+            phase_completion(&recs, &BTreeSet::new(), 1).is_ok(),
+            "the milestone verdict is derived from the tasks and the review"
+        );
 
-        // The DB carries it too (the plan write-through re-ingests).
+        // The DB keeps the stored `pending` status too — completion is derived,
+        // never projected as a status flip.
         let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
         let out = db
             .q(&format!(
@@ -3349,7 +3581,11 @@ mod e2e {
             ))
             .unwrap()
             .to_string();
-        assert!(out.contains("done"), "phase status in DB: {out}");
+        assert!(out.contains("pending"), "phase status in DB: {out}");
+        assert!(
+            !out.contains("done"),
+            "complete must not write a status into the DB: {out}"
+        );
         drop(db);
 
         testutil::remove(&repo);
@@ -3941,10 +4177,11 @@ mod e2e {
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        plan_complete_at(&apg_root, "foo", 1).unwrap();
-        // Completing the phase flips its durable status, so its recorded review
-        // is stale; re-review it before verify.
+        // Record the green review before completing: completion is derived, so
+        // the milestone validates the phase's current verdict rather than
+        // flipping a status that would stale the review.
         plan_review_at(&apg_root, "foo", 1).unwrap();
+        plan_complete_at(&apg_root, "foo", 1).unwrap();
 
         // The helper derives the set through the gate's own
         // `required_stamp_names`: exactly the reduced set is issued.
@@ -3976,6 +4213,190 @@ mod e2e {
 
         // The reduced set is sufficient: verify is green.
         assert!(plan_verify_at(&apg_root, "foo").is_ok());
+
+        testutil::remove(&repo);
+    }
+
+    /// The stamp gate's required-name set keys each phase's openness on the
+    /// derived completion predicate, never the stored `status` (every phase
+    /// here stays `pending`): a cancelled-out phase contributes no per-phase
+    /// name, a zero-task phase always keeps its own (a phase with no task set is
+    /// never complete), an unresolved `Feedback` naming the phase keeps it, and
+    /// resolving that last blocking item drops it. The plan boundary's
+    /// names follow the same predicate, so once every phase is derived complete
+    /// they drop out too.
+    ///
+    /// The final clause reads the branch DB's projected `PlanPhase.completion`
+    /// cell across `apg review resolve`: the verdict flips in that one write's
+    /// own invocation, with no rescan. That re-projection lands with task 19
+    /// (`src/artifacts/db.rs`); this case pins it and is unverified until then.
+    ///
+    /// It also pins the gate's green report line — `Phase completion
+    /// (derived): …` — over the same two phases: the cancelled-out phase
+    /// complete, the zero-task phase incomplete.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/transient mirrors/db.lbug/git); run via cargo test-e2e"]
+    fn verify_required_names_follow_the_derived_phase_completion() {
+        let (apg_root, repo, wt) = fixture("stamp-derived-set");
+        let db_path = apg_root.join(specs::TRANS).join("db.lbug");
+
+        // Phase 1 is cancelled out — its one task is terminal under a green
+        // review at the phase's current revision — while phase 2 has no tasks.
+        let records = vec![
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-01".to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D1".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+            Record::Task {
+                fqn: "foo/plan.phase-01.task-1".to_string(),
+                title: "T1".to_string(),
+                status: "cancelled".to_string(),
+            },
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-02".to_string(),
+                number: 2,
+                title: "P2".to_string(),
+                deliverable: "D2".to_string(),
+                status: "pending".to_string(),
+                review_status: None,
+                reviewed_revision: None,
+            },
+        ];
+        write_through_green(&apg_root, "foo", &records).unwrap();
+
+        // The gate's own required set over the records `apg plan verify` hands
+        // it: `required_stamp_names` is exactly that derivation, fed the plan
+        // store's folded read (`progress.jsonl` included).
+        let required = |apg_root: &Path| -> BTreeSet<String> {
+            let records = load_plan(apg_root, "foo").unwrap();
+            apg::artifacts::stamp::gate::required_stamp_names(&records, false)
+                .into_keys()
+                .collect()
+        };
+
+        let names = required(&apg_root);
+        assert!(
+            !names.contains("review:plan-phase-1"),
+            "a cancelled-out phase the predicate reports complete drops its per-phase name: {names:?}"
+        );
+        assert!(
+            names.contains("review:plan-phase-2"),
+            "a zero-task phase is never complete, so it keeps its per-phase name: {names:?}"
+        );
+        assert!(
+            names.contains("review:plan-skeleton") && names.contains("review:plan-holistic"),
+            "the plan boundary stays required while a phase is open: {names:?}"
+        );
+
+        // On green the gate's own report line names each phase's derived
+        // verdict: the cancelled-out phase complete, the zero-task phase not.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
+        assert!(
+            out.status.success(),
+            "verify over the derived-complete plan: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(
+                "Phase completion (derived): phase 1 complete; phase 2 incomplete (phase 2 has no tasks — a phase whose task set is empty is never complete)."
+            ),
+            "the report line must name the complete phase and the zero-task incomplete phase:\n{stdout}"
+        );
+
+        // An unresolved Feedback naming phase 1 blocks it again: the name
+        // returns although every task stays terminal.
+        let mut records = load_plan(&apg_root, "foo").unwrap();
+        records.push(Record::Feedback {
+            fqn: "foo/feedback-1".to_string(),
+            body: "rework the cancelled task".to_string(),
+            status: "open".to_string(),
+            disposition: String::new(),
+        });
+        records.push(Record::Reviews {
+            from: "foo/feedback-1".to_string(),
+            to: "foo/plan.phase-01".to_string(),
+        });
+        write_through_green(&apg_root, "foo", &records).unwrap();
+
+        let names = required(&apg_root);
+        assert!(
+            names.contains("review:plan-phase-1"),
+            "an unresolved Feedback on the phase keeps its per-phase name: {names:?}"
+        );
+
+        // The verdict the branch DB already carries: both phases blocked,
+        // phase 1 by the open item.
+        assert_eq!(
+            db_completion_cells(&db_path),
+            vec![
+                ("1".to_string(), "false".to_string()),
+                ("2".to_string(), "false".to_string())
+            ],
+            "the projection must carry each phase's blocked verdict before the resolve"
+        );
+
+        // `apg review resolve` of the last blocking item — the same invocation,
+        // no scan — flips phase 1's projected verdict to complete...
+        apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-1", "foo", "resolved", None)
+            .unwrap();
+        assert_eq!(
+            db_completion_cells(&db_path),
+            vec![
+                ("1".to_string(), "true".to_string()),
+                ("2".to_string(), "false".to_string())
+            ],
+            "resolving the phase's last blocking item re-projects it complete in the same invocation"
+        );
+
+        // ... and the required-name set follows the predicate: phase 1 drops
+        // while the zero-task phase keeps the boundary names alive.
+        let names = required(&apg_root);
+        assert!(
+            !names.contains("review:plan-phase-1"),
+            "the resolved phase drops its per-phase name: {names:?}"
+        );
+        assert!(
+            names.contains("review:plan-phase-2"),
+            "the zero-task phase keeps its per-phase name: {names:?}"
+        );
+        assert!(
+            names.contains("review:plan-skeleton"),
+            "a phase is still open, so the boundary stays required: {names:?}"
+        );
+
+        // With the zero-task phase gone every remaining phase is derived
+        // complete, so the plan boundary's own names drop out too.
+        let records: Vec<Record> = load_plan(&apg_root, "foo")
+            .unwrap()
+            .into_iter()
+            .filter(|r| !matches!(r, Record::PlanPhase { number: 2, .. }))
+            .collect();
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r, Record::PlanPhase { number: 1, .. })),
+            "phase 1 is the surviving derived-complete phase"
+        );
+        write_through_green(&apg_root, "foo", &records).unwrap();
+
+        let names = required(&apg_root);
+        assert!(!names.contains("review:plan-phase-1"), "{names:?}");
+        assert!(
+            !names.contains("review:plan-skeleton") && !names.contains("review:plan-holistic"),
+            "once every phase is derived complete the plan boundary names drop out: {names:?}"
+        );
 
         testutil::remove(&repo);
     }
@@ -4858,6 +5279,14 @@ mod e2e {
                 title: "T".to_string(),
                 status: "done".to_string(),
             },
+            // The phase's task set is its `Contains` edge — the same derivation
+            // every helper reads; without it the phase is zero-task and the
+            // milestone would refuse for that reason instead of the feedback.
+            Record::Contains {
+                from: "foo/plan.phase-01".to_string(),
+                to: "foo/plan.phase-01.task-1".to_string(),
+                properties: layers::NodeProperties::default(),
+            },
             Record::PlannedNode {
                 fqn: "github.com/x/y.Store".to_string(),
                 kind: "struct".to_string(),
@@ -4905,10 +5334,9 @@ mod e2e {
             plan_complete_at(&apg_root, "foo", 1).is_ok(),
             "structural (Plan-scope) feedback must not block the phase milestone"
         );
-        // Completing the phase flips its durable status, so its recorded review
-        // is stale; re-review it before verify, which must then fail on the
-        // structural feedback rather than the review gate.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
+        // The phase's recorded review stays current — resolving feedback is not
+        // part of its content revision and completion writes no status — so
+        // verify fails on the structural feedback rather than the review gate.
 
         // Apply is blocked by the STRUCTURAL feedback — every scope must be
         // green at the coherence gate.
@@ -4996,10 +5424,9 @@ mod e2e {
             plan_complete_at(&apg_root, "foo", 1).is_ok(),
             "phase milestone must ignore feedback outside its scope"
         );
-        // Completing the phase flips its durable status, so its recorded review
-        // is stale; re-review it so the intended blocker is the tier-mirror
-        // feedback, not the review gate.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
+        // The phase's recorded review stays current — the milestone writes no
+        // status and the tier-mirror feedback is not part of the phase's content
+        // revision — so the intended blocker is the feedback, not the review.
 
         // The coherence gate DOES see it: verify refuses, naming the FQN.
         let err = plan_verify_at(&apg_root, "foo").unwrap_err();
@@ -5557,21 +5984,50 @@ mod e2e {
         write_through(&apg_root, "foo", &records).unwrap();
 
         // update phase (an in-place write-through — the retired link's
-        // successor), then done → complete (the durable milestone).
+        // successor), then done → review → complete (the derived milestone).
         plan_update_phase_at("foo", &mut records, 1, Some("P1b"), None, None).unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
+        // The milestone validates a green review at the phase's current
+        // revision; completion then writes no status.
+        plan_review_at(&apg_root, "foo", 1).unwrap();
         plan_complete_at(&apg_root, "foo", 1).unwrap();
 
-        // The state landed in the transient store: the milestone, the task
-        // (done) with its verb + target, and the planned node.
+        // The state landed in the transient store: the milestone (stored
+        // `status` still `pending`, the verdict derived), the task (done) with
+        // its verb + target, and the planned node.
         let recs = load_plan(&apg_root, "foo").unwrap();
-        assert!(recs.iter().any(|r| matches!(
-            r,
-            Record::PlanPhase { fqn, status, .. }
-                if fqn == "foo/plan.phase-01" && status == "done"
-        )));
+        let phase_status = recs
+            .iter()
+            .find_map(|r| match r {
+                Record::PlanPhase { fqn, status, .. } if fqn == "foo/plan.phase-01" => {
+                    Some(status.as_str())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            phase_status, "pending",
+            "complete must never write the durable milestone status"
+        );
+        assert!(
+            phase_completion(&recs, &BTreeSet::new(), 1).is_ok(),
+            "the milestone is the derived verdict"
+        );
+        // The derived `(complete)` marker reports that verdict on a phase whose
+        // stored status is not `done`.
+        let rendered = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &wt);
+        assert!(
+            rendered.status.success(),
+            "render must succeed: {}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&rendered.stdout).contains("## Phase 1 (complete) [green]"),
+            "the render must carry the derived completion marker:\n{}",
+            String::from_utf8_lossy(&rendered.stdout)
+        );
         assert!(recs.iter().any(|r| matches!(
             r,
             Record::Task { fqn, status, .. }
@@ -6897,23 +7353,26 @@ mod e2e {
 
     /// E2E: `apg plan render <project> --out -` from the default checkout reads
     /// the NAMED project's worktree store and prints its content — the phase
-    /// table row (with the `Review`/`Stage` columns), the phase heading and its
-    /// review marker, the phase section's `review:`/`stage:` lines and the
-    /// grouped task line. `main` itself carries no plan store; no `mutation
-    /// refused` text.
+    /// table row (with the derived `Status` cell and the `Review`/`Stage`
+    /// columns), the phase heading and its derived completion/review markers,
+    /// the phase section's `review:`/`stage:` lines and the grouped task line.
+    /// The fixture's stored phase `status` is NOT `done`: the rendered status,
+    /// `(complete)` marker and `implementation review` stage are all derived
+    /// from the terminal task and the green review. `main` itself carries no
+    /// plan store; no `mutation refused` text.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
     fn plan_render_on_main_prints_the_named_project_store_content() {
         let repo = Repo::new("plan-render-main");
         let _wt = repo.start_project("foo");
         register_project(&repo, "foo");
-        let records = vec![
+        let records = green_reviewed(&[
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
                 number: 1,
                 title: "P1".to_string(),
                 deliverable: "the read".to_string(),
-                status: "done".to_string(),
+                status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
             },
@@ -6932,7 +7391,17 @@ mod e2e {
                 from: "foo/plan.phase-01.task-1".to_string(),
                 to: "github.com/x/y".to_string(),
             },
-        ];
+        ]);
+        let revision = records
+            .iter()
+            .find_map(|r| match r {
+                Record::PlanPhase {
+                    reviewed_revision, ..
+                } => reviewed_revision.clone(),
+                _ => None,
+            })
+            .unwrap();
+        let short: String = revision.chars().take(8).collect();
         store::save_store(&repo.apg_root(), "foo", &records).unwrap();
         assert!(
             !specs::plan_store_dir(&repo.apg_root()).exists(),
@@ -6949,19 +7418,34 @@ mod e2e {
         assert!(!stderr.contains("mutation refused"), "{stderr}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         for needle in [
-            "# Plan — foo",
-            "| 1 | done | none | plan | the read |  |",
-            "## Phase 1 (complete) [unreviewed]",
-            "review: none",
-            "stage: plan — 1/1 tasks done, 0 outstanding feedback",
-            "- [x] `foo/plan.phase-01.task-1` — Read the store",
-            "  - module modify `github.com/x/y`",
+            "# Plan — foo".to_string(),
+            format!("| 1 | done | green @ {short} | implementation review | the read |  |"),
+            "## Phase 1 (complete) [green]".to_string(),
+            format!("review: green @ {short}"),
+            "stage: implementation review — 1/1 tasks done, 0 outstanding feedback".to_string(),
+            "- [x] `foo/plan.phase-01.task-1` — Read the store".to_string(),
+            "  - module modify `github.com/x/y`".to_string(),
         ] {
             assert!(
-                stdout.contains(needle),
+                stdout.contains(&needle),
                 "the named project's store content must render (`{needle}`):\n{stdout}"
             );
         }
+        // The render derives the status; the stored phase never carries it.
+        let stored = load_plan(&repo.apg_root(), "foo").unwrap();
+        let status = stored
+            .iter()
+            .find_map(|r| match r {
+                Record::PlanPhase { fqn, status, .. } if fqn == "foo/plan.phase-01" => {
+                    Some(status.as_str())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            status, "pending",
+            "the render must derive the status, never read a stored `done`"
+        );
 
         testutil::remove(&repo);
     }

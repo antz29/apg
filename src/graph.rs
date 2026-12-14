@@ -220,6 +220,12 @@ pub struct Node {
     /// stale review.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewed_revision: Option<String>,
+    /// A PlanPhase's derived completion verdict — projected by ingest from the
+    /// phase's task set, its current review revision and its unresolved
+    /// phase/task feedback; `None` until a scan projects it. The write-through
+    /// re-merge never writes this column, so the scan's value survives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disposition: Option<String>,
     /// Scan-node properties (SPEC agent-loop hardening): the git state the
@@ -268,6 +274,7 @@ impl Default for Node {
             status: None,
             review_status: None,
             reviewed_revision: None,
+            completion: None,
             disposition: None,
             git_sha: None,
             git_clean: None,

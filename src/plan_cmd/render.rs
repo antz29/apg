@@ -6,6 +6,7 @@ use crate::schema::Record;
 use crate::specs;
 
 use super::envelope::{load_plan, project_apg_root, require_apg_root};
+use super::status::{phase_completion, plan_blocking_feedback};
 use super::store::task_status_or_planned;
 
 /// `apg plan render <project> [--out <path>|-]` — PLAN.md-style markdown with
@@ -35,18 +36,20 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     );
     for (n, pfqn) in &phases {
         let pfqn = *pfqn;
-        let (deliverable, status) = records
+        let deliverable = records
             .iter()
             .find_map(|r| match r {
                 Record::PlanPhase {
-                    fqn,
-                    deliverable,
-                    status,
-                    ..
-                } if fqn.as_str() == pfqn => Some((deliverable.clone(), status.clone())),
+                    fqn, deliverable, ..
+                } if fqn.as_str() == pfqn => Some(deliverable.clone()),
                 _ => None,
             })
             .unwrap_or_default();
+        let status = if phase_completion(&records, &plan_blocking_feedback(&records), *n).is_ok() {
+            "done"
+        } else {
+            "pending"
+        };
         let prereqs: Vec<String> = records
             .iter()
             .filter_map(|e| match e {
@@ -74,16 +77,11 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     out.push('\n');
     for (n, pfqn) in &phases {
         let pfqn = *pfqn;
-        let pstatus = records
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase { fqn, status, .. } if fqn.as_str() == pfqn => {
-                    Some(status.clone())
-                }
-                _ => None,
-            })
-            .unwrap_or_default();
-        let marker = if pstatus == "done" { " (complete)" } else { "" };
+        let marker = if phase_completion(&records, &plan_blocking_feedback(&records), *n).is_ok() {
+            " (complete)"
+        } else {
+            ""
+        };
         let (_, review_status, _, _, _) = phase_review_and_counts(&records, pfqn)?;
         let review_marker = match review_status.as_deref() {
             Some(status) if !status.is_empty() => format!("[{status}]"),
@@ -115,8 +113,13 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
 /// assigned to. A task's `assigned-to` edge names its group heading (the Agent
 /// FQN); a task carrying no assignment renders under `**unassigned**`.
 ///
-/// Each task renders its title, its checkbox status and one indented sub-line
-/// per operation edge. A task's operation edges (SCHEMA.md task tier) render as
+/// Each task renders its title, its three-way checkbox marker and one
+/// indented sub-line per operation edge: `[x]` for a `done` task, `[-]` for a
+/// terminal `cancelled` task, and `[ ]` for every other status (`planned`,
+/// `started`, or the empty string normalised through
+/// [`task_status_or_planned`]).
+///
+/// A task's operation edges (SCHEMA.md task tier) render as
 /// one indented sub-line per edge, `<kind> <operation> `<target>`` — `<kind>`
 /// is `module`/`file`/`struct`/`function`, `<operation>` is
 /// `create`/`modify`/`delete`/`rename`/`move`, and `<target>` is the edge's
@@ -207,10 +210,10 @@ pub(crate) fn render_phase_tasks_checked(records: &[Record], pfqn: &str) -> anyh
                     _ => None,
                 })
                 .unwrap_or_default();
-            let check = if task_status_or_planned(&status) == "done" {
-                "[x]"
-            } else {
-                "[ ]"
+            let check = match task_status_or_planned(&status) {
+                "done" => "[x]",
+                "cancelled" => "[-]",
+                _ => "[ ]",
             };
             out.push_str(&format!("- {check} `{t}` — {title}\n"));
             let dest = records.iter().find_map(|r| match r {
@@ -253,7 +256,8 @@ type PhaseSummary = (Vec<String>, Option<String>, Option<String>, usize, usize);
 /// table's Review and Stage columns. Returns the phase's task FQNs (those a
 /// `Contains` edge from `pfqn` names and a `Task` record confirms) ordered by
 /// the numeric index parsed from each task FQN, its recorded
-/// `review_status`/`reviewed_revision`, and its done/total task counts.
+/// `review_status`/`reviewed_revision`, and its terminal/total task counts (a
+/// `done` or `cancelled` task is terminal).
 fn phase_review_and_counts(records: &[Record], pfqn: &str) -> anyhow::Result<PhaseSummary> {
     let mut tasks: Vec<(u32, String)> = records
         .iter()
@@ -286,9 +290,10 @@ fn phase_review_and_counts(records: &[Record], pfqn: &str) -> anyhow::Result<Pha
     let done = tasks
         .iter()
         .filter(|t| {
-            records.iter().any(
-                |r| matches!(r, Record::Task { fqn, status, .. } if fqn == *t && status == "done"),
-            )
+            records.iter().any(|r| {
+                matches!(r, Record::Task { fqn, status, .. }
+                    if fqn == *t && matches!(status.as_str(), "done" | "cancelled"))
+            })
         })
         .count();
     Ok((tasks, review_status, reviewed_revision, done, total))
@@ -308,7 +313,7 @@ fn task_index(fqn: &str) -> anyhow::Result<u32> {
 /// and its task completion: `plan` while no green review is recorded (the
 /// phase's plan is still being authored/reviewed), `implement` once the review
 /// is green and its tasks are incomplete, and `implementation review` once
-/// every task is done. The caller's stage line also carries the outstanding
+/// every task is terminal. The caller's stage line also carries the outstanding
 /// feedback count.
 fn phase_stage_position(reviewed: bool, done: usize, total: usize) -> &'static str {
     if !reviewed {

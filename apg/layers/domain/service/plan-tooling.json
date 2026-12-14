@@ -84,6 +84,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.plan-has-no-requirement-satisfies-link",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.phase-completion-is-derived",
+      "properties": {}
     }
   ],
   "in": [

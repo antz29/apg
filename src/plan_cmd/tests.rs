@@ -519,6 +519,79 @@ mod unit {
         );
     }
 
+    /// A cancelled-out phase is terminal in the task-list stage exactly like a
+    /// done one: every task `cancelled` under a green review at the current
+    /// revision reaches `implementation review`, never `implement`.
+    #[test]
+    fn render_phase_tasks_stages_an_all_cancelled_phase_at_implementation_review() {
+        let mut records = review_fixture();
+        for r in &mut records {
+            if let Record::Task { status, .. } = r {
+                *status = "cancelled".into();
+            }
+        }
+        review_green_at_current(&mut records, 1);
+        let out = render_phase_tasks(&records, "foo/plan.phase-01");
+        assert!(
+            out.contains("stage: implementation review — 1/1 tasks done, 0 outstanding feedback\n"),
+            "{out}"
+        );
+    }
+
+    /// With no recorded review the stage stays `plan` however many tasks are
+    /// terminal — a cancelled-out phase has not left plan review yet.
+    #[test]
+    fn render_phase_tasks_stages_an_unreviewed_all_cancelled_phase_at_plan() {
+        let mut records = review_fixture();
+        for r in &mut records {
+            if let Record::Task { status, .. } = r {
+                *status = "cancelled".into();
+            }
+        }
+        let out = render_phase_tasks(&records, "foo/plan.phase-01");
+        assert!(out.contains("review: none\n"), "{out}");
+        assert!(
+            out.contains("stage: plan — 1/1 tasks done, 0 outstanding feedback\n"),
+            "{out}"
+        );
+    }
+
+    /// `cancelled` counts as terminal beside `done`: a phase mixing a `done`, a
+    /// `cancelled` and a still-`planned` task under a green review sits at
+    /// `implement` with two of three counted, never at `implementation review`.
+    #[test]
+    fn render_phase_tasks_stages_a_mixed_phase_at_implement() {
+        let phase = "foo/plan.phase-01";
+        let mut records = vec![Record::PlanPhase {
+            fqn: phase.into(),
+            number: 1,
+            title: "P".into(),
+            deliverable: "D".into(),
+            status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
+        for (k, status) in [(1, "done"), (2, "cancelled"), (3, "planned")] {
+            let fqn = format!("{phase}.task-{k}");
+            records.push(Record::Contains {
+                from: phase.into(),
+                to: fqn.clone(),
+                properties: NodeProperties::default(),
+            });
+            records.push(Record::Task {
+                fqn,
+                title: format!("T{k}"),
+                status: status.into(),
+            });
+        }
+        review_green_at_current(&mut records, 1);
+        let out = render_phase_tasks(&records, phase);
+        assert!(
+            out.contains("stage: implement — 2/3 tasks done, 0 outstanding feedback\n"),
+            "{out}"
+        );
+    }
+
     /// Each phase's task list renders ordered by the numeric index parsed from
     /// the task FQN, not by the phase's `Contains` record order or the FQN's
     /// string order. The two-digit boundary (`task-10` after `task-9`) is the
@@ -1739,6 +1812,158 @@ mod unit {
         assert_eq!(green_review_gate(&edited), (Vec::new(), vec![1]));
     }
 
+    /// Record a green review at `number`'s current revision — the shape
+    /// `plan review` writes, so the stored revision matches what
+    /// `phase_review_revision` recomputes.
+    fn review_green_at_current(records: &mut [Record], number: u32) {
+        let rev = phase_review_revision(records, number);
+        let idx = find(
+            records,
+            |r| matches!(r, Record::PlanPhase { number: n, .. } if *n == number),
+        );
+        if let Record::PlanPhase {
+            review_status,
+            reviewed_revision,
+            ..
+        } = &mut records[idx]
+        {
+            *review_status = Some("green".into());
+            *reviewed_revision = Some(rev);
+        }
+    }
+
+    /// `phase_completion` is `Ok(())` — the empty reason set — when every task
+    /// is terminal and the review is green at the current revision; a
+    /// caller-supplied `blocking` set with nothing in it adds no reason.
+    #[test]
+    fn phase_completion_accepts_an_all_done_phase() {
+        let mut records = review_fixture();
+        for r in &mut records {
+            if let Record::Task { status, .. } = r {
+                *status = "done".into();
+            }
+        }
+        review_green_at_current(&mut records, 1);
+        assert_eq!(phase_completion(&records, &BTreeSet::new(), 1), Ok(()));
+    }
+
+    /// `cancelled` is terminal exactly like `done`: an abandoned-out phase is
+    /// complete once reviewed green at its current revision.
+    #[test]
+    fn phase_completion_accepts_a_cancelled_only_phase() {
+        let mut records = review_fixture();
+        for r in &mut records {
+            if let Record::Task { status, .. } = r {
+                *status = "cancelled".into();
+            }
+        }
+        review_green_at_current(&mut records, 1);
+        assert_eq!(phase_completion(&records, &BTreeSet::new(), 1), Ok(()));
+    }
+
+    /// A review recorded at an older revision is stale: editing a task
+    /// definition after the review moves `phase_review_revision`, so the
+    /// recorded revision no longer matches and the phase is unfinished.
+    #[test]
+    fn phase_completion_refuses_a_stale_review() {
+        let mut records = review_fixture();
+        for r in &mut records {
+            if let Record::Task { status, .. } = r {
+                *status = "done".into();
+            }
+        }
+        review_green_at_current(&mut records, 1);
+        let task = records
+            .iter_mut()
+            .find(|r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"))
+            .expect("fixture task present");
+        if let Record::Task { title, .. } = task {
+            *title = "T1 changed".into();
+        }
+        let err = phase_completion(&records, &BTreeSet::new(), 1).unwrap_err();
+        assert_eq!(
+            err,
+            vec!["phase 1 has no green review at its current revision".to_string()]
+        );
+    }
+
+    /// A phase whose `Contains`-derived task set is empty is never complete,
+    /// even when its review is green at its current revision.
+    #[test]
+    fn phase_completion_refuses_a_zero_task_phase() {
+        let mut records = vec![Record::PlanPhase {
+            fqn: "foo/plan.phase-01".into(),
+            number: 1,
+            title: "P1".into(),
+            deliverable: "D1".into(),
+            status: "pending".into(),
+            review_status: None,
+            reviewed_revision: None,
+        }];
+        review_green_at_current(&mut records, 1);
+        let err = phase_completion(&records, &BTreeSet::new(), 1).unwrap_err();
+        assert_eq!(
+            err,
+            vec![
+                "phase 1 has no tasks — a phase whose task set is empty is never complete"
+                    .to_string()
+            ]
+        );
+    }
+
+    /// Only a `Reviews` item the caller's `blocking` set names blocks; an
+    /// item on the phase outside that set (a resolved one) is no reason.
+    #[test]
+    fn phase_completion_refuses_unresolved_phase_feedback() {
+        let mut records = review_fixture();
+        for r in &mut records {
+            if let Record::Task { status, .. } = r {
+                *status = "done".into();
+            }
+        }
+        review_green_at_current(&mut records, 1);
+        records.extend([
+            Record::Reviews {
+                from: "foo/feedback-phase".into(),
+                to: "foo/plan.phase-01".into(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-resolved".into(),
+                to: "foo/plan.phase-01".into(),
+            },
+        ]);
+        let blocking: BTreeSet<String> = ["foo/feedback-phase".to_string()].into();
+        let err = phase_completion(&records, &blocking, 1).unwrap_err();
+        assert_eq!(
+            err,
+            vec!["feedback `foo/feedback-phase` blocks phase 1".to_string()]
+        );
+    }
+
+    /// An unresolved item reviewing one of the phase's tasks blocks it just
+    /// like a phase-scoped item — the task set the reason is derived over is
+    /// the same `Contains`-derived one the terminal-status check reads.
+    #[test]
+    fn phase_completion_refuses_unresolved_task_feedback() {
+        let mut records = review_fixture();
+        for r in &mut records {
+            if let Record::Task { status, .. } = r {
+                *status = "done".into();
+            }
+        }
+        review_green_at_current(&mut records, 1);
+        records.push(Record::Reviews {
+            from: "foo/feedback-task".into(),
+            to: "foo/plan.phase-01.task-1".into(),
+        });
+        let blocking: BTreeSet<String> = ["foo/feedback-task".to_string()].into();
+        let err = phase_completion(&records, &blocking, 1).unwrap_err();
+        assert_eq!(
+            err,
+            vec!["feedback `foo/feedback-task` blocks phase 1".to_string()]
+        );
+    }
+
     /// The `PlanPhase` record's review fields are optional on the wire: an old
     /// JSONL line without them loads as `None`, an unreviewed record omits them
     /// on serialize, and a reviewed record round-trips both.
@@ -1882,9 +2107,10 @@ mod unit {
         assert_eq!(task_status_or_planned("cancelled"), "cancelled");
     }
 
-    /// The task render reads a status through the shared normaliser, so a
-    /// record carrying no status (the empty string) and a task stored `planned`
-    /// both render as not-done, while a `done` task ticks its box.
+    /// The task render reads a status through the shared normaliser and marks
+    /// the line three ways: a record carrying no status (the empty string) and
+    /// a task stored `planned` both render unchecked, a `done` task ticks its
+    /// box, and a terminal `cancelled` task renders the `[-]` marker.
     #[test]
     fn render_phase_tasks_renders_a_planned_status_without_done_check() {
         let phase = "foo/plan.phase-01";
@@ -1897,7 +2123,7 @@ mod unit {
             review_status: None,
             reviewed_revision: None,
         }];
-        for (k, status) in [(1, ""), (2, "planned"), (3, "done")] {
+        for (k, status) in [(1, ""), (2, "planned"), (3, "done"), (4, "cancelled")] {
             let fqn = format!("{phase}.task-{k}");
             records.push(Record::Contains {
                 from: phase.into(),
@@ -1921,6 +2147,10 @@ mod unit {
         );
         assert!(
             out.contains("- [x] `foo/plan.phase-01.task-3` — T3"),
+            "{out}"
+        );
+        assert!(
+            out.contains("- [-] `foo/plan.phase-01.task-4` — T4"),
             "{out}"
         );
     }

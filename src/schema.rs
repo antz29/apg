@@ -353,10 +353,11 @@ pub enum Record {
     },
 
     /// `{"type":"plan_phase","fqn":"<project>/plan.phase-<n>","number":1,"title":"...","deliverable":"...","status":"pending|done"}`
-    /// `status` is the durable phase milestone: `pending` until `apg plan
-    /// complete` marks the phase `done` (PlanExecution-SPEC.md) — a completed
-    /// phase is distinguishable from an uncompleted one whose tasks are all
-    /// done and feedback resolved.
+    /// `status` is a recorded phase field, but completion is derived — from
+    /// every task being `done` or `cancelled`, a green review at the phase's
+    /// current revision, and no unresolved feedback reviewing the phase or its
+    /// tasks. `apg plan complete` validates and reports that verdict without
+    /// writing `status` (PlanExecution-SPEC.md).
     ///
     /// `review_status` is the recorded green review state (absent until the
     /// phase is reviewed) and `reviewed_revision` is the phase content revision

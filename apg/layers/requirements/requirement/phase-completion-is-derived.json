@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "phase-completion-is-derived",
+  "body": "Phase completion is derived, not stored in `PlanPhase.status` — all tasks done or cancelled, green review at current revision, no unresolved phase/task Feedback — shown in render, phase-health, verify, sidebar; `apg plan complete` validates it",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    }
+  ]
+}

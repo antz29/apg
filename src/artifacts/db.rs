@@ -258,9 +258,98 @@ pub fn write_jsonl_and_reingest(
     //    of record and the next rebuild reproduces it.
     if let Some((deletes, after)) = delta {
         reingest_project_with(apg_root, &deletes, &after)?;
+        // A status-only `progress.jsonl` write or a feedback-mirror write
+        // carries no `PlanPhase` itself, but the assembled set still holds the
+        // store's phase files, so the derived verdict refreshes on the same
+        // invocation that lands the status change.
+        if after.iter().any(|r| matches!(r, Record::PlanPhase { .. })) {
+            reproject_plan_completion(apg_root, &after)?;
+        }
     }
 
     Ok(())
+}
+
+/// Re-projects each `PlanPhase` node's derived `completion` column from the
+/// assembled transient record set the funnel has just merged.
+///
+/// The verdict derives exactly as the scan's ingest derives it: every task's
+/// status is folded last-wins through the store's own `fold_progress` /
+/// `task_status_or_planned` pair (the store serialises each task twice — its
+/// status-less definition line and its status-bearing `progress.jsonl` line,
+/// which `specs::plan_files` orders last), then `plan_blocking_feedback` and
+/// `phase_completion` judge every phase over the phase→task `Contains` records.
+///
+/// One transaction writes every phase's cell. A database built before the
+/// column existed carries no `completion` property and must still take the
+/// write, so a `table_info('PlanPhase')` probe skips the projection only when
+/// the column is genuinely absent.
+fn reproject_plan_completion(apg_root: &Path, records: &[Record]) -> anyhow::Result<()> {
+    let statuses = crate::plan_cmd::store::fold_progress(
+        records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Task { fqn, status, .. } => Some(crate::plan_cmd::store::ProgressRecord {
+                    fqn: fqn.clone(),
+                    status: status.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
+    );
+    let mut plan_records: Vec<Record> = records.to_vec();
+    for record in &mut plan_records {
+        if let Record::Task { fqn, status, .. } = record {
+            *status = crate::plan_cmd::store::task_status_or_planned(
+                statuses.get(fqn).map(String::as_str).unwrap_or(""),
+            )
+            .to_string();
+        }
+    }
+
+    let blocking = crate::plan_cmd::status::plan_blocking_feedback(&plan_records);
+    let phases: BTreeMap<u32, String> = plan_records
+        .iter()
+        .filter_map(|r| match r {
+            Record::PlanPhase { fqn, number, .. } => Some((*number, fqn.clone())),
+            _ => None,
+        })
+        .collect();
+    if phases.is_empty() {
+        return Ok(());
+    }
+
+    let db = ArtifactDb::open(apg_root)?;
+    let conn = db.conn()?;
+    let (_, columns) = query_rows(&conn, "CALL table_info('PlanPhase') RETURN name")?;
+    if !columns.iter().any(|row| cell(row, 0) == "completion") {
+        return Ok(());
+    }
+
+    conn.query("BEGIN TRANSACTION")?;
+    let result = (|| -> anyhow::Result<()> {
+        for (number, fqn) in &phases {
+            let complete =
+                crate::plan_cmd::status::phase_completion(&plan_records, &blocking, *number)
+                    .is_ok();
+            conn.query(&format!(
+                "MATCH (n:PlanPhase {{fqn: {}}}) SET n.completion = {}",
+                lit(fqn),
+                lit(if complete { "true" } else { "false" })
+            ))?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.query("COMMIT")?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.query("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 pub struct ArtifactDb {

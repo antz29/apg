@@ -1,6 +1,7 @@
 //! The `apg plan` status surface: the assertion/milestone commands
 //! (`done`/`note`/`complete`) over the transient plan JSONL.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::artifacts::{self, parse_args};
@@ -139,6 +140,132 @@ pub fn phase_review_revision(records: &[Record], phase_number: u32) -> String {
     }
 
     crate::cache::digest_str(&buf)
+}
+
+/// The derived completion verdict for one phase, pure — no filesystem,
+/// database, git or process: `Ok(())` when every condition holds, otherwise
+/// every blocking reason, so a caller can name all of them at once.
+///
+/// A phase is complete when it owns at least one task, every task is terminal
+/// (`done` or `cancelled` — each status read through
+/// [`crate::plan_cmd::store::task_status_or_planned`], so an unfolded
+/// definition record reads `planned`), its recorded review is green at the
+/// revision [`phase_review_revision`] recomputes now, and no item of the
+/// caller's `blocking` set reviews the phase or one of its tasks. The phase's
+/// task set is the `Contains` edges from its FQN that a [`Record::Task`] names —
+/// never an FQN prefix — and a zero-task phase is *not* complete.
+///
+/// `blocking` is the caller's set of blocking feedback items — the transient
+/// mirror's unresolved statuses, or `plan verify`'s sha-aware verdict — and
+/// only those naming this phase or one of its tasks count. The records are
+/// expected with their task statuses folded already (`progress.jsonl`
+/// last-wins), so this predicate never re-implements the store's fold.
+pub fn phase_completion(
+    records: &[Record],
+    blocking: &BTreeSet<String>,
+    phase: u32,
+) -> Result<(), Vec<String>> {
+    let Some(phase_fqn) = records.iter().find_map(|r| match r {
+        Record::PlanPhase { fqn, number, .. } if *number == phase => Some(fqn.as_str()),
+        _ => None,
+    }) else {
+        return Err(vec![format!("phase {phase} is not in the plan")]);
+    };
+
+    let mut tasks: Vec<&str> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Contains { from, to, .. } if from.as_str() == phase_fqn => Some(to.as_str()),
+            _ => None,
+        })
+        .filter(|t| {
+            records
+                .iter()
+                .any(|r| matches!(r, Record::Task { fqn, .. } if fqn.as_str() == *t))
+        })
+        .collect();
+    tasks.sort_unstable();
+    tasks.dedup();
+
+    let mut reasons: Vec<String> = Vec::new();
+    if tasks.is_empty() {
+        reasons.push(format!(
+            "phase {phase} has no tasks — a phase whose task set is empty is never complete"
+        ));
+    }
+    for task in &tasks {
+        let status = records
+            .iter()
+            .find_map(|r| match r {
+                Record::Task { fqn, status, .. } if fqn.as_str() == *task => Some(status.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let status = crate::plan_cmd::store::task_status_or_planned(status);
+        if !matches!(status, "done" | "cancelled") {
+            reasons.push(format!(
+                "task `{task}` is `{status}` — every task must be `done` or `cancelled`"
+            ));
+        }
+    }
+
+    let current_revision = phase_review_revision(records, phase);
+    let reviewed = records.iter().any(|r| match r {
+        Record::PlanPhase {
+            fqn,
+            review_status,
+            reviewed_revision,
+            ..
+        } if fqn.as_str() == phase_fqn => {
+            review_status.as_deref() == Some("green")
+                && reviewed_revision.as_deref() == Some(current_revision.as_str())
+        }
+        _ => false,
+    });
+    if !reviewed {
+        reasons.push(format!(
+            "phase {phase} has no green review at its current revision"
+        ));
+    }
+
+    let mut items: Vec<&str> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Reviews { from, to }
+                if blocking.contains(from.as_str())
+                    && (to.as_str() == phase_fqn || tasks.contains(&to.as_str())) =>
+            {
+                Some(from.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    items.sort_unstable();
+    items.dedup();
+    for item in items {
+        reasons.push(format!("feedback `{item}` blocks phase {phase}"));
+    }
+
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(reasons)
+    }
+}
+
+/// The blocking feedback set for [`phase_completion`]: every `Feedback` in
+/// `records` whose status is anything but `resolved`. This is the transient
+/// mirror's unresolved set — the predicate itself narrows it to the items whose
+/// `Reviews` edge names the phase or one of its tasks. Pure — no filesystem,
+/// database, git or process.
+pub(crate) fn plan_blocking_feedback(records: &[Record]) -> BTreeSet<String> {
+    records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Feedback { fqn, status, .. } if status != "resolved" => Some(fqn.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether a task may move from status `from` to status `to` — the four-value
@@ -322,10 +449,12 @@ pub fn plan_note_at(
     )
 }
 
-/// `apg plan complete <project> <phase-n>` — a milestone only.
-/// Requires every phase task `done` and no unresolved feedback on the phase or
-/// its tasks; then marks the phase complete. NO `Implements` materialization
-/// and NO plan retirement: the plan survives until the apply act
+/// `apg plan complete <project> <phase-n>` — a milestone only. Validates and
+/// reports the derived [`phase_completion`] verdict — every phase task `done`
+/// or `cancelled`, a green review at the phase's current revision, and no
+/// unresolved feedback reviewing the phase or its tasks — naming every failing
+/// condition; it writes no `status`. NO `Implements` materialization and NO
+/// plan retirement: the plan survives until the apply act
 /// (PlanCompletion-SPEC.md), which materializes all delivery records in one act
 /// (coherence gate → merge → rebuild). Non-code deliverables are recorded
 /// consciously at apply time.
@@ -341,91 +470,21 @@ pub(crate) fn plan_complete(args: &[String]) -> anyhow::Result<()> {
     plan_complete_at(&apg_root, project, phase)
 }
 
-/// Core of `plan_complete` — milestone only. The gate (all tasks done + no
-/// unresolved feedback) is enforced; then the phase's durable `status` flips
-/// `pending → done` in the plan JSONL (the milestone record — distinguishable
-/// from an uncompleted phase whose tasks are all done and feedback resolved).
-/// NO `Implements` materialization and NO plan retirement.
+/// Core of `plan_complete` — milestone only. Loads the plan records and
+/// validates the derived [`phase_completion`] verdict over
+/// [`plan_blocking_feedback`], naming every blocking reason in the error.
+/// Completion is never written back as a `status` — it is derived from the
+/// phase's tasks, its review and its feedback. NO `Implements`
+/// materialization and NO plan retirement.
 pub fn plan_complete_at(apg_root: &Path, project: &str, phase: u32) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
-    let mut records = load_plan(apg_root, project)?;
-    let phase_fqn = format!("{project}/plan.phase-{phase:02}");
-
-    let tasks: Vec<String> = records
-        .iter()
-        .filter_map(|e| match e {
-            Record::Contains { from, to, .. } if from == &phase_fqn => Some(to.clone()),
-            _ => None,
-        })
-        .filter(|t| {
-            records
-                .iter()
-                .any(|r| matches!(r, Record::Task { fqn, .. } if fqn == t))
-        })
-        .collect();
-
-    let mut not_done = Vec::new();
-    for t in &tasks {
-        let status = records
-            .iter()
-            .find_map(|r| match r {
-                Record::Task { fqn, status, .. } if fqn == t => Some(status.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        if status != "done" {
-            not_done.push(t.clone());
-        }
+    let records = load_plan(apg_root, project)?;
+    if let Err(reasons) = phase_completion(&records, &plan_blocking_feedback(&records), phase) {
+        anyhow::bail!("phase {phase} is not complete: {}", reasons.join("; "));
     }
-    if !not_done.is_empty() {
-        anyhow::bail!(
-            "phase {phase} is not complete: tasks not done: {} — every task must be `done` first",
-            not_done.join(", ")
-        );
-    }
-
-    // R27: no unresolved Feedback may review the phase or its tasks.
-    let targets = std::iter::once(&phase_fqn).chain(tasks.iter());
-    let unresolved: Vec<String> = records
-        .iter()
-        .filter_map(|e| match e {
-            Record::Reviews { from, to } if targets.clone().any(|t| t == to) => Some(from.clone()),
-            _ => None,
-        })
-        .filter(|f| {
-            records.iter().any(|r| {
-                matches!(r, Record::Feedback { fqn, status, .. } if fqn == f && status != "resolved")
-            })
-        })
-        .collect();
-    if !unresolved.is_empty() {
-        anyhow::bail!(
-            "phase {phase} has unresolved review feedback: {} — resolve every `Feedback` before completing (R27)",
-            unresolved.join(", ")
-        );
-    }
-
-    // Milestone-only: the phase's built code is not
-    // materialized here. The plan (with the phase now complete) survives until
-    // the apply act. The durable milestone IS recorded: the phase's `status`
-    // flips to `done`.
-    let mut marked = false;
-    for r in &mut records {
-        if let Record::PlanPhase {
-            fqn: _,
-            status,
-            number: n,
-            ..
-        } = r
-            && *n == phase
-        {
-            *status = "done".to_string();
-            marked = true;
-        }
-    }
-    debug_assert!(marked, "phase {phase} missing from plan `{project}`");
-    write_through(apg_root, project, &records)?;
-    println!("Completed phase {phase} of plan {project} (milestone — plan survives until apply)");
+    println!(
+        "Phase {phase} of plan {project} is complete (derived — no status written; plan survives until apply)"
+    );
     Ok(())
 }
 

@@ -893,6 +893,18 @@ fn ingest_records(
             .as_nanos()
     ));
     let mut sw = BufWriter::new(std::fs::File::create(&spool).unwrap());
+    // The plan tier's own records, accumulated in stream order from BOTH record
+    // sources — the scan's authored chain and the deferred tail — so the derived
+    // completion verdict is folded once over exactly the set
+    // `plan_cmd::store::load_store` reads. The phase and task records are
+    // unconditional; a containment, `Gates` or task-edge record joins only when
+    // its source is a plan FQN (every authored plan FQN is
+    // `<project>/plan.phase-<n>` or one of its tasks), so the scan's code
+    // containment is never buffered here. The plan-tier edges are part of the
+    // set because `phase_review_revision` digests a phase's `Gates` and each
+    // task's assignment/operation records: dropping them would make every
+    // recorded review read stale.
+    let mut plan_records: Vec<Record> = Vec::new();
     // The scanner stream is consumed exactly once. The deferred node passes
     // below run after it (they need every declaration seen); then the scanned
     // code universe is derived from the built graph, and the caller's optional
@@ -904,8 +916,45 @@ fn ingest_records(
     // `push_record!` is the one record→graph insertion path shared by the
     // scanner stream and the tail; its `continue` targets the enclosing loop.
     macro_rules! push_record {
-        ($r:expr) => {
-            match $r {
+        ($r:expr) => {{
+            let record = $r;
+            match &record {
+                Record::PlanPhase { .. }
+                | Record::Task { .. }
+                | Record::Feedback { .. }
+                | Record::Reviews { .. } => plan_records.push(record.clone()),
+                Record::Contains { from, .. }
+                | Record::Gates { from, .. }
+                | Record::AssignedTo { from, .. }
+                | Record::Implements { from, .. }
+                | Record::Target { from, .. }
+                | Record::ModuleCreate { from, .. }
+                | Record::ModuleModify { from, .. }
+                | Record::ModuleDelete { from, .. }
+                | Record::ModuleMove { from, .. }
+                | Record::ModuleRename { from, .. }
+                | Record::FileCreate { from, .. }
+                | Record::FileModify { from, .. }
+                | Record::FileDelete { from, .. }
+                | Record::FileMove { from, .. }
+                | Record::FileRename { from, .. }
+                | Record::StructCreate { from, .. }
+                | Record::StructModify { from, .. }
+                | Record::StructDelete { from, .. }
+                | Record::StructMove { from, .. }
+                | Record::StructRename { from, .. }
+                | Record::FunctionCreate { from, .. }
+                | Record::FunctionModify { from, .. }
+                | Record::FunctionDelete { from, .. }
+                | Record::FunctionMove { from, .. }
+                | Record::FunctionRename { from, .. }
+                    if from.contains("/plan.phase-") =>
+                {
+                    plan_records.push(record.clone())
+                }
+                _ => {}
+            }
+            match record {
                 Record::Module { fqn } => {
                     // Language rooting: the frontend emits the module
                     // identity verbatim; the ingestor renders it repo-relative
@@ -1585,7 +1634,7 @@ fn ingest_records(
                 ),
                 edge => write_edge(&mut sw, edge),
             }
-        };
+        }};
     }
     for r in records {
         push_record!(r);
@@ -2178,6 +2227,54 @@ fn ingest_records(
         }
     }
     let _ = std::fs::remove_file(&spool);
+
+    // Project each phase's derived completion onto its `PlanPhase` node from the
+    // plan tier's own accumulated records, so the full, warm-splice and delta
+    // graphs all publish one verdict. The store serialises every task twice —
+    // its definition with no status in `tasks-<n>.jsonl`, its status-bearing
+    // line in `progress.jsonl`, which `specs::plan_files` orders last — so fold
+    // the statuses last-wins through the store's own `fold_progress` /
+    // `task_status_or_planned` pair first (the fold `load_store`'s
+    // `apply_progress` composes); a first-match read would see the empty
+    // definition and publish `completion = false` on every scan.
+    let statuses = crate::plan_cmd::store::fold_progress(
+        plan_records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Task { fqn, status, .. } => Some(crate::plan_cmd::store::ProgressRecord {
+                    fqn: fqn.clone(),
+                    status: status.clone(),
+                }),
+                _ => None,
+            })
+            .collect(),
+    );
+    for record in &mut plan_records {
+        if let Record::Task { fqn, status, .. } = record {
+            *status = crate::plan_cmd::store::task_status_or_planned(
+                statuses.get(fqn).map(String::as_str).unwrap_or(""),
+            )
+            .to_string();
+        }
+    }
+    // The phase's task set is `phase_completion`'s own `Contains`-with-`Task`
+    // extraction — never an FQN prefix — so the verdict derives over exactly the
+    // set the predicate, the render and the plan-store callers derive.
+    let blocking = crate::plan_cmd::status::plan_blocking_feedback(&plan_records);
+    let phases: BTreeMap<u32, String> = plan_records
+        .iter()
+        .filter_map(|r| match r {
+            Record::PlanPhase { fqn, number, .. } => Some((*number, fqn.clone())),
+            _ => None,
+        })
+        .collect();
+    for (number, fqn) in phases {
+        let complete =
+            crate::plan_cmd::status::phase_completion(&plan_records, &blocking, number).is_ok();
+        if let Some(node) = graph.nodes.get_mut(&fqn) {
+            node.completion = Some(complete);
+        }
+    }
 
     // The final prune/validate pass runs HERE unless the caller deferred it; on
     // the splice path the deferred cached facts are merged first, then

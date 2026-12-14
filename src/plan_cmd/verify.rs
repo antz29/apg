@@ -268,7 +268,10 @@ pub(crate) fn feedback_gate(
 /// reviews, unrealized planned nodes, unresolved feedback, missing or stale
 /// required stamps, unlicensed planned-node modifies, and the change-set
 /// delta's coverage gaps — uncovered `implemented-by` claims and
-/// unreconciled `deletes`).
+/// unreconciled `deletes`). On green it also reports each phase's derived
+/// [`crate::plan_cmd::status::phase_completion`] verdict, judged against this
+/// gate's sha-aware blocking set, so the same predicate every other plan
+/// surface reports is visible in the verify summary.
 /// Guarded: refuses outside
 /// the project context and, from one freshness snapshot, against a stale branch
 /// DB (a verdict is only meaningful against the branch's graph — R5) or a
@@ -573,6 +576,32 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     if !problems.is_empty() {
         anyhow::bail!("verify coherence gate blocked: {}", problems.join("; "));
     }
+    // The gate holds: report each phase's DERIVED completion from the same
+    // [`crate::plan_cmd::status::phase_completion`] predicate every other plan
+    // surface reports. The blocking set is empty here by construction: every
+    // unresolved item was already folded into `problems` above, and the bail
+    // above refuses the run on it, so no reached run has one. Reporting only:
+    // no refusal changes, and the green-review gate above stays the separate
+    // unreviewed/stale refusal.
+    let blocking: BTreeSet<String> = unresolved.iter().cloned().collect();
+    let mut phase_numbers: Vec<u32> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::PlanPhase { number, .. } => Some(*number),
+            _ => None,
+        })
+        .collect();
+    phase_numbers.sort_unstable();
+    phase_numbers.dedup();
+    let completion: Vec<String> = phase_numbers
+        .iter()
+        .map(|number| {
+            match crate::plan_cmd::status::phase_completion(&records, &blocking, *number) {
+                Ok(()) => format!("phase {number} complete"),
+                Err(reasons) => format!("phase {number} incomplete ({})", reasons.join("; ")),
+            }
+        })
+        .collect();
     if !coverage.no_claims.is_empty() {
         eprintln!(
             "apg: warning: solution nodes with no implemented-by edge (exempt from coverage — nothing to touch, but no code claims them): {}",
@@ -582,6 +611,7 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     println!(
         "Verify gate passed for {project}: every planned node is realized, all feedback resolved, solution coverage holds."
     );
+    println!("Phase completion (derived): {}.", completion.join("; "));
     println!(
         "Merge: `apg project merge {project}` from the main checkout (verify gate → merge → main rebuild; push/tag remain human-approved acts)."
     );

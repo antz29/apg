@@ -684,6 +684,11 @@
       "kind": "requires",
       "target": "requirements.requirement.task-status-is-explicit-and-separate",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.phase-completion-is-derived",
+      "properties": {}
     }
   ],
   "in": []

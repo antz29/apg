@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stamp-gate-requires-a-remaining-phases-plan-names",
-  "body": "A recorded-complete phase contributes no name to the aggregate set, a remaining phase contributes its live `review:plan-phase-<n>`, and `review:phase-pre-start-<n>` gates a phase's first start alone.",
+  "body": "A derived-complete phase contributes no name to the aggregate set, and a remaining phase contributes its live `review:plan-phase-<n>`.",
   "properties": {
     "feature": "stamp-gate"
   },

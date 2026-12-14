@@ -790,6 +790,28 @@ export function projectOf(fqn: string): string | null {
   return m ? m[1] : null
 }
 
+/**
+ * The PlanPhase projection for one probed `table_info('PlanPhase')` column set:
+ * the `p.<column>` reference when the database carries that column, the empty
+ * literal otherwise. A database built by an older binary lacks the scan-
+ * projected `completion` and review columns, and a select naming an absent one
+ * binder-errors, so both plan readers probe the table once and project through
+ * this helper. `column` defaults to the derived `completion` verdict.
+ */
+export function planPhaseColumn(columns: ReadonlySet<string>, column = "completion"): string {
+  return columns.has(column) ? `p.${column}` : "''"
+}
+
+/**
+ * The derived phase verdict: the scan-projected `completion` cell wins when it
+ * is `"true"`; an empty cell (no `completion` column, or an empty one) falls
+ * back to the recorded `status` being `done`, and a projected `"false"` is
+ * never overridden.
+ */
+export function phaseComplete(completionCell: string, storedStatus: string): boolean {
+  return completionCell === "true" || (completionCell === "" && storedStatus === "done")
+}
+
 /** Parses `apg query`'s CSV output (header + rows, quoted fields) into rows.
  *  Guards the result first: a `runCypher` error string (query failure, missing
  *  DB, or missing project worktree) throws verbatim from `expectQueryOk` rather

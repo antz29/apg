@@ -4,6 +4,8 @@ import {
   lit,
   csvToRows,
   isQueryError,
+  planPhaseColumn,
+  phaseComplete,
   resolveProjectWorktree,
   sessionAncestors,
   type ToolContext,
@@ -19,7 +21,7 @@ export default Plugin.define({
         name: "apg_plan_phases",
         options: { codemode: false },
         description:
-          "Plan-phase health for a project: Gates cycles (a phase transitively gated on itself), phases with no tasks, and tasks under review (done but with unresolved Feedback on the phase or its tasks). Each phase also prints its recorded review state and its derived stage position (plan / implement / implementation review).",
+          "Plan-phase health for a project: Gates cycles (a phase transitively gated on itself), phases with no tasks, and complete phases still carrying unresolved Feedback on the phase or its tasks. Each phase also prints its derived completion verdict — the scan-projected `PlanPhase.completion`, falling back to the recorded `status` on a database built by an older binary — its recorded review state, and its derived stage position (plan / implement / implementation review), with `done` and `cancelled` tasks both counted as terminal.",
         input: {
           type: "object",
           properties: {
@@ -55,19 +57,22 @@ export default Plugin.define({
           let phases: string[][]
           let gates: Array<[string, string]>
           const taskCount = new Map<string, number>()
-          const doneCount = new Map<string, number>()
-          const doneSet = new Set<string>()
+          const terminalCount = new Map<string, number>()
           const feedbackUnderReview = new Set<string>()
           try {
-            // The review columns are projected by this branch's ingester; a
-            // database built by an older binary lacks them and binder-errors,
-            // so fall back to a review-less select — the rows then print
-            // `review: none` instead of failing the whole tool.
-            const phasePrefix = `MATCH (pp:PlanPhase) WHERE pp.fqn STARTS WITH ${lit(pfx)} RETURN pp.fqn, pp.number, pp.title`
-            const order = " ORDER BY pp.number"
-            let phaseRows = await runCypher(merged, `${phasePrefix}, pp.review_status, pp.reviewed_revision${order}`)
-            if (isQueryError(phaseRows)) phaseRows = await runCypher(merged, `${phasePrefix}${order}`)
-            phases = csvToRows(phaseRows)
+            // Which plan-surface columns this database carries. `completion` is
+            // the scan-projected derived verdict and the review pair is projected
+            // beside it, so a database built by an older binary lacks them and a
+            // select naming one binder-errors: probe the table once and project
+            // an empty literal in an absent column's place. The recorded `status`
+            // stays the verdict a pre-`completion` database can answer.
+            const probe = await runCypher(merged, "CALL table_info('PlanPhase') RETURN name")
+            const columns = isQueryError(probe)
+              ? new Set<string>()
+              : new Set(csvToRows(probe).slice(1).map((row) => row[0]))
+            const phasePrefix = `MATCH (p:PlanPhase) WHERE p.fqn STARTS WITH ${lit(pfx)} RETURN p.fqn, p.number, p.title, p.status, ${planPhaseColumn(columns, "review_status")}, ${planPhaseColumn(columns, "reviewed_revision")}, ${planPhaseColumn(columns)}`
+            const order = " ORDER BY p.number"
+            phases = csvToRows(await runCypher(merged, `${phasePrefix}${order}`))
             if (phases.length <= 1) return { content: `No plan for \`${project}\`.` }
 
             gates = csvToRows(
@@ -77,9 +82,10 @@ export default Plugin.define({
               await runCypher(merged, `MATCH (pp:PlanPhase)-[:Contains]->(t:Task) WHERE pp.fqn STARTS WITH ${lit(pfx)} RETURN pp.fqn, t.fqn, t.status`),
             ).slice(1)) {
               taskCount.set(phase, (taskCount.get(phase) ?? 0) + 1)
-              if (status === "done") {
-                doneCount.set(phase, (doneCount.get(phase) ?? 0) + 1)
-                doneSet.add(phase)
+              // `cancelled` is terminal too — the Rust render's counts and stage
+              // treat a cancelled-out phase as reaching its review stage.
+              if (status === "done" || status === "cancelled") {
+                terminalCount.set(phase, (terminalCount.get(phase) ?? 0) + 1)
               }
             }
             for (const [, status, , target] of csvToRows(
@@ -94,8 +100,10 @@ export default Plugin.define({
           }
 
           const lines: string[] = []
-          for (const [pfqn, number, title, reviewStatus, reviewedRevision] of phases.slice(1)) {
+          for (const [pfqn, number, title, storedStatus, reviewStatus, reviewedRevision, completion] of phases.slice(1)) {
+            const complete = phaseComplete(completion, storedStatus)
             lines.push(`Phase ${number} — ${title} (${pfqn})`)
+            lines.push(`  complete: ${complete ? "yes" : "no"}`)
             // Recorded review state (empty on an older database without the
             // columns) and the same derived stage position the Rust plan
             // render prints: `plan` until a green review is recorded,
@@ -110,12 +118,12 @@ export default Plugin.define({
                 ? `${status} @ ${revision.slice(0, 8)}`
                 : status
             const total = taskCount.get(pfqn) ?? 0
-            const done = doneCount.get(pfqn) ?? 0
-            const stage = !reviewed ? "plan" : done < total ? "implement" : "implementation review"
+            const terminal = terminalCount.get(pfqn) ?? 0
+            const stage = !reviewed ? "plan" : terminal < total ? "implement" : "implementation review"
             lines.push(`  review: ${review}`)
-            lines.push(`  stage: ${stage} — ${done}/${total} tasks done`)
+            lines.push(`  stage: ${stage} — ${terminal}/${total} tasks done`)
             if (!total) lines.push(`  !! no tasks`)
-            if (doneSet.has(pfqn) && feedbackUnderReview.has(pfqn)) lines.push(`  !! done but under review (unresolved feedback)`)
+            if (complete && feedbackUnderReview.has(pfqn)) lines.push(`  !! complete but under review (unresolved feedback)`)
           }
 
           const cycle = detectCycle(gates)

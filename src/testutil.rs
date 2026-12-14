@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-use crate::artifacts::stamp::{gate, grant, identity::WorktreeContent, issue, relevant_set};
+use crate::artifacts::stamp::{gate, grant, issue, relevant_set};
 use crate::graph::{Location, Node, NodeKind};
 use crate::layers::{InEdge, NodeFile, OutEdge, properties_from_json, properties_json};
 use crate::load;
@@ -974,27 +974,22 @@ pub fn project_with_db(tag: &str) -> (Repo, PathBuf, PathBuf) {
 /// the shared e2e fixture helper that lets a green `plan verify` (and every
 /// merge/sync that re-verifies internally) reach its stamp stage.
 ///
-/// The required set is the gate's own. The plan-store records are read through
-/// [`WorktreeContent::plan_store_bytes`] and
-/// [`relevant_set::parse_plan_records`] (an absent store is an empty record
-/// set); `global_touched` comes from [`gate::global_delta_touched`] — the exact
-/// function the gate calls, never a hardcoded or separately re-derived flag —
-/// and [`gate::required_stamp_names`] renders the aggregate set. Each rendered
-/// name is signed by the reviewer [`grant::GRANTS`] grants it and issued
-/// through [`relevant_set::parse_name`] + [`issue::issue_stamp`].
+/// The required set is the gate's own, over the record set the gate itself
+/// derives: the plan is read through
+/// [`crate::plan_cmd::store::load_store`] — the same read `apg plan verify`
+/// performs — so `progress.jsonl`'s statuses are folded into each task and the
+/// plans-tier companion's `Feedback`/`Reviews` are appended. `global_touched`
+/// comes from [`gate::global_delta_touched`] — the exact function the gate
+/// calls, never a hardcoded or separately re-derived flag — and
+/// [`gate::required_stamp_names`] renders the aggregate set. Each rendered name
+/// is signed by the reviewer [`grant::GRANTS`] grants it and issued through
+/// [`relevant_set::parse_name`] + [`issue::issue_stamp`].
 ///
 /// It never consults [`relevant_set::artifact_exists`]: the library issuer
 /// does not guard on it (that refusal is CLI-only in `stamp_cmd`), so a fixture
 /// issues stamps without authoring a tier node. Real I/O, so fixture-only.
 pub fn issue_plan_stamps(apg_root: &Path, project: &str) -> anyhow::Result<()> {
-    let records = match WorktreeContent::plan_store_bytes(apg_root, project) {
-        Some(bytes) => {
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|e| anyhow::anyhow!("stamp: plan store is not UTF-8: {e}"))?;
-            relevant_set::parse_plan_records(text)?
-        }
-        None => Vec::new(),
-    };
+    let records = crate::plan_cmd::store::load_store(apg_root, project)?;
     let global_touched = gate::global_delta_touched(apg_root)?;
     for (rendered, _) in gate::required_stamp_names(&records, global_touched) {
         // The rendered spelling is authoritative: reparse it so the event records

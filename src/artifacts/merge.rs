@@ -374,6 +374,9 @@ fn node_merge(
             ],
             None,
         )),
+        // No `completion` column here by design: the verdict is scan-projected
+        // and re-projected by the plan write-through, so re-merging the phase
+        // record must leave the projected value untouched, not default it.
         Record::PlanPhase {
             fqn,
             number,

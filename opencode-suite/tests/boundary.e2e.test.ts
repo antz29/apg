@@ -27,6 +27,7 @@ import {
   fsScopeDecision,
   mainCheckoutRoot,
   csvToRows,
+  lit,
   MISSING_WORKTREE_ERROR,
   NO_DB_ERROR,
   QUERY_FAILED_PREFIX,
@@ -41,11 +42,16 @@ import apgScan from "../tools/apg_scan.ts"
 import apgProject from "../tools/apg_project.ts"
 import apgUpgrade from "../tools/apg_upgrade.ts"
 import apgBacklogComplete from "../tools/apg_backlog_complete.ts"
+import apgPlanPhases from "../tools/apg_plan_phases.ts"
 import apgContext, { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
 // The apg.status TUI part: `Plugin.define` runs at module scope, so the returned
 // `{ id, setup }` is asserted directly here. The `Plugin` namespace is
 // type-only — its `Context` carries the slot-tree path type pinned below.
 import tuiStatus, { buildSidebarModel } from "../plugins/apg_status/tui.tsx"
+// The dependency's own test renderer: it mounts a slot's returned JSX through
+// OpenTUI's headless renderer, so the sidebar's exact emitted lines can be
+// pinned without a live opencode TUI.
+import { testRender } from "@opentui/solid"
 import type { Plugin } from "@opencode/plugin/tui"
 
 /// A faked opencode 2.x tool-executor context — the V2 shape
@@ -2248,3 +2254,244 @@ test.skipIf(!enabled || !binary)(
   60000,
 )
 
+// `PlanPhase.completion` is ONE derived verdict, projected from the plan store:
+// a phase is complete when it owns at least one task, every task is terminal
+// (`done` or `cancelled`), its recorded review is green at its current
+// revision, and no unresolved feedback names it. Every plan write re-projects
+// it, so it is already current before a rescan, and the scan re-projects the
+// same verdict. Both suite readers — `apg_plan_phases` and the status sidebar —
+// read that projected column and fall back to the recorded `status` only on a
+// database predating it. This scenario drives a scratch /tmp repo: one phase
+// whose only task is CANCELLED out under a green review, so the recorded status
+// stays `pending` while the derived verdict is `true`. The tool reads
+// `complete: yes` both before and after the rescan, and after it the sidebar
+// summary counts the phase and marks its line `✓`. Real I/O (a scratch git
+// repo, real scans, a project worktree + registry), so opt-in suite e2e on
+// scratch /tmp only (`global.constraint.no-real-project-test`).
+
+/// One sidebar slot claim, as captured from a mocked opencode 2.x context: the
+/// placement key and the `render` the host would call.
+type PlanSurfaceClaim = {
+  readonly append?: string
+  readonly render?: (args: { sessionID: string }) => unknown
+}
+
+async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promise<void> {
+  const bin = binary as string
+  const previousBinary = process.env.APG_BINARY
+  process.env.APG_BINARY = bin
+
+  const repo = scratchRepo()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-completion-home-"))
+  // Keep `apg init` hermetic: pre-create the plugin dir so it never shells out
+  // to `bun install`.
+  fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+    recursive: true,
+  })
+  const env = { ...process.env, HOME: home, APG_CALLER_SESSION: "s1" }
+  const project = "suite-completion"
+  try {
+    const run = (args: string[], cwd: string = repo) =>
+      Bun.spawnSync({ cmd: [bin, ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+    const ok = (result: ReturnType<typeof run>, what: string): string => {
+      if (result.exitCode !== 0) throw new Error(`${what} failed: ${result.stderr.toString()}`)
+      return result.stdout.toString()
+    }
+    const git = (args: string[], cwd: string = repo): string => {
+      const out = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" })
+      if (out.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${out.stderr.toString()}`)
+      return out.stdout.toString().trim()
+    }
+
+    ok(run(["init", "."]), "init")
+    // `apg plan add task` resolves `--assigned-to` against the branch graph's
+    // Agent roster and `--implements` against the durable solution layer, so
+    // MAIN's scan must carry one of each — the branch DB is copied from it at
+    // `project start`, and no later commit may be needed to reach them.
+    fs.mkdirSync(path.join(repo, ".opencode", "agents"), { recursive: true })
+    fs.writeFileSync(
+      path.join(repo, ".opencode", "agents", "boundary-implementer.md"),
+      "---\ndescription: the boundary e2e implementer\n---\n\n# Boundary implementer\n",
+    )
+    writeSpecNode(path.join(repo, "apg"), {
+      layer: "solution",
+      type: "component",
+      name: "boundary-cmp",
+      body: "The boundary component the boundary task implements.",
+    })
+    seedBacklogType(repo)
+    // Commit the scaffold so the recorded scan matches the checkout state and
+    // `project start`'s clean-default gate passes.
+    git(["add", "-A"])
+    git(["commit", "-q", "-m", "apg init"])
+    ok(run(["scan", "."]), "scan")
+    ok(
+      run(["backlog", "add", project, "--kind", "feature", "--body", "claim me", "--state", "now"]),
+      "backlog add",
+    )
+    ok(run(["project", "start", project]), "project start")
+    const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
+
+    // One phase, one task, and the task CANCELLED out — a legal terminal status
+    // — with the phase's green review recorded last, at its current revision.
+    ok(
+      run(
+        [
+          "plan",
+          "add",
+          project,
+          "phase",
+          "1",
+          "--title",
+          "Boundary",
+          "--deliverable",
+          "the boundary deliverable",
+        ],
+        worktree,
+      ),
+      "plan add phase",
+    )
+    ok(
+      run(
+        [
+          "plan",
+          "add",
+          project,
+          "task",
+          "1",
+          "1",
+          "--title",
+          "the cancelled task",
+          "--assigned-to",
+          "agent.boundary-implementer",
+          "--implements",
+          "solution.component.boundary-cmp",
+        ],
+        worktree,
+      ),
+      "plan add task",
+    )
+    ok(run(["plan", "cancel", project, `${project}/plan.phase-01.task-1`], worktree), "plan cancel")
+    ok(run(["plan", "review", project, "1"], worktree), "plan review")
+
+    // The `apg_plan_phases` tool, captured through its plugin `setup`.
+    type AddedTool = {
+      name?: string
+      execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+    }
+    const added: AddedTool[] = []
+    const editor = { add: (tool: AddedTool) => added.push(tool) }
+    await apgPlanPhases.setup({
+      location: { directory: repo },
+      permission: { assert: async () => {} },
+      tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
+    } as never)
+    expect(added).toHaveLength(1)
+    expect(added[0].name).toBe("apg_plan_phases")
+
+    // BEFORE the rescan: every plan write re-projects the derived verdict, so
+    // the tool already reports the phase complete while its recorded status
+    // stays `pending`.
+    const before = await added[0].execute!({ project }, v2Context(repo))
+    expect(before.content).toContain(`Phase 1 — Boundary (${project}/plan.phase-01)`)
+    expect(before.content).toContain("  complete: yes")
+
+    // Real branch work moves HEAD off the recorded scan, so the rescan runs the
+    // pipeline's ingest, which re-projects the same verdict.
+    fs.writeFileSync(
+      path.join(worktree, "pkg", "a.go"),
+      "package pkg\n\n// A is a struct.\ntype A struct {\n\tX int\n}\n\n// Leaf returns 1.\nfunc Leaf() int { return 1 }\n\n// More returns 2.\nfunc More() int { return 2 }\n",
+    )
+    git(["add", "pkg/a.go"], worktree)
+    git(["commit", "-q", "-m", "branch work"], worktree)
+    ok(run(["scan", "."], worktree), "rescan")
+
+    // AFTER the scan the projected verdict is what the tool reports — pinned
+    // verbatim, including the review's `green @ <revision>` prefix — even though
+    // the phase's recorded status never left `pending`.
+    const after = await added[0].execute!({ project }, v2Context(repo))
+    expect(after.content).toContain(`Phase 1 — Boundary (${project}/plan.phase-01)`)
+    expect(after.content).toContain("  complete: yes")
+    expect(after.content).toContain("  review: green @ ")
+    expect(after.content).toContain("  stage: implementation review — 1/1 tasks done")
+    expect(after.content).not.toContain("!! complete but under review")
+
+    // The one verdict at its source: the projected column is `true` while the
+    // recorded status stays `pending`, so both readers below read the derived
+    // verdict rather than the status.
+    const context: ToolContext = { ...v2Context(repo), projectName: project, worktree }
+    const cells = csvToRows(
+      await runCypher(
+        context,
+        `MATCH (pp:PlanPhase) WHERE pp.fqn STARTS WITH ${lit(`${project}/plan.phase-`)} RETURN pp.number, pp.status, pp.completion`,
+      ),
+    )
+    expect(cells.slice(1)).toEqual([["1", "pending", "true"]])
+
+    // The status sidebar's model reads the same column: one complete phase, its
+    // single cancelled task counted terminal, nothing planned, `verify ready`.
+    const model = await buildSidebarModel({ sessionID: "s1", directory: worktree })
+    expect(model.error).toBe("")
+    expect(model.project).toBe(project)
+    expect(model.phases).toEqual([
+      { number: 1, title: "Boundary", status: "pending", complete: true, tasks: 1, done: 1 },
+    ])
+    expect(model.plan).toEqual({ phases: 1, tasks: 1, done: 1 })
+    expect(model.planned).toBe(0)
+    expect(model.verify).toBe("ready")
+
+    // The sidebar's exact lines, rendered through the dependency's own headless
+    // OpenTUI renderer: the tally counts the complete phase, and its phase line
+    // carries the terminal `✓`.
+    const claims: PlanSurfaceClaim[] = []
+    const view = { view: model }
+    const cleanup = await tuiStatus.setup({
+      storage: {
+        memory: (_key: string, _options: { initial: unknown }) => [
+          view,
+          async (fn: (draft: typeof view) => void) => fn(view),
+        ],
+      },
+      data: { session: { get: () => undefined }, on: () => () => {} },
+      ui: {
+        slot: (claim: PlanSurfaceClaim) => {
+          claims.push(claim)
+          return () => {}
+        },
+      },
+    } as never)
+    try {
+      const content = claims.find((claim) => claim.append === "sidebar.content")
+      expect(content?.render).toBeDefined()
+      // `never` keeps the captured render assignable to `testRender`'s
+      // `() => JSX.Element` without naming the JSX namespace from a `.ts` file.
+      const render = content!.render as (args: { sessionID: string }) => never
+      const screen = await testRender(() => render({ sessionID: "s1" }), { width: 64, height: 24 })
+      try {
+        // The mount schedules the first frame; force it settled before reading
+        // the presented character frame.
+        await screen.renderOnce()
+        await screen.flush()
+        const frame = screen.captureCharFrame()
+        expect(frame).toContain(`apg · ${project}`)
+        expect(frame).toContain("plan 1/1 phases complete · 1/1 tasks")
+        expect(frame).toContain("  phase 1 1/1 ✓")
+      } finally {
+        await screen.dispose()
+      }
+    } finally {
+      if (typeof cleanup === "function") await cleanup()
+    }
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled || !binary)(
+  "e2e: the scan-projected phase completion is the one verdict apg_plan_phases and the status sidebar both read",
+  derived_completion_is_one_verdict_for_both_plan_surfaces,
+  120000,
+)
