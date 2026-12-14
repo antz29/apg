@@ -9,7 +9,7 @@ use crate::schema::Record;
 use super::{load_plan, project_apg_root, require_apg_root, write_through};
 
 /// A deterministic content revision of the named phase's record state: its
-/// `number`/`title`/`deliverable`/`status`, its `Satisfies`/`Gates` targets,
+/// `number`/`title`/`deliverable`/`status`, its `Gates` targets,
 /// and each task's `title`, its `assigned-to`/`implements` names and its
 /// plan-encoded operation edges (a renames/moves `target` destination
 /// included). A task's `status` is deliberately NOT covered: it lives in
@@ -60,19 +60,6 @@ pub fn phase_review_revision(records: &[Record], phase_number: u32) -> String {
         push(&mut buf, title);
         push(&mut buf, deliverable);
         push(&mut buf, status);
-    }
-
-    let mut satisfies: Vec<&str> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::Satisfies { from, to } if from.as_str() == phase_fqn => Some(to.as_str()),
-            _ => None,
-        })
-        .collect();
-    satisfies.sort_unstable();
-    for to in satisfies {
-        push(&mut buf, "satisfies");
-        push(&mut buf, to);
     }
 
     let mut gates: Vec<&str> = records
@@ -418,7 +405,7 @@ pub fn plan_complete_at(apg_root: &Path, project: &str, phase: u32) -> anyhow::R
         );
     }
 
-    // Milestone-only: the phase's built code and Satisfies targets are not
+    // Milestone-only: the phase's built code is not
     // materialized here. The plan (with the phase now complete) survives until
     // the apply act. The durable milestone IS recorded: the phase's `status`
     // flips to `done`.
@@ -466,7 +453,7 @@ pub(crate) fn plan_review(args: &[String]) -> anyhow::Result<()> {
 /// exact content revision it reviewed. The revision comes from the pure
 /// [`phase_review_revision`] helper — the same derivation the verify gate
 /// recomputes — so a later change to the phase (title, deliverable, status,
-/// Satisfies/Gates, or a task) makes the recorded revision stale and verify
+/// Gates, or a task) makes the recorded revision stale and verify
 /// refuses it. Returns the recorded revision for the CLI wrapper to print.
 pub fn plan_review_at(apg_root: &Path, project: &str, phase: u32) -> anyhow::Result<String> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;

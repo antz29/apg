@@ -29,6 +29,11 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-identified-by-its-project",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-has-no-requirement-satisfies-link",
+      "properties": {}
     }
   ],
   "in": []

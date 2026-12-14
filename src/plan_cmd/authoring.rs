@@ -1,6 +1,6 @@
 //! The `apg plan` authoring surface: the phase/task/planned
 //! `add`/`update`/`rm` arms, the task verb/target validation, and the phase
-//! `Gates`/`Satisfies` edge machinery.
+//! `Gates` edge machinery.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -10,12 +10,10 @@ use crate::layers::NodeProperties;
 use crate::schema::Record;
 use crate::specs;
 
-use super::{
-    load_plan, plan_project, require_apg_root, spec_has_requirement, store, write_through,
-};
+use super::{load_plan, plan_project, require_apg_root, store, write_through};
 
 /// `apg plan update <project> phase <n> [--title …] [--deliverable …]
-/// [--prereq <n>]* [--satisfies <req>]*` /
+/// [--prereq <n>]*` /
 /// `apg plan update <project> task <phase> <k> [--title …]
 /// [--assigned-to <agent-fqn>] --implements <component-fqn>
 /// [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target …]` /
@@ -31,7 +29,7 @@ use super::{
 ///
 /// A missing flag leaves that dimension unchanged: the phase/task arms update in
 /// place (every phase/task and every edge survives — except the phase's replaced
-/// Satisfies/Gates sets and the task's replaced assignment/operation edges), and
+/// Gates set and the task's replaced assignment/operation edges), and
 /// the planned arm repoints the parent `Contains` edge. Every arm refuses an
 /// absent target. On the task arm a supplied
 /// `--assigned-to`/`--implements`/operation flag set replaces that edge
@@ -40,7 +38,7 @@ use super::{
 /// clear nor empty it. A renames/moves operation edge takes its destination
 /// from `--target`.
 /// `apg plan link` is retired: its bridge set-semantics live here (`phase` +
-/// `--satisfies`/`--prereq`).
+/// `--prereq`).
 pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
@@ -63,20 +61,17 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
         "phase" => {
             let Some(n) = p.positional.get(2).and_then(|s| s.parse::<u32>().ok()) else {
                 anyhow::bail!(
-                    "usage: apg plan update <project> phase <n> [--title …] [--deliverable …] [--prereq <n>]* [--satisfies <req>]*"
+                    "usage: apg plan update <project> phase <n> [--title …] [--deliverable …] [--prereq <n>]*"
                 );
             };
             let prereqs = p.has("prereq").then(|| p.all("prereq"));
-            let satisfies = p.has("satisfies").then(|| p.all("satisfies"));
             plan_update_phase_at(
-                &apg_root,
                 project,
                 &mut records,
                 n,
                 p.get("title").as_deref(),
                 p.get("deliverable").as_deref(),
                 prereqs.as_deref(),
-                satisfies.as_deref(),
             )?;
             write_through(&apg_root, project, &records)?;
             println!("Updated phase {n} of plan {project}");
@@ -143,23 +138,20 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
 
 /// Core of the `update phase` arm: update a phase's title/deliverable IN PLACE
 /// (the phase record + the plan `Contains` edge + every task `Contains` edge
-/// survive) and fold `apg plan link`'s set-semantics into the same surface.
+/// survive) and fold `apg plan link`'s `Gates` set-semantics into the same
+/// surface.
 ///
-/// `satisfies`/`prereqs` are `Option` so an omitted flag leaves that bridge
-/// dimension untouched while a passed set replaces the phase's outgoing edges
-/// (via [`link_phase_edges`], unchanged). `--satisfies` targets are validated
-/// against the layers requirement store BEFORE `link_phase_edges` runs, so a
-/// bogus target refuses before any mutation. An absent phase is refused.
+/// `prereqs` is `Option` so an omitted flag leaves the phase's outgoing `Gates`
+/// set untouched while a passed set replaces it (via [`link_phase_edges`]). An
+/// absent phase is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_update_phase_at(
-    apg_root: &Path,
     project: &str,
     records: &mut Vec<Record>,
     n: u32,
     title: Option<&str>,
     deliverable: Option<&str>,
     prereqs: Option<&[String]>,
-    satisfies: Option<&[String]>,
 ) -> anyhow::Result<()> {
     let fqn = format!("{project}/plan.phase-{n:02}");
     if !records
@@ -169,18 +161,6 @@ pub fn plan_update_phase_at(
         anyhow::bail!(
             "update phase: `{fqn}` is not a phase of `{project}` (author it first with `apg plan add {project} phase {n} …`)"
         );
-    }
-    // Validate the requirements before mutating anything — `link_phase_edges`
-    // does not check them itself.
-    if let Some(reqs) = satisfies {
-        for req in reqs {
-            let req_fqn = format!("requirements.requirement.{req}");
-            if !spec_has_requirement(apg_root, project, &req_fqn)? {
-                anyhow::bail!(
-                    "satisfies target `{req}` is not a requirement of `{project}` — requirements live in apg/layers/requirements/"
-                );
-            }
-        }
     }
     // In-place title/deliverable update: no remove/re-add, so the phase record
     // and every task `Contains` edge survive.
@@ -201,33 +181,10 @@ pub fn plan_update_phase_at(
             }
         }
     }
-    // Bridge edges only when a set was passed: an omitted dimension keeps the
-    // phase's current outgoing edges by reconstructing them and handing both
-    // dimensions to `link_phase_edges` (its set-semantics rewrite is unchanged).
-    if satisfies.is_some() || prereqs.is_some() {
-        let phase_prefix = format!("{project}/plan.phase-");
-        let req_prefix = "requirements.requirement.";
-        let cur_reqs: Vec<String> = records
-            .iter()
-            .filter_map(|r| match r {
-                Record::Satisfies { from, to } if from == &fqn => {
-                    to.strip_prefix(req_prefix).map(str::to_string)
-                }
-                _ => None,
-            })
-            .collect();
-        let cur_prereqs: Vec<String> = records
-            .iter()
-            .filter_map(|r| match r {
-                Record::Gates { from, to } if from == &fqn => {
-                    to.strip_prefix(&phase_prefix).map(str::to_string)
-                }
-                _ => None,
-            })
-            .collect();
-        let reqs = satisfies.unwrap_or(&cur_reqs);
-        let prs = prereqs.unwrap_or(&cur_prereqs);
-        link_phase_edges(&fqn, reqs, prs, records)?;
+    // Gates replaced only when a set was passed: an omitted flag leaves the
+    // phase's current outgoing edges untouched.
+    if let Some(prs) = prereqs {
+        link_phase_edges(&fqn, prs, records)?;
     }
     Ok(())
 }
@@ -804,12 +761,11 @@ fn task_operations_supplied(p: &artifacts::ParsedArgs) -> bool {
 /// refusal naming the three sub-entity forms; there is no plan record to
 /// create. The wrapper resolves the named project's worktree root through
 /// [`super::envelope::project_apg_root`] before locking, so the spec lock, the
-/// requirement-tier read, the assignment/operation validation universes and the
-/// save all live in that project's worktree rather than the cwd checkout's. The
-/// sub-entity arms read the project's split store through
-/// [`super::store::load_store`], where an empty store is the valid starting
-/// point (the first phase creates the plan), keep every existing refusal, and
-/// warn when the requirement tier is empty.
+/// assignment/operation validation universes and the save all live in that
+/// project's worktree rather than the cwd checkout's. The sub-entity arms read
+/// the project's split store through [`super::store::load_store`], where an
+/// empty store is the valid starting point (the first phase creates the plan),
+/// and keep every existing refusal.
 pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
@@ -827,9 +783,6 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(&apg_root)?;
     let mut records = super::store::load_store(&apg_root, project)?;
     let plan_fqn = format!("{project}/plan");
-    let has_requirements = crate::layers::read_existing_nodes(&apg_root)?
-        .iter()
-        .any(|n| n.layer == "requirements" && n.node_type == "requirement");
     match kind {
         "planned" => {
             let (Some(node_kind), Some(fqn)) =
@@ -853,7 +806,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
         "phase" => {
             let Some(n) = p.positional.get(2).and_then(|s| s.parse::<u32>().ok()) else {
                 anyhow::bail!(
-                    "usage: apg plan add <project> phase <n> --title … [--deliverable …] [--prereq <n>]* [--satisfies <req-id>]*"
+                    "usage: apg plan add <project> phase <n> --title … [--deliverable …] [--prereq <n>]*"
                 );
             };
             let Some(title) = p.get("title") else {
@@ -867,9 +820,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                         .map_err(|_| anyhow::anyhow!("bad phase number `{g}`"))
                 })
                 .collect::<anyhow::Result<_>>()?;
-            let satisfies: Vec<String> = p.all("satisfies");
             plan_add_phase_at(
-                &apg_root,
                 project,
                 &mut records,
                 &plan_fqn,
@@ -877,7 +828,6 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                 &title,
                 p.get("deliverable").unwrap_or_default().as_str(),
                 &prereqs,
-                &satisfies,
             )?;
             write_through(&apg_root, project, &records)?;
             println!("Added phase {n} to plan {project}");
@@ -920,23 +870,16 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
         }
         other => anyhow::bail!("unknown plan add kind `{other}` — phase|task|planned"),
     }
-    if !has_requirements {
-        eprintln!(
-            "apg: warning: no requirements under apg/layers/requirements/ — the plan for `{project}` has nothing to satisfy yet; author the requirement tier before adding phases with --satisfies"
-        );
-    }
     Ok(())
 }
 
 /// Core of the `phase` add arm: refuses an existing
 /// phase (no implicit upsert — the strict surface is add/update/rm), then
-/// appends the PlanPhase + Contains + Satisfies records and every prereq
-/// `Gates` edge — each gated through the same cycle check `apg plan update
-/// phase` uses (a self-gate or transitive Gates cycle is rejected before any
-/// write).
+/// appends the PlanPhase + Contains records and every prereq `Gates` edge —
+/// each gated through the same cycle check `apg plan update phase` uses (a
+/// self-gate or transitive Gates cycle is rejected before any write).
 #[allow(clippy::too_many_arguments)]
 pub fn plan_add_phase_at(
-    apg_root: &Path,
     project: &str,
     records: &mut Vec<Record>,
     plan_fqn: &str,
@@ -944,7 +887,6 @@ pub fn plan_add_phase_at(
     title: &str,
     deliverable: &str,
     prereqs: &[u32],
-    satisfies: &[String],
 ) -> anyhow::Result<()> {
     let fqn = format!("{project}/plan.phase-{n:02}");
     crate::layers::refuse_if_present(
@@ -974,20 +916,6 @@ pub fn plan_add_phase_at(
         recs.push(Record::Gates {
             from: fqn.clone(),
             to: format!("{project}/plan.phase-{g:02}"),
-        });
-    }
-    for req in satisfies {
-        // Requirements live in the layers store: FQN `requirements.requirement.<name>`
-        // (no project prefix — the old `<project>/spec.<id>` vocabulary is gone).
-        let req_fqn = format!("requirements.requirement.{req}");
-        if !spec_has_requirement(apg_root, project, &req_fqn)? {
-            anyhow::bail!(
-                "satisfies target `{req}` is not a requirement of `{project}` — requirements live in apg/layers/requirements/"
-            );
-        }
-        recs.push(Record::Satisfies {
-            from: fqn.clone(),
-            to: req_fqn,
         });
     }
     records.extend(recs);
@@ -1464,20 +1392,18 @@ fn task_verb_universes(
     Ok((scanned, planned))
 }
 
-// `apg plan link` is retired: its bridge set-semantics live in
-// `plan_update_phase_at` (`apg plan update <project> phase <n> --satisfies …
-// --prereq …`), which validates the Satisfies targets and then reuses
-// `link_phase_edges` unchanged.
+// `apg plan link` is retired: its `Gates` set-semantics live in
+// `plan_update_phase_at` (`apg plan update <project> phase <n> --prereq …`),
+// which reuses `link_phase_edges`.
 
-/// Set semantics for a phase's edges: replaces the phase's own outgoing
-/// Satisfies/Gates once, then adds every target. The removal is scoped to
-/// outgoing edges only (never incident — incoming Gates from a later phase on
-/// an earlier one would be severed) and hoisted out of the loop (in-loop
-/// removal would drop every edge added by an earlier iteration, keeping only
-/// the last). `reqs` are the requirement ids, `prereqs` the phase numbers.
+/// Set semantics for a phase's `Gates` edges: replaces the phase's own outgoing
+/// gates once, then adds every target. The removal is scoped to outgoing edges
+/// only (never incident — an incoming Gates from a later phase on an earlier
+/// one would be severed) and hoisted out of the loop (in-loop removal would drop
+/// every edge added by an earlier iteration, keeping only the last). `prereqs`
+/// are the gated phase numbers.
 pub(crate) fn link_phase_edges(
     phase_fqn: &str,
-    reqs: &[String],
     prereqs: &[String],
     records: &mut Vec<Record>,
 ) -> anyhow::Result<()> {
@@ -1485,16 +1411,6 @@ pub(crate) fn link_phase_edges(
         .split('/')
         .next()
         .ok_or_else(|| anyhow::anyhow!("bad phase fqn `{phase_fqn}`"))?;
-    records.retain(|r| !matches!(r, Record::Satisfies { from, .. } if from.as_str() == phase_fqn));
-    for req in reqs {
-        // The new-model requirement FQN: `requirements.requirement.<name>`
-        // (layer-prefixed, no project segment).
-        let req_fqn = format!("requirements.requirement.{req}");
-        records.push(Record::Satisfies {
-            from: phase_fqn.to_string(),
-            to: req_fqn,
-        });
-    }
     records.retain(|r| !matches!(r, Record::Gates { from, .. } if from.as_str() == phase_fqn));
     for g in prereqs {
         let g = g

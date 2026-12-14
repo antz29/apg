@@ -708,10 +708,6 @@ mod e2e {
                 to: "foo/plan.phase-01.task-1".into(),
                 properties: NodeProperties::default(),
             },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".into(),
-                to: "requirements.requirement.req-1".into(),
-            },
             Record::Gates {
                 from: "foo/plan.phase-01".into(),
                 to: "foo/plan.phase-02".into(),
@@ -3924,7 +3920,7 @@ mod e2e {
     ///
     /// The branch is seeded with durable authored nodes (one carrying an
     /// incoming durable edge from an untouched source and one reviewed by a
-    /// `Feedback -[:Reviews]->` pair, plus a plan whose `Gates`/`Satisfies` rows
+    /// `Feedback -[:Reviews]->` pair, plus a plan whose `Gates` rows
     /// the seed projects), then N separate write invocations span every mutation
     /// shape: two adds, an update of the reviewed node, an `edge add`, an
     /// `edge rm`, and a `node rm`. Each invocation writes its node files, commits
@@ -3932,7 +3928,7 @@ mod e2e {
     /// database state; a full scan then rebuilds `db.lbug` from source. The SAME
     /// queries against the rebuilt DB must return the identical rows — every
     /// authored durable table, their durable edges, and the transient
-    /// `Feedback`/`Reviews`/`Gates`/`Satisfies` rows. The named assertions pin the
+    /// `Feedback`/`Reviews`/`Gates` rows. The named assertions pin the
     /// two failure modes: the `rm` left no residue, and the untouched
     /// `requires`/`Reviews` in-edges on a mutated node survived the partial
     /// delta.
@@ -4184,7 +4180,7 @@ mod e2e {
             layers::write_node(&wt_apg, node).unwrap();
         }
 
-        // The transient review pair + the plan's Gates/Satisfies rows are
+        // The transient review pair + the plan's Gates rows are
         // written into `.trans` BEFORE the scan, so the scan projects them into
         // the branch DB (and every write invocation re-merges them, so the full
         // rebuild reproduces the same records).
@@ -4227,10 +4223,6 @@ mod e2e {
                     review_status: None,
                     reviewed_revision: None,
                 },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: "requirements.requirement.checkout".to_string(),
-                },
                 Record::Gates {
                     from: "foo/plan.phase-02".to_string(),
                     to: "foo/plan.phase-01".to_string(),
@@ -4246,7 +4238,7 @@ mod e2e {
 
         // The queries whose FULL results the projected state and the rebuilt
         // state must agree on: every authored durable table, their durable edges,
-        // and the transient Feedback/Reviews/Gates/Satisfies rows.
+        // and the transient Feedback/Reviews/Gates rows.
         let queries: &[&str] = &[
             "MATCH (n:Requirement) RETURN n.fqn, n.body ORDER BY n.fqn",
             "MATCH (n:Stakeholder) RETURN n.fqn, n.body ORDER BY n.fqn",
@@ -4257,7 +4249,6 @@ mod e2e {
             "MATCH (f:Feedback) RETURN f.fqn, f.body, f.status, f.disposition ORDER BY f.fqn",
             "MATCH (f:Feedback)-[r:Reviews]->(t) RETURN f.fqn, t.fqn ORDER BY f.fqn, t.fqn",
             "MATCH (a:PlanPhase)-[r:Gates]->(b) RETURN a.fqn, b.fqn ORDER BY a.fqn, b.fqn",
-            "MATCH (a:PlanPhase)-[r:Satisfies]->(b) RETURN a.fqn, b.fqn ORDER BY a.fqn, b.fqn",
         ];
 
         // One durable mutation, as its own invocation, asserting success.
@@ -4374,8 +4365,8 @@ mod e2e {
 
         // (3) The SAME queries against the rebuilt DB must equal the captured
         // projected state, row for row: the partial delta converged to the full
-        // rebuild on every durable table and every transient Reviews/Gates/
-        // Satisfies row.
+        // rebuild on every durable table and every transient Reviews/Gates
+        // row.
         for (q, before) in &captured {
             let after = read(q);
             assert_eq!(

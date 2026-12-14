@@ -111,8 +111,7 @@ impl ArtifactDb {
     /// serialized-properties column — both halves, since the pairing invariant
     /// stores one rel row — so the write-through merge preserves
     /// edge properties exactly like a fresh scan's `build_load_files`. The
-    /// transient `Reviews`/`Gates`/`Satisfies` rels have no such column and
-    /// pass `None`.
+    /// transient `Reviews`/`Gates` rels have no such column and pass `None`.
     ///
     /// The schema-pair guard (R3/R4): the Cypher MERGE is issued only when the
     /// rel table actually declares this `(from, to)` label pair. LadybugDB
@@ -578,7 +577,7 @@ fn node_merge(
 ///
 /// The last element is `Some` for every durable authored rel table (the
 /// serialized-properties column) and `None` for the transient
-/// `Reviews`/`Gates`/`Satisfies` rels and the task edges, which carry no column.
+/// `Reviews`/`Gates` rels and the task edges, which carry no column.
 pub fn edge_merge(r: &Record) -> Option<(&'static str, &str, &str, Option<&NodeProperties>)> {
     match r {
         Record::Contains {
@@ -603,7 +602,6 @@ pub fn edge_merge(r: &Record) -> Option<(&'static str, &str, &str, Option<&NodeP
         } => Some(("Details", from, to, Some(properties))),
         Record::Reviews { from, to } => Some(("Reviews", from, to, None)),
         Record::Gates { from, to } => Some(("Gates", from, to, None)),
-        Record::Satisfies { from, to } => Some(("Satisfies", from, to, None)),
         Record::DrivenBy {
             from,
             to,
@@ -745,7 +743,6 @@ pub fn edge_endpoints(r: &Record) -> Option<(&str, &str)> {
         | Record::Details { from, to, .. }
         | Record::Reviews { from, to }
         | Record::Gates { from, to }
-        | Record::Satisfies { from, to }
         | Record::DrivenBy { from, to, .. }
         | Record::Represents { from, to, .. }
         | Record::SpecImplementedBy { from, to, .. }

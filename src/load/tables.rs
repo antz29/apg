@@ -845,14 +845,6 @@ pub fn build_load_files(graph: &Graph, dir: &Path) -> anyhow::Result<()> {
                     }
                 }
             }
-            "Satisfies" => {
-                for (a, b) in &graph.satisfies {
-                    if graph.nodes[a].kind == from && graph.nodes[b].kind == to {
-                        fa.push(a.clone());
-                        fb.push(b.clone());
-                    }
-                }
-            }
             "DrivenBy" => {
                 for (a, b) in &graph.driven_by {
                     if graph.nodes[a].kind == from && graph.nodes[b].kind == to {
@@ -957,8 +949,8 @@ pub fn build_load_files(graph: &Graph, dir: &Path) -> anyhow::Result<()> {
         }
         let name = pair_file(table, from, to);
         // The durable authored rel tables carry the serialized-properties
-        // column; the transient plan/feedback rels (`Reviews`/`Gates`/
-        // `Satisfies`) have no column and take the plain two-column file.
+        // column; the transient plan/feedback rels (`Reviews`/`Gates`) have no
+        // column and take the plain two-column file.
         match rel_kind(table) {
             Some(kind) => rel_props(&name, kind, fa, fb)?,
             None => rel_plain(&name, fa, fb)?,
@@ -1101,7 +1093,6 @@ pub(crate) fn spec_rel_pairs() -> Vec<(&'static str, NodeKind, NodeKind)> {
     // `Details` list above.
     v.push(("Reviews", Feedback, Note));
     v.push(("Gates", PlanPhase, PlanPhase));
-    v.push(("Satisfies", PlanPhase, Requirement));
     // Target-model §4 (schema-rework). `requires` roots a Requirement in a
     // Stakeholder/User; `driven-by` runs Service → Requirement; `represents` runs
     // Actor → User and Person → Actor; `implemented-by` runs Component → code;
@@ -1414,7 +1405,7 @@ pub fn create_schema(conn: &Connection) -> anyhow::Result<()> {
     // The durable authored rel tables gain the serialized-properties column.
     // `Contains`/`Calls`/`Uses` are shared with scanned code rows; those carry
     // the empty-object value (`"{}"`). The transient plan/feedback rels
-    // (`Reviews`/`Gates`/`Satisfies`) and the code-only
+    // (`Reviews`/`Gates`) and the code-only
     // `UnresolvedCall`/`UnresolvedUse` stay uncolumned.
     conn.query(
         "CREATE REL TABLE Contains(FROM Language TO Module, FROM Language TO File, FROM Module TO Module, FROM Module TO File, FROM File TO Struct, FROM File TO Function, FROM Struct TO Struct, FROM Struct TO Function, FROM PlanPhase TO Task, FROM Requirement TO Requirement, FROM DomainGroup TO DomainGroup, FROM DomainGroup TO Entity, FROM DomainGroup TO Service, FROM Entity TO Value, FROM System TO Container, FROM Container TO Component, properties STRING)",
@@ -1438,7 +1429,6 @@ pub fn create_schema(conn: &Connection) -> anyhow::Result<()> {
         "CREATE REL TABLE Reviews(FROM Feedback TO Module, FROM Feedback TO Function, FROM Feedback TO Struct, FROM Feedback TO File, FROM Feedback TO Requirement, FROM Feedback TO PlanPhase, FROM Feedback TO Task, FROM Feedback TO Stakeholder, FROM Feedback TO Entity, FROM Feedback TO System, FROM Feedback TO Container, FROM Feedback TO Component, FROM Feedback TO User, FROM Feedback TO DomainGroup, FROM Feedback TO Value, FROM Feedback TO Service, FROM Feedback TO Person, FROM Feedback TO Constraint, FROM Feedback TO Note)",
     )?;
     conn.query("CREATE REL TABLE Gates(FROM PlanPhase TO PlanPhase)")?;
-    conn.query("CREATE REL TABLE Satisfies(FROM PlanPhase TO Requirement)")?;
     conn.query("CREATE REL TABLE DrivenBy(FROM Service TO Requirement, properties STRING)")?;
     conn.query(
         "CREATE REL TABLE Represents(FROM Actor TO User, FROM Person TO Actor, properties STRING)",

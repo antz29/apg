@@ -6,7 +6,7 @@
 //! of file:
 //!
 //! - `phase-<n>.jsonl` — one phase's metadata: its `PlanPhase` record, its
-//!   `Satisfies`/`Gates` records, and the phase→task `Contains` (the containment
+//!   `Gates` records, and the phase→task `Contains` (the containment
 //!   lives with the phase).
 //! - `tasks-<n>.jsonl` — that phase's task definitions: each `Task` record
 //!   without its status, plus its `assigned-to`, `implements` and per-kind
@@ -189,7 +189,7 @@ pub fn load_store(apg_root_hint: &Path, project: &str) -> anyhow::Result<Vec<Rec
 #[derive(Default)]
 pub(crate) struct StoreBuckets {
     /// `phase-<n>.jsonl` — its `PlanPhase` record plus its
-    /// `Contains`/`Satisfies`/`Gates` records.
+    /// `Contains`/`Gates` records.
     pub phases: BTreeMap<u32, Vec<Record>>,
     /// `tasks-<n>.jsonl` — its `Task` records (status emptied) plus their
     /// `assigned-to`/`implements`/`target`/per-kind operation records.
@@ -220,7 +220,7 @@ fn task_phase(fqn: &str) -> Option<u32> {
 /// Each record lands in exactly one bucket (a duplicate would double a record
 /// in the flat merge [`load_store`] returns):
 ///
-/// - `Phase`/`Satisfies`/`Gates`/`Contains` sourced by a phase FQN → that
+/// - `Phase`/`Gates`/`Contains` sourced by a phase FQN → that
 ///   phase's file (so the phase→task containment lives with the phase);
 /// - `Task` → its phase's task file, status emptied, plus a status-bearing
 ///   progress record (an unset status reads `planned`);
@@ -280,7 +280,7 @@ pub(crate) fn bucket_records(project: &str, records: &[Record]) -> StoreBuckets 
                     buckets.tasks.entry(n).or_default().push(record.clone());
                 }
             }
-            Record::Satisfies { from, .. } | Record::Gates { from, .. } => {
+            Record::Gates { from, .. } => {
                 if let Some(n) = phase_number(from) {
                     buckets.phases.entry(n).or_default().push(record.clone());
                 }

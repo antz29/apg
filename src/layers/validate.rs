@@ -217,9 +217,9 @@ pub fn validate_trees_acyclic(
 // ---------------------------------------------------------------------------
 
 /// The SPEC §4 durable edge kinds — the complete list. Plan edges
-/// (`contains` plan tiers, `gates`, `satisfies`, the Task→Implementation
-/// verbs) and `reviews` are **transient** kinds — not here. The matrix rows
-/// cover the twelve two-authored-endpoint kinds; `implemented-by`, `details`
+/// (`contains` plan tiers, `gates`, the Task→Implementation verbs) and
+/// `reviews` are **transient** kinds — not here. The matrix rows cover the
+/// twelve two-authored-endpoint kinds; `implemented-by`, `details`
 /// (both a code-FQN target) and `applies-to` (a scan Language-identity target)
 /// have a code-exempt endpoint and are special-cased in [`validate_edge`].
 pub(crate) const EDGE_KINDS: [&str; 15] = [

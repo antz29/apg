@@ -175,10 +175,6 @@ fn fixture_plan_records(project: &str) -> Vec<Record> {
     vec![
         phase_record(1, "Phase one"),
         phase_record(2, "Phase two"),
-        Satisfies {
-            from: phase(1),
-            to: "requirements.requirement.fixture".to_string(),
-        },
         Gates {
             from: phase(2),
             to: phase(1),

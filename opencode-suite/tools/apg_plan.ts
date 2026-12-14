@@ -42,7 +42,7 @@ export default Plugin.define({
         name: "apg_plan",
         options: { codemode: false },
         description:
-          "Plan overview: the project's one implicit plan — its phase table (number, title, deliverable, satisfied requirements) and per-phase task progress (done/total) plus its targets — derived from each task's assigned Agent, implements Component and per-kind operation edges. A plan is born with the project worktree and lives transiently under apg/.trans/plan/ (phase-<n>.jsonl, tasks-<n>.jsonl, planned.jsonl, progress.jsonl), never committed — a store holding phases is the plan, so there is no plan-create step.",
+          "Plan overview: the project's one implicit plan — its phase table (number, title, deliverable) and per-phase task progress (done/total) plus its targets — derived from each task's assigned Agent, implements Component and per-kind operation edges. A plan is born with the project worktree and lives transiently under apg/.trans/plan/ (phase-<n>.jsonl, tasks-<n>.jsonl, planned.jsonl, progress.jsonl), never committed — a store holding phases is the plan, so there is no plan-create step.",
         input: {
           type: "object",
           properties: {
@@ -67,12 +67,10 @@ export default Plugin.define({
           merged.projectName = input.project
           merged.worktree = await resolveProjectWorktree(merged, input.project)
           let phases: string[][]
-          let sat: string[][]
           let tasks: string[][]
           let edges: string[][]
           try {
             phases = csvToRows(await runCypher(merged, phasesQuery()))
-            sat = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) RETURN pp.fqn, r.fqn"))
             tasks = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) RETURN pp.fqn, t.fqn, t.status"))
             edges = csvToRows(await runCypher(merged, taskEdgeQuery()))
           } catch (e) {
@@ -104,10 +102,6 @@ export default Plugin.define({
             ops.set(fqn, list)
           }
           for (const [pfqn, number, ptitle, deliverable] of rows) {
-            const satReqs = sat
-              .filter((r) => r[0] === pfqn)
-              .map((r) => r[1].replace("requirements.requirement.", ""))
-              .join(",")
             const phaseTasks = tasks.filter((r) => r[0] === pfqn)
             const done = phaseTasks.filter((r) => r[2] === "done").length
             const targets = phaseTasks
@@ -120,7 +114,7 @@ export default Plugin.define({
               )
               .join(",")
             out.push(
-              `  Phase ${number} — ${ptitle}${deliverable ? ` (${deliverable})` : ""} | satisfies: ${satReqs || "-"} | tasks: ${done}/${phaseTasks.length} done | targets: ${targets || "-"}`,
+              `  Phase ${number} — ${ptitle}${deliverable ? ` (${deliverable})` : ""} | tasks: ${done}/${phaseTasks.length} done | targets: ${targets || "-"}`,
             )
           }
           return { content: out.join("\n") }

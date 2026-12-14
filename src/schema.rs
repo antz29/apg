@@ -523,10 +523,6 @@ pub enum Record {
         from: String,
         to: String,
     },
-    Satisfies {
-        from: String,
-        to: String,
-    },
 
     // --- Spine edges (GraphModel-SPEC.md) ---
     // End-to-end traceability from why to code. The target-model matrix keeps

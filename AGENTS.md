@@ -463,8 +463,9 @@ The project builds a single `apg` binary (package `apg`):
   `planned` sub-entities (refusing an existing entity, and refusing while
   dependents remain on `rm`), and the plan-level forms refuse — a plan is not
   created or removed, it is implicit. `update` (`phase <n>`/`task <phase> <k>`/
-  `planned <fqn>`; edge-preserving, and sets/replaces a phase's
-  `Satisfies`/`Gates` via `--satisfies`/`--prereq`), `start`/`done`/`cancel`
+  `planned <fqn>`; edge-preserving, and sets/replaces a phase's `Gates` via
+  `--prereq` — `Gates` is the only phase bridge, a phase carries no
+  requirement link), `start`/`done`/`cancel`
   (task status transitions), `note` (task notes — **banned**, see *Plan notes are
   banned* below), `complete` (milestone-only), `render`, `verify` (the pre-merge
   coherence gate; the binary applies nothing). A task's edge set is set with
@@ -1050,7 +1051,7 @@ FQN rendering. See *The installed binary is the contract* above.
    "$BIN" node add domain service demo-svc --body "…"
    "$BIN" edge add driven-by domain.service.demo-svc requirements.requirement.demo-req
    "$BIN" node add requirements requirement demo-req --body dup  # must refuse (use update/rm)
-   "$BIN" plan add demo phase 1 --title P1 --deliverable "…" --satisfies demo-req  # the plan is implicit: this first phase creates it
+   "$BIN" plan add demo phase 1 --title P1 --deliverable "…"  # the plan is implicit: this first phase creates it
    "$BIN" plan verify demo                   # pre-merge coherence gate
    cd ../..
    "$BIN" project merge demo                 # verify → merge → main rebuild → self-clean
@@ -1375,8 +1376,8 @@ The workspace has a LadybugDB graph database at `apg/.trans/db.lbug` containing 
   for the authored `applies-to` kind: implementation constraint → Language),
   `Details` (a note → exactly one
   code FQN — the single implementation-layer code identity the note deepens).
-  Transient: `Gates` (PlanPhase→PlanPhase), `Satisfies` (PlanPhase→
-  Requirement), `Reviews` (Feedback→any). `contains` trees are
+  Transient: `Gates` (PlanPhase→PlanPhase), `Reviews` (Feedback→any).
+  `contains` trees are
   acyclic; a dangling FQN is a write-time error (see the layers section
   below).
 

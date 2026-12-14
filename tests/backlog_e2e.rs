@@ -486,10 +486,9 @@ fn write_merge_spec(apg_root: &Path, implemented_by: &str) {
     layers::write_project(apg_root, &[requirement, user, svc, grp, cmp, role], &[]).unwrap();
 }
 
-/// A one-phase, one-task plan touching the live `go.scratch/a.A` code node and
-/// satisfying the fixture requirement — the transient plan `apg project merge`
-/// verifies and lands. `.trans` never commits, so the branch carries only the
-/// spec commit.
+/// A one-phase, one-task plan touching the live `go.scratch/a.A` code node —
+/// the transient plan `apg project merge` verifies and lands. `.trans` never
+/// commits, so the branch carries only the spec commit.
 fn merge_plan(project: &str) -> Vec<Record> {
     let phase = format!("{project}/plan.phase-01");
     let task = format!("{project}/plan.phase-01.task-1");
@@ -502,10 +501,6 @@ fn merge_plan(project: &str) -> Vec<Record> {
             status: "pending".into(),
             review_status: None,
             reviewed_revision: None,
-        },
-        Record::Satisfies {
-            from: phase.clone(),
-            to: "requirements.requirement.timer".into(),
         },
         Record::Task {
             fqn: task.clone(),

@@ -1658,7 +1658,7 @@ mod e2e {
     /// `db − sources = ∅` AND `sources − db = ∅` — covering
     /// every authored edge kind (Contains/Requires/DrivenBy/Realises/
     /// SpecImplementedBy/Uses/Represents/IsRole/Reads/Writes/Details) plus the
-    /// transient Satisfies/Gates/Reviews, with no duplicate rows per
+    /// transient Gates/Reviews, with no duplicate rows per
     /// `(label, fqn)`. Scoped to BOTH the durable (`write_project`) and
     /// transient (`write_jsonl_and_reingest`) paths; **no scan runs** to reach
     /// this state.
@@ -1788,10 +1788,6 @@ mod e2e {
                 from: "foo/plan.phase-02".into(),
                 to: "foo/plan.phase-01".into(),
             },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".into(),
-                to: "requirements.requirement.timer".into(),
-            },
         ];
         artifacts::write_jsonl_and_reingest(&wt_apg, &plan_path, "foo", &plan_records).unwrap();
 
@@ -1878,7 +1874,7 @@ mod e2e {
             "no duplicate node row per (label, fqn): {db_rows:?}"
         );
 
-        const EDGE_TABLES: [&str; 17] = [
+        const EDGE_TABLES: [&str; 16] = [
             "Contains",
             "Requires",
             "DrivenBy",
@@ -1891,7 +1887,6 @@ mod e2e {
             "Writes",
             "Details",
             "Gates",
-            "Satisfies",
             "Reviews",
             "Publishes",
             "Subscribes",

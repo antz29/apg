@@ -662,13 +662,13 @@ fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec
 ///
 /// Selection, per name:
 ///
-/// - [`StampName::PlanSkeleton`] — every `plan_phase` record with the `gates` /
-///   `satisfies` records naming it, and **no** `task` record, task edge or
+/// - [`StampName::PlanSkeleton`] — every `plan_phase` record with the `gates`
+///   records naming it, and **no** `task` record, task edge or
 ///   `planned_node`: the declared phase metadata (`number` / `title` /
 ///   `deliverable`) alone, so authoring a task never moves the skeleton.
 /// - [`StampName::PlanPhase(n)`](StampName::PlanPhase) and
 ///   [`StampName::PhasePreStart(n)`](StampName::PhasePreStart) — the
-///   `plan_phase` record numbered `n` with its `gates` / `satisfies` records,
+///   `plan_phase` record numbered `n` with its `gates` records,
 ///   the `task` records below that phase's FQN, their `assigned-to` /
 ///   `implements` / per-kind operation / `target` edges, and the `planned_node`
 ///   records those tasks' create edges name — the task definitions declare what
@@ -719,9 +719,7 @@ pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
     let selected = |record: &Record| -> bool {
         match record {
             Record::PlanPhase { fqn, .. } => phase_fqns.contains(&fqn.as_str()),
-            Record::Gates { from, .. } | Record::Satisfies { from, .. } => {
-                holistic || phase_fqns.contains(&from.as_str())
-            }
+            Record::Gates { from, .. } => holistic || phase_fqns.contains(&from.as_str()),
             Record::Task { fqn, .. } => task_fqns.contains(&fqn.as_str()),
             Record::AssignedTo { from, .. }
             | Record::Implements { from, .. }

@@ -163,10 +163,6 @@ fn plan_records(with_feedback: bool) -> Vec<Record> {
             review_status: None,
             reviewed_revision: None,
         },
-        Record::Satisfies {
-            from: "foo/plan.phase-01".into(),
-            to: "requirements.requirement.timer".into(),
-        },
         Record::Task {
             fqn: "foo/plan.phase-01.task-1".into(),
             title: "T".into(),
@@ -472,7 +468,7 @@ fn apg_projects_tier_nodes() -> Vec<NodeFile> {
         (
             "R18",
             "plans-transient",
-            "Plans are the transient tier-4 bridge: plan nodes, phases, tasks and feedback live only under `apg/.trans/plans/`, joined by contains, gates and satisfies edges, and verification items are the plan's test tier, not graph content.",
+            "Plans are the transient tier-4 bridge: plan nodes, phases, tasks and feedback live only under `apg/.trans/plans/`, joined by contains and gates edges, and verification items are the plan's test tier, not graph content.",
         ),
         (
             "R19",
@@ -952,33 +948,21 @@ fn apg_projects_tier_nodes() -> Vec<NodeFile> {
 }
 
 /// The transient plan that pairs with the re-materialized tiers (SPEC §5):
-/// one phase satisfying the rollout requirement, and one `modifies` task
-/// per solution `implemented-by` FQN — derived coverage holds, no planned
+/// one phase, and one `modifies` task per solution `implemented-by` FQN —
+/// derived coverage holds, no planned
 /// nodes, no feedback, so the verify gate passes green. FQNs are
 /// project-prefixed (`<project>/plan…`), matching the branch/project name
 /// the plan JSONL lives under (`.trans/plans/<project>.jsonl`).
 fn apg_projects_plan_records(project: &str) -> Vec<Record> {
-    let mut r: Vec<Record> = vec![
-        Record::PlanPhase {
-            fqn: format!("{project}/plan.phase-01"),
-            number: 1,
-            title: "rollout".to_string(),
-            deliverable: "re-materialized tiers".to_string(),
-            status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
-        },
-        Record::Satisfies {
-            from: format!("{project}/plan.phase-01"),
-            to: "requirements.requirement.r20".to_string(),
-        },
-    ];
-    for i in 1..=19 {
-        r.push(Record::Satisfies {
-            from: format!("{project}/plan.phase-01"),
-            to: format!("requirements.requirement.r{i}"),
-        });
-    }
+    let mut r: Vec<Record> = vec![Record::PlanPhase {
+        fqn: format!("{project}/plan.phase-01"),
+        number: 1,
+        title: "rollout".to_string(),
+        deliverable: "re-materialized tiers".to_string(),
+        status: "pending".to_string(),
+        review_status: None,
+        reviewed_revision: None,
+    }];
     for (i, code) in IMPL_FQNS.iter().enumerate() {
         let task = format!("{project}/plan.phase-01.task-{}", i + 1);
         r.push(Record::Task {
@@ -3378,10 +3362,10 @@ mod e2e {
         let planned_fqn = "rust.fixture.mod.Store";
         let real_fqn = format!("{MOD_FQN}.Store");
 
-        // The plan store: Satisfies the added requirement and touches both
-        // possible claims — a `creates` of the planned-only FQN and a `modifies`
-        // of the real scanned code — so derived coverage holds in every
-        // variant (coverage is verb- and status-agnostic).
+        // The plan store touches both possible claims — a `creates` of the
+        // planned-only FQN and a `modifies` of the real scanned code — so
+        // derived coverage holds in every variant (coverage is verb- and
+        // status-agnostic).
         write_plan(
             &wt_apg,
             "strength",
@@ -3394,10 +3378,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "strength/plan.phase-01".into(),
-                    to: "requirements.requirement.r1".into(),
                 },
                 Record::Task {
                     fqn: "strength/plan.phase-01.task-1".into(),
@@ -3667,10 +3647,6 @@ mod e2e {
                     review_status: None,
                     reviewed_revision: None,
                 },
-                Record::Satisfies {
-                    from: "test/plan.phase-01".to_string(),
-                    to: "requirements.requirement.timer".to_string(),
-                },
                 Record::Task {
                     fqn: "test/plan.phase-01.task-1".to_string(),
                     title: "touch go.fixture.mod.Store".to_string(),
@@ -3829,10 +3805,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: "requirements.requirement.timer".to_string(),
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4026,10 +3998,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: "requirements.requirement.timer".to_string(),
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4242,10 +4210,6 @@ mod e2e {
                     review_status: None,
                     reviewed_revision: None,
                 },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: "requirements.requirement.timer".to_string(),
-                },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
                     title: "touch go.fixture.mod.Store".to_string(),
@@ -4457,10 +4421,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: "requirements.requirement.timer".to_string(),
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4681,10 +4641,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: "requirements.requirement.timer".to_string(),
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -4936,10 +4892,6 @@ mod e2e {
                     review_status: None,
                     reviewed_revision: None,
                 },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: "requirements.requirement.timer".to_string(),
-                },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
                     title: "touch go.fixture.mod.Store".to_string(),
@@ -5175,10 +5127,6 @@ mod e2e {
                     status: "pending".to_string(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: "requirements.requirement.timer".to_string(),
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".to_string(),
@@ -6205,11 +6153,10 @@ mod e2e {
         // or end.
 
         // A minimal transient plan that passes `apg plan verify` with NO
-        // planned node: one phase that `Satisfies` the changed requirement,
-        // plus a `modifies` task that touches the component's `implemented-by`
-        // code FQN — the two coverage obligations the spec-only delta creates
-        // (requirement Satisfies + implemented-by touch) — so the verify gate
-        // has nothing to block on.
+        // planned node: one phase plus a `modifies` task that touches the
+        // component's `implemented-by` code FQN — the coverage obligation the
+        // spec-only delta creates — so the verify gate has nothing to block
+        // on.
         let plan_records = vec![
             Record::PlanPhase {
                 fqn: "spec-only/plan.phase-01".into(),
@@ -6219,10 +6166,6 @@ mod e2e {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Satisfies {
-                from: "spec-only/plan.phase-01".into(),
-                to: req_fqn.into(),
             },
             Record::Task {
                 fqn: "spec-only/plan.phase-01.task-1".into(),
@@ -6402,8 +6345,8 @@ mod e2e {
     /// The MINIMAL success run of the project lifecycle
     /// SPAWNED from the main checkout's CLI — `apg project start` exits 0 and
     /// creates the worktree, branch and branch DB; after exactly one branch
-    /// commit (a whole-model-valid spec plus a verify-passing plan: one
-    /// Satisfies'd phase and one task over the implemented-by target),
+    /// commit (a whole-model-valid spec plus a verify-passing plan: one phase
+    /// with one task over the implemented-by target),
     /// `apg project merge` exits 0 and lands the change-set as exactly one
     /// squashed commit on the default branch (single parent = the pre-merge
     /// tip, tree = the branch tree). No session/mutate/realize/resolve
@@ -6454,9 +6397,8 @@ mod e2e {
         // fixture's `type A struct`), written through the node-file funnel.
         write_spec_node(&wt_apg, "go.scratch/a.A");
 
-        // The verify-passing plan: one phase Satisfies'ing the authored
-        // requirement, one `modifies` task touching the implemented-by target.
-        // The transient store never commits.
+        // The verify-passing plan: one phase with one `modifies` task touching
+        // the implemented-by target. The transient store never commits.
         write_plan(
             &wt_apg,
             "mini",
@@ -6469,10 +6411,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "mini/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "mini/plan.phase-01.task-1".into(),
@@ -6648,10 +6586,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "mini/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "mini/plan.phase-01.task-1".into(),
@@ -7614,10 +7548,9 @@ mod e2e {
         // the branch DB's scanned universe).
         write_spec_node(&wt_apg, ".opencode/agents/rebuild-extra.md");
 
-        // The verify-passing plan: one phase Satisfies'ing the authored
-        // requirement, one `modifies` task covering that claim with a File
-        // modify edge — never a create (the File is already real, so a planned
-        // node at its FQN would be realize-dead).
+        // The verify-passing plan: one phase with one `modifies` task covering
+        // that claim with a File modify edge — never a create (the File is
+        // already real, so a planned node at its FQN would be realize-dead).
         write_plan(
             &wt_apg,
             "agents",
@@ -7630,10 +7563,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "agents/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "agents/plan.phase-01.task-1".into(),
@@ -9672,8 +9601,8 @@ mod e2e {
         let pre_merge = repo.head().unwrap().peel_to_commit().unwrap();
 
         // One branch commit: the whole-model-valid spec plus a verify-passing
-        // plan (one Satisfies'd phase, one task over the implemented-by
-        // target) — exactly the merge fixture the CLI round trip uses.
+        // plan (one phase with one task over the implemented-by target) —
+        // exactly the merge fixture the CLI round trip uses.
         write_spec_node(&wt_apg, "go.scratch/a.A");
         write_plan(
             &wt_apg,
@@ -9687,10 +9616,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "blife/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "blife/plan.phase-01.task-1".into(),
@@ -9794,9 +9719,9 @@ mod e2e {
         // main's HEAD, and the plan store is gitignored, so the layers write is
         // what keeps the landing off "nothing to merge".
         write_spec_node(&wt_apg, "go.fixture.mod.Store");
-        // A task `modifies` the claimed real code (derived coverage) and the
-        // phase `Satisfies` the added requirement; `gap` adds an unrealized
-        // planned node so verify fails while every other check is clean.
+        // A task `modifies` the claimed real code (derived coverage); `gap`
+        // adds an unrealized planned node so verify fails while every other
+        // check is clean.
         let plan = |gap: bool| -> Vec<Record> {
             let mut r = vec![
                 Record::PlanPhase {
@@ -9807,10 +9732,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
@@ -9962,10 +9883,9 @@ mod e2e {
     // ------------------------------------------------------------------
     // phase-03 task-4 (e2e): the verify gate's stamp arm refuses a merge whose
     // required stamp set was never issued. No tier node is seeded: the shared
-    // issuer never consults `artifact_exists`, so a stamp needs none, and a
-    // seeded requirement would make the fixture's plan (no `--satisfies`)
-    // fail the delta-coverage gate instead. The refusal leaves the default
-    // branch, the project worktree and the claimed backlog item untouched.
+    // issuer never consults `artifact_exists`, so a stamp needs none. The
+    // refusal leaves the default branch, the project worktree and the claimed
+    // backlog item untouched.
     // ------------------------------------------------------------------
 
     #[test]
@@ -10005,10 +9925,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "stamp-gate/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "stamp-gate/plan.phase-01.task-1".into(),
@@ -10130,10 +10046,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
@@ -10278,10 +10190,6 @@ mod e2e {
                     review_status: None,
                     reviewed_revision: None,
                 },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
-                },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
                     title: "touch go.fixture.mod.Store".into(),
@@ -10405,10 +10313,6 @@ mod e2e {
                     review_status: None,
                     reviewed_revision: None,
                 },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
-                },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
                     title: "touch go.fixture.mod.Store".into(),
@@ -10515,10 +10419,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "foo/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "foo/plan.phase-01.task-1".into(),
@@ -10823,10 +10723,6 @@ mod e2e {
                     status: "pending".into(),
                     review_status: None,
                     reviewed_revision: None,
-                },
-                Record::Satisfies {
-                    from: "landed/plan.phase-01".into(),
-                    to: "requirements.requirement.timer".into(),
                 },
                 Record::Task {
                     fqn: "landed/plan.phase-01.task-1".into(),

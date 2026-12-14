@@ -1,8 +1,7 @@
 // e2e boundary test for the curated suite tools: the stored<->absolute identity
-// conversion (against a candidate `apg` binary), the git branch-delta
-// requirement wrapper (git/fs only), and the V2 plugin/fs-scope surface (a
-// faked opencode 2.x tool context + scratch /tmp repos). All are real I/O, so
-// all are opt-in suite e2e.
+// conversion (against a candidate `apg` binary) and the V2 plugin/fs-scope
+// surface (a faked opencode 2.x tool context + scratch /tmp repos). All are
+// real I/O, so all are opt-in suite e2e.
 //
 // OPT-IN: real I/O (a scratch /tmp git repo, spawning `apg query`, git
 // subprocesses). Plain `bun test` skips it; run it with
@@ -25,11 +24,8 @@ import {
   resolveProjectPath,
   resolveProjectWorktree,
   findSymbolRebaseColumns,
-  branchAddedRequirementNames,
-  scopeProjectRequirements,
   fsScopeDecision,
   mainCheckoutRoot,
-  REQUIREMENT_FQN_PREFIX,
   csvToRows,
   MISSING_WORKTREE_ERROR,
   NO_DB_ERROR,
@@ -117,13 +113,6 @@ function seedBacklogType(repo: string): void {
   fs.writeFileSync(file, "---\nmerge: true\n---\n")
 }
 
-/// A one-line requirement node-file body. `branchAddedRequirementNames` only
-/// reads the file BASENAMES (the file name IS the requirement name), so the
-/// JSON only needs to be plausible, not schema-valid.
-function requirementNode(name: string): string {
-  return `${JSON.stringify({ layer: "requirements", type: "requirement", name, body: `req ${name}`, feature: "test" })}\n`
-}
-
 /// One durable-spec node, written in the on-disk
 /// `apg/layers/<layer>/<type>/<name>.json` shape. Every edge is recorded on
 /// BOTH endpoints — the `out` half in the source's file, the matching `in`
@@ -157,46 +146,6 @@ function writeSpecNode(apgRoot: string, node: SpecNode): void {
     in: inEdges.map((e) => ({ kind: e.kind, source: e.source, properties: {} })),
   })
   fs.writeFileSync(path.join(dir, `${name}.json`), `${text}\n`)
-}
-
-/// A scratch git repo with an `apg/` layout: a dummy `apg/.trans/db.lbug` and
-/// one PRE-EXISTING requirement node file,
-/// committed on the DEFAULT branch; a LINKED worktree on a `feature` branch
-/// then adds one NEW requirement node file and commits it. The main checkout
-/// stays on the default branch — the real apg topology (project branches live
-/// in linked worktrees) — so the default-branch NAME comes from the main
-/// checkout's symbolic HEAD (`main_checkout_head`), never the feature branch
-/// the delta is measured against. `defaultBranch` is parameterized so a
-/// NON-`main` default (`master`) exercises the no-`origin/HEAD` fallback; no
-/// remote is ever added, so `origin/HEAD` is always absent. Returns the main
-/// checkout root and the feature worktree root (their common parent is the
-/// throwaway base dir the caller removes).
-function scratchRequirementRepo(defaultBranch = "main"): { repo: string; worktree: string } {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-reqdelta-"))
-  const repo = path.join(base, "repo")
-  const reqDir = path.join(repo, "apg", "layers", "requirements", "requirement")
-  fs.mkdirSync(reqDir, { recursive: true })
-  fs.mkdirSync(path.join(repo, "apg", ".trans"), { recursive: true })
-  fs.writeFileSync(path.join(repo, "apg", ".trans", "db.lbug"), "")
-  fs.writeFileSync(path.join(reqDir, "req-preexisting.json"), requirementNode("req-preexisting"))
-
-  const run = (cmd: string[], cwd: string = repo) =>
-    Bun.spawnSync({ cmd, cwd, stdout: "pipe", stderr: "pipe" })
-  run(["git", "init", "-q", "-b", defaultBranch])
-  run(["git", "config", "user.email", "apg@localhost"])
-  run(["git", "config", "user.name", "apg"])
-  run(["git", "add", "-A"])
-  run(["git", "commit", "-q", "-m", "init"])
-
-  // The feature branch lives in a LINKED worktree; the main checkout stays on
-  // the default branch.
-  const worktree = path.join(base, "feature-wt")
-  run(["git", "worktree", "add", "-q", "-b", "feature", worktree])
-  const wtReqDir = path.join(worktree, "apg", "layers", "requirements", "requirement")
-  fs.writeFileSync(path.join(wtReqDir, "req-branch-added.json"), requirementNode("req-branch-added"))
-  run(["git", "add", "-A"], worktree)
-  run(["git", "commit", "-q", "-m", "add requirement"], worktree)
-  return { repo, worktree }
 }
 
 test.skipIf(!enabled || !binary)(
@@ -612,8 +561,6 @@ test.skipIf(!enabled || !binary)(
       // holds the service, and the component realises the service and holds the
       // role. NO node carries an `implemented-by` claim, so the change-set
       // coverage stays empty (the component with no claim is a warning only).
-      // The plan phase below `Satisfies` `sync-req`, so the re-verify runs the
-      // real change-set coverage gate instead of an empty spec delta.
       const requirement = "sync-req"
       const apgRoot = path.join(worktree, "apg")
       writeSpecNode(apgRoot, {
@@ -695,8 +642,8 @@ test.skipIf(!enabled || !binary)(
       if (rescan.exitCode !== 0) throw new Error(`rescan failed: ${rescan.stderr.toString()}`)
 
       // The coherence gate `sync` re-runs after a rebase needs a plan; author a
-      // minimal one inside the worktree (transient `.trans`, never committed),
-      // with a phase that `Satisfies` the branch-added requirement.
+      // minimal single-phase one inside the worktree (transient `.trans`, never
+      // committed).
       const phase = run(
         [
           "plan",
@@ -708,8 +655,6 @@ test.skipIf(!enabled || !binary)(
           "Sync",
           "--deliverable",
           "the synced change-set",
-          "--satisfies",
-          requirement,
         ],
         worktree,
       )
@@ -800,100 +745,6 @@ test.skipIf(!enabled || !binary)(
     }
   },
   120000,
-)
-
-// The git branch-delta WRAPPER is real I/O (`Bun.$` git subprocesses) so it is
-// covered here, at the opt-in e2e tier; the pure scoping core it feeds is
-// unit-covered in `lib/apg.test.ts`. This wrapper needs only git + fs (no
-// candidate `apg` binary), so it gates on the e2e opt-in alone.
-
-test.skipIf(!enabled)(
-  "e2e: git branch delta reports exactly the branch-added requirement names",
-  async () => {
-    const { repo, worktree } = scratchRequirementRepo()
-    try {
-      const context = v2Context(worktree, { worktree })
-      const added = await branchAddedRequirementNames(context)
-
-      // Exactly the requirement node file added on this branch — not the
-      // pre-existing one already carried by the default branch.
-      expect([...added].sort()).toEqual(["req-branch-added"])
-      expect(added.has("req-preexisting")).toBe(false)
-
-      // The main checkout, on the default branch, sees an empty delta: no false
-      // positives.
-      const none = await branchAddedRequirementNames(v2Context(repo, { worktree: repo }))
-      expect([...none]).toEqual([])
-    } finally {
-      fs.rmSync(path.dirname(repo), { recursive: true, force: true })
-    }
-  },
-)
-
-test.skipIf(!enabled)(
-  "e2e: the git branch delta drives the project-scoped requirement decision",
-  async () => {
-    const { worktree } = scratchRequirementRepo()
-    try {
-      const context = v2Context(worktree, { worktree })
-      const branchAdded = await branchAddedRequirementNames(context)
-
-      const req = (name: string) => `${REQUIREMENT_FQN_PREFIX}${name}`
-      // `req-preexisting` was delivered by an earlier project (its transient
-      // `Satisfies` edge died with its branch); THIS project's plan satisfies
-      // nothing. Only the branch-added requirement is in scope, so the
-      // earlier-delivered one is NOT reported unsatisfied.
-      const scope = scopeProjectRequirements(
-        [req("req-preexisting"), req("req-branch-added")],
-        branchAdded,
-        new Map(),
-      )
-      expect(scope.inScope).toEqual([req("req-branch-added")])
-      expect(scope.unsatisfied).toEqual([req("req-branch-added")])
-      expect(scope.overSatisfied).toEqual([])
-    } finally {
-      fs.rmSync(path.dirname(worktree), { recursive: true, force: true })
-    }
-  },
-)
-
-// A NON-`main` default branch with NO `origin/HEAD` must resolve its NAME from
-// the MAIN checkout's symbolic HEAD — the binary's `main_checkout_head`
-// fallback — not a hardcoded `main`. The branch delta must therefore report the
-// branch-added requirement, not silently return empty.
-test.skipIf(!enabled)(
-  "e2e: a non-main default branch with no origin/HEAD resolves via the main checkout HEAD",
-  async () => {
-    const { repo, worktree } = scratchRequirementRepo("master")
-    try {
-      const context = v2Context(worktree, { worktree })
-      const added = await branchAddedRequirementNames(context)
-
-      // The default resolved to the main checkout's `master`, so the
-      // branch-added requirement IS reported — not a silent empty set from a
-      // hardcoded `main` (which has no local ref here).
-      expect([...added].sort()).toEqual(["req-branch-added"])
-      expect(added.has("req-preexisting")).toBe(false)
-
-      // Guard the premise: the main checkout is on `master` and `origin/HEAD`
-      // is genuinely absent, so the main-checkout-HEAD fallback is what was
-      // exercised (never the origin/HEAD branch).
-      const mainHead = Bun.spawnSync({
-        cmd: ["git", "-C", repo, "symbolic-ref", "--short", "HEAD"],
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      expect(mainHead.stdout.toString().trim()).toBe("master")
-      const originHead = Bun.spawnSync({
-        cmd: ["git", "-C", repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      expect(originHead.exitCode).not.toBe(0)
-    } finally {
-      fs.rmSync(path.dirname(repo), { recursive: true, force: true })
-    }
-  },
 )
 
 // The V2 fs-scope gate. The V1 frontmatter-glob parser (`agentFsGlobs` /
@@ -1306,12 +1157,10 @@ test.skipIf(!enabled)(
 // A caller with NO resolved project worktree (`context.worktree`) is refused by
 // every project-bound helper with the shared MISSING_WORKTREE_ERROR signal —
 // the helpers never walk up from the load location or cwd to find a database.
-// The string-returning helpers (runCypher, runCli) return
-// the refusal verbatim; the helpers that hand back a structured value
-// (`branchAddedRequirementNames` returns a Set) throw it, and `runInProject`
-// throws its own pre-existing missing-resolved-project refusal, which is a
-// distinct message. Every path is a pure refusal (no spawn, no fs write), so
-// the opt-in suite-e2e gate alone enables it.
+// The string-returning helpers (runCypher, runCli) return the refusal verbatim,
+// while `runInProject` throws its own pre-existing missing-resolved-project
+// refusal, which is a distinct message. Every path is a pure refusal (no spawn,
+// no fs write), so the opt-in suite-e2e gate alone enables it.
 test.skipIf(!enabled)(
   "e2e: a worktree-less context is refused by every project-bound helper",
   async () => {
@@ -1320,14 +1169,6 @@ test.skipIf(!enabled)(
 
     expect(await runCypher(context, "MATCH (n) RETURN n")).toBe(MISSING_WORKTREE_ERROR)
     expect(await runCli(context, ["query", "MATCH (n) RETURN n"])).toBe(MISSING_WORKTREE_ERROR)
-
-    let branchRefusal = ""
-    try {
-      await branchAddedRequirementNames(context)
-    } catch (e) {
-      branchRefusal = e instanceof Error ? e.message : String(e)
-    }
-    expect(branchRefusal).toBe(MISSING_WORKTREE_ERROR)
 
     let projectRefusal = ""
     try {

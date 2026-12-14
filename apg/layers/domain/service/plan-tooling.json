@@ -79,6 +79,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.task-status-is-explicit-and-separate",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-has-no-requirement-satisfies-link",
+      "properties": {}
     }
   ],
   "in": [

@@ -1,5 +1,5 @@
 ---
-description: Reviews the code implemented in a plan phase against that phase's plan + related spec (task assignments and their operation-edge targets, planned-node realization, acceptance criteria and verification items, Satisfies claims), verifying via the code graph on the branch. All good -> apg_plan_complete (milestone only); issues -> apg_review_add Feedback; on re-review resolve or reject. When all phases complete, runs the final implementation review (divergence discovery: fix code or reconcile the spec). No edit, no scan, no spec/plan authoring.
+description: Reviews the code implemented in a plan phase against that phase's plan + related spec (task assignments and their operation-edge targets, planned-node realization, acceptance criteria and verification items), verifying via the code graph on the branch. All good -> apg_plan_complete (milestone only); issues -> apg_review_add Feedback; on re-review resolve or reject. When all phases complete, runs the final implementation review (divergence discovery: fix code or reconcile the spec). No edit, no scan, no spec/plan authoring.
 mode: subagent
 hidden: true
 permissions:
@@ -299,7 +299,7 @@ durable targets need `--project <p>`, routing into the branch's transient mirror
   `open`/`actioned`/`resolved`.
 Useful `apg_query` patterns:
 ```cypher
-MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) RETURN pp.fqn, r.fqn, r.body;
+MATCH (t:Task)-[:Implements]->(c:Component)-[:Realises]->(s:Service)-[:DrivenBy]->(r:Requirement) WHERE t.fqn STARTS WITH '<phase-fqn>' RETURN t.fqn, c.fqn, r.fqn, r.body;
 MATCH (s:Service)-[:DrivenBy]->(r:Requirement), (c:Component)-[:Realises]->(s), (c)-[:SpecImplementedBy]->(code) RETURN s.fqn, r.fqn, c.fqn, code.fqn;
 MATCH (c:Constraint) WHERE c.fqn STARTS WITH 'requirements.constraint.' RETURN c.fqn, c.body;
 MATCH (n:Note)-[:Details]->(x) WHERE x.fqn = '<fqn>' RETURN n.fqn, n.body;
@@ -377,13 +377,13 @@ unrun, or unasserted is returned **unreviewed** — never run it yourself and ne
 greenness from the code.
 **Deterministic pre-pass before the semantic pass.** Run `apg_spec_lint`; every error it
 reports is **blocking** — read it before any semantic judgement.
-1. **Understand the phase.** `apg_plan` (overview), `apg_plan_phases` (health: unsatisfied
-   requirements, gates cycles, empty phases, done-but-under-review), `apg_plan_tasks`
-   (checklist); identify the phase's `Satisfies` claims.
-2. **Pull the spec contract.** Per satisfied requirement: body, tier-scoped `Constraint`s
-   (`requirements.constraint.*` — layer is scope, names no node), `Note`s, and the spine
-   down to the solution nodes and their `SpecImplementedBy` code FQNs. The **change-set
-   delta** you review is the phase's tasks and their operation-edge targets
+1. **Understand the phase.** `apg_plan` (overview), `apg_plan_phases` (health: `Gates`
+   cycles, empty phases, done-but-under-review), `apg_plan_tasks`
+   (checklist); identify the phase's tasks and their `implements` Components.
+2. **Pull the spec contract.** From those Components' services and the requirements driving
+   them: bodies, tier-scoped `Constraint`s (`requirements.constraint.*` — layer is scope,
+   names no node), `Note`s, and the spine down to the solution nodes and their code FQNs.
+   The **change-set delta** you review is the phase's tasks and their operation-edge targets
    (`apg_plan_tasks`), checked against that spine; an unchanged pre-existing claim is exempt.
 3. **Verify the implementation in the graph.** Per task: **its operation edge's target is
    realized** (`apg_find_symbol`; `creates` → real code, not `status: planned`;

@@ -23,7 +23,6 @@ pub struct Graph {
     pub applies_to: HashSet<(String, String)>,
     pub reviews: HashSet<(String, String)>,
     pub gates: HashSet<(String, String)>,
-    pub satisfies: HashSet<(String, String)>,
     /// Spine edges (GraphModel-SPEC.md): end-to-end why-to-code
     /// traceability through the Domain and Solution tiers. `driven-by`
     /// (Service → Requirement), `represents` (Actor → User, Person → Actor).
@@ -78,7 +77,7 @@ pub struct Graph {
     /// code edge — or an authored edge declared without properties — has no
     /// entry (an absent entry is the empty map), exactly like the shared
     /// `Contains`/`Calls`/`Uses` tables' code rows. The transient
-    /// `gates`/`satisfies`/`reviews` sets carry no such column and never appear
+    /// `gates`/`reviews` sets carry no such column and never appear
     /// here. `build_load_files` emits the column from this map and the
     /// write-through merge re-merges it, so both paths stay lossless.
     #[serde(skip)]

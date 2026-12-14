@@ -22,8 +22,7 @@
 //! `plan-coverage-scoped-to-change-set-delta`: scoped to the branch's
 //! merge-base delta against the repo's default branch, so every
 //! `implemented-by` claim the delta adds, re-points, or removes is touched by a
-//! plan task and every requirement the delta adds or changes is `Satisfies`'d
-//! by a plan phase; an unchanged pre-existing claim is exempt, and a solution
+//! plan task; an unchanged pre-existing claim is exempt, and a solution
 //! node with no `implemented-by` edge is a warning, never a blocker) precedes
 //! the merge + rebuild of `main`'s graph (PlanCompletion-SPEC.md).
 //!
@@ -55,7 +54,7 @@ pub(crate) use render::plan_render;
 pub(crate) use status::{
     plan_cancel, plan_complete, plan_done, plan_note, plan_review, plan_start,
 };
-pub(crate) use verify::{plan_verify, spec_has_requirement};
+pub(crate) use verify::plan_verify;
 
 #[cfg(test)]
 pub(crate) use authoring::{cascade_remove, link_phase_edges, push_gate, validate_task_assignment};

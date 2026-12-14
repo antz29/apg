@@ -707,18 +707,12 @@ mod unit {
     }
 
     /// Anything outside the §3.3 durable list — §5 plan/feedback edges
-    /// (`reviews`, `gates`, `satisfies`, task verbs) and gibberish — is refused
+    /// (`reviews`, `gates`, task verbs) and gibberish — is refused
     /// as an unknown edge kind.
     #[test]
     fn unknown_edge_kind_is_refused() {
         for kind in [
-            "reviews",
-            "gates",
-            "satisfies",
-            "creates",
-            "modifies",
-            "deletes",
-            "banana",
+            "reviews", "gates", "creates", "modifies", "deletes", "banana",
         ] {
             let msg = validate_edge(
                 kind,
@@ -1657,7 +1651,7 @@ mod unit {
     }
 
     /// Transient edges can never reach a committed durable node file: the §5
-    /// plan/review/feedback kinds (`reviews`, `gates`, `satisfies`) live
+    /// plan/review/feedback kinds (`reviews`, `gates`) live
     /// ENTIRELY under `.trans` (both halves there) — [`validate_edges`]
     /// refuses them upstream of any durable write, so a durable node
     /// file whose `out` or `in` carries a transient kind is refused at
@@ -1666,7 +1660,7 @@ mod unit {
     /// here; this asserts only the durable-side refusal gate.
     #[test]
     fn durable_node_file_carrying_a_transient_edge_is_refused() {
-        for kind in ["reviews", "gates", "satisfies"] {
+        for kind in ["reviews", "gates"] {
             // A durable requirement file carrying the transient kind on an
             // out-edge — the edge is refused as an unknown durable kind.
             let mut a = node("requirements", "requirement", "a");

@@ -30,7 +30,9 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
         })
         .collect();
     phases.sort_unstable_by_key(|(number, _)| *number);
-    out.push_str("## Phases\n\n| Phase | Status | Review | Stage | Deliverable | Satisfies | Prereq |\n|---|---|---|---|---|---|---|\n");
+    out.push_str(
+        "## Phases\n\n| Phase | Status | Review | Stage | Deliverable | Prereq |\n|---|---|---|---|---|---|\n",
+    );
     for (n, pfqn) in &phases {
         let pfqn = *pfqn;
         let (deliverable, status) = records
@@ -45,15 +47,6 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
                 _ => None,
             })
             .unwrap_or_default();
-        let satisfies: Vec<String> = records
-            .iter()
-            .filter_map(|e| match e {
-                Record::Satisfies { from, to } if from.as_str() == pfqn => {
-                    Some(short_id(to, project))
-                }
-                _ => None,
-            })
-            .collect();
         let prereqs: Vec<String> = records
             .iter()
             .filter_map(|e| match e {
@@ -74,8 +67,7 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
             _ => "none".to_string(),
         };
         out.push_str(&format!(
-            "| {n} | {status} | {review} | {stage} | {deliverable} | {} | {} |\n",
-            satisfies.join(", "),
+            "| {n} | {status} | {review} | {stage} | {deliverable} | {} |\n",
             prereqs.join(", ")
         ));
     }

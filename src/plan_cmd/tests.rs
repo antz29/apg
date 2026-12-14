@@ -50,12 +50,11 @@ mod unit {
             removed_claims: Vec::new(),
             surviving_claims: surviving_claims.into_iter().collect(),
             no_claims: no_claims.into_iter().collect(),
-            changed_requirements: Vec::new(),
         }
     }
 
     #[test]
-    fn link_phase_edges_keeps_all_satisfies_and_preserves_other_phases() {
+    fn link_phase_edges_keeps_all_gates_and_preserves_other_phases() {
         // Regression: the removal ran inside the loop (only the last edge
         // survived) and removed edges incident to the phase (incoming Gates
         // from a later phase were severed).
@@ -84,28 +83,7 @@ mod unit {
                 to: "foo/plan.phase-01".into(),
             },
         ];
-        link_phase_edges(
-            "foo/plan.phase-01",
-            &["R1".into(), "R2".into(), "R3".into()],
-            &["3".into()],
-            &mut records,
-        )
-        .unwrap();
-        let satisfies: Vec<&str> = records
-            .iter()
-            .filter_map(|r| match r {
-                Record::Satisfies { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            satisfies,
-            vec![
-                "requirements.requirement.R1",
-                "requirements.requirement.R2",
-                "requirements.requirement.R3"
-            ]
-        );
+        link_phase_edges("foo/plan.phase-01", &["3".into()], &mut records).unwrap();
         // Outgoing Gates set; the incoming phase-02 → phase-01 gate survives.
         assert!(records.iter().any(|r| matches!(
             r,
@@ -119,17 +97,17 @@ mod unit {
         )));
         // Linking phase-01 to gate phase-02 would close the incoming
         // phase-02 → phase-01 gate into a cycle — rejected.
-        assert!(link_phase_edges("foo/plan.phase-01", &[], &["2".into()], &mut records,).is_err());
+        assert!(link_phase_edges("foo/plan.phase-01", &["2".into()], &mut records,).is_err());
         // Re-linking replaces, never duplicates.
-        link_phase_edges("foo/plan.phase-01", &["R9".into()], &[], &mut records).unwrap();
-        let satisfies: Vec<&str> = records
+        link_phase_edges("foo/plan.phase-01", &["4".into()], &mut records).unwrap();
+        let gates: Vec<&str> = records
             .iter()
             .filter_map(|r| match r {
-                Record::Satisfies { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
+                Record::Gates { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
                 _ => None,
             })
             .collect();
-        assert_eq!(satisfies, vec!["requirements.requirement.R9"]);
+        assert_eq!(gates, vec!["foo/plan.phase-04"]);
     }
 
     /// A task's assignment contract: exactly one `assigned-to` Agent and exactly
@@ -1028,15 +1006,12 @@ mod unit {
     /// claims each oblige their code FQN to be touched — verb- and
     /// status-agnostic, with a `renames`/`moves` destination (`new_fqn`)
     /// counting, so a removed edge (or a removed solution node) yields a
-    /// `deletes`/`modifies` obligation. The same pure decision applies the
-    /// requirement-Satisfies gate: every requirement the delta adds or changes
-    /// must be `Satisfies`'d by a phase, the gap named by the requirement FQN.
+    /// `deletes`/`modifies` obligation.
     #[test]
     fn coverage_delta_requires_added_changed_and_removed_claims() {
         // A re-pointed edge contributes BOTH ends: the NEW target as an added
         // claim and the OLD target as a removed claim. `service`/`component`
-        // are both solution kinds; the two requirements are delta-added and
-        // delta-changed respectively (both land in `changed_requirements`).
+        // are both solution kinds.
         let delta = SpecDelta {
             added_claims: vec![(
                 "solution.component.repointed".to_string(),
@@ -1046,16 +1021,11 @@ mod unit {
                 "solution.component.removed".to_string(),
                 "github.com/x/y.Old".to_string(),
             )],
-            changed_requirements: vec![
-                "requirements.requirement.added-req".to_string(),
-                "requirements.requirement.changed-req".to_string(),
-            ],
             ..Default::default()
         };
 
-        // Nothing touches either claim and no phase Satisfies either
-        // requirement -> both claims are gaps and both requirements are
-        // requirement gaps, each named by its FQN.
+        // Nothing touches either claim -> both are gaps, each named by its
+        // owning solution node and code FQN.
         let report = coverage_check(&[], &delta);
         assert_eq!(
             report.gaps,
@@ -1070,17 +1040,9 @@ mod unit {
                 },
             ]
         );
-        assert_eq!(
-            report.requirement_gaps,
-            vec![
-                "requirements.requirement.added-req".to_string(),
-                "requirements.requirement.changed-req".to_string(),
-            ]
-        );
 
         // A `renames` destination covers the added claim; a `deletes` covers
-        // the removed claim (verb-agnostic); one `Satisfies` per changed
-        // requirement clears the requirement gate.
+        // the removed claim (verb-agnostic).
         let mut records = task_recs(
             "struct",
             "renames",
@@ -1088,70 +1050,30 @@ mod unit {
             "github.com/x/y.New",
         );
         records.extend(task_recs("struct", "deletes", "github.com/x/y.Old", ""));
-        records.extend([
-            Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: "requirements.requirement.added-req".to_string(),
-            },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: "requirements.requirement.changed-req".to_string(),
-            },
-        ]);
         let report = coverage_check(&records, &delta);
         assert!(report.gaps.is_empty(), "{report:?}");
-        assert!(report.requirement_gaps.is_empty(), "{report:?}");
-
-        // The requirement gate is per-FQN: Satisfies'ing only one leaves the
-        // other a gap, independent of the (now-covered) claims.
-        let mut records = task_recs(
-            "struct",
-            "renames",
-            "github.com/x/y.Unrelated",
-            "github.com/x/y.New",
-        );
-        records.extend(task_recs("struct", "deletes", "github.com/x/y.Old", ""));
-        records.push(Record::Satisfies {
-            from: "foo/plan.phase-01".to_string(),
-            to: "requirements.requirement.added-req".to_string(),
-        });
-        let report = coverage_check(&records, &delta);
-        assert!(report.gaps.is_empty(), "{report:?}");
-        assert_eq!(
-            report.requirement_gaps,
-            vec!["requirements.requirement.changed-req".to_string()]
-        );
     }
 
     /// Coverage is scoped to the merge-base delta, never to spine
     /// reachability: `coverage_check` does not walk the Requirement
-    /// ←driven-by— Service ←realises— Component —implemented-by→ code spine,
-    /// and the phase `Satisfies` set never widens the implemented-by obligation
-    /// set — it ONLY discharges the delta's added-or-changed requirements. A
+    /// ←driven-by— Service ←realises— Component —implemented-by→ code spine. A
     /// delta claim reached by no spine is still required; an unchanged
     /// pre-existing claim is exempt however the spine runs.
     #[test]
     fn coverage_delta_exempts_unchanged_nodes_and_ignores_spine() {
-        // `r` is a delta requirement (the Satisfies-gate input); the sole
-        // claim is an added delta claim reached by no spine.
+        // The sole claim is an added delta claim reached by no spine.
         let delta = SpecDelta {
             added_claims: vec![(
                 "solution.component.delta".to_string(),
                 "github.com/x/y.Delta".to_string(),
             )],
-            changed_requirements: vec!["requirements.requirement.r".to_string()],
             ..Default::default()
         };
 
-        // A phase Satisfies `r` (whose spine could reach an UNCHANGED
-        // pre-existing claim) and the only task touches an unrelated FQN: the
-        // delta claim is STILL a gap — scope is the delta, not the spine — and
-        // the Satisfies never imposes an obligation on any unchanged code.
-        let mut records = task_recs("struct", "modifies", "github.com/x/y.Unrelated", "");
-        records.push(Record::Satisfies {
-            from: "foo/plan.phase-01".to_string(),
-            to: "requirements.requirement.r".to_string(),
-        });
+        // The only task touches an unrelated FQN: the delta claim is STILL a
+        // gap — scope is the delta, not the spine — and nothing imposes an
+        // obligation on unchanged code.
+        let records = task_recs("struct", "modifies", "github.com/x/y.Unrelated", "");
         let report = coverage_check(&records, &delta);
         assert_eq!(
             report.gaps,
@@ -1160,8 +1082,6 @@ mod unit {
                 fqn: "github.com/x/y.Delta".to_string(),
             }]
         );
-        // `r` is Satisfies'd so the requirement gate is clear; no unchanged
-        // pre-existing code appears (it is not in the delta at all).
         assert!(
             report
                 .gaps
@@ -1169,29 +1089,11 @@ mod unit {
                 .all(|g| g.fqn != "github.com/x/y.Unchanged"),
             "unchanged pre-existing code must never be a gap: {report:?}"
         );
-        assert!(report.requirement_gaps.is_empty(), "{report:?}");
 
-        // Touching the delta claim clears the claim gap, and dropping the
-        // Satisfies (keeping the touch) makes ONLY the requirement a gap —
-        // Satisfies discharges requirements, never implemented-by claims.
+        // Touching the delta claim clears the claim gap.
         let records = task_recs("struct", "modifies", "github.com/x/y.Delta", "");
         let report = coverage_check(&records, &delta);
         assert!(report.gaps.is_empty(), "{report:?}");
-        assert_eq!(
-            report.requirement_gaps,
-            vec!["requirements.requirement.r".to_string()]
-        );
-
-        // Delta claim touched AND requirement Satisfies'd -> the delta decision
-        // is fully clear.
-        let mut records = task_recs("struct", "modifies", "github.com/x/y.Delta", "");
-        records.push(Record::Satisfies {
-            from: "foo/plan.phase-01".to_string(),
-            to: "requirements.requirement.r".to_string(),
-        });
-        let report = coverage_check(&records, &delta);
-        assert!(report.gaps.is_empty(), "{report:?}");
-        assert!(report.requirement_gaps.is_empty(), "{report:?}");
     }
 
     /// Arm (c) — deletion drift (requirement
@@ -1519,8 +1421,8 @@ mod unit {
     }
 
     /// A minimal two-phase plan: phase 1 has one task with a `FileModify`
-    /// operation and one `Satisfies` edge, phase 2 gates phase 1 and carries its
-    /// own task. Pure in-memory `Record` values — no I/O.
+    /// operation, phase 2 gates phase 1 and carries its own task. Pure
+    /// in-memory `Record` values — no I/O.
     fn review_fixture() -> Vec<Record> {
         vec![
             Record::PlanPhase {
@@ -1540,10 +1442,6 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".into(),
-                to: "requirements.requirement.R1".into(),
             },
             Record::Gates {
                 from: "foo/plan.phase-02".into(),
@@ -1611,7 +1509,7 @@ mod unit {
         );
         assert_ne!(phase_review_revision(&base, 3), rev);
 
-        // Changing phase 2 — title/deliverable/status, its task, a new Satisfies
+        // Changing phase 2 — title/deliverable/status, its task, a new Gates
         // edge — leaves phase 1's revision untouched.
         let p2 = find(&base, |r| matches!(r, Record::PlanPhase { number: 2, .. }));
         let t2 = find(
@@ -1634,15 +1532,15 @@ mod unit {
             *title = "T2 changed".into();
             *status = "done".into();
         }
-        sibling.push(Record::Satisfies {
+        sibling.push(Record::Gates {
             from: "foo/plan.phase-02".into(),
-            to: "requirements.requirement.R2".into(),
+            to: "foo/plan.phase-03".into(),
         });
         assert_eq!(phase_review_revision(&sibling, 1), rev);
     }
 
-    /// Every input the revision covers — the phase's own fields, its
-    /// `Satisfies`/`Gates` edges, and each task's title, assignment edges and
+    /// Every input the revision covers — the phase's own fields, its `Gates`
+    /// edge, and each task's title, assignment edges and
     /// operation edges — moves it. A task's status does not: it lives in
     /// `progress.jsonl` (see `phase_review_revision_ignores_task_status`).
     #[test]
@@ -1672,16 +1570,7 @@ mod unit {
             }
         });
 
-        // Satisfies target, and an added outbound Gates edge.
-        let satisfied = find(
-            &base,
-            |r| matches!(r, Record::Satisfies { from, .. } if from == "foo/plan.phase-01"),
-        );
-        assert_flipped(&base, &rev, |r| {
-            if let Record::Satisfies { to, .. } = &mut r[satisfied] {
-                *to = "requirements.requirement.R9".into();
-            }
-        });
+        // An added outbound Gates edge.
         assert_flipped(&base, &rev, |r| {
             r.push(Record::Gates {
                 from: "foo/plan.phase-01".into(),
@@ -1762,10 +1651,6 @@ mod unit {
                 status: "pending".into(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            Record::Satisfies {
-                from: "foo/plan.phase-03".into(),
-                to: "requirements.requirement.R3".into(),
             },
             Record::Contains {
                 from: "foo/plan.phase-03".into(),
@@ -2058,10 +1943,6 @@ mod unit {
                 review_status: None,
                 reviewed_revision: None,
             },
-            Record::Satisfies {
-                from: phase.into(),
-                to: "requirements.requirement.r".into(),
-            },
             Record::Gates {
                 from: phase.into(),
                 to: "foo/plan.phase-02".into(),
@@ -2121,9 +2002,9 @@ mod unit {
 
         let buckets = bucket_records("foo", &records);
 
-        // Phase file: PlanPhase + Satisfies + Gates + the phase→task Contains.
+        // Phase file: PlanPhase + Gates + the phase→task Contains.
         let phase_bucket = &buckets.phases[&1];
-        assert_eq!(phase_bucket.len(), 4);
+        assert_eq!(phase_bucket.len(), 3);
         assert!(matches!(phase_bucket[0], Record::PlanPhase { .. }));
         assert_eq!(buckets.phases.len(), 1);
 

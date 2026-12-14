@@ -4,11 +4,7 @@ import {
   lit,
   csvToRows,
   isQueryError,
-  branchAddedRequirementNames,
-  scopeProjectRequirements,
   resolveProjectWorktree,
-  REQUIREMENT_FQN_PREFIX,
-  type RequirementScope,
   sessionAncestors,
   type ToolContext,
 } from "../lib/apg.ts"
@@ -23,7 +19,7 @@ export default Plugin.define({
         name: "apg_plan_phases",
         options: { codemode: false },
         description:
-          "Plan-phase health for a project: unsatisfied requirements (declared but no PlanPhase Satisfies them), requirements Satisfied by more than one phase (violating the exactly-one-phase rule), Gates cycles (a phase transitively gated on itself), phases with no tasks, and tasks under review (done but with unresolved Feedback on the phase or its tasks). Each phase also prints its recorded review state and its derived stage position (plan / implement / implementation review).",
+          "Plan-phase health for a project: Gates cycles (a phase transitively gated on itself), phases with no tasks, and tasks under review (done but with unresolved Feedback on the phase or its tasks). Each phase also prints its recorded review state and its derived stage position (plan / implement / implementation review).",
         input: {
           type: "object",
           properties: {
@@ -57,7 +53,6 @@ export default Plugin.define({
           // returned as the tool result instead of crashing with an opaque
           // exception. Containers consumed after the block are declared here.
           let phases: string[][]
-          let scope: RequirementScope
           let gates: Array<[string, string]>
           const taskCount = new Map<string, number>()
           const doneCount = new Map<string, number>()
@@ -74,34 +69,6 @@ export default Plugin.define({
             if (isQueryError(phaseRows)) phaseRows = await runCypher(merged, `${phasePrefix}${order}`)
             phases = csvToRows(phaseRows)
             if (phases.length <= 1) return { content: `No plan for \`${project}\`.` }
-
-            // Requirements live in the layers store (global FQNs
-            // `requirements.requirement.<name>`, no project prefix); the plan's
-            // Satisfies edges point at them by FQN. The full set only ORDERS the
-            // scoped findings and is unioned with the scope, so a requirement the
-            // scope does not cover is never emitted.
-            const allReqs = csvToRows(
-              await runCypher(merged, `MATCH (r:Requirement) RETURN r.fqn`),
-            )
-              .slice(1)
-              .map((r) => r[0])
-
-            // THIS project's Satisfies relation only — count, not membership: the
-            // spec requires every requirement Satisfied by EXACTLY one phase of the
-            // project, so >1 is a finding too (not just 0). Filtering to `pfx`
-            // keeps another project's transient Satisfies edge out of both the scope
-            // and the exactly-one-phase rule.
-            const satBy = new Map<string, string[]>()
-            for (const [r, p] of csvToRows(
-              await runCypher(merged, `MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) WHERE pp.fqn STARTS WITH ${lit(pfx)} RETURN r.fqn, pp.fqn`),
-            ).slice(1)) {
-              satBy.set(r, [...(satBy.get(r) ?? []), p])
-            }
-
-            // The scope DECISION is the shared pure core; the git branch delta that
-            // feeds it is the shared subprocess wrapper (real I/O, e2e-covered).
-            const branchAdded = await branchAddedRequirementNames(merged)
-            scope = scopeProjectRequirements(allReqs, branchAdded, satBy)
 
             gates = csvToRows(
               await runCypher(merged, `MATCH (a:PlanPhase)-[:Gates]->(b:PlanPhase) WHERE a.fqn STARTS WITH ${lit(pfx)} RETURN a.fqn, b.fqn`),
@@ -154,20 +121,6 @@ export default Plugin.define({
           const cycle = detectCycle(gates)
           if (cycle) lines.push(`!! Gates cycle detected: ${cycle.join(" -> ")}`)
 
-          // Findings are scoped to THIS project: `scope` is the branch-added ∪
-          // this-project's-Satisfied set, so a requirement delivered by an earlier
-          // project (its transient Satisfies edge gone with its branch) is not
-          // reported unsatisfied here.
-          const reqName = (fqn: string) => fqn.replace(REQUIREMENT_FQN_PREFIX, "")
-          if (scope.unsatisfied.length) {
-            lines.push(`!! unsatisfied requirements (no PlanPhase Satisfies them): ${scope.unsatisfied.map(reqName).join(", ")}`)
-          }
-          if (scope.overSatisfied.length) {
-            for (const { requirement, phases: projectPhases } of scope.overSatisfied) {
-              const phases = projectPhases.map((p) => p.replace(pfx, "")).join(", ")
-              lines.push(`!! ${reqName(requirement)} Satisfied by more than one phase (${phases}) — every requirement must be Satisfied by exactly one phase`)
-            }
-          }
           return { content: lines.join("\n") }
         },
       })

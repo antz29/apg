@@ -459,7 +459,7 @@ least one Requirement and every Requirement is driven by at least one Service), 
 `writes`, `calls`, `publishes`, `subscribes`, `realises`, `is-role`, `uses`, `represents`,
 `implemented-by` (Component → code: resolves → real, planned → pending, gone → drift — exactly
 one Component claims each code node), `details` (a note → exactly one code FQN). Transient:
-`gates`, `satisfies`, `reviews`. Authoring is `apg node add|update|rm` / `apg edge add|update|rm`
+`gates`, `reviews`. Authoring is `apg node add|update|rm` / `apg edge add|update|rm`
 (durable) and `apg plan` / `apg review` (transient). Planned code exists as `status: planned`
 Implementation nodes at the real code FQN; a branch scan that finds real code replaces one; on
 main there are none.
@@ -578,7 +578,7 @@ requirements, domain, solution, or global node.
 When the user wants a phased plan from a spec, **orchestrate and delegate to `plan-writer`** via
 `subagent` — you never author a plan inline. These are stages 3–7:
 1. **Breakdown** (one `plan-writer`): the plan is implicit — one per project worktree, born with it, no plan-create verb — so authoring starts with `apg plan add <project> phase 1 …`: every `PlanPhase` (title, deliverable) +
-   `Satisfies` + `Gates`/prereq + the **planned Implementation nodes** the delta adds — skeleton only, no tasks.
+   `Gates`/prereq + the **planned Implementation nodes** the delta adds — skeleton only, no tasks.
 2. **Structural review #1** (one `plan-review`): the breakdown; feedback routes to the breakdown
    writer → fix → re-review until structurally green.
 3. **Parallel per-phase writing** (one `plan-writer` per phase): only that phase's `Task` nodes,
@@ -589,7 +589,7 @@ When the user wants a phased plan from a spec, **orchestrate and delegate to `pl
    phase re-enters its per-phase review after its writer's fix, then the holistic pass runs
    again.
 6. **Termination**: the final holistic review is green (zero feedback), so execution proceeds.
-**Routing by scope**: structural issues (phase set, ordering, gates, coverage) → the breakdown
+**Routing by scope**: structural issues (phase set, ordering, gates, planned nodes) → the breakdown
 writer; phase-level issues → that phase's writer. **Re-entry rule**: a phase touched by the
 final holistic review re-enters its per-phase review before the next holistic pass. **Every
 dispatch here is fresh** — the breakdown writer, each per-phase writer, and every reviewer round

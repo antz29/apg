@@ -1950,16 +1950,6 @@ fn ingest_records(
                     }
                     graph.gates.insert((a, b));
                 }
-                Record::Satisfies { from, to } => {
-                    let (a, b) = (resolve(&from), resolve(&to));
-                    if is_blacklisted(&a, None, &lang, opts)
-                        || is_blacklisted(&b, None, &lang, opts)
-                    {
-                        skipped += 1;
-                        continue;
-                    }
-                    graph.satisfies.insert((a, b));
-                }
                 // Spine edges (GraphModel-SPEC.md).
                 Record::DrivenBy {
                     from,
@@ -2371,10 +2361,6 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
     graph.gates = filter_edges(graph, &graph.gates, |g, a, b| {
         kind_is(g, a, NodeKind::PlanPhase) && kind_is(g, b, NodeKind::PlanPhase)
     });
-    graph.satisfies = filter_edges(graph, &graph.satisfies, |g, a, b| {
-        kind_is(g, a, NodeKind::PlanPhase) && kind_is(g, b, NodeKind::Requirement)
-    });
-
     // Spine edges (GraphModel-SPEC.md). `driven-by` runs Service →
     // Requirement; `represents` runs Actor → User and Person → Actor (both
     // endpoints must exist and carry the tier kinds).

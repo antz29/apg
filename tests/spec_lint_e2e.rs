@@ -44,8 +44,8 @@ mod e2e {
     /// repo: R3 (two notes detailing one node) and R4 (a note whose `details`
     /// names no node). Delta coverage is NOT lint's concern (SPEC §9.3): the
     /// delta-added requirement and the delta-added `implemented-by` claim below
-    /// are touched by no plan phase/task, and lint stays silent about them —
-    /// that gate belongs to `apg plan verify`.
+    /// are touched by no plan, and lint stays silent about them — that gate
+    /// belongs to `apg plan verify`.
     ///
     /// Lint inspects a deliberately-INVALID durable model, so the fixture writes
     /// that model through the direct `write_project` primitive — the
@@ -93,10 +93,10 @@ mod e2e {
 
         // Delta coverage fixtures — with no plan store the whole branch spec is
         // the merge-base delta (an empty base degenerates to the branch spec):
-        // this requirement is delta-added with no `Satisfies`'ing phase, and
-        // this solution node's claim is delta-added with no touching task.
-        // Ordinary lint excludes those gates (SPEC §9.3); the assertions below
-        // pin their absence — `apg plan verify` owns them.
+        // this requirement is delta-added, and this solution node's claim is
+        // delta-added with no touching task. Ordinary lint excludes that gate
+        // (SPEC §9.3); the assertions below pin its absence — `apg plan verify`
+        // owns it.
         nodes.push(testutil::node("requirements", "requirement", "uncovered"));
         let mut claim = testutil::node("solution", "component", "claim");
         claim.out = vec![testutil::out_edge("implemented-by", "go.fixture.mod.Store")];
@@ -137,13 +137,9 @@ mod e2e {
             );
         }
         // Delta coverage is a plan-verification concern (SPEC §9.3): ordinary
-        // lint reports neither the claim-coverage gap nor the requirement-
-        // Satisfies gap, though both are present in this fixture.
-        for absent in [
-            "delta gate",
-            "is touched by no plan task",
-            "Satisfies`'d by no plan phase",
-        ] {
+        // lint reports no claim-coverage gap, though one is present in this
+        // fixture.
+        for absent in ["delta gate", "is touched by no plan task"] {
             assert!(
                 !stderr.contains(absent),
                 "spec lint must exclude the delta coverage gate `{absent}`:\n{stderr}"

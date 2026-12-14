@@ -450,7 +450,6 @@ pub(crate) fn assembled_authored_identity_with_previous(
     add_edges("Details", &graph.details);
     add_edges("Reviews", &graph.reviews);
     add_edges("Gates", &graph.gates);
-    add_edges("Satisfies", &graph.satisfies);
     add_edges("DrivenBy", &graph.driven_by);
     add_edges("Represents", &graph.represents);
     add_edges("SpecImplementedBy", &graph.spec_implemented_by);

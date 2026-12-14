@@ -413,24 +413,6 @@ fn seed_task_status(apg_root: &Path, task: &str, status: &str) {
     store::save_store(apg_root, "foo", &records).unwrap();
 }
 
-/// Writes one requirement node file (`requirements.requirement.<name>`)
-/// under the layers store so `--satisfies <name>` resolves in the update
-/// phase unit tests.
-fn write_requirement(apg_root: &Path, name: &str) {
-    let path = apg::layers::node_file_path(
-        apg_root,
-        apg::layers::Layer::Requirements,
-        "requirement",
-        name,
-    );
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let body = format!(
-        r#"{{"name":"{name}","type":"requirement","layer":"requirements","body":"x","properties":{{}},"out":[],"in":[]}}"#
-    );
-    std::fs::write(&path, body).unwrap();
-    reproject_layers(apg_root);
-}
-
 /// Writes an arbitrary layers node file with the given `(kind, target)`
 /// out-edges (raw file write; the fixture commits it).
 fn write_node_file(
@@ -1306,18 +1288,14 @@ mod e2e {
     }
 
     /// Unit: `plan_update_phase_at` updates a phase in place — its task
-    /// Contains edges survive — while `--satisfies`/`--prereq` fold `link`'s
-    /// set-semantics (a passed set replaces the phase's own outgoing bridge
-    /// edges, an omitted dimension is preserved). A bogus `--satisfies` is
-    /// refused before any mutation, and an absent target is refused for all
-    /// three update cores with the record set left byte-identical.
+    /// Contains edges survive — while `--prereq` folds `link`'s `Gates`
+    /// set-semantics (a passed set replaces the phase's own outgoing gate
+    /// edges, an omitted flag is preserved). An absent target is refused for
+    /// all three update cores with the record set left byte-identical.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_update_phase_at_preserves_tasks_validates_satisfies_and_sets_bridge_edges() {
+    fn plan_update_phase_at_preserves_tasks_and_sets_gate_edges() {
         let (apg_root, repo, _wt) = fixture("update-phase");
-        write_requirement(&apg_root, "R1");
-        write_requirement(&apg_root, "R2");
-        write_requirement(&apg_root, "R3");
         author_component(&apg_root, "implementer");
 
         let mut records = vec![
@@ -1339,6 +1317,15 @@ mod e2e {
                 review_status: None,
                 reviewed_revision: None,
             },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-03".into(),
+                number: 3,
+                title: "P3".into(),
+                deliverable: "D3".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
                 title: "T".into(),
@@ -1350,18 +1337,19 @@ mod e2e {
                 to: "foo/plan.phase-01.task-1".into(),
                 properties: layers::NodeProperties::default(),
             },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".into(),
-                to: "requirements.requirement.R1".into(),
-            },
+            // Two outgoing gates on phase-01: the passed set replaces both.
             Record::Gates {
                 from: "foo/plan.phase-01".into(),
                 to: "foo/plan.phase-02".into(),
             },
-            // An unrelated phase's own Satisfies must never be touched.
-            Record::Satisfies {
-                from: "foo/plan.phase-02".into(),
-                to: "requirements.requirement.R3".into(),
+            Record::Gates {
+                from: "foo/plan.phase-01".into(),
+                to: "foo/plan.phase-03".into(),
+            },
+            // An unrelated phase's own gate must never be touched.
+            Record::Gates {
+                from: "foo/plan.phase-03".into(),
+                to: "foo/plan.phase-02".into(),
             },
         ];
         let snapshot = |recs: &[Record]| -> Vec<String> {
@@ -1370,19 +1358,9 @@ mod e2e {
                 .collect()
         };
 
-        // Title/deliverable only: the task Contains edge and both bridge edges
-        // survive; phase-02's Satisfies is untouched.
-        plan_update_phase_at(
-            &apg_root,
-            "foo",
-            &mut records,
-            1,
-            Some("P1b"),
-            Some("D1b"),
-            None,
-            None,
-        )
-        .unwrap();
+        // Title/deliverable only: the task Contains edge and every gate edge
+        // survive; phase-03's own gate is untouched.
+        plan_update_phase_at("foo", &mut records, 1, Some("P1b"), Some("D1b"), None).unwrap();
         let phase = records
             .iter()
             .find_map(|r| match r {
@@ -1403,47 +1381,36 @@ mod e2e {
         )));
         assert!(records.iter().any(|r| matches!(
             r,
-            Record::Satisfies { from, to }
-                if from == "foo/plan.phase-01" && to == "requirements.requirement.R1"
-        )));
-        assert!(records.iter().any(|r| matches!(
-            r,
             Record::Gates { from, to }
                 if from == "foo/plan.phase-01" && to == "foo/plan.phase-02"
         )));
         assert!(records.iter().any(|r| matches!(
             r,
-            Record::Satisfies { from, to }
-                if from == "foo/plan.phase-02" && to == "requirements.requirement.R3"
+            Record::Gates { from, to }
+                if from == "foo/plan.phase-01" && to == "foo/plan.phase-03"
+        )));
+        assert!(records.iter().any(|r| matches!(
+            r,
+            Record::Gates { from, to }
+                if from == "foo/plan.phase-03" && to == "foo/plan.phase-02"
         )));
 
-        // A passed set replaces only the phase's own outgoing bridge edges;
-        // the task Contains edge and the unrelated phase's edge survive.
-        let satisfies = vec!["R2".to_string()];
+        // A passed set replaces only the phase's own outgoing gate edges;
+        // the task Contains edge and the unrelated phase's gate survive.
         let prereqs = vec!["02".to_string()];
-        plan_update_phase_at(
-            &apg_root,
-            "foo",
-            &mut records,
-            1,
-            None,
-            None,
-            Some(&prereqs),
-            Some(&satisfies),
-        )
-        .unwrap();
-        let s: Vec<&str> = records
+        plan_update_phase_at("foo", &mut records, 1, None, None, Some(&prereqs)).unwrap();
+        let gates: Vec<&str> = records
             .iter()
             .filter_map(|r| match r {
-                Record::Satisfies { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
+                Record::Gates { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
                 _ => None,
             })
             .collect();
-        assert_eq!(s, vec!["requirements.requirement.R2"]);
+        assert_eq!(gates, vec!["foo/plan.phase-02"]);
         assert!(records.iter().any(|r| matches!(
             r,
-            Record::Satisfies { from, to }
-                if from == "foo/plan.phase-02" && to == "requirements.requirement.R3"
+            Record::Gates { from, to }
+                if from == "foo/plan.phase-03" && to == "foo/plan.phase-02"
         )));
         assert!(records.iter().any(|r| matches!(
             r,
@@ -1451,42 +1418,9 @@ mod e2e {
                 if from == "foo/plan.phase-01" && to == "foo/plan.phase-01.task-1"
         )));
 
-        // A bogus --satisfies is refused before any mutation (the passed title
-        // must not land).
-        let before = snapshot(&records);
-        let err = plan_update_phase_at(
-            &apg_root,
-            "foo",
-            &mut records,
-            1,
-            Some("NOPE"),
-            None,
-            None,
-            Some(&["ghost".to_string()]),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("not a requirement"), "{err}");
-        assert_eq!(
-            snapshot(&records),
-            before,
-            "a refused satisfies must not mutate the records"
-        );
-
         // Refuse-absent for all three update cores: no bytes change.
         let before = snapshot(&records);
-        assert!(
-            plan_update_phase_at(
-                &apg_root,
-                "foo",
-                &mut records,
-                9,
-                Some("X"),
-                None,
-                None,
-                None
-            )
-            .is_err()
-        );
+        assert!(plan_update_phase_at("foo", &mut records, 9, Some("X"), None, None).is_err());
         assert!(
             plan_update_task_at(
                 &apg_root,
@@ -3011,16 +2945,15 @@ mod e2e {
     }
 
     /// E2E: `plan add <project>` resolves the NAMED project's worktree root for
-    /// every side effect — the spec lock, the requirement-tier read and the
-    /// assignment/operation validation universes — not the cwd checkout's.
+    /// every side effect — the spec lock and the assignment/operation
+    /// validation universes — not the cwd checkout's.
     ///
     /// Two worktrees: `foo` carries the only DB (with the `agent.implementer`
-    /// roster and the `github.com/x/y` code universes) and the only requirement
-    /// node file; `bar` carries neither. Authoring `foo`'s plan from inside
-    /// `bar`'s worktree must therefore succeed — under the old cwd-root
-    /// resolution the `--satisfies` target would miss bar's empty requirement
-    /// tier, the assignment would read bar's empty Agent roster as drift, and
-    /// the operation target would read bar's absent scanned graph as drift.
+    /// roster and the `github.com/x/y` code universes); `bar` carries neither.
+    /// Authoring `foo`'s plan from inside `bar`'s worktree must therefore
+    /// succeed — under the old cwd-root resolution the assignment would read
+    /// bar's empty Agent roster as drift, and the operation target would read
+    /// bar's absent scanned graph as drift.
     #[test]
     #[ignore = "e2e tier: real I/O (two worktrees/plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_add_validates_and_writes_the_named_projects_root_not_the_cwd() {
@@ -3029,7 +2962,6 @@ mod e2e {
         register_project(&repo, "foo");
         let foo_apg = foo_wt.join(specs::LAYOUT);
         db_at(&foo_wt);
-        write_requirement(&foo_apg, "demo");
         author_component(&foo_apg, "implementer");
         testutil::write_scan_meta(
             &foo_apg,
@@ -3041,8 +2973,6 @@ mod e2e {
         let bar_wt = repo.start_project("bar");
         register_project(&repo, "bar");
 
-        // Requirements live in foo's layers only: `--satisfies demo` must
-        // resolve against the named project, never the cwd's empty tier.
         let phase = testutil::spawn_apg(
             &[
                 "plan",
@@ -3054,14 +2984,12 @@ mod e2e {
                 "P1",
                 "--deliverable",
                 "D",
-                "--satisfies",
-                "demo",
             ],
             &bar_wt,
         );
         assert!(
             phase.status.success(),
-            "phase add must resolve foo's requirement tier from bar: {}",
+            "phase add must write foo's store from bar: {}",
             String::from_utf8_lossy(&phase.stderr)
         );
 
@@ -3123,12 +3051,10 @@ mod e2e {
         let before = store_snapshot(&apg_root);
 
         let err = plan_update_phase_at(
-            &apg_root,
             "foo",
             &mut load_plan(&apg_root, "foo").unwrap(),
             2,
             Some("ghost"),
-            None,
             None,
             None,
         )
@@ -3139,11 +3065,6 @@ mod e2e {
             store_snapshot(&apg_root),
             before,
             "an absent-phase update must not touch the plan store"
-        );
-        let recs = load_plan(&apg_root, "foo").unwrap();
-        assert!(
-            recs.iter().all(|r| !matches!(r, Record::Satisfies { .. })),
-            "a rejected update must not write Satisfies"
         );
 
         testutil::remove(&repo);
@@ -3180,18 +3101,8 @@ mod e2e {
         let before = store_snapshot(&apg_root);
 
         // Re-adding the existing phase is refused, naming update/rm.
-        let err = plan_add_phase_at(
-            &apg_root,
-            "foo",
-            &mut records,
-            "foo/plan",
-            1,
-            "P1b",
-            "D",
-            &[],
-            &[],
-        )
-        .unwrap_err();
+        let err =
+            plan_add_phase_at("foo", &mut records, "foo/plan", 1, "P1b", "D", &[]).unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
         assert!(
             err.to_string().contains("apg plan update foo phase 1"),
@@ -3267,25 +3178,12 @@ mod e2e {
     }
 
     /// Int: `apg plan link` is retired (unknown subcommand); `apg plan update
-    /// <project> phase <n> --satisfies/--prereq` replaces only that phase's
-    /// outgoing Satisfies/Gates edges (set-semantics), leaving other phases and
-    /// incoming edges intact.
+    /// <project> phase <n> --prereq` replaces only that phase's outgoing Gates
+    /// edges (set-semantics), leaving other phases and incoming edges intact.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_link_retired_and_update_phase_sets_bridge_edges() {
+    fn plan_link_retired_and_update_phase_sets_gate_edges() {
         let (apg_root, repo, wt) = fixture("link-retired");
-        // A `--satisfies` target must resolve in the layers store; author one
-        // and re-anchor the recorded scan_meta dirty (the untracked node file
-        // makes the tree dirty, which the write-through's staleness gate sees).
-        let req = "phase-update-preserves-tasks";
-        let req_fqn = format!("requirements.requirement.{req}");
-        write_requirement(&apg_root, req);
-        testutil::write_scan_meta(
-            &apg_root,
-            Some(&repo.head_sha()),
-            false,
-            "2026-09-07T00:00:00Z",
-        );
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
@@ -3314,6 +3212,15 @@ mod e2e {
                 review_status: None,
                 reviewed_revision: None,
             },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-04".into(),
+                number: 4,
+                title: "P4".into(),
+                deliverable: "D".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
                 title: "T".into(),
@@ -3325,23 +3232,19 @@ mod e2e {
                 to: "foo/plan.phase-01.task-1".into(),
                 properties: layers::NodeProperties::default(),
             },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".into(),
-                to: "requirements.requirement.R1".into(),
-            },
             Record::Gates {
                 from: "foo/plan.phase-01".into(),
                 to: "foo/plan.phase-02".into(),
+            },
+            // A second outgoing gate on phase-01: the passed set replaces both.
+            Record::Gates {
+                from: "foo/plan.phase-01".into(),
+                to: "foo/plan.phase-04".into(),
             },
             // A later phase gating phase-01: an incoming edge, must survive.
             Record::Gates {
                 from: "foo/plan.phase-03".into(),
                 to: "foo/plan.phase-01".into(),
-            },
-            // An unrelated phase's own Satisfies must survive.
-            Record::Satisfies {
-                from: "foo/plan.phase-02".into(),
-                to: "requirements.requirement.R3".into(),
             },
         ];
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
@@ -3361,8 +3264,6 @@ mod e2e {
                 "foo".to_string(),
                 "phase".to_string(),
                 "1".to_string(),
-                "--satisfies".to_string(),
-                req.to_string(),
                 "--prereq".to_string(),
                 "2".to_string(),
             ])
@@ -3370,18 +3271,6 @@ mod e2e {
         .unwrap();
 
         let recs = load_plan(&apg_root, "foo").unwrap();
-        let satisfies: Vec<&str> = recs
-            .iter()
-            .filter_map(|r| match r {
-                Record::Satisfies { from, to } if from == "foo/plan.phase-01" => Some(to.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            satisfies,
-            vec![req_fqn.as_str()],
-            "the passed --satisfies replaces phase-01's outgoing set"
-        );
         let gates: Vec<&str> = recs
             .iter()
             .filter_map(|r| match r {
@@ -3394,17 +3283,12 @@ mod e2e {
             vec!["foo/plan.phase-02"],
             "the passed --prereq replaces phase-01's outgoing gate set"
         );
-        // Incoming gate + unrelated phase Satisfies + the task Contains edge
-        // survive the set-semantics rewrite.
+        // Incoming gate + the task Contains edge survive the set-semantics
+        // rewrite.
         assert!(recs.iter().any(|r| matches!(
             r,
             Record::Gates { from, to }
                 if from == "foo/plan.phase-03" && to == "foo/plan.phase-01"
-        )));
-        assert!(recs.iter().any(|r| matches!(
-            r,
-            Record::Satisfies { from, to }
-                if from == "foo/plan.phase-02" && to == "requirements.requirement.R3"
         )));
         assert!(recs.iter().any(|r| matches!(
             r,
@@ -3557,17 +3441,6 @@ mod e2e {
         // task-1 modifies the real scanned Module; task-2 creates the still-absent
         // Gateway. Each task is its title+status record plus its operation edge.
         let mut records = bare_plan();
-        // The seeded requirement spine is branch-added under an empty base, so
-        // the change-set Satisfies gate needs a phase claim on each requirement.
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
@@ -3635,17 +3508,6 @@ mod e2e {
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let mut records = bare_plan();
-        // The seeded requirement spine is branch-added under an empty base, so
-        // the change-set Satisfies gate needs a phase claim on each requirement.
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
@@ -3693,17 +3555,6 @@ mod e2e {
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let mut records = bare_plan();
-        // The seeded requirement spine is branch-added under an empty base, so
-        // the change-set Satisfies gate needs a phase claim on each requirement.
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
         // A renames edge to the live Module source plus the `target` destination
         // equal to the claim — the destination half of the pair covers it.
         records.extend(task_recs(
@@ -3750,17 +3601,6 @@ mod e2e {
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let mut records = bare_plan();
-        // The seeded requirement spine is branch-added under an empty base, so
-        // the change-set Satisfies gate needs a phase claim on each requirement.
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
         records.push(Record::Task {
             fqn: "foo/plan.phase-01.task-1".to_string(),
             title: "T1".to_string(),
@@ -3827,18 +3667,7 @@ mod e2e {
         let sha = wt_commit_paths(&wt, &["apg/layers"], "author solution node");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
-        let mut records = bare_plan();
-        // The seeded requirement spine is branch-added under an empty base, so
-        // the change-set Satisfies gate needs a phase claim on each requirement.
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
+        let records = bare_plan();
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
@@ -3864,7 +3693,7 @@ mod e2e {
         // outside the merge-base delta and must force no gap.
         // Canonical in-edge order, so the base and the branch's re-projected
         // tree are byte-identical and the seeded requirements stay UNCHANGED in
-        // the merge-base delta (no spurious Satisfies obligation).
+        // the merge-base delta.
         for mut node in testutil::valid_model() {
             node.in_edges
                 .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
@@ -3951,11 +3780,10 @@ mod e2e {
     fn verify_passes_a_clean_branch_under_the_spec_lint_gate() {
         // The positive control for `plan_verify_at`'s stamp gate:
         // `testutil::valid_model()` is the cardinality-valid spine the layers
-        // unit tier pins, so a branch carrying it — plus the Satisfies records
-        // the change-set gate demands for its added requirements and the
-        // aggregate stamps `issue_plan_stamps` issues — passes. A spec edit
-        // after stamping moves the `lint:<tier>` content sha, so the same call
-        // refuses naming it stale until it is re-issued.
+        // unit tier pins, so a branch carrying it — plus the aggregate stamps
+        // `issue_plan_stamps` issues — passes. A spec edit after stamping moves
+        // the `lint:<tier>` content sha, so the same call refuses naming it
+        // stale until it is re-issued.
         let (apg_root, repo, wt) = fixture("verify-spec-lint");
         for node in testutil::valid_model() {
             layers::write_node(&apg_root, &node).unwrap();
@@ -3964,18 +3792,7 @@ mod e2e {
         let sha = wt_commit_paths(&wt, &["apg/layers"], "author the lint-clean model");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
-        // The seeded requirement spine is branch-added under an empty base, so
-        // the change-set Satisfies gate needs a phase claim on each requirement.
-        let mut records = bare_plan();
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
+        let records = bare_plan();
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // No `lint:<tier>` stamp exists yet: verify refuses, naming the tier
@@ -4054,16 +3871,7 @@ mod e2e {
         let sha = wt_commit_paths(&wt, &["apg/layers"], "author the model");
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
-        let mut records = bare_plan();
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
+        let records = bare_plan();
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
@@ -4315,12 +4123,10 @@ mod e2e {
         // plans-tier companion where the item and its Reviews edge live.
         let mut records = load_plan(&apg_root, "foo").unwrap();
         plan_update_phase_at(
-            &apg_root,
             "foo",
             &mut records,
             1,
             Some("P1 (renamed after the resolve)"),
-            None,
             None,
             None,
         )
@@ -4418,7 +4224,7 @@ mod e2e {
         // A whole-model-valid base (SPEC §4) so the branch passes the lint gate.
         // Canonical in-edge order, so the base and the branch's re-projected
         // tree are byte-identical and the seeded requirements stay UNCHANGED in
-        // the merge-base delta (no spurious Satisfies obligation).
+        // the merge-base delta.
         for mut node in testutil::valid_model() {
             node.in_edges
                 .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
@@ -4526,7 +4332,7 @@ mod e2e {
         // A whole-model-valid base (SPEC §4) so the branch passes the lint gate.
         // Canonical in-edge order, so the base and the branch's re-projected
         // tree are byte-identical and the seeded requirements stay UNCHANGED in
-        // the merge-base delta (no spurious Satisfies obligation).
+        // the merge-base delta.
         for mut node in testutil::valid_model() {
             node.in_edges
                 .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
@@ -4715,17 +4521,6 @@ mod e2e {
         // task-1 modifies the real scanned Module; task-2 creates the still-absent
         // Gateway. Each task is its title+status record plus its operation edge.
         let mut records = bare_plan();
-        // The seeded requirement spine is branch-added under an empty base, so
-        // the change-set Satisfies gate needs a phase claim on each requirement.
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
@@ -4795,17 +4590,6 @@ mod e2e {
         testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         let mut records = bare_plan();
-        // The seeded requirement spine is branch-added under an empty base, so
-        // the change-set Satisfies gate needs a phase claim on each requirement.
-        for req in [
-            "requirements.requirement.place-order",
-            "requirements.requirement.refund",
-        ] {
-            records.push(Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: req.to_string(),
-            });
-        }
         records.extend(task_recs("module", "modifies", "github.com/x/y", ""));
         records.push(Record::Contains {
             from: "foo/plan.phase-01".to_string(),
@@ -4850,7 +4634,7 @@ mod e2e {
         let repo = Repo::new("verify-delete-unreconciled");
         // Canonical in-edge order, so the base and the branch's re-projected
         // tree are byte-identical and the seeded requirements stay UNCHANGED in
-        // the merge-base delta (no spurious Satisfies obligation).
+        // the merge-base delta.
         for mut node in testutil::valid_model() {
             node.in_edges
                 .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
@@ -4912,7 +4696,7 @@ mod e2e {
         let repo = Repo::new("verify-delete-removed");
         // Canonical in-edge order, so the base and the branch's re-projected
         // tree are byte-identical and the seeded requirements stay UNCHANGED in
-        // the merge-base delta (no spurious Satisfies obligation).
+        // the merge-base delta.
         for mut node in testutil::valid_model() {
             node.in_edges
                 .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
@@ -4976,7 +4760,7 @@ mod e2e {
         let repo = Repo::new("verify-delete-repointed");
         // Canonical in-edge order, so the base and the branch's re-projected
         // tree are byte-identical and the seeded requirements stay UNCHANGED in
-        // the merge-base delta (no spurious Satisfies obligation).
+        // the merge-base delta.
         for mut node in testutil::valid_model() {
             node.in_edges
                 .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
@@ -5646,18 +5430,7 @@ mod e2e {
         // three mutations through the central funnel.
         let mut records = load_plan(&apg_root, "foo").unwrap();
         let plan_fqn = "foo/plan".to_string();
-        plan_add_phase_at(
-            &apg_root,
-            "foo",
-            &mut records,
-            &plan_fqn,
-            2,
-            "P2",
-            "D2",
-            &[],
-            &[],
-        )
-        .unwrap();
+        plan_add_phase_at("foo", &mut records, &plan_fqn, 2, "P2", "D2", &[]).unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         let err = plan_note_at(
@@ -5730,18 +5503,7 @@ mod e2e {
         // The plan is implicit: the first phase creates the store on an empty
         // store (no plan-record create step).
         let mut records = Vec::new();
-        plan_add_phase_at(
-            &apg_root,
-            "foo",
-            &mut records,
-            "foo/plan",
-            1,
-            "P1",
-            "D1",
-            &[],
-            &[],
-        )
-        .unwrap();
+        plan_add_phase_at("foo", &mut records, "foo/plan", 1, "P1", "D1", &[]).unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
 
         // A refused modifies (unresolvable FQN) leaves the on-disk store
@@ -5796,17 +5558,7 @@ mod e2e {
 
         // update phase (an in-place write-through — the retired link's
         // successor), then done → complete (the durable milestone).
-        plan_update_phase_at(
-            &apg_root,
-            "foo",
-            &mut records,
-            1,
-            Some("P1b"),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        plan_update_phase_at("foo", &mut records, 1, Some("P1b"), None, None).unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
@@ -6117,10 +5869,6 @@ mod e2e {
                 from: "foo/plan.phase-02".to_string(),
                 to: "foo/plan.phase-01".to_string(),
             },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".to_string(),
-                to: "requirements.requirement.r1".to_string(),
-            },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".to_string(),
                 title: "T".to_string(),
@@ -6395,18 +6143,7 @@ mod e2e {
         // A second, task-less phase keeps the plan alive once phase 1 is
         // removed, so the surviving-store assertions exercise a non-empty store.
         let mut recs = load_plan(&apg_root, "foo").unwrap();
-        plan_add_phase_at(
-            &apg_root,
-            "foo",
-            &mut recs,
-            "foo/plan",
-            2,
-            "P2",
-            "D2",
-            &[],
-            &[],
-        )
-        .unwrap();
+        plan_add_phase_at("foo", &mut recs, "foo/plan", 2, "P2", "D2", &[]).unwrap();
         write_through(&apg_root, "foo", &recs).unwrap();
         // A done assertion needs a started task: seed the transition's source.
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
@@ -6531,25 +6268,14 @@ mod e2e {
 
     /// E2E, top-level dispatch: `apg plan update` preservation
     /// — a phase title/deliverable update keeps its task `Contains` edges and
-    /// replaces `Satisfies`/`Gates` with set-semantics (cycle-refusing); a task
-    /// update keeps `status` + incident `Reviews` and re-validates its stored
-    /// assignment and operation edges; a planned update repoints the parent
-    /// `Contains` edge.
+    /// replaces `Gates` with set-semantics (cycle-refusing); a task update keeps
+    /// `status` + incident `Reviews` and re-validates its stored assignment and
+    /// operation edges; a planned update repoints the parent `Contains` edge.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn strict_plan_update_preservation_through_dispatch() {
         let (apg_root, repo, wt) = fixture("dispatch-update");
-        write_requirement(&apg_root, "R1");
-        write_requirement(&apg_root, "R2");
         author_component(&apg_root, "implementer");
-        // The untracked requirement node files dirty the tree; re-anchor the
-        // recorded scan_meta so the update write-through's stale gate passes.
-        testutil::write_scan_meta(
-            &apg_root,
-            Some(&repo.head_sha()),
-            false,
-            "2026-09-07T00:00:00Z",
-        );
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".into(),
@@ -6578,6 +6304,15 @@ mod e2e {
                 review_status: None,
                 reviewed_revision: None,
             },
+            Record::PlanPhase {
+                fqn: "foo/plan.phase-04".into(),
+                number: 4,
+                title: "P4".into(),
+                deliverable: "D4".into(),
+                status: "pending".into(),
+                review_status: None,
+                reviewed_revision: None,
+            },
             Record::Task {
                 fqn: "foo/plan.phase-01.task-1".into(),
                 title: "T".into(),
@@ -6597,18 +6332,14 @@ mod e2e {
                 to: "foo/plan.phase-01.task-1".into(),
                 properties: layers::NodeProperties::default(),
             },
-            Record::Satisfies {
-                from: "foo/plan.phase-01".into(),
-                to: "requirements.requirement.R1".into(),
-            },
-            Record::Satisfies {
-                from: "foo/plan.phase-02".into(),
-                to: "requirements.requirement.R2".into(),
-            },
-            // phase-01's outgoing gate; phase-03 gates into phase-01.
+            // phase-01's outgoing gates; phase-03 gates into phase-01.
             Record::Gates {
                 from: "foo/plan.phase-01".into(),
                 to: "foo/plan.phase-02".into(),
+            },
+            Record::Gates {
+                from: "foo/plan.phase-01".into(),
+                to: "foo/plan.phase-04".into(),
             },
             Record::Gates {
                 from: "foo/plan.phase-03".into(),
@@ -6658,8 +6389,8 @@ mod e2e {
         // is sub-second; it was the seven separate re-queues on the
         // process-wide lock that pushed it past libtest's 60s warning.
         with_cwd(&wt, || {
-            // A title/deliverable-only phase update: the task Contains edge and both
-            // outgoing bridge edges survive.
+            // A title/deliverable-only phase update: the task Contains edge and
+            // every outgoing gate edge survive.
             cmd_plan(&av(&[
                 "update",
                 "foo",
@@ -6686,43 +6417,19 @@ mod e2e {
             );
             assert!(recs.iter().any(|r| matches!(
                 r,
-                Record::Satisfies { from, to }
-                    if from == "foo/plan.phase-01" && to == "requirements.requirement.R1"
+                Record::Gates { from, to }
+                    if from == "foo/plan.phase-01" && to == "foo/plan.phase-02"
             )));
             assert!(recs.iter().any(|r| matches!(
                 r,
                 Record::Gates { from, to }
-                    if from == "foo/plan.phase-01" && to == "foo/plan.phase-02"
+                    if from == "foo/plan.phase-01" && to == "foo/plan.phase-04"
             )));
 
-            // `--satisfies`/`--prereq` replace only phase-01's OWN outgoing sets; the
-            // task Contains, the incoming gate, and phase-02's Satisfies survive.
-            cmd_plan(&av(&[
-                "update",
-                "foo",
-                "phase",
-                "1",
-                "--satisfies",
-                "R2",
-                "--prereq",
-                "2",
-            ]))
-            .unwrap();
+            // `--prereq` replaces only phase-01's OWN outgoing gate set; the
+            // task Contains and the incoming gate survive.
+            cmd_plan(&av(&["update", "foo", "phase", "1", "--prereq", "2"])).unwrap();
             let recs = load_plan(&apg_root, "foo").unwrap();
-            let sat: Vec<&str> = recs
-                .iter()
-                .filter_map(|r| match r {
-                    Record::Satisfies { from, to } if from == "foo/plan.phase-01" => {
-                        Some(to.as_str())
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(
-                sat,
-                vec!["requirements.requirement.R2"],
-                "the passed --satisfies replaces phase-01's outgoing set"
-            );
             let gates: Vec<&str> = recs
                 .iter()
                 .filter_map(|r| match r {
@@ -6739,11 +6446,6 @@ mod e2e {
                 r,
                 Record::Gates { from, to }
                     if from == "foo/plan.phase-03" && to == "foo/plan.phase-01"
-            )));
-            assert!(recs.iter().any(|r| matches!(
-                r,
-                Record::Satisfies { from, to }
-                    if from == "foo/plan.phase-02" && to == "requirements.requirement.R2"
             )));
             assert!(task_contains(&recs));
 
@@ -7248,7 +6950,7 @@ mod e2e {
         let stdout = String::from_utf8_lossy(&out.stdout);
         for needle in [
             "# Plan — foo",
-            "| 1 | done | none | plan | the read |  |  |",
+            "| 1 | done | none | plan | the read |  |",
             "## Phase 1 (complete) [unreviewed]",
             "review: none",
             "stage: plan — 1/1 tasks done, 0 outstanding feedback",
@@ -7329,8 +7031,8 @@ mod e2e {
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         for needle in [
-            "| Phase | Status | Review | Stage | Deliverable | Satisfies | Prereq |".to_string(),
-            format!("| 1 | pending | green @ {short} | implement | the feature |  |  |"),
+            "| Phase | Status | Review | Stage | Deliverable | Prereq |".to_string(),
+            format!("| 1 | pending | green @ {short} | implement | the feature |  |"),
             "## Phase 1 [green]".to_string(),
             format!("review: green @ {short}"),
             "stage: implement — 1/2 tasks done, 0 outstanding feedback".to_string(),
@@ -7499,7 +7201,7 @@ mod e2e {
             "an in-place update must never reorder a phase's tasks:\n{after}"
         );
         for needle in [
-            "| 3 | pending | none | plan | Phase 3 deliverable (updated) |  |  |",
+            "| 3 | pending | none | plan | Phase 3 deliverable (updated) |  |",
             "- [ ] `foo/plan.phase-03.task-3` — P3 task 3 (updated)",
         ] {
             assert!(
@@ -7659,12 +7361,10 @@ mod e2e {
         // arm — not the review or stamp gates — is the refusal's subject.
         let mut records = load_plan(&apg_root, "foo").unwrap();
         plan_update_phase_at(
-            &apg_root,
             "foo",
             &mut records,
             1,
             Some("P1 (renamed after the resolve)"),
-            None,
             None,
             None,
         )
@@ -8717,12 +8417,10 @@ mod e2e {
         //    matches the recorded one, so verify refuses it as stale.
         let mut records = load_plan(&apg_root, "foo").unwrap();
         plan_update_phase_at(
-            &apg_root,
             "foo",
             &mut records,
             1,
             Some("P1 (edited after review)"),
-            None,
             None,
             None,
         )
@@ -9455,7 +9153,7 @@ mod e2e {
             "an edit to the middle phase must not reorder the table:\n{after}"
         );
         assert!(
-            after.contains("| 2 | pending | none | plan | D2 (edited) |  |  |"),
+            after.contains("| 2 | pending | none | plan | D2 (edited) |  |"),
             "the edited middle phase renders in place:\n{after}"
         );
 

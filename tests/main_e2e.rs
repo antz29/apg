@@ -1886,7 +1886,7 @@ mod e2e {
     /// On the MAIN checkout `apg query` — plain CSV and `--json` — serves the
     /// transient PlanPhase/Task/Feedback projections the `apg_plan` /
     /// `apg_plan_phases` / `apg_plan_tasks` readers run (plus the
-    /// Satisfies/Reviews/Gates joins those readers use), so main's own
+    /// Reviews/Gates joins those readers use), so main's own
     /// branch-local `.trans` store is readable, not refused. The contract is
     /// the edge model: a title+status record whose assignment and operation
     /// are edges joining a real Agent and Struct node, never the retired
@@ -1915,11 +1915,10 @@ mod e2e {
         }
 
         // Main's own branch-local plan store (project key = branch `main`)
-        // seeded with the plain JSONL primitive; the durable Requirement its
-        // `Satisfies` edge names is merged alongside so the reader join
-        // resolves. Each task carries title+status alone and its
-        // assignment/operation are the SCHEMA.md task edges.
-        // `write_jsonl_and_reingest` refuses on main by design.
+        // seeded with the plain JSONL primitive and projected. Each task
+        // carries title+status alone and its assignment/operation are the
+        // SCHEMA.md task edges. `write_jsonl_and_reingest` refuses on main by
+        // design.
         let plan = vec![
             schema::Record::PlanPhase {
                 fqn: "main/plan.phase-01".to_string(),
@@ -1929,10 +1928,6 @@ mod e2e {
                 status: "pending".to_string(),
                 review_status: None,
                 reviewed_revision: None,
-            },
-            schema::Record::Satisfies {
-                from: "main/plan.phase-01".to_string(),
-                to: "requirements.requirement.timer".to_string(),
             },
             // A second phase gated by the first, so the Gates projection
             // `apg_plan_phases` reads for cycle detection has real rows — the
@@ -1982,16 +1977,7 @@ mod e2e {
             },
         ];
         specs::write_jsonl(&specs::plan_jsonl_path(&apg_root, "main"), &plan).unwrap();
-        let mut records = plan;
-        records.push(schema::Record::Requirement {
-            fqn: "requirements.requirement.timer".to_string(),
-            id: "R1".to_string(),
-            title: "timer".to_string(),
-            body: String::new(),
-            feature: String::new(),
-            properties: layers::NodeProperties::default(),
-        });
-        artifacts::reingest_layers(&apg_root, &BTreeSet::new(), &records).unwrap();
+        artifacts::reingest_layers(&apg_root, &BTreeSet::new(), &plan).unwrap();
 
         // The readers' own projection shapes.
         let gates_query = "MATCH (a:PlanPhase)-[:Gates]->(b:PlanPhase) WHERE a.fqn STARTS WITH 'main/plan.phase-' RETURN a.fqn, b.fqn";
@@ -2016,10 +2002,6 @@ mod e2e {
             (
                 "MATCH (f:Feedback)-[:Reviews]->(n) RETURN f.fqn, f.status, f.disposition, n.fqn",
                 "main/feedback-1,open,,main/plan.phase-01.task-1",
-            ),
-            (
-                "MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) RETURN pp.fqn, r.fqn",
-                "main/plan.phase-01,requirements.requirement.timer",
             ),
             (gates_query, "main/plan.phase-01,main/plan.phase-02"),
         ];
@@ -16987,7 +16969,7 @@ mod e2e {
     /// The per-worktree split plan store is the one plan a scan re-ingests: a
     /// plan authored through the real CLI (so the store's bucketing is the
     /// writer's own) lands in the branch graph with its phase order, task
-    /// statuses and the Satisfies/Gates/assigned-to/implements/operation edges —
+    /// statuses and the Gates/assigned-to/implements/operation edges —
     /// exactly the rows `apg_plan_phases` and `apg_plan_tasks` query, so the
     /// suite's listings project the split store with statuses. A status
     /// transition moves `progress.jsonl` alone and, re-ingested, changes only
@@ -17000,13 +16982,10 @@ mod e2e {
         let (repo, wt, wt_apg) = testutil::project_with_db("plan-reingest");
         register_fixture_projects(&repo, "foo");
 
-        // The spec entities the phase's Satisfies and the task's Implements edge
-        // name: a requirement and a component, written through the layer store
-        // while the branch DB is still fresh.
-        let mut requirement = testutil::node("requirements", "requirement", "reingest-req");
-        requirement.body = "the requirement the phase satisfies".to_string();
+        // The spec entity the task's Implements edge names: a component,
+        // written through the layer store while the branch DB is still fresh.
         let component = testutil::node("solution", "component", "reingest-cmp");
-        layers::write_project(&wt_apg, &[requirement, component], &[]).unwrap();
+        layers::write_project(&wt_apg, &[component], &[]).unwrap();
 
         // The branch graph's Agent roster the task's `--assigned-to` resolves
         // against: an Agent record in the scanned payload (the agent frontend's
@@ -17061,8 +17040,6 @@ mod e2e {
                 "D1",
                 "--prereq",
                 "2",
-                "--satisfies",
-                "reingest-req",
             ]),
             "add phase 1",
         );
@@ -17158,10 +17135,6 @@ mod e2e {
                 "foo/plan.phase-01,foo/plan.phase-01.task-1,T1,done".to_string(),
                 "foo/plan.phase-01,foo/plan.phase-01.task-2,T2,planned".to_string(),
             ]
-        );
-        assert_eq!(
-            rows("MATCH (pp:PlanPhase)-[:Satisfies]->(r:Requirement) RETURN pp.fqn, r.fqn"),
-            vec!["foo/plan.phase-01,requirements.requirement.reingest-req".to_string()]
         );
         assert_eq!(
             rows("MATCH (a:PlanPhase)-[:Gates]->(b:PlanPhase) RETURN a.fqn, b.fqn"),

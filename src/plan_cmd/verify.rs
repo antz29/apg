@@ -1,6 +1,6 @@
 //! The `apg plan verify` coherence gate: planned-node realization, resolved
 //! feedback, and change-set durable-spec delta coverage (the merge-base
-//! `implemented-by` delta plus the requirement-Satisfies gate).
+//! `implemented-by` delta).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -29,10 +29,9 @@ use super::{load_plan, project_apg_root, require_apg_root};
 ///   `plan-coverage-scoped-to-change-set-delta`): scoped to the branch's
 ///   merge-base delta against the repo's default branch, every `implemented-by`
 ///   claim the delta adds, re-points, or removes has its code FQN touched by a
-///   plan task, every requirement the delta adds or changes is
-///   `Satisfies`'d by a plan phase, and a plan task's `deletes` of code a
-///   SURVIVING `implemented-by` claim still names reconciles or repoints that
-///   claim in the same change-set (requirement
+///   plan task, and a plan task's `deletes` of code a SURVIVING
+///   `implemented-by` claim still names reconciles or repoints that claim in
+///   the same change-set (requirement
 ///   `claimed-code-is-reconciled-before-removal`) ([`coverage_check`]);
 /// - the human gate has passed (the navigator's summary; outside the CLI).
 ///
@@ -178,8 +177,8 @@ pub(crate) fn planned_modify_licensing_gaps(records: &[Record]) -> Vec<String> {
 /// recorded `reviewed_revision` equals the revision recomputed now by the same
 /// pure [`crate::plan_cmd::status::phase_review_revision`] helper `apg plan
 /// review` records with — so a phase never reviewed is `unreviewed`, and a
-/// phase mutated after its review (its title/deliverable/status, its
-/// Satisfies/Gates edges, or one of its tasks) is `stale`. The caller names
+/// phase mutated after its review (its title/deliverable/status, its `Gates`
+/// edges, or one of its tasks) is `stale`. The caller names
 /// every blocked phase.
 pub(crate) fn green_review_gate(records: &[Record]) -> (Vec<u32>, Vec<u32>) {
     let mut unreviewed: Vec<u32> = Vec::new();
@@ -269,7 +268,7 @@ pub(crate) fn feedback_gate(
 /// reviews, unrealized planned nodes, unresolved feedback, missing or stale
 /// required stamps, unlicensed planned-node modifies, and the change-set
 /// delta's coverage gaps — uncovered `implemented-by` claims and
-/// `Satisfies`-less added-or-changed requirements).
+/// unreconciled `deletes`).
 /// Guarded: refuses outside
 /// the project context and, from one freshness snapshot, against a stale branch
 /// DB (a verdict is only meaningful against the branch's graph — R5) or a
@@ -529,9 +528,8 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     // plan-coverage-scoped-to-change-set-delta): the MERGE-BASE delta against
     // the default branch scopes the coverage decision. Every `implemented-by`
     // claim the delta adds, re-points, or removes must be touched by a plan
-    // task, every requirement the delta adds or changes must be `Satisfies`'d
-    // by a plan phase, and a `deletes` of code a SURVIVING `implemented-by`
-    // claim still names must reconcile or repoint that claim (requirement
+    // task, and a `deletes` of code a SURVIVING `implemented-by` claim still
+    // names must reconcile or repoint that claim (requirement
     // `claimed-code-is-reconciled-before-removal`) ([`coverage_check`]). The
     // delta is the one impure read (the merge-base git diff); the coverage
     // decision itself is pure — a pre-existing unchanged claim is exempt, and
@@ -543,10 +541,7 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     // already resolves, a `creates` over a planned or still-absent FQN.
     let delta = change_set_spec_delta(apg_root)?;
     let coverage = coverage_check(&records, &delta);
-    if !coverage.gaps.is_empty()
-        || !coverage.requirement_gaps.is_empty()
-        || !coverage.unreconciled_deletes.is_empty()
-    {
+    if !coverage.gaps.is_empty() || !coverage.unreconciled_deletes.is_empty() {
         let mut lines: Vec<String> = Vec::new();
         if !coverage.gaps.is_empty() {
             let (scanned, planned) = artifacts::code_universes(apg_root)?;
@@ -560,11 +555,6 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
                     g.solution, g.fqn, g.fqn
                 )
             }));
-        }
-        for req in &coverage.requirement_gaps {
-            lines.push(format!(
-                "requirement `{req}` (added or changed by this change-set) is `Satisfies`'d by no plan phase (add `--satisfies {req}` to a phase)"
-            ));
         }
         for d in &coverage.unreconciled_deletes {
             lines.push(format!(
@@ -610,9 +600,8 @@ pub struct CoverageGap {
 }
 
 /// The change-set delta coverage verdict (SPEC §5): the delta's uncovered
-/// `implemented-by` claims, its claim-less solution-node warning, its
-/// added-or-changed requirements no plan phase `Satisfies`, and the surviving
-/// claims a plan task's `deletes` leaves unreconciled (requirement
+/// `implemented-by` claims, its claim-less solution-node warning, and the
+/// surviving claims a plan task's `deletes` leaves unreconciled (requirement
 /// `claimed-code-is-reconciled-before-removal`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverageReport {
@@ -630,11 +619,6 @@ pub struct CoverageReport {
     /// task removes code the branch spec still claims. The coherence gate
     /// refuses, naming the owning solution node and the deleted code FQN.
     pub unreconciled_deletes: Vec<CoverageGap>,
-    /// The delta's ADDED-or-CHANGED requirement FQNs
-    /// (`requirements.requirement.<name>`) that NO plan phase `Satisfies` —
-    /// non-empty iff the requirement-Satisfies gate fails (the coherence gate
-    /// refuses, naming each uncovered requirement FQN).
-    pub requirement_gaps: Vec<String>,
 }
 
 /// The merge-base durable-spec delta the pure coverage decision consumes: the
@@ -645,7 +629,7 @@ pub struct CoverageReport {
 /// so the coverage decision itself stays a pure fn.
 ///
 /// The law: `requirements.requirement.plan-coverage-scoped-to-change-set-delta`
-/// (clauses 2-3, 6 and 7) and `domain.entity.plan-coverage`.
+/// (clauses 2-3 and 6) and `domain.entity.plan-coverage`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SpecDelta {
     /// The delta's ADDED or RE-POINTED `implemented-by` claims, each an
@@ -673,12 +657,6 @@ pub struct SpecDelta {
     /// `implemented-by` edge — the `no_claims` warning (law clause 6), never a
     /// blocker: with no claim there is no FQN to touch.
     pub no_claims: Vec<String>,
-    /// The delta's ADDED-or-CHANGED requirement FQNs
-    /// (`requirements.requirement.<name>`) the requirement-Satisfies gate
-    /// checks against the phase `Satisfies` set (law clause 7): a requirement
-    /// the delta adds or changes must be `Satisfies`'d by at least one plan
-    /// phase, the refusal naming the requirement FQN.
-    pub changed_requirements: Vec<String>,
 }
 
 /// Compute the **merge-base durable-spec delta** the coverage decision scopes
@@ -705,19 +683,16 @@ pub struct SpecDelta {
 ///   unless the change-set reconciles or repoints the claim (requirement
 ///   `claimed-code-is-reconciled-before-removal`);
 /// - [`SpecDelta::no_claims`] — solution nodes the delta adds or changes that
-///   declare NO `implemented-by` edge (clause 6); and
-/// - [`SpecDelta::changed_requirements`] — requirement FQNs the delta adds or
-///   changes (clause 7's requirement-Satisfies gate input).
+///   declare NO `implemented-by` edge (clause 6).
 ///
 /// **Degenerate fail-safe (clause 5):** when no default branch resolves, the
 /// default ref or the branch tip is unavailable, or the merge-base tree
 /// carries no parseable durable spec (`<layout>/layers/**/*.json` is absent or
 /// empty), the WHOLE branch spec is the delta — every branch claim is added,
-/// every branch requirement changed, every claim-less branch solution node a
-/// `no_claims` entry. It never returns a silently-empty delta, which would
-/// silently pass coverage: an empty base collapses to the same code path as a
-/// branch diffed against nothing. Every vector is sorted (claims by
-/// `(solution, code)`; `no_claims`/`changed_requirements` plain), so the
+/// every claim-less branch solution node a `no_claims` entry. It never returns
+/// a silently-empty delta, which would silently pass coverage: an empty base
+/// collapses to the same code path as a branch diffed against nothing. Every
+/// vector is sorted (claims by `(solution, code)`; `no_claims` plain), so the
 /// verdict and tests are deterministic.
 pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
     let identity = crate::git::repo_identity(apg_root)?;
@@ -792,8 +767,6 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
         n.layer == "solution"
             && matches!(n.node_type.as_str(), "system" | "container" | "component")
     };
-    let is_requirement =
-        |n: &crate::layers::NodeFile| n.layer == "requirements" && n.node_type == "requirement";
     let claims = |n: &crate::layers::NodeFile| -> BTreeSet<String> {
         n.out
             .iter()
@@ -804,7 +777,6 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
 
     let base = base_nodes.as_deref().unwrap_or(&[]);
     let mut base_solutions: BTreeMap<String, &crate::layers::NodeFile> = BTreeMap::new();
-    let mut base_requirements: BTreeMap<String, &crate::layers::NodeFile> = BTreeMap::new();
     for n in base {
         if is_solution(n) {
             base_solutions.insert(
@@ -812,25 +784,12 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
                 n,
             );
         }
-        if is_requirement(n) {
-            base_requirements.insert(
-                crate::layers::fqn(crate::layers::Layer::Requirements, &n.node_type, &n.name),
-                n,
-            );
-        }
     }
     let mut branch_solutions: BTreeMap<String, &crate::layers::NodeFile> = BTreeMap::new();
-    let mut branch_requirements: BTreeMap<String, &crate::layers::NodeFile> = BTreeMap::new();
     for n in &branch_nodes {
         if is_solution(n) {
             branch_solutions.insert(
                 crate::layers::fqn(crate::layers::Layer::Solution, &n.node_type, &n.name),
-                n,
-            );
-        }
-        if is_requirement(n) {
-            branch_requirements.insert(
-                crate::layers::fqn(crate::layers::Layer::Requirements, &n.node_type, &n.name),
                 n,
             );
         }
@@ -839,11 +798,10 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
     let mut added_claims: BTreeSet<(String, String)> = BTreeSet::new();
     let mut removed_claims: BTreeSet<(String, String)> = BTreeSet::new();
     let mut no_claims: BTreeSet<String> = BTreeSet::new();
-    let mut changed_requirements: BTreeSet<String> = BTreeSet::new();
 
     // Set-difference each solution node's claims across the base. An empty
-    // base (the degenerate case) makes every branch target an added claim and
-    // every branch requirement changed — the whole-branch delta.
+    // base (the degenerate case) makes every branch target an added claim —
+    // the whole-branch delta.
     let all_solutions: BTreeSet<&String> = base_solutions
         .keys()
         .chain(branch_solutions.keys())
@@ -879,18 +837,6 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
         }
     }
 
-    // Requirement-Satisfies gate input (clause 7): requirements the delta added
-    // or changed (their node file differs at — or is absent from — the base).
-    for (requirement, node) in &branch_requirements {
-        let changed = base_requirements
-            .get(requirement)
-            .copied()
-            .is_none_or(|b| b != *node);
-        if changed {
-            changed_requirements.insert(requirement.clone());
-        }
-    }
-
     // The branch spec's SURVIVING claims (the deletion-drift arm's input): every
     // `implemented-by` target still declared at the branch tip. A plan task's
     // `deletes` of one of these is drift unless the same change-set reconciles
@@ -907,7 +853,6 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
         removed_claims: removed_claims.into_iter().collect(),
         surviving_claims: surviving_claims.into_iter().collect(),
         no_claims: no_claims.into_iter().collect(),
-        changed_requirements: changed_requirements.into_iter().collect(),
     })
 }
 
@@ -933,13 +878,7 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
 ///    —implemented-by→ code spine — ONLY the merge-base delta's claims widen
 ///    scope; an unchanged pre-existing claim is exempt.
 ///
-/// 2. **Requirement-Satisfies gate** — every requirement the delta adds or
-///    changes must be `Satisfies`'d by at least one plan phase (the phase
-///    `Satisfies` set is read from the plan records' `Record::Satisfies -> to`
-///    edges). An uncovered requirement is a
-///    [`CoverageReport::requirement_gaps`] entry, named by its FQN.
-///
-/// 3. **Deletion drift** (requirement
+/// 2. **Deletion drift** (requirement
 ///    `claimed-code-is-reconciled-before-removal`) — a plan task's `deletes`
 ///    of a code FQN that a SURVIVING `implemented-by` claim still names (the
 ///    branch spec claims code the change-set removes) must reconcile or repoint
@@ -996,16 +935,6 @@ pub fn coverage_check(records: &[Record], delta: &SpecDelta) -> CoverageReport {
         }
     }
 
-    // The requirement-Satisfies gate set: every requirement a phase
-    // `Satisfies` (`Record::Satisfies -> to`).
-    let satisfied: BTreeSet<&str> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::Satisfies { to, .. } => Some(to.as_str()),
-            _ => None,
-        })
-        .collect();
-
     // Arm (a): every changed/new/removed implemented-by claim's code FQN must
     // be touched by a plan task. A re-pointed edge contributes BOTH its old
     // (removed_claims) and new (added_claims) FQN.
@@ -1022,18 +951,7 @@ pub fn coverage_check(records: &[Record], delta: &SpecDelta) -> CoverageReport {
     gaps.sort_by(|a, b| (&a.solution, &a.fqn).cmp(&(&b.solution, &b.fqn)));
     gaps.dedup();
 
-    // Arm (b): every delta-added-or-changed requirement must be Satisfies'd by
-    // a phase; the refusal names the uncovered requirement FQN.
-    let mut requirement_gaps: Vec<String> = delta
-        .changed_requirements
-        .iter()
-        .filter(|req| !satisfied.contains(req.as_str()))
-        .cloned()
-        .collect();
-    requirement_gaps.sort();
-    requirement_gaps.dedup();
-
-    // Arm (c): deletion drift (requirement
+    // Arm (b): deletion drift (requirement
     // `claimed-code-is-reconciled-before-removal`). Collect every code FQN a
     // plan task `deletes` (by language-agnostic identity), then flag each
     // SURVIVING implemented-by claim that still names one: the change-set
@@ -1069,26 +987,6 @@ pub fn coverage_check(records: &[Record], delta: &SpecDelta) -> CoverageReport {
     CoverageReport {
         gaps,
         no_claims,
-        requirement_gaps,
         unreconciled_deletes,
     }
-}
-
-/// Whether the layers store has a requirement with this FQN
-/// (`requirements.requirement.<name>` — one node file per requirement under
-/// `apg/layers/requirements/requirement/`, no project prefix; the legacy spec
-/// JSONL is gone).
-pub(crate) fn spec_has_requirement(
-    apg_root: &Path,
-    _project: &str,
-    req_fqn: &str,
-) -> anyhow::Result<bool> {
-    Ok(crate::layers::read_existing_nodes(apg_root)?
-        .iter()
-        .any(|n| {
-            n.layer == "requirements"
-                && n.node_type == "requirement"
-                && crate::layers::fqn(crate::layers::Layer::Requirements, &n.node_type, &n.name)
-                    == req_fqn
-        }))
 }

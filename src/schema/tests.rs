@@ -191,7 +191,6 @@ mod unit {
             r#"{"type":"details","from":"foo/note-1","to":"foo/spec"}"#,
             r#"{"type":"reviews","from":"foo/feedback-1","to":"foo/spec.R1"}"#,
             r#"{"type":"gates","from":"foo/plan.phase-02","to":"foo/plan.phase-01"}"#,
-            r#"{"type":"satisfies","from":"foo/plan.phase-01","to":"foo/spec.R1"}"#,
         ];
         for l in lines {
             let _ = parse(l);
@@ -199,7 +198,6 @@ mod unit {
         assert!(
             matches!(parse(lines[3]), Record::Gates { from, to } if from == "foo/plan.phase-02" && to == "foo/plan.phase-01")
         );
-        assert!(matches!(parse(lines[4]), Record::Satisfies { to, .. } if to == "foo/spec.R1"));
     }
 
     #[test]

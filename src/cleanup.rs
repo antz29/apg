@@ -91,7 +91,6 @@ pub fn cleanup(graph: &mut Graph, opts: &CleanupOptions) -> CleanupReport {
         &mut graph.details,
         &mut graph.reviews,
         &mut graph.gates,
-        &mut graph.satisfies,
         &mut graph.driven_by,
         &mut graph.represents,
         &mut graph.spec_implemented_by,

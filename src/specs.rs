@@ -106,14 +106,16 @@ pub fn transient_feedback_path(apg_root: &Path, project: &str, tier: Layer) -> P
 }
 
 /// The plan-store record `type` tags a plan-store JSONL reader skips by name on
-/// read — a kind the [`Record`] enum no longer carries. Only `"plan"` is listed:
-/// a plan-store kind the enum still understands is never skipped, and the
-/// `satisfies` kind joins this const only in the commit that removes
-/// `Record::Satisfies` (plan.phase-04.task-36). This list is plan-store-only:
-/// the scanner spool (one strict `serde_json::from_str::<Record>` per frontend
-/// line) and the durable `apg/layers/**` node tree keep their own strict
-/// readers, so an unknown *frontend* record type still fails loudly.
-const RETIRED_PLAN_RECORD_TYPES: &[&str] = &["plan"];
+/// read, never deserializing them: `"plan"`, the plan-level record the
+/// implicit-plan model retired, and `"satisfies"`, the retired plan phase →
+/// requirement bridge — so an older binary's `satisfies` line is skipped by
+/// name and a predecessor-written plan store degrades to skipped-by-name on
+/// read with no migration. A plan-store kind the reader still understands is
+/// never listed. This list is plan-store-only: the scanner spool (one strict
+/// `serde_json::from_str::<Record>` per frontend line) and the durable
+/// `apg/layers/**` node tree keep their own strict readers, so an unknown
+/// *frontend* record type still fails loudly.
+const RETIRED_PLAN_RECORD_TYPES: &[&str] = &["plan", "satisfies"];
 
 /// Parses one trimmed, non-empty raw JSONL line into `T`, or `None` when the
 /// line's `type` names a retired plan-store kind ([`RETIRED_PLAN_RECORD_TYPES`]).
@@ -141,7 +143,7 @@ pub(crate) fn parse_jsonl_line<T: serde::de::DeserializeOwned>(
 /// Parses one JSONL file into records of `T` — `Record` for the plan/spec
 /// streams, any `DeserializeOwned` type for a typed sidecar file. Empty lines
 /// are skipped, and so is any line whose `type` names a retired plan-store
-/// record kind (`RETIRED_PLAN_RECORD_TYPES`, `"plan"` alone), so a
+/// record kind (`RETIRED_PLAN_RECORD_TYPES` — `"plan"` and `"satisfies"`), so a
 /// predecessor-written plan store degrades to skipped-by-name on read with no
 /// migration. Every other line is deserialized strictly, and a malformed record
 /// still fails loudly with its file and 1-based line number (never silently
