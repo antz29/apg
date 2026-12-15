@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "int-pin-passes-empty-deletes",
+  "body": "The int pin passes empty `deletes`, so `validate_change_over`'s delete-path identity derivation (`identity_from_path`) is not exercised there; the delete path is covered by the `write_project` e2e tests. Upgrade by adding a delete-plus-write case to the int pin if a change-set starts relying on delete-plus-write pairings being refused.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.tests.int.validate_change_over_refuses_a_dangling_authored_calls_pair",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

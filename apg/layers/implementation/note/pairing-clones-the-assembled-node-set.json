@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "pairing-clones-the-assembled-node-set",
+  "body": "`validate_change_over` runs `check_edge_pairing` over an owned clone of the assembled node set (`Vec<NodeFile>`), because the check takes a slice while the assembled map holds `&NodeFile` references; the copy is an O(store) in-memory copy on top of the existing base clone. Upgrade by borrowing the assembled set into a slice, under a task that declares the change, if node-store sizes make `validate_change_over` hot.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.validate_change_over",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

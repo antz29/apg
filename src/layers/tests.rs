@@ -2798,3 +2798,68 @@ mod unit {
         );
     }
 }
+
+mod int {
+    use super::*;
+
+    /// The write funnel itself — not only [`check_edge_pairing`] in isolation —
+    /// refuses an assembled post-mutation set whose authored `calls` out half
+    /// names a target no node file supplies. A `contains` target would be caught
+    /// earlier by the acyclicity rule, so the reproducer is a `calls` pair; the
+    /// refusal must be the pairing one, before anything is written and
+    /// committed.
+    #[test]
+    fn validate_change_over_refuses_a_dangling_authored_calls_pair() {
+        let base = vec![node("domain", "actor", "clerk")];
+        // The same actor, now calling a service no node file supplies.
+        let mut dangling = node("domain", "actor", "clerk");
+        dangling.out.push(out_edge("calls", "domain.service.ghost"));
+        let none = BTreeSet::new();
+
+        let msg = validate_change_over(
+            std::path::Path::new(""),
+            &base,
+            &[dangling],
+            &[],
+            &none,
+            &none,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            msg.contains(
+                "the target is an authored node but no node file supplies it (dangling authored reference)"
+            ),
+            "{msg}"
+        );
+        assert!(msg.contains("domain.service.ghost"), "{msg}");
+        assert!(msg.contains("calls"), "{msg}");
+    }
+
+    /// The same funnel admits the paired counterpart: the actor's `calls` out
+    /// half beside the service's matching in half — so the refusal above is the
+    /// dangling target, not the funnel refusing every `calls` change.
+    #[test]
+    fn validate_change_over_admits_a_fully_paired_calls_change() {
+        let mut actor = node("domain", "actor", "clerk");
+        actor.out.push(out_edge("calls", "domain.service.checkout"));
+        let mut service = node("domain", "service", "checkout");
+        service
+            .in_edges
+            .push(in_edge("calls", "domain.actor.clerk"));
+        let none = BTreeSet::new();
+
+        assert!(
+            validate_change_over(
+                std::path::Path::new(""),
+                &[],
+                &[actor, service],
+                &[],
+                &none,
+                &none
+            )
+            .is_ok()
+        );
+    }
+}

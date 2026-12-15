@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "e2e-pin-covers-calls-and-requires-kinds-only",
+  "body": "The e2e pin exercises the `calls` (the defect reproducer) and `requires` (the acceptance wording) shapes only; every other authored kind reaches the same `check_edge_pairing` refusal through the one `edge_add_change` funnel. Upgrade by adding per-kind cases if a future path stops funnelling source-only writes through that funnel.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.node_cmd_e2e.e2e.edge_add_to_an_absent_authored_target_refuses_and_the_next_write_needs_no_scan",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

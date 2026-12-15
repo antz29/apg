@@ -765,6 +765,214 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// The defect this pin exists for: `apg edge add calls <existing service>
+    /// <absent authored service>` — a target that parses as an authored FQN but
+    /// no node file supplies — is refused by the pre-write funnel's pairing
+    /// check, never left for ingest to catch after the half has committed.
+    /// Nothing is written, no commit lands (HEAD unmoved), the node-file store
+    /// stays unchanged and its halves keep pairing cleanly, and the branch graph
+    /// still reads fresh — so a following valid `apg edge add` between two
+    /// existing authored nodes succeeds with NO scan in between.
+    ///
+    /// A dangling `contains` target is refused earlier by the acyclicity rule,
+    /// so the reproducer is a `calls` pair: the pairing rule is the first
+    /// refusal the change can meet. The backlog item's acceptance wording —
+    /// `apg edge add requires <existing user> <nonexistent requirement>` — is
+    /// held to the same refusal.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn edge_add_to_an_absent_authored_target_refuses_and_the_next_write_needs_no_scan() {
+        let (wt_apg, repo, wt) = mutation_fixture("edge-add-dangling");
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // The store both refusals resolve against: a User requiring a
+        // Requirement (the acceptance wording's `<existing user>`) and the two
+        // endpoint Services of the following valid mutation. One durable write,
+        // committed and re-anchored, so the graph is fresh.
+        let mut user = node("requirements", "user", "u");
+        user.out.push(testutil::out_edge(
+            "requires",
+            "requirements.requirement.r1",
+        ));
+        let mut req = node("requirements", "requirement", "r1");
+        req.in_edges
+            .push(testutil::in_edge("requires", "requirements.user.u"));
+        layers::write_project(
+            &wt_apg,
+            &[
+                user,
+                req,
+                node("domain", "service", "svc-a"),
+                node("domain", "service", "svc-b"),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            apg::git::is_fresh(&wt_apg),
+            "the seeded store must leave the branch graph fresh"
+        );
+
+        let before_store = layers::read_existing_nodes(&wt_apg).unwrap();
+        let before_commits = testutil::commit_count(&wt);
+        let before_head = git2::Repository::open(&wt)
+            .unwrap()
+            .head()
+            .unwrap()
+            .target();
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+        let assert_pairing_refusal = |out: &std::process::Output, target: &str| {
+            assert!(
+                !out.status.success(),
+                "an edge add to an absent authored target must refuse"
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains(
+                    "the target is an authored node but no node file supplies it (dangling authored reference)"
+                ),
+                "the refusal must be the pre-write pairing one: {err}"
+            );
+            assert!(err.contains(target), "{err}");
+        };
+
+        // The dangling `calls` half: `svc-a` exists, `ghost` does not.
+        assert_pairing_refusal(
+            &run(&[
+                "edge",
+                "add",
+                "calls",
+                "domain.service.svc-a",
+                "domain.service.ghost",
+            ]),
+            "domain.service.ghost",
+        );
+
+        // The acceptance wording, same funnel: an existing User's `requires`
+        // edge to a nonexistent Requirement refuses identically.
+        assert_pairing_refusal(
+            &run(&[
+                "edge",
+                "add",
+                "requires",
+                "requirements.user.u",
+                "requirements.requirement.ghost",
+            ]),
+            "requirements.requirement.ghost",
+        );
+
+        // HEAD unmoved and the store unchanged: each refusal precedes the
+        // durable write, its one commit and the projection.
+        assert_eq!(
+            git2::Repository::open(&wt)
+                .unwrap()
+                .head()
+                .unwrap()
+                .target(),
+            before_head,
+            "a refused edge add must leave HEAD unmoved"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            before_commits,
+            "a refused edge add must not create a commit"
+        );
+        assert_eq!(
+            layers::read_existing_nodes(&wt_apg).unwrap(),
+            before_store,
+            "a refused edge add must leave the node-file store unchanged"
+        );
+        assert!(
+            !layers::node_file_path(&wt_apg, Layer::Domain, "service", "ghost").exists()
+                && !layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "ghost")
+                    .exists(),
+            "a refused edge add must not write the absent endpoint's file"
+        );
+        let svc_a = layers::read_node_file(&wt_apg, Layer::Domain, "service", "svc-a").unwrap();
+        assert!(
+            svc_a.out.is_empty(),
+            "a refused edge add must not land the source's out half"
+        );
+        let user = layers::read_node_file(&wt_apg, Layer::Requirements, "user", "u").unwrap();
+        assert_eq!(
+            user.out.len(),
+            1,
+            "a refused edge add must not land the source's out half"
+        );
+        layers::check_edge_pairing(&layers::read_existing_nodes(&wt_apg).unwrap()).unwrap();
+
+        // The refusals touched no derived state either: the branch graph still
+        // reads fresh, not stale.
+        assert!(
+            apg::git::is_fresh(&wt_apg),
+            "a refused edge add must leave the branch graph fresh"
+        );
+
+        // A following valid mutation — the same `calls` kind between two
+        // existing authored nodes — lands with no scan in between.
+        let added = run(&[
+            "edge",
+            "add",
+            "calls",
+            "domain.service.svc-a",
+            "domain.service.svc-b",
+        ]);
+        assert!(
+            added.status.success(),
+            "the valid mutation must succeed: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&added.stdout).trim(),
+            "Added edge calls domain.service.svc-a -> domain.service.svc-b"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            before_commits + 1,
+            "the valid mutation must land exactly one commit"
+        );
+
+        // Both halves are durable, and the write's own projection reached the
+        // branch DB — the edge is queryable without any scan.
+        let svc_a = layers::read_node_file(&wt_apg, Layer::Domain, "service", "svc-a").unwrap();
+        assert!(
+            svc_a
+                .out
+                .iter()
+                .any(|e| e.kind == "calls" && e.target == "domain.service.svc-b"),
+            "the valid add's out half must be durable"
+        );
+        let svc_b = layers::read_node_file(&wt_apg, Layer::Domain, "service", "svc-b").unwrap();
+        assert!(
+            svc_b
+                .in_edges
+                .iter()
+                .any(|e| e.kind == "calls" && e.source == "domain.service.svc-a"),
+            "the valid add's matching in half must be durable"
+        );
+        let db = ArtifactDb::open(&wt_apg).unwrap();
+        let calls = db
+        .q("MATCH (a:Service {fqn: 'domain.service.svc-a'})-[:Calls]->(b:Service {fqn: 'domain.service.svc-b'}) RETURN count(*)")
+        .unwrap();
+        assert_eq!(
+            calls.lines().last().map(str::trim),
+            Some("1"),
+            "the projected Calls edge must be in the branch DB with no scan: {calls}"
+        );
+        drop(db);
+        assert!(
+            apg::git::is_fresh(&wt_apg),
+            "the valid mutation must re-anchor the scan so the graph stays fresh"
+        );
+
+        testutil::remove(&repo);
+    }
+
     /// Reads see the node files: `read_existing_nodes` returns every written
     /// node; `read_node_file`/`node_file_path` resolve the identity.
     #[test]

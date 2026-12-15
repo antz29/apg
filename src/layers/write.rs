@@ -22,7 +22,9 @@ use super::catalog::{LAYERS_DIR, LAYERS_TREE, Layer, StoragePolicy, TRANS_DIR};
 use super::code_refs::validate_code_refs;
 use super::node_file::{NodeFile, fqn};
 use super::tree::ingest_nodes;
-use super::validate::{eval_constraint, parse_fqn, valid_name, validate_edges, validate_node};
+use super::validate::{
+    check_edge_pairing, eval_constraint, parse_fqn, valid_name, validate_edges, validate_node,
+};
 use super::{layer_of, validate_assembled_rules};
 
 // ---------------------------------------------------------------------------
@@ -48,10 +50,12 @@ use super::{layer_of, validate_assembled_rules};
 /// - two `writes` entries colliding on the same path/FQN are refused.
 ///
 /// The FULL semantic validation — [`validate_node`] uniqueness against the
-/// whole store, [`check_edge_pairing`](super::validate::check_edge_pairing),
-/// the edge matrix ([`validate_edges`]) —
-/// is the caller's job: `write_project` runs validate_node/
-/// validate_edges before this, and `ingest_tree` runs pairing.
+/// whole store, [`validate_edges`]' edge matrix, and
+/// [`check_edge_pairing`](super::validate::check_edge_pairing) over the
+/// assembled post-mutation node set —
+/// is the caller's job: `write_project` runs all three through
+/// [`validate_change_over`] before this, and the ingest-side pairing check
+/// stays the whole-store structural backstop.
 ///
 /// Atomicity: for every path, the pre-existing bytes are recorded
 /// (`None` when the file did not exist) BEFORE any write; then all files are
@@ -199,15 +203,17 @@ pub fn validate_change(
 /// — no second handle is opened and `apg/.trans/graph.jsonl` is never read. Every
 /// check is otherwise identical to [`validate_change`] — per-node uniqueness,
 /// the out-edge matrix ([`validate_edges`]), the assembled §4 rules
-/// ([`validate_assembled_rules`]), the `implemented-by` code-ref drift check
+/// ([`validate_assembled_rules`]), in/out edge pairing over the assembled set
+/// ([`check_edge_pairing`](super::validate::check_edge_pairing)), the
+/// `implemented-by` code-ref drift check
 /// ([`validate_code_refs`]), and the constraint structure rules
 /// ([`eval_constraint`]) — so a change validates against the base the caller
 /// supplies: an edge to a node the same change adds
 /// is accepted rather than rejected because it is absent on disk. Edge pairing
-/// is NOT checked here: it is enforced over the whole node store at ingest
-/// ([`check_edge_pairing`](super::validate::check_edge_pairing)), so an edge
-/// whose matching half lands in a later
-/// mutation is admitted. Pure read — no write.
+/// is checked here over the assembled post-mutation set, so an edge whose
+/// authored counterpart no node file supplies is refused before anything is
+/// written and committed; the ingest-side pairing check stays the whole-store
+/// structural backstop. Pure read — no write.
 pub fn validate_change_over(
     apg_root: &Path,
     base: &[NodeFile],
@@ -270,6 +276,15 @@ pub fn validate_change_over(
     for n in writes {
         assembled.insert(fqn(layer_of(&n.layer), &n.node_type, &n.name), n);
     }
+
+    // SPEC §4.1 in/out edge pairing over the assembled post-mutation set: an
+    // out/in edge whose authored counterpart no node file supplies is refused
+    // BEFORE the write and its one commit, so a bad mutation never lands a
+    // dangling half (the ingest-side check stays the whole-store backstop).
+    // `check_edge_pairing` takes an owned slice; the assembled values are
+    // borrowed.
+    let assembled_nodes: Vec<NodeFile> = assembled.values().map(|n| (*n).clone()).collect();
+    check_edge_pairing(&assembled_nodes)?;
 
     // SPEC §4 property rules over the assembled set: `contains` trees acyclic,
     // and publishes/subscribes targets are Entity (kind: event).
