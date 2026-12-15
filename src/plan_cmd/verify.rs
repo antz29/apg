@@ -21,9 +21,6 @@ use super::{load_plan, project_apg_root, require_apg_root};
 ///
 /// - every planned Implementation node is realized in the code graph (a
 ///   planned node with no real code at its FQN blocks verify);
-/// - every phase carries a green review whose recorded revision equals the
-///   phase's current content revision (a never-reviewed phase, or one edited
-///   after its review, blocks verify — [`green_review_gate`]);
 /// - every phase and the whole-plan review are green (all `Feedback` resolved);
 /// - change-set durable-spec delta coverage holds (SPEC §5, requirement
 ///   `plan-coverage-scoped-to-change-set-delta`): scoped to the branch's
@@ -170,44 +167,6 @@ pub(crate) fn planned_modify_licensing_gaps(records: &[Record]) -> Vec<String> {
     gaps
 }
 
-/// The green-review gate's verdict over the transient plan records, pure — no
-/// I/O: `(unreviewed, stale)` phase numbers, each sorted and deduplicated.
-///
-/// Every `Record::PlanPhase` must carry `review_status == Some("green")` whose
-/// recorded `reviewed_revision` equals the revision recomputed now by the same
-/// pure [`crate::plan_cmd::status::phase_review_revision`] helper `apg plan
-/// review` records with — so a phase never reviewed is `unreviewed`, and a
-/// phase mutated after its review (its title/deliverable/status, its `Gates`
-/// edges, or one of its tasks) is `stale`. The caller names
-/// every blocked phase.
-pub(crate) fn green_review_gate(records: &[Record]) -> (Vec<u32>, Vec<u32>) {
-    let mut unreviewed: Vec<u32> = Vec::new();
-    let mut stale: Vec<u32> = Vec::new();
-    for r in records {
-        let Record::PlanPhase {
-            number,
-            review_status,
-            reviewed_revision,
-            ..
-        } = r
-        else {
-            continue;
-        };
-        if review_status.as_deref() != Some("green") {
-            unreviewed.push(*number);
-        } else if reviewed_revision.as_deref()
-            != Some(crate::plan_cmd::status::phase_review_revision(records, *number).as_str())
-        {
-            stale.push(*number);
-        }
-    }
-    unreviewed.sort_unstable();
-    unreviewed.dedup();
-    stale.sort_unstable();
-    stale.dedup();
-    (unreviewed, stale)
-}
-
 /// The sha-aware feedback verdict over the project's feedback items, pure — no
 /// database, event log or git: the caller supplies the folded and mirror
 /// statuses plus each judged item's recomputed target sha. Returns the blocking
@@ -264,14 +223,15 @@ pub(crate) fn feedback_gate(
 }
 
 /// Core of `plan verify` — the coherence gate. Returns the merge handoff
-/// message on green, or errors listing every blocker (unreviewed or stale phase
-/// reviews, unrealized planned nodes, unresolved feedback, missing or stale
-/// required stamps, unlicensed planned-node modifies, and the change-set
-/// delta's coverage gaps — uncovered `implemented-by` claims and
-/// unreconciled `deletes`). On green it also reports each phase's derived
-/// [`crate::plan_cmd::status::phase_completion`] verdict, judged against this
-/// gate's sha-aware blocking set, so the same predicate every other plan
-/// surface reports is visible in the verify summary.
+/// message on green, or errors listing every blocker (unrealized planned nodes,
+/// unresolved feedback, missing or stale required stamps, unlicensed
+/// planned-node modifies, and the change-set delta's coverage gaps — uncovered
+/// `implemented-by` claims and unreconciled `deletes`). On green it also reports
+/// each phase's derived [`crate::plan_cmd::status::phase_completion`] verdict,
+/// judged against this gate's sha-aware blocking set and the same
+/// `review:implementation-phase-<n>` stamp evidence the render and the scan
+/// column fold, so the same predicate every other plan surface reports is
+/// visible in the verify summary.
 /// Guarded: refuses outside
 /// the project context and, from one freshness snapshot, against a stale branch
 /// DB (a verdict is only meaningful against the branch's graph — R5) or a
@@ -325,34 +285,6 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
         | crate::git::FreshnessSnapshot::NotApplicable { .. } => {}
     }
     let records = load_plan(apg_root, project)?;
-
-    // 0. Every phase carries a green review at its CURRENT content revision.
-    // `apg plan review` records the revision from the pure
-    // `phase_review_revision` helper; recomputing it here with the same helper
-    // catches a phase edited after its review (its recorded revision no longer
-    // matches) and a phase never reviewed blocks outright. Early: it needs only
-    // the transient plan records, so a blocked plan never opens the branch DB.
-    // Every blocked phase is named.
-    let (unreviewed, stale) = green_review_gate(&records);
-    if !unreviewed.is_empty() || !stale.is_empty() {
-        let list = |ns: &[u32]| ns.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-        let mut parts: Vec<String> = Vec::new();
-        if !unreviewed.is_empty() {
-            parts.push(if unreviewed.len() == 1 {
-                format!("phase {} has no green review", unreviewed[0])
-            } else {
-                format!("phases {} have no green review", list(&unreviewed))
-            });
-        }
-        if !stale.is_empty() {
-            parts.push(if stale.len() == 1 {
-                format!("phase {}'s review is stale", stale[0])
-            } else {
-                format!("phases {} have stale reviews", list(&stale))
-            });
-        }
-        anyhow::bail!("phase review gate: {}", parts.join("; "));
-    }
 
     let db = artifacts::ArtifactDb::open_read_only(apg_root)?;
 
@@ -510,7 +442,7 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
             ));
         }
         problems.push(format!(
-            "required stamp evidence is incomplete — {} — issue each required stamp with `apg stamp {project} <name>` (a stale stamp must be re-issued)",
+            "required stamp evidence is incomplete — {} — issue each required stamp with `apg plan stamp {project} <name>` (a stale stamp must be re-issued)",
             evidence.join("; ")
         ));
     }
@@ -578,12 +510,15 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     }
     // The gate holds: report each phase's DERIVED completion from the same
     // [`crate::plan_cmd::status::phase_completion`] predicate every other plan
-    // surface reports. The blocking set is empty here by construction: every
-    // unresolved item was already folded into `problems` above, and the bail
-    // above refuses the run on it, so no reached run has one. Reporting only:
-    // no refusal changes, and the green-review gate above stays the separate
-    // unreviewed/stale refusal.
+    // surface reports, over the same `review:implementation-phase-<n>` stamp
+    // evidence the render and the scan column fold. The blocking set is empty
+    // here by construction: every unresolved item was already folded into
+    // `problems` above, and the bail above refuses the run on it, so no reached
+    // run has one. Reporting only: no refusal changes — a plan review is
+    // enforced by the required `review:plan-phase-<n>` stamp, not by a second
+    // gate.
     let blocking: BTreeSet<String> = unresolved.iter().cloned().collect();
+    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
     let mut phase_numbers: Vec<u32> = records
         .iter()
         .filter_map(|r| match r {
@@ -596,7 +531,7 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     let completion: Vec<String> = phase_numbers
         .iter()
         .map(|number| {
-            match crate::plan_cmd::status::phase_completion(&records, &blocking, *number) {
+            match crate::plan_cmd::status::phase_completion(&records, &blocking, &stamps, *number) {
                 Ok(()) => format!("phase {number} complete"),
                 Err(reasons) => format!("phase {number} incomplete ({})", reasons.join("; ")),
             }

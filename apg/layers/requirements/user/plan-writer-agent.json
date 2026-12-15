@@ -39,6 +39,11 @@
       "kind": "requires",
       "target": "requirements.requirement.completed-phase-is-terminal",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-cli-exposes-the-grouped-verbs",
+      "properties": {}
     }
   ],
   "in": []

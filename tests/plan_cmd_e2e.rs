@@ -418,8 +418,6 @@ fn write_plan(apg_root: &Path) -> PathBuf {
         title: "P1".to_string(),
         deliverable: "D".to_string(),
         status: "pending".to_string(),
-        review_status: None,
-        reviewed_revision: None,
         completion: None,
     }];
     records.extend(task_recs("", "", "", ""));
@@ -492,9 +490,10 @@ fn author_component(apg_root: &Path, name: &str) {
 }
 
 /// A minimal green plan: phase-01 (no tasks, no planned nodes, no feedback) —
-/// the gates other than coverage are vacuous. Every phase carries a green
-/// review at its content revision (see [`green_reviewed`]), so the verify
-/// gate's early review check passes and coverage/realization are the subject.
+/// the gates other than coverage are vacuous. The phase's review evidence is
+/// the `review:implementation-phase-1` stamp [`write_plan_jsonl`] issues after
+/// the save, so the verify gate's stamp gate sees it and coverage/realization
+/// are the subject.
 fn bare_plan() -> Vec<Record> {
     green_reviewed(&[Record::PlanPhase {
         fqn: "foo/plan.phase-01".to_string(),
@@ -502,55 +501,55 @@ fn bare_plan() -> Vec<Record> {
         title: "P1".to_string(),
         deliverable: "D".to_string(),
         status: "pending".to_string(),
-        review_status: None,
-        reviewed_revision: None,
         completion: None,
     }])
 }
 
-/// Records a green review of every `PlanPhase` in `records` at its current
-/// content revision — the in-process equivalent of `apg plan review` — using
-/// the same pure [`phase_review_revision`] helper the writer records and the
-/// verify gate's `green_review_gate` recomputes. A fixture that pins a later
-/// verify blocker (or a green leg) clears the gate's early review check this
-/// way, keeping its intended subject reachable.
+/// The fixture's plan records as the store saves them. A phase's review
+/// evidence is no longer a recorded revision: it is the
+/// `review:implementation-phase-<n>` stamp [`write_plan_jsonl`] (or the
+/// scenario itself) issues through
+/// [`testutil::issue_implementation_phase_stamps`] after the save, so this
+/// helper hands the caller's record set through unchanged.
 fn green_reviewed(records: &[Record]) -> Vec<Record> {
-    let revisions: BTreeMap<u32, String> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::PlanPhase { number, .. } => {
-                Some((*number, phase_review_revision(records, *number)))
-            }
-            _ => None,
-        })
-        .collect();
-    let mut out = records.to_vec();
-    for r in out.iter_mut() {
-        if let Record::PlanPhase {
-            number,
-            review_status,
-            reviewed_revision,
-            ..
-        } = r
-            && let Some(revision) = revisions.get(number)
-        {
-            *review_status = Some("green".to_string());
-            *reviewed_revision = Some(revision.clone());
-        }
-    }
-    out
+    records.to_vec()
 }
 
-/// [`store::save_store`] with every phase green-reviewed (see
-/// [`green_reviewed`]) before the write — the seeding helper of the split
-/// store.
+/// The phase records of `records` alone — the store seed that declares the plan
+/// before any task status lands (see [`write_plan_jsonl`]).
+fn phase_definitions(records: &[Record]) -> Vec<Record> {
+    records
+        .iter()
+        .filter(|record| matches!(record, Record::PlanPhase { .. }))
+        .cloned()
+        .collect()
+}
+
+/// [`store::save_store`] with each declared phase's
+/// `review:implementation-phase-<n>` stamp issued after the phase definitions
+/// are saved (see [`green_reviewed`]) and the full record set saved once more,
+/// so that save derives the one-way completion latch over the stamp evidence —
+/// the seeding helper of the split store.
+///
+/// The first save lands the phase definitions alone: the issuer enumerates the
+/// phases from the store, and a task status seeded at the same time would let a
+/// terminal task derive its phase complete the moment the stamp lands. The
+/// stamp evidence is an authored-digest input, so a branch DB still projecting
+/// the pre-stamp verdict would refuse the latch save stale — the phases-only
+/// seed instead lands every terminal status through the save that also
+/// re-projects the verdict.
 fn write_plan_jsonl(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
+    store::save_store(apg_root, project, &phase_definitions(records))?;
+    testutil::issue_implementation_phase_stamps(apg_root, project)?;
     store::save_store(apg_root, project, &green_reviewed(records))
 }
 
-/// [`write_through`] with every phase green-reviewed (see [`green_reviewed`])
-/// before the write.
+/// [`write_through`] with the same stamp-issued completion seed as
+/// [`write_plan_jsonl`]: the phase definitions, the declared phases' stamps,
+/// then the full write-through that derives the latch over that evidence.
 fn write_through_green(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
+    write_through(apg_root, project, &phase_definitions(records))?;
+    testutil::issue_implementation_phase_stamps(apg_root, project)?;
     write_through(apg_root, project, &green_reviewed(records))
 }
 
@@ -799,12 +798,12 @@ mod e2e {
 
     /// E2E: a phase carrying its stored completion latch is terminal
     /// (`domain.constraint.plan-complete-phase-is-immutable`). Every plan-store
-    /// mutation that would move its definition, its task set, a task status or
-    /// its review is refused naming the terminal phase, and no Feedback item may
+    /// mutation that would move its definition, its task set or a task status is
+    /// refused naming the terminal phase, and no Feedback item may
     /// be attached to the phase or one of its tasks, nor reopened once latched —
     /// while a resolve and an action, which never reopen an item, stay allowed.
     /// The guard is per phase: a task still lands on an unlatched phase, and
-    /// `apg plan add <project> phase <n>` stays legal because authoring a new
+    /// `apg plan phase add <project> <n>` stays legal because authoring a new
     /// phase is not a write into the latched one.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
@@ -813,8 +812,9 @@ mod e2e {
         let (apg_root, repo, wt) = fixture("terminal-latch");
         author_component(&apg_root, "implementer");
 
-        // Phase 1 latches: its one task is done under a green review at the
-        // phase's current revision. Phase 2 stays unlatched (no tasks).
+        // Phase 1 latches: its one task is done under the
+        // `review:implementation-phase-1` stamp `write_plan_jsonl` issues.
+        // Phase 2 stays unlatched (no tasks).
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
@@ -822,8 +822,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -842,8 +840,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
         ];
@@ -858,7 +854,7 @@ mod e2e {
                     ..
                 }
             )),
-            "a done task under a green review must latch phase 1: {latched:?}"
+            "a done task under a valid implementation-phase stamp must latch phase 1: {latched:?}"
         );
         let before = store_snapshot(&apg_root);
 
@@ -909,15 +905,13 @@ mod e2e {
             plan_rm_task_at(&apg_root, "foo", 1, 1, true),
             "a task removal",
         );
-        // Status moves and a re-review are frozen with the phase.
+        // Status moves are frozen with the phase, and the phase's review
+        // evidence is its `review:implementation-phase-1` stamp, not a plan
+        // write: re-issuing that stamp cannot reopen the terminal latch.
         refused(plan_start_at(&apg_root, "foo", TASK), "a start");
         refused(plan_done_at(&apg_root, "foo", TASK), "a done");
         refused(plan_cancel_at(&apg_root, "foo", TASK), "a cancel");
-        let err = plan_review_at(&apg_root, "foo", 1).unwrap_err().to_string();
-        assert!(
-            err.contains(terminal),
-            "a phase review must name the terminal phase: {err}"
-        );
+        testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
         // The phase itself: --force cannot cascade a terminal phase.
         refused(
             plan_rm_phase_at(&apg_root, "foo", 1, false),
@@ -1017,14 +1011,14 @@ mod e2e {
             Record::Task { fqn, .. } if fqn == "foo/plan.phase-02.task-1"
         )));
 
-        // `apg plan add <project> phase <n>` stays legal while a phase is
+        // `apg plan phase add <project> <n>` stays legal while a phase is
         // latched: authoring a sibling phase is not a write into the terminal
         // one, so a blanket guard over the authoring surface would wrongly
         // refuse it.
-        let out = testutil::spawn_apg(&["plan", "add", "foo", "phase", "3", "--title", "P3"], &wt);
+        let out = testutil::spawn_apg(&["plan", "phase", "add", "foo", "3", "--title", "P3"], &wt);
         assert!(
             out.status.success(),
-            "plan add phase beside a latched phase: {}",
+            "plan phase add beside a latched phase: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let recs = load_plan(&apg_root, "foo").unwrap();
@@ -1055,8 +1049,9 @@ mod e2e {
     /// task writes throughout.
     ///
     /// The phase is derived-incomplete only because an open item reviews it: its
-    /// one task is terminal under a green review, so the stored latch stays
-    /// absent and the projection reads `false`. `apg review resolve` of that
+    /// one task is terminal under the `review:implementation-phase-1` stamp
+    /// [`write_through_green`] issues, so the stored latch stays absent and the
+    /// projection reads `false`. `apg review resolve` of that
     /// item clears the blocking set and the same invocation re-derives the latch
     /// through `save_store`; the projected column flips to `true`. A tree change
     /// and a hermetic re-scan then re-project the column from the persisted
@@ -1070,8 +1065,8 @@ mod e2e {
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
 
         // Phase 1 derives incomplete only because `foo/feedback-1` is open: its
-        // one task is terminal under the green review `write_through_green`
-        // records at the phase's current revision.
+        // one task is terminal under the `review:implementation-phase-1` stamp
+        // `write_through_green` issues.
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
@@ -1079,8 +1074,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1195,12 +1188,16 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2E: the four-status transition matrix through the CLI — `apg plan
-    /// start` admits `planned`→`started`, `apg plan done` admits
-    /// `started`→`done`, and `apg plan cancel` admits `planned` and `started`
-    /// →`cancelled`; every other move is refused naming the source status and
-    /// leaves the store byte-identical. `apg plan undone` is retired at
-    /// dispatch: an unknown subcommand, before any project or store resolution.
+    /// E2E: the four-status transition matrix through the grouped CLI leaf —
+    /// `apg plan task status <project> <task-fqn> started|done|cancelled`
+    /// admits `planned`→`started`, `started`→`done`, and `planned` or
+    /// `started`→`cancelled`; every other move is refused naming the source
+    /// status and leaves the store byte-identical. The accepted-in-syntax
+    /// fourth token `planned` is refused by name as an unreachable target
+    /// state — no re-open transition exists, even from a terminal task — and an
+    /// unknown token is refused naming all four spellings. `apg plan undone`
+    /// is retired at dispatch: an unknown subcommand, before any project or
+    /// store resolution.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
     fn plan_status_verbs_admit_the_four_legal_moves_and_refuse_the_rest() {
@@ -1214,8 +1211,6 @@ mod e2e {
             title: "P1".to_string(),
             deliverable: "D".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
         for (k, task) in [T1, T2, T3].into_iter().enumerate() {
@@ -1252,76 +1247,95 @@ mod e2e {
             );
         };
 
-        // `planned` → `started` → `done` on task-1, with `start` refused from
-        // the `started` source.
-        let out = testutil::spawn_apg(&["plan", "start", "foo", T1], &wt);
+        // The leaf accepts the `planned` token syntactically but refuses it by
+        // name: no core moves a task back to `planned`, so it is an unreachable
+        // target state rather than a re-open transition, and the status holds.
+        assert_refused(
+            &["plan", "task", "status", "foo", T1, "planned"],
+            "`planned` is not a reachable task-status target",
+        );
+        // Any other token is an unknown state naming all four spellings.
+        assert_refused(
+            &["plan", "task", "status", "foo", T1, "paused"],
+            "unknown task status `paused` — the accepted states are planned|started|done|cancelled",
+        );
+
+        // `planned` → `started` → `done` on task-1, with a second `started`
+        // refused from the `started` source.
+        let out = testutil::spawn_apg(&["plan", "task", "status", "foo", T1, "started"], &wt);
         assert!(
             out.status.success(),
-            "plan start on a planned task: {}",
+            "task status started on a planned task: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         assert_refused(
-            &["plan", "start", "foo", T1],
+            &["plan", "task", "status", "foo", T1, "started"],
             "only a `planned` task may start",
         );
-        let out = testutil::spawn_apg(&["plan", "done", "foo", T1], &wt);
+        let out = testutil::spawn_apg(&["plan", "task", "status", "foo", T1, "done"], &wt);
         assert!(
             out.status.success(),
-            "plan done on a started task: {}",
+            "task status done on a started task: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         // `done` is refused from a `planned` source (task-2 before it is
         // cancelled) ...
         assert_refused(
-            &["plan", "done", "foo", T2],
+            &["plan", "task", "status", "foo", T2, "done"],
             "only a `started` task may be done",
         );
         // ... then `planned` → `cancelled` is accepted.
-        let out = testutil::spawn_apg(&["plan", "cancel", "foo", T2], &wt);
+        let out = testutil::spawn_apg(&["plan", "task", "status", "foo", T2, "cancelled"], &wt);
         assert!(
             out.status.success(),
-            "plan cancel on a planned task: {}",
+            "task status cancelled on a planned task: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         // `started` → `cancelled` on task-3.
-        let out = testutil::spawn_apg(&["plan", "start", "foo", T3], &wt);
+        let out = testutil::spawn_apg(&["plan", "task", "status", "foo", T3, "started"], &wt);
         assert!(
             out.status.success(),
-            "plan start on a planned task: {}",
+            "task status started on a planned task: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let out = testutil::spawn_apg(&["plan", "cancel", "foo", T3], &wt);
+        let out = testutil::spawn_apg(&["plan", "task", "status", "foo", T3, "cancelled"], &wt);
         assert!(
             out.status.success(),
-            "plan cancel on a started task: {}",
+            "task status cancelled on a started task: {}",
             String::from_utf8_lossy(&out.stderr)
         );
 
-        // `done` and `cancelled` are terminal: `start`/`done`/`cancel` are all
-        // refused from them.
+        // `done` and `cancelled` are terminal: every further move is refused
+        // from them.
         assert_refused(
-            &["plan", "start", "foo", T1],
+            &["plan", "task", "status", "foo", T1, "started"],
             "only a `planned` task may start",
         );
         assert_refused(
-            &["plan", "start", "foo", T2],
+            &["plan", "task", "status", "foo", T2, "started"],
             "only a `planned` task may start",
         );
         assert_refused(
-            &["plan", "done", "foo", T1],
+            &["plan", "task", "status", "foo", T1, "done"],
             "only a `started` task may be done",
         );
         assert_refused(
-            &["plan", "done", "foo", T3],
+            &["plan", "task", "status", "foo", T3, "done"],
             "only a `started` task may be done",
         );
         assert_refused(
-            &["plan", "cancel", "foo", T1],
+            &["plan", "task", "status", "foo", T1, "cancelled"],
             "only a `planned` or `started` task may be cancelled",
         );
         assert_refused(
-            &["plan", "cancel", "foo", T3],
+            &["plan", "task", "status", "foo", T3, "cancelled"],
             "only a `planned` or `started` task may be cancelled",
+        );
+        // The accepted `planned` token stays an unreachable target even from a
+        // terminal task: no re-open transition is invented and the status holds.
+        assert_refused(
+            &["plan", "task", "status", "foo", T1, "planned"],
+            "`planned` is not a reachable task-status target",
         );
 
         let progress = std::fs::read(&progress_path).unwrap();
@@ -1354,7 +1368,8 @@ mod e2e {
         assert!(plan_complete_at(&apg_root, "foo", 1).is_err());
 
         // Mark the task done (from a seeded started status) so the derived
-        // verdict holds; the recorded green review already covers the phase.
+        // verdict holds; the `review:implementation-phase-1` stamp the seed's
+        // `write_plan` issued already covers the phase.
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         plan_complete_at(&apg_root, "foo", 1).unwrap();
@@ -1377,8 +1392,9 @@ mod e2e {
             status, "pending",
             "complete must never write a phase status"
         );
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
         assert!(
-            phase_completion(&recs, &BTreeSet::new(), 1).is_ok(),
+            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
             "the milestone's verdict is the derived predicate, not the stored status"
         );
 
@@ -1389,8 +1405,9 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_complete_accepts_a_cancelled_phase() {
         // A terminal phase counts whether its tasks finished or were abandoned:
-        // a cancelled task satisfies the derived verdict beside the recorded
-        // green review and the empty blocking-feedback set.
+        // a cancelled task satisfies the derived verdict beside the phase's
+        // `review:implementation-phase-1` stamp (issued by `write_plan`'s
+        // `write_plan_jsonl` seed) and the empty blocking-feedback set.
         let (apg_root, repo, _wt) = fixture("complete-cancelled");
         let _path = write_plan(&apg_root);
         plan_cancel_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
@@ -1401,8 +1418,9 @@ mod e2e {
                 .any(|r| matches!(r, Record::Task { status, .. } if status == "cancelled")),
             "the task must be terminal as cancelled"
         );
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
         assert!(
-            phase_completion(&recs, &BTreeSet::new(), 1).is_ok(),
+            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
             "a cancelled task is terminal"
         );
         plan_complete_at(&apg_root, "foo", 1).unwrap();
@@ -1413,7 +1431,8 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_complete_refuses_a_zero_task_phase() {
-        // A phase owning no task is never complete, however green its review:
+        // A phase owning no task is never complete, however valid its
+        // `review:implementation-phase-1` stamp:
         // the derived predicate names the empty task set and complete refuses.
         let (apg_root, repo, _wt) = fixture("complete-zero-tasks");
         write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
@@ -1492,8 +1511,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1531,8 +1548,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1579,8 +1594,9 @@ mod e2e {
         register_project(&repo, "foo");
         let apg_root = wt.join(specs::LAYOUT);
 
-        // The store: phase 1's task is terminal under the green review
-        // `write_plan_jsonl` records at the phase's current revision, so the
+        // The store: phase 1's task is terminal under the
+        // `review:implementation-phase-1` stamp `write_plan_jsonl` issues (through
+        // `testutil::issue_implementation_phase_stamps`), so the
         // phase derives complete; phase 2's task is still `planned`.
         let records = vec![
             Record::PlanPhase {
@@ -1589,8 +1605,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D1".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1609,8 +1623,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1634,6 +1646,11 @@ mod e2e {
         for file in specs::plan_files(&apg_root) {
             load_records.extend(specs::read_jsonl(&file).unwrap());
         }
+        // The same valid implementation-phase stamp evidence a scan threads into
+        // its ingest: the phase-1 stamp `write_plan_jsonl` issued keeps phase 1's
+        // projected cell `true` while phase 2's still-`planned` task keeps its
+        // own `false` — exactly the evidence `tree_authored_identity` folds.
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
         let (graph, _) = apg::ingest::ingest(
             load_records,
             &apg::ingest::IngestOptions {
@@ -1642,6 +1659,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: Some(&stamps),
             },
             None,
         );
@@ -1853,8 +1871,6 @@ mod e2e {
             title: "P2".to_string(),
             deliverable: "the second phase".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         });
         write_through(&apg_root, "foo", &records).unwrap();
@@ -1884,8 +1900,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1927,8 +1941,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1982,8 +1994,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D1".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -1992,8 +2002,6 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D2".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -2002,8 +2010,6 @@ mod e2e {
                 title: "P3".into(),
                 deliverable: "D3".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -2147,8 +2153,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -2334,8 +2338,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -2574,8 +2576,6 @@ mod e2e {
             title: "P1".to_string(),
             deliverable: "D".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
 
@@ -2766,8 +2766,6 @@ mod e2e {
             title: "P1".to_string(),
             deliverable: "D".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
 
@@ -2801,11 +2799,11 @@ mod e2e {
 
     /// Strict-surface repro: the plan's own `status: planned` placeholder must
     /// NOT be silently re-declared. Re-declaring the SAME FQN is refused,
-    /// naming the full follow-up commands (`apg plan update foo planned
-    /// /todo/app.ts` / `apg plan rm foo planned /todo/app.ts` — the project is
-    /// derived from the plan FQNs); the parent correction the old upsert
-    /// performed now goes through `plan_update_planned_at`, which repoints the
-    /// parent `Contains` edge in place.
+    /// naming the retirement of planned updates plus the grouped removal
+    /// (`apg plan planned rm foo /todo/app.ts` — the project is derived from
+    /// the plan FQNs); the parent correction the old upsert performed now goes
+    /// through `plan_update_planned_at`, which repoints the parent `Contains`
+    /// edge in place.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_add_planned_redeclares_own_placeholder_with_corrected_parent() {
@@ -2829,7 +2827,8 @@ mod e2e {
         write_through(&apg_root, "foo", &records).unwrap();
 
         // Re-declaring the SAME FQN is refused (no implicit upsert), naming the
-        // update/rm follow-ups, and the on-disk store is byte-identical.
+        // planned-update retirement and the grouped rm follow-up, and the
+        // on-disk store is byte-identical.
         let before = store_snapshot(&apg_root);
         let err = plan_add_planned_at(
             &apg_root,
@@ -2841,14 +2840,18 @@ mod e2e {
         )
         .unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("already exists"), "{msg}");
+        assert!(msg.contains("already declared"), "{msg}");
         assert!(
-            msg.contains("apg plan update foo planned /todo/app.ts"),
-            "full update command with the derived project: {msg}"
+            msg.contains("updating a planned node is retired"),
+            "the retirement wording: {msg}"
         );
         assert!(
-            msg.contains("apg plan rm foo planned /todo/app.ts"),
-            "full rm command with the derived project: {msg}"
+            msg.contains("apg plan planned rm foo /todo/app.ts"),
+            "full grouped rm command with the derived project: {msg}"
+        );
+        assert!(
+            !msg.contains("apg plan planned update"),
+            "the hint must never advertise a retired planned update: {msg}"
         );
         assert!(!msg.contains("update  "), "no empty project segment: {msg}");
         assert_eq!(
@@ -3002,8 +3005,6 @@ mod e2e {
             title: "P1".to_string(),
             deliverable: "D".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
 
@@ -3126,8 +3127,6 @@ mod e2e {
             title: "P1".to_string(),
             deliverable: "D".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
         let before = records.len();
@@ -3337,8 +3336,6 @@ mod e2e {
             title: "P1".to_string(),
             deliverable: "D".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
 
@@ -3478,9 +3475,9 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2E, CLI: a task names exactly one `implements` Component. `apg plan add
-    /// … task` refuses an absent, an empty and a repeated `--implements`, `apg
-    /// plan update … task` refuses to clear the claim, and exactly one real
+    /// E2E, CLI: a task names exactly one `implements` Component. `apg plan task
+    /// add …` refuses an absent, an empty and a repeated `--implements`, `apg
+    /// plan task update …` refuses to clear the claim, and exactly one real
     /// Component — authored into this scenario's own worktree — is accepted and
     /// replaces the stored claim.
     #[test]
@@ -3494,9 +3491,9 @@ mod e2e {
         let out = testutil::spawn_apg(
             &[
                 "plan",
+                "phase",
                 "add",
                 "foo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -3514,7 +3511,7 @@ mod e2e {
         // The task-authoring argvs: the verb's positionals plus one repeatable
         // `--implements` per supplied value.
         fn argv<'a>(verb: &'a str, implements: &[&'a str]) -> Vec<&'a str> {
-            let mut args = vec!["plan", verb, "foo", "task", "1", "1", "--title", "T"];
+            let mut args = vec!["plan", "task", verb, "foo", "1", "1", "--title", "T"];
             for value in implements {
                 args.push("--implements");
                 args.push(value);
@@ -3631,8 +3628,8 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2E: `plan add <project>` resolves the NAMED project's worktree root for
-    /// every side effect — the spec lock and the assignment/operation
+    /// E2E: `apg plan <group> add` resolves the NAMED project's worktree root
+    /// for every side effect — the spec lock and the assignment/operation
     /// validation universes — not the cwd checkout's.
     ///
     /// Two worktrees: `foo` carries the only DB (with the `agent.implementer`
@@ -3663,9 +3660,9 @@ mod e2e {
         let phase = testutil::spawn_apg(
             &[
                 "plan",
+                "phase",
                 "add",
                 "foo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -3685,9 +3682,9 @@ mod e2e {
         let task = testutil::spawn_apg(
             &[
                 "plan",
+                "task",
                 "add",
                 "foo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -3757,11 +3754,12 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Int (fixture repo/branch DB): `plan add phase|task|planned` refuses an
-    /// existing entity, naming the full follow-up commands (`apg plan update
-    /// foo planned /todo/app.ts` / `apg plan rm foo planned /todo/app.ts` for
-    /// the planned arm, whose project is derived from the plan FQNs), leaving
-    /// the existing Contains/Reviews edges intact and the plan store untouched.
+    /// Int (fixture repo/branch DB): `apg plan phase|task|planned add` refuses
+    /// an existing entity, naming the full follow-up commands (`apg plan phase
+    /// update foo 1` / `apg plan phase rm foo 1` for the phase arm, and the
+    /// retirement plus `apg plan planned rm foo /todo/app.ts` for the planned
+    /// arm, whose project is derived from the plan FQNs), leaving the existing
+    /// Contains/Reviews edges intact and the plan store untouched.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_add_subentities_refuse_existing_and_preserve_edges() {
@@ -3792,10 +3790,10 @@ mod e2e {
             plan_add_phase_at("foo", &mut records, "foo/plan", 1, "P1b", "D", &[]).unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
         assert!(
-            err.to_string().contains("apg plan update foo phase 1"),
+            err.to_string().contains("apg plan phase update foo 1"),
             "{err}"
         );
-        assert!(err.to_string().contains("apg plan rm foo phase 1"), "{err}");
+        assert!(err.to_string().contains("apg plan phase rm foo 1"), "{err}");
         assert_eq!(store_snapshot(&apg_root), before);
 
         // Re-adding the existing task is refused; its phase Contains edge and
@@ -3814,7 +3812,7 @@ mod e2e {
         .unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
         assert!(
-            err.to_string().contains("apg plan update foo task 1 1"),
+            err.to_string().contains("apg plan task update foo 1 1"),
             "{err}"
         );
         assert!(records.iter().any(|r| matches!(
@@ -3839,15 +3837,19 @@ mod e2e {
             Some("github.com/x/y"),
         )
         .unwrap_err();
-        assert!(err.to_string().contains("already exists"), "{err}");
+        assert!(err.to_string().contains("already declared"), "{err}");
         let msg = err.to_string();
         assert!(
-            msg.contains("apg plan update foo planned /todo/app.ts"),
-            "full update command with the derived project: {msg}"
+            msg.contains("updating a planned node is retired"),
+            "the retirement wording: {msg}"
         );
         assert!(
-            msg.contains("apg plan rm foo planned /todo/app.ts"),
-            "full rm command with the derived project: {msg}"
+            msg.contains("apg plan planned rm foo /todo/app.ts"),
+            "full grouped rm command with the derived project: {msg}"
+        );
+        assert!(
+            !msg.contains("apg plan planned update"),
+            "the hint must never advertise a retired planned update: {msg}"
         );
         assert!(!msg.contains("update  "), "no empty project segment: {msg}");
         assert!(records.iter().any(|r| matches!(
@@ -3864,8 +3866,8 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Int: `apg plan link` is retired (unknown subcommand); `apg plan update
-    /// <project> phase <n> --prereq` replaces only that phase's outgoing Gates
+    /// Int: `apg plan link` is retired (unknown subcommand); `apg plan phase
+    /// update <project> <n> --prereq` replaces only that phase's outgoing Gates
     /// edges (set-semantics), leaving other phases and incoming edges intact.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
@@ -3878,8 +3880,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -3888,8 +3888,6 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -3898,8 +3896,6 @@ mod e2e {
                 title: "P3".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -3908,8 +3904,6 @@ mod e2e {
                 title: "P4".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -3951,9 +3945,9 @@ mod e2e {
         // The update-phase arm folds link's set-semantics through cmd_plan.
         with_cwd(&wt, || {
             cmd_plan(&[
+                "phase".to_string(),
                 "update".to_string(),
                 "foo".to_string(),
-                "phase".to_string(),
                 "1".to_string(),
                 "--prereq".to_string(),
                 "2".to_string(),
@@ -4016,7 +4010,8 @@ mod e2e {
 
         // Gate green → the milestone validates the derived verdict and writes
         // no `status`: the stored phase stays `pending` while the predicate
-        // reports completion from its tasks and its review.
+        // reports completion from its tasks and its
+        // `review:implementation-phase-1` stamp.
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         plan_complete_at(&apg_root, "foo", 1).unwrap();
@@ -4035,8 +4030,14 @@ mod e2e {
             "complete must never write the durable milestone"
         );
         assert!(
-            phase_completion(&recs, &BTreeSet::new(), 1).is_ok(),
-            "the milestone verdict is derived from the tasks and the review"
+            phase_completion(
+                &recs,
+                &BTreeSet::new(),
+                &apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap(),
+                1,
+            )
+            .is_ok(),
+            "the milestone verdict is derived from the tasks and the stamp"
         );
 
         // The DB keeps the stored `pending` status too — completion is derived,
@@ -4073,8 +4074,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlannedNode {
@@ -4555,7 +4554,7 @@ mod e2e {
         assert!(msg.contains("lint:requirements"), "{msg}");
         assert!(msg.contains("review:plan-phase-1"), "{msg}");
         assert!(
-            msg.contains("issue each required stamp with `apg stamp foo <name>`"),
+            msg.contains("issue each required stamp with `apg plan stamp foo <name>`"),
             "{msg}"
         );
 
@@ -4620,8 +4619,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D1".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -4630,8 +4627,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -4647,17 +4642,20 @@ mod e2e {
         ];
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
-        // Record the green review while the phase is still unlatched: a
-        // completed phase keeps the review it completed with.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
+        // The `write_plan_jsonl` seed already issued phase 1's
+        // `review:implementation-phase-1` stamp (through
+        // `testutil::issue_implementation_phase_stamps`), so completing the task
+        // derives completion; a completed phase keeps the stamp evidence it
+        // completed with.
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         // Completion is derived, so the milestone validates the phase's current
-        // verdict rather than flipping a status that would stale the review.
+        // verdict rather than flipping a status that would stale the stamp.
         plan_complete_at(&apg_root, "foo", 1).unwrap();
 
-        // The done assertion stored phase 1's terminal latch, so the review it
-        // completed with is final: a re-review is refused.
-        let err = plan_review_at(&apg_root, "foo", 1).unwrap_err();
+        // The done assertion stored phase 1's terminal latch, so its definition
+        // is frozen: an update is refused naming the terminal phase.
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        let err = plan_update_phase_at("foo", &mut recs, 1, Some("P1b"), None, None).unwrap_err();
         assert!(err.to_string().contains("complete (terminal)"), "{err}");
 
         // The helper derives the set through the gate's own
@@ -4718,8 +4716,9 @@ mod e2e {
         let (apg_root, repo, wt) = fixture("stamp-derived-set");
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
 
-        // Phase 1 is cancelled out — its one task is terminal under a green
-        // review at the phase's current revision — while phase 2 has no tasks.
+        // Phase 1 is cancelled out — its one task is terminal under the
+        // `review:implementation-phase-1` stamp `write_through_green` issues —
+        // while phase 2 has no tasks.
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
@@ -4727,8 +4726,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D1".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -4747,8 +4744,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
         ];
@@ -4859,7 +4854,7 @@ mod e2e {
         );
 
         // A third phase the predicate would latch — one terminal task under a
-        // green review — written beside an open Feedback that names it: its
+        // valid phase stamp — written beside an open Feedback that names it: its
         // live verdict is derived-incomplete, so the store keeps no latch on
         // it, it keeps its per-phase name, and the plan boundary's names stay
         // required beside the zero-task phase's.
@@ -4870,8 +4865,6 @@ mod e2e {
             title: "P3".to_string(),
             deliverable: "D3".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         });
         records.push(Record::Task {
@@ -5146,10 +5139,10 @@ mod e2e {
         )
         .unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
-        // The edit staled the phase's green review and the plan stamps; restore
-        // both so the feedback arm is the refusal's subject, not the review or
-        // stamp gates.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
+        // The edit staled the plan stamps; restore them, and re-issue the
+        // phase's `review:implementation-phase-1` stamp, so the feedback arm —
+        // not the stamp gates — is the refusal's subject.
+        testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         // Every read is the log on disk, never a value captured off a write.
@@ -5864,8 +5857,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -5928,9 +5919,10 @@ mod e2e {
             plan_complete_at(&apg_root, "foo", 1).is_ok(),
             "structural (Plan-scope) feedback must not block the phase milestone"
         );
-        // The phase's recorded review stays current — resolving feedback is not
-        // part of its content revision and completion writes no status — so
-        // verify fails on the structural feedback rather than the review gate.
+        // Completion derives from every task being done/cancelled, a valid
+        // `review:implementation-phase-<n>` stamp and zero open Feedback on the
+        // phase or its tasks; resolving is not a definition input, so the stamp
+        // holds and verify fails on the structural feedback, not the gate.
 
         // Apply is blocked by the STRUCTURAL feedback — every scope must be
         // green at the coherence gate.
@@ -5982,8 +5974,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -6032,11 +6022,11 @@ mod e2e {
         write_through(&apg_root, "foo", &recs).unwrap();
 
         plan_rm_task_at(&apg_root, "foo", 1, 1, true).unwrap();
-        // Removing the task changes the phase's content revision, so re-review
-        // it; the phase is still unlatched (task 2 is not terminal), so the
-        // re-review lands and verify passes on the emptied cascade, not a stale
-        // gate.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
+        // Removing the task changes the phase's plan content, staling its
+        // `review:plan-phase-1` stamp (`issue_plan_stamps` below re-issues it).
+        // The phase is still unlatched (task 2 is not terminal), so the derived
+        // verdict stays open and verify passes on the emptied cascade.
+        testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
         let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(
             !recs.iter().any(|r| matches!(
@@ -6173,10 +6163,11 @@ mod e2e {
     }
 
     /// E2e (real plan store/git/process): the plan is implicit — the
-    /// plan-record arm (`apg plan add <project>`) refuses naming the
-    /// sub-entity forms, while a sub-entity arm creates the store on first use
-    /// even with no requirement node files (the empty spec is a warning, never
-    /// a blocker). The legacy `apg/specs/` store is never created.
+    /// plan-record arm (`apg plan add <project>`, retired by name) refuses
+    /// naming the sub-entity forms, while a sub-entity arm creates the store on
+    /// first use even with no requirement node files (the empty spec is a
+    /// warning, never a blocker). The legacy `apg/specs/` store is never
+    /// created.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_init_works_and_warns_without_spec_jsonl() {
@@ -6186,7 +6177,7 @@ mod e2e {
         let err = with_cwd(&wt, || cmd_plan(&av(&["add", "foo"]))).unwrap_err();
         assert!(err.to_string().contains("a plan is implicit"), "{err}");
         assert!(
-            err.to_string().contains("apg plan add foo phase <n>"),
+            err.to_string().contains("apg plan phase add|update|rm"),
             "{err}"
         );
         assert!(!specs::plan_store_dir(&apg_root).exists());
@@ -6195,9 +6186,9 @@ mod e2e {
         // surfaces the empty-spec warning (a warning, never a blocker).
         with_cwd(&wt, || {
             cmd_plan(&av(&[
+                "phase",
                 "add",
                 "foo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -6239,9 +6230,9 @@ mod e2e {
         .unwrap();
         with_cwd(&wt2, || {
             cmd_plan(&av(&[
+                "phase",
                 "add",
                 "bar",
-                "phase",
                 "1",
                 "--title",
                 "B1",
@@ -6297,7 +6288,7 @@ mod e2e {
         );
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(stderr.contains("a plan is implicit"), "{stderr}");
-        assert!(stderr.contains("apg plan add foo phase <n>"), "{stderr}");
+        assert!(stderr.contains("apg plan phase add|update|rm"), "{stderr}");
         assert!(
             !specs::plan_store_dir(&apg_root).exists(),
             "a refused plan-record add must write no store"
@@ -6311,7 +6302,7 @@ mod e2e {
         // A sub-entity arm creates the plan in the split store on first use and
         // keeps the companion's feedback.
         let added =
-            testutil::spawn_apg(&["plan", "add", "foo", "phase", "1", "--title", "P1"], &wt);
+            testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt);
         assert!(
             added.status.success(),
             "a sub-entity arm must create the store: {}",
@@ -6480,8 +6471,8 @@ mod e2e {
         let head_before = repo.head_sha();
         let branch_head_before = wt_head(&wt);
 
-        // plan add (a phase), plan done (assertion), plan note (a refusal) —
-        // three mutations through the central funnel.
+        // plan phase add (a phase), plan done (assertion), plan note (a refusal)
+        // — three mutations through the central funnel.
         let mut records = load_plan(&apg_root, "foo").unwrap();
         let plan_fqn = "foo/plan".to_string();
         plan_add_phase_at("foo", &mut records, &plan_fqn, 2, "P2", "D2", &[]).unwrap();
@@ -6588,7 +6579,7 @@ mod e2e {
 
         // An accepted creates against an unplanned FQN lands through the
         // funnel, verb + target on the task record. The planned-node
-        // declaration (the `plan add planned` write) goes in the SAME write so
+        // declaration (the `plan planned add` write) goes in the SAME write so
         // the creates target is never briefly dangling.
         plan_add_task_at(
             &apg_root,
@@ -6616,9 +6607,10 @@ mod e2e {
         write_through(&apg_root, "foo", &records).unwrap();
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        // The milestone validates a green review at the phase's current
-        // revision; completion then writes no status.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
+        // The milestone validates the derived verdict over the store's own
+        // `review:implementation-phase-1` stamp; completion then writes no
+        // status.
+        testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
         plan_complete_at(&apg_root, "foo", 1).unwrap();
 
         // The state landed in the transient store: the milestone (stored
@@ -6638,8 +6630,9 @@ mod e2e {
             phase_status, "pending",
             "complete must never write the durable milestone status"
         );
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
         assert!(
-            phase_completion(&recs, &BTreeSet::new(), 1).is_ok(),
+            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
             "the milestone is the derived verdict"
         );
         // The derived `(complete)` marker reports that verdict on a phase whose
@@ -6726,11 +6719,11 @@ mod e2e {
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(stderr.contains("a plan is implicit"), "{argv:?}: {stderr}");
             assert!(
-                stderr.contains("no plan-create, plan-remove"),
+                stderr.contains("author and edit its entities through the grouped surface"),
                 "{argv:?}: {stderr}"
             );
             assert!(
-                stderr.contains("apg plan add foo phase <n>"),
+                stderr.contains("apg plan phase add|update|rm"),
                 "{argv:?}: {stderr}"
             );
             assert!(
@@ -6739,9 +6732,54 @@ mod e2e {
             );
         }
 
+        // The grouped surface is strict about its coordinates: a missing group
+        // verb or project is a usage refusal, `planned update` is retired by
+        // name, and no usage line advertises a verb its group refuses.
+        for (argv, needle, absent) in [
+            (
+                &["plan", "phase"][..],
+                "usage: apg plan phase <add|update|rm> <project> …",
+                None,
+            ),
+            (
+                &["plan", "phase", "add"][..],
+                "usage: apg plan phase add <project> …",
+                None,
+            ),
+            (
+                &["plan", "planned"][..],
+                "usage: apg plan planned <add|rm> <project> …",
+                Some("<add|update|rm>"),
+            ),
+            (
+                &["plan", "planned", "update", "foo"][..],
+                "`apg plan planned update` is retired",
+                None,
+            ),
+        ] {
+            let out = testutil::spawn_apg(argv, &wt);
+            assert!(
+                !out.status.success(),
+                "{argv:?} must exit non-zero: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains(needle), "{argv:?}: {stderr}");
+            if let Some(absent) = absent {
+                assert!(
+                    !stderr.contains(absent),
+                    "{argv:?} must not advertise {absent}: {stderr}"
+                );
+            }
+            assert!(
+                !specs::plan_store_dir(&apg_root).exists(),
+                "{argv:?} must write no store"
+            );
+        }
+
         // The sub-entity form still creates the plan in the split store...
         assert!(
-            testutil::spawn_apg(&["plan", "add", "foo", "phase", "1", "--title", "P1"], &wt)
+            testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt)
                 .status
                 .success()
         );
@@ -6774,8 +6812,8 @@ mod e2e {
             );
         }
 
-        // ...and `rm <project> phase <n>` still removes that phase.
-        let removed = testutil::spawn_apg(&["plan", "rm", "foo", "phase", "1"], &wt);
+        // ...and `phase rm <project> <n>` still removes that phase.
+        let removed = testutil::spawn_apg(&["plan", "phase", "rm", "foo", "1"], &wt);
         assert!(
             removed.status.success(),
             "a sub-entity rm must still remove the phase: {}",
@@ -6809,8 +6847,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -6863,8 +6899,8 @@ mod e2e {
             .unwrap_err()
             .to_string();
         assert!(err.contains("a plan is implicit"), "{err}");
-        assert!(err.contains("no plan-create, plan-remove"), "{err}");
-        assert!(err.contains("apg plan add foo phase <n>"), "{err}");
+        assert!(err.contains("apg plan phase add|update|rm"), "{err}");
+        assert!(err.contains("apg plan planned add|rm"), "{err}");
         assert_eq!(store_snapshot(&apg_root), before);
 
         // A phase with a task refuses, naming the task + --force.
@@ -6921,7 +6957,7 @@ mod e2e {
             .unwrap_err()
             .to_string();
         assert!(err.contains("a plan is implicit"), "{err}");
-        assert!(err.contains("`apg plan rm ghost`"), "{err}");
+        assert!(err.contains("`apg plan rm` is retired"), "{err}");
         assert!(plan_rm_phase_at(&apg_root, "foo", 9, false).is_err());
         assert!(plan_rm_task_at(&apg_root, "foo", 1, 9, false).is_err());
         assert!(plan_rm_planned_at(&apg_root, "foo", "github.com/x/y.Nope", false).is_err());
@@ -6950,8 +6986,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -6960,8 +6994,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Gates {
@@ -7062,9 +7094,9 @@ mod e2e {
         rm(
             &[
                 "plan",
+                "planned",
                 "rm",
                 "foo",
-                "planned",
                 "github.com/x/y.Gateway",
                 "--force",
             ],
@@ -7106,7 +7138,7 @@ mod e2e {
         // task and its phase Contains edge, and deletes its Feedback with that
         // Reviews edge.
         assert!(plan_rm_task_at(&apg_root, "foo", 1, 1, false).is_err());
-        rm(&["plan", "rm", "foo", "task", "1", "1", "--force"], 1);
+        rm(&["plan", "task", "rm", "foo", "1", "1", "--force"], 1);
         let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(
             !recs.iter().any(|r| matches!(r, Record::Task { .. })),
@@ -7129,7 +7161,7 @@ mod e2e {
         // A phase whose only dependents are Feedback is removable WITHOUT
         // --force: its incident edges go with it and the Feedback dies with its
         // Reviews edge.
-        rm(&["plan", "rm", "foo", "phase", "1"], 1);
+        rm(&["plan", "phase", "rm", "foo", "1"], 1);
         let recs = load_plan(&apg_root, "foo").unwrap();
         assert!(
             !recs
@@ -7227,12 +7259,12 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Int (fixture repo/branch DB): the `apg plan rm` CLI surface — a
-    /// dependent-bearing phase/task refuses (non-zero, naming the dependent
-    /// plus the `--force` escape), the same rm with `--force` cascades, an
-    /// absent sub-entity is a hard error, and the plan-level `rm` form refuses
-    /// with the implicit-plan message (no plan-remove step) while the
-    /// plan-record `add` arm refuses and never recreates the store.
+    /// Int (fixture repo/branch DB): the `apg plan phase|task|planned rm` CLI
+    /// surface — a dependent-bearing phase/task refuses (non-zero, naming the
+    /// dependent plus the `--force` escape), the same rm with `--force`
+    /// cascades, an absent sub-entity is a hard error, and the plan-level `rm`
+    /// form refuses with the implicit-plan message (no plan-remove step) while
+    /// the plan-record `add` arm refuses and never recreates the store.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_rm_cli_refusal_force_and_rm_add_roundtrip() {
@@ -7270,16 +7302,16 @@ mod e2e {
             let err = cmd_plan(&["rm".to_string(), "foo".to_string()]).unwrap_err();
             assert!(err.to_string().contains("a plan is implicit"), "{err}");
             assert!(
-                err.to_string().contains("no plan-create, plan-remove"),
+                err.to_string().contains("apg plan phase add|update|rm"),
                 "{err}"
             );
             assert!(store.exists());
 
             // A phase with a task refuses, naming the task + --force.
             let err = cmd_plan(&[
+                "phase".to_string(),
                 "rm".to_string(),
                 "foo".to_string(),
-                "phase".to_string(),
                 "1".to_string(),
             ])
             .unwrap_err();
@@ -7293,18 +7325,18 @@ mod e2e {
             // second task is non-terminal, so the phase itself is not latched.
             plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
             let err = cmd_plan(&[
+                "task".to_string(),
                 "rm".to_string(),
                 "foo".to_string(),
-                "task".to_string(),
                 "1".to_string(),
                 "1".to_string(),
             ])
             .unwrap_err();
             assert!(err.to_string().contains("done"), "{err}");
             cmd_plan(&[
+                "task".to_string(),
                 "rm".to_string(),
                 "foo".to_string(),
-                "task".to_string(),
                 "1".to_string(),
                 "1".to_string(),
                 "--force".to_string(),
@@ -7312,9 +7344,9 @@ mod e2e {
             .unwrap();
             // Empty the phase for the plain phase rm below.
             cmd_plan(&[
+                "task".to_string(),
                 "rm".to_string(),
                 "foo".to_string(),
-                "task".to_string(),
                 "1".to_string(),
                 "2".to_string(),
                 "--force".to_string(),
@@ -7326,9 +7358,9 @@ mod e2e {
             // A phase with no tasks removes without --force; the other phase
             // and its store file survive.
             cmd_plan(&[
+                "phase".to_string(),
                 "rm".to_string(),
                 "foo".to_string(),
-                "phase".to_string(),
                 "1".to_string(),
             ])
             .unwrap();
@@ -7353,16 +7385,19 @@ mod e2e {
             // for an absent project is the same implicit-plan refusal: the
             // dispatch never resolves a plan.
             let err = cmd_plan(&[
+                "phase".to_string(),
                 "rm".to_string(),
                 "foo".to_string(),
-                "phase".to_string(),
                 "9".to_string(),
             ])
             .unwrap_err();
             assert!(err.to_string().contains("no phase 9"), "{err}");
             let err = cmd_plan(&["rm".to_string(), "ghost".to_string()]).unwrap_err();
             assert!(err.to_string().contains("a plan is implicit"), "{err}");
-            assert!(err.to_string().contains("`apg plan rm ghost`"), "{err}");
+            assert!(
+                err.to_string().contains("`apg plan rm` is retired"),
+                "{err}"
+            );
 
             // `rm foo --force` refuses like every plan-level rm and leaves the
             // surviving phase's store untouched...
@@ -7389,11 +7424,11 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2E, top-level dispatch: `apg plan update` preservation
-    /// — a phase title/deliverable update keeps its task `Contains` edges and
-    /// replaces `Gates` with set-semantics (cycle-refusing); a task update keeps
-    /// `status` + incident `Reviews` and re-validates its stored assignment and
-    /// operation edges; a planned update repoints the parent `Contains` edge.
+    /// E2E, top-level dispatch: the grouped `apg plan phase|task update`
+    /// preservation — a phase title/deliverable update keeps its task `Contains`
+    /// edges and replaces `Gates` with set-semantics (cycle-refusing); a task
+    /// update keeps `status` + incident `Reviews` and re-validates its stored
+    /// assignment and operation edges; `planned update` is retired by name.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn strict_plan_update_preservation_through_dispatch() {
@@ -7406,8 +7441,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D1".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -7416,8 +7449,6 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D2".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -7426,8 +7457,6 @@ mod e2e {
                 title: "P3".into(),
                 deliverable: "D3".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -7436,8 +7465,6 @@ mod e2e {
                 title: "P4".into(),
                 deliverable: "D4".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -7519,9 +7546,9 @@ mod e2e {
             // A title/deliverable-only phase update: the task Contains edge and
             // every outgoing gate edge survive.
             cmd_plan(&av(&[
+                "phase",
                 "update",
                 "foo",
-                "phase",
                 "1",
                 "--title",
                 "P1b",
@@ -7555,7 +7582,7 @@ mod e2e {
 
             // `--prereq` replaces only phase-01's OWN outgoing gate set; the
             // task Contains and the incoming gate survive.
-            cmd_plan(&av(&["update", "foo", "phase", "1", "--prereq", "2"])).unwrap();
+            cmd_plan(&av(&["phase", "update", "foo", "1", "--prereq", "2"])).unwrap();
             let recs = load_plan(&apg_root, "foo").unwrap();
             let gates: Vec<&str> = recs
                 .iter()
@@ -7579,7 +7606,7 @@ mod e2e {
             // A cycle-forming gate is refused before any write (phase-02 gating
             // phase-01 closes the phase-01 → phase-02 → phase-01 loop).
             let before = store_snapshot(&apg_root);
-            let err = cmd_plan(&av(&["update", "foo", "phase", "2", "--prereq", "1"])).unwrap_err();
+            let err = cmd_plan(&av(&["phase", "update", "foo", "2", "--prereq", "1"])).unwrap_err();
             assert!(
                 err.to_string().to_lowercase().contains("cycle")
                     || err.to_string().to_lowercase().contains("gate"),
@@ -7588,7 +7615,7 @@ mod e2e {
             assert_eq!(store_snapshot(&apg_root), before);
 
             // A task update (title only) keeps status: done and the Reviews edge.
-            cmd_plan(&av(&["update", "foo", "task", "1", "1", "--title", "T2"])).unwrap();
+            cmd_plan(&av(&["task", "update", "foo", "1", "1", "--title", "T2"])).unwrap();
             let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(
                 recs.iter().any(|r| matches!(
@@ -7608,9 +7635,9 @@ mod e2e {
             // creates-over-real-code are both refused before any write.
             let before = store_snapshot(&apg_root);
             let err = cmd_plan(&av(&[
+                "task",
                 "update",
                 "foo",
-                "task",
                 "1",
                 "1",
                 "--target",
@@ -7619,9 +7646,9 @@ mod e2e {
             .unwrap_err();
             assert!(!err.to_string().is_empty(), "{err}");
             let err = cmd_plan(&av(&[
+                "task",
                 "update",
                 "foo",
-                "task",
                 "1",
                 "1",
                 "--struct-create",
@@ -7631,12 +7658,13 @@ mod e2e {
             assert!(!err.to_string().is_empty(), "{err}");
             assert_eq!(store_snapshot(&apg_root), before);
 
-            // A planned update repoints the parent Contains edge and preserves the
-            // unrelated Reviews edge.
-            cmd_plan(&av(&[
+            // `planned update` is retired by name: the grouped surface carries
+            // only `planned add|rm`, so a planned node is revised by removing
+            // and re-declaring it — the refusal leaves the store untouched.
+            let err = cmd_plan(&av(&[
+                "planned",
                 "update",
                 "foo",
-                "planned",
                 "/todo/app.ts",
                 "--kind",
                 "function",
@@ -7645,35 +7673,17 @@ mod e2e {
                 "--parent",
                 "github.com/x/y.Store",
             ]))
-            .unwrap();
-            let recs = load_plan(&apg_root, "foo").unwrap();
+            .unwrap_err();
             assert!(
-            recs.iter().any(|r| matches!(
-                r,
-                Record::PlannedNode { fqn, kind, name, parent }
-                    if fqn == "/todo/app.ts" && kind == "function" && name == "app2.ts" && parent == "github.com/x/y.Store"
-            )),
-            "planned node updated in place"
-        );
-            let contains: Vec<&str> = recs
-                .iter()
-                .filter_map(|r| match r {
-                    Record::Contains { from, to, .. } if to == "/todo/app.ts" => {
-                        Some(from.as_str())
-                    }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(
-                contains,
-                vec!["github.com/x/y.Store"],
-                "exactly the repointed parent Contains edge"
+                err.to_string()
+                    .contains("`apg plan planned update` is retired"),
+                "{err}"
             );
-            assert!(recs.iter().any(|r| matches!(
-                r,
-                Record::Reviews { from, to }
-                    if from == "foo/feedback-2" && to == "/todo/app.ts"
-            )));
+            assert_eq!(
+                store_snapshot(&apg_root),
+                before,
+                "a retired planned update must leave the store byte-identical"
+            );
         });
 
         testutil::remove(&repo);
@@ -7690,8 +7700,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -7700,8 +7708,6 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D2".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -7769,13 +7775,13 @@ mod e2e {
             let err = cmd_plan(&av(&["rm", "foo"])).unwrap_err();
             assert!(err.to_string().contains("a plan is implicit"), "{err}");
             assert!(
-                err.to_string().contains("no plan-create, plan-remove"),
+                err.to_string().contains("apg plan phase add|update|rm"),
                 "{err}"
             );
             assert_eq!(store_snapshot(&apg_root), before);
 
             // A phase with a task refuses, naming the task + --force.
-            let err = cmd_plan(&av(&["rm", "foo", "phase", "1"])).unwrap_err();
+            let err = cmd_plan(&av(&["phase", "rm", "foo", "1"])).unwrap_err();
             assert!(
                 err.to_string().contains("foo/plan.phase-01.task-1"),
                 "{err}"
@@ -7786,7 +7792,7 @@ mod e2e {
             // A `done` task refuses, naming the status + --force.
             plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
             let done_before = store_snapshot(&apg_root);
-            let err = cmd_plan(&av(&["rm", "foo", "task", "1", "1"])).unwrap_err();
+            let err = cmd_plan(&av(&["task", "rm", "foo", "1", "1"])).unwrap_err();
             assert!(err.to_string().contains("done"), "{err}");
             assert!(err.to_string().contains("--force"), "{err}");
             assert_eq!(store_snapshot(&apg_root), done_before);
@@ -7805,14 +7811,14 @@ mod e2e {
             });
             write_through(&apg_root, "foo", &recs).unwrap();
             let fb_before = store_snapshot(&apg_root);
-            let err = cmd_plan(&av(&["rm", "foo", "task", "1", "1"])).unwrap_err();
+            let err = cmd_plan(&av(&["task", "rm", "foo", "1", "1"])).unwrap_err();
             assert!(err.to_string().contains("foo/feedback-1"), "{err}");
             assert!(err.to_string().contains("--force"), "{err}");
             assert_eq!(store_snapshot(&apg_root), fb_before);
 
             // A creates-targeted planned node refuses, naming the task + --force.
             let err =
-                cmd_plan(&av(&["rm", "foo", "planned", "github.com/x/y.Gateway"])).unwrap_err();
+                cmd_plan(&av(&["planned", "rm", "foo", "github.com/x/y.Gateway"])).unwrap_err();
             assert!(
                 err.to_string().contains("foo/plan.phase-01.task-1"),
                 "{err}"
@@ -7822,9 +7828,9 @@ mod e2e {
 
             // The forced planned cascade removes the node + its parent Contains.
             cmd_plan(&av(&[
+                "planned",
                 "rm",
                 "foo",
-                "planned",
                 "github.com/x/y.Gateway",
                 "--force",
             ]))
@@ -7839,14 +7845,14 @@ mod e2e {
             // The forced task cascade removes the task AND the feedback
             // reviewing it, together with that Reviews edge — the removal
             // reports the one deleted item.
-            let out = cascade(&["plan", "rm", "foo", "task", "1", "1", "--force"]);
+            let out = cascade(&["plan", "task", "rm", "foo", "1", "1", "--force"]);
             assert_eq!(
                 String::from_utf8_lossy(&out.stdout).trim_end(),
                 "Deleted 1 feedback record(s) reviewing removed plan nodes",
                 "the task cascade must report its one deleted feedback item"
             );
             // Empty the phase: the second, non-terminal task goes the same way.
-            cascade(&["plan", "rm", "foo", "task", "1", "2", "--force"]);
+            cascade(&["plan", "task", "rm", "foo", "1", "2", "--force"]);
             let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(!recs.iter().any(|r| matches!(r, Record::Task { .. })));
             assert!(
@@ -7865,7 +7871,7 @@ mod e2e {
 
             // The phase now has no tasks: a plain (no --force) rm removes it,
             // and the surviving phase keeps the plan alive.
-            cmd_plan(&av(&["rm", "foo", "phase", "1"])).unwrap();
+            cmd_plan(&av(&["phase", "rm", "foo", "1"])).unwrap();
             let recs = load_plan(&apg_root, "foo").unwrap();
             assert!(
                 !recs.iter().any(
@@ -7905,7 +7911,7 @@ mod e2e {
     }
 
     /// E2E, top-level dispatch: a mid-cascade failure during a forced `apg plan
-    /// rm <project> phase <n> --force` leaves the on-disk store byte-identical —
+    /// phase rm <project> <n> --force` leaves the on-disk store byte-identical —
     /// the whole-record rewrite is atomic, never a half-deleted plan.
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
@@ -7928,7 +7934,7 @@ mod e2e {
         );
 
         let err = with_cwd(&wt, || {
-            cmd_plan(&av(&["rm", "foo", "phase", "1", "--force"])).unwrap_err()
+            cmd_plan(&av(&["phase", "rm", "foo", "1", "--force"])).unwrap_err()
         });
         assert!(err.to_string().contains("stale"), "{err}");
         assert_eq!(
@@ -7941,12 +7947,13 @@ mod e2e {
     }
 
     /// E2E: on the MAIN checkout — with the invoked project
-    /// absent from main's own `.trans/plans` store — every mutating plan verb
-    /// refuses with the project-context refusal, never `no plan for project`,
-    /// because the dispatcher guards BEFORE any verb core loads the store. The
-    /// controls prove the guard is not a blanket refusal: `render` of a plan
-    /// seeded in main's own store is a legal read (exit 0), and a real project
-    /// worktree runs a mutating verb happily.
+    /// absent from main's own `.trans/plans` store — every live grouped
+    /// mutating plan verb refuses with the project-context refusal, never
+    /// `no plan for project`, because the dispatcher guards BEFORE any verb
+    /// core loads the store; the retired plan-level spellings refuse earlier, by
+    /// name, naming the grouped surface. The controls prove the guard is not a
+    /// blanket refusal: `render` of a plan seeded in main's own store is a legal
+    /// read (exit 0), and a real project worktree runs a mutating verb happily.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/process); run via cargo test-e2e"]
     fn plan_mutations_refuse_context_before_store_resolution_on_main() {
@@ -7956,6 +7963,8 @@ mod e2e {
         // be an absent store.
         assert!(!specs::plan_store_dir(&repo.apg_root()).exists());
 
+        // The retired plan-level spellings refuse by name at dispatch, before
+        // any project-context guard or store resolution — a plan is implicit.
         for argv in [
             vec!["plan", "add", "ghost"],
             vec!["plan", "update", "ghost", "--title", "T"],
@@ -7965,6 +7974,38 @@ mod e2e {
             vec!["plan", "done", "ghost", ghost_task],
             vec!["plan", "note", "ghost", ghost_task, "--body", "why"],
             vec!["plan", "complete", "ghost", "1"],
+        ] {
+            let out = testutil::spawn_apg(&argv, &repo.root);
+            assert!(!out.status.success(), "{argv:?} must refuse on main");
+            let msg = String::from_utf8_lossy(&out.stderr);
+            assert!(msg.contains("is retired"), "{argv:?}: {msg}");
+            assert!(msg.contains("a plan is implicit"), "{argv:?}: {msg}");
+            assert!(
+                msg.contains("apg plan phase add|update|rm"),
+                "{argv:?} must name the grouped surface: {msg}"
+            );
+            assert!(
+                !msg.contains("mutation refused"),
+                "{argv:?} must refuse the spelling, never the context: {msg}"
+            );
+            assert!(
+                !msg.contains("no plan for project"),
+                "{argv:?} must refuse the spelling, never an absent store: {msg}"
+            );
+        }
+
+        // Every live grouped mutating verb refuses the missing project context
+        // before any verb core resolves the store.
+        for argv in [
+            vec!["plan", "phase", "add", "ghost", "1", "--title", "T"],
+            vec!["plan", "phase", "update", "ghost", "1", "--title", "T"],
+            vec!["plan", "phase", "rm", "ghost", "1"],
+            vec!["plan", "task", "add", "ghost", "1", "1", "--title", "T"],
+            vec!["plan", "task", "update", "ghost", "1", "1", "--title", "T"],
+            vec!["plan", "task", "rm", "ghost", "1", "1"],
+            vec!["plan", "task", "status", "ghost", ghost_task, "started"],
+            vec!["plan", "planned", "add", "ghost", "file", "/todo/new.ts"],
+            vec!["plan", "planned", "rm", "ghost", "/todo/new.ts"],
         ] {
             let out = testutil::spawn_apg(&argv, &repo.root);
             assert!(!out.status.success(), "{argv:?} must refuse on main");
@@ -8011,9 +8052,9 @@ mod e2e {
         let added = testutil::spawn_apg(
             &[
                 "plan",
+                "phase",
                 "add",
                 "foo",
-                "phase",
                 "2",
                 "--title",
                 "W",
@@ -8044,10 +8085,12 @@ mod e2e {
     /// table row (with the derived `Status` cell and the `Review`/`Stage`
     /// columns), the phase heading and its derived completion/review markers,
     /// the phase section's `review:`/`stage:` lines and the grouped task line.
-    /// The fixture's stored phase `status` is NOT `done`: the rendered status,
+    /// The `Review` cell and `review:` line carry the first eight characters of
+    /// the phase's issued `review:implementation-phase-1` stamp sha. The
+    /// fixture's stored phase `status` is NOT `done`: the rendered status,
     /// `(complete)` marker and `implementation review` stage are all derived
-    /// from the terminal task and the green review. `main` itself carries no
-    /// plan store; no `mutation refused` text.
+    /// from the terminal task and that issued stamp evidence. `main` itself
+    /// carries no plan store; no `mutation refused` text.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
     fn plan_render_on_main_prints_the_named_project_store_content() {
@@ -8061,8 +8104,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "the read".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -8081,17 +8122,15 @@ mod e2e {
                 to: "github.com/x/y".to_string(),
             },
         ]);
-        let revision = records
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase {
-                    reviewed_revision, ..
-                } => reviewed_revision.clone(),
-                _ => None,
-            })
-            .unwrap();
-        let short: String = revision.chars().take(8).collect();
-        store::save_store(&repo.apg_root(), "foo", &records).unwrap();
+        let wt_apg = repo.project_apg_root("foo");
+        write_plan_jsonl(&wt_apg, "foo", &records).unwrap();
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&wt_apg).unwrap();
+        let short: String = stamps
+            .get(&1)
+            .expect("the seed must issue phase 1's implementation-phase stamp")
+            .chars()
+            .take(8)
+            .collect();
         assert!(
             !specs::plan_store_dir(&repo.apg_root()).exists(),
             "main itself carries no plan store"
@@ -8108,9 +8147,9 @@ mod e2e {
         let stdout = String::from_utf8_lossy(&out.stdout);
         for needle in [
             "# Plan — foo".to_string(),
-            format!("| 1 | done | green @ {short} | implementation review | the read |  |"),
+            format!("| 1 | done | {short} | implementation review | the read |  |"),
             "## Phase 1 (complete) [green]".to_string(),
-            format!("review: green @ {short}"),
+            format!("review: {short}"),
             "stage: implementation review — 1/1 tasks done, 0 outstanding feedback".to_string(),
             "- [x] `foo/plan.phase-01.task-1` — Read the store".to_string(),
             "  - module modify `github.com/x/y`".to_string(),
@@ -8120,7 +8159,8 @@ mod e2e {
                 "the named project's store content must render (`{needle}`):\n{stdout}"
             );
         }
-        // The render derives the status; the stored phase never carries it.
+        // The render derives the status over the terminal task and the issued
+        // stamp evidence; the stored phase carries neither.
         let stored = load_plan(&repo.apg_root(), "foo").unwrap();
         let status = stored
             .iter()
@@ -8139,14 +8179,13 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2E, phase-4: `apg plan render` projects the phase's review state and
-    /// derived stage position into the phase table's `Review`/`Stage` columns
-    /// and the phase section's `review:`/`stage:` lines. The review column
-    /// reads `<status> @ <short revision>` from the phase's recorded green
-    /// review (`green_reviewed` computes the same content revision the writer
-    /// records), and the stage position is derived from that review state plus
-    /// the done/total task count — a green phase with mixed task statuses is
-    /// `implement`.
+    /// E2E, phase-4: `apg plan render` projects the phase's
+    /// `review:implementation-phase-<n>` stamp evidence and derived stage
+    /// position into the phase table's `Review`/`Stage` columns and the phase
+    /// section's `review:`/`stage:` lines. The review column reads the stamp
+    /// sha's first eight characters, and the stage position is derived from the
+    /// stamp's presence plus the done/total task count — a stamped phase with
+    /// mixed task statuses is `implement`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
     fn plan_render_prints_review_and_stage_columns_and_lines() {
@@ -8160,8 +8199,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "the feature".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -8185,17 +8222,15 @@ mod e2e {
                 properties: layers::NodeProperties::default(),
             },
         ]);
-        let revision = records
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase {
-                    reviewed_revision, ..
-                } => reviewed_revision.clone(),
-                _ => None,
-            })
-            .unwrap();
-        let short: String = revision.chars().take(8).collect();
-        store::save_store(&repo.apg_root(), "foo", &records).unwrap();
+        let wt_apg = repo.project_apg_root("foo");
+        write_plan_jsonl(&wt_apg, "foo", &records).unwrap();
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&wt_apg).unwrap();
+        let short: String = stamps
+            .get(&1)
+            .expect("the seed must issue phase 1's implementation-phase stamp")
+            .chars()
+            .take(8)
+            .collect();
 
         let out = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
         assert!(
@@ -8206,9 +8241,9 @@ mod e2e {
         let stdout = String::from_utf8_lossy(&out.stdout);
         for needle in [
             "| Phase | Status | Review | Stage | Deliverable | Prereq |".to_string(),
-            format!("| 1 | pending | green @ {short} | implement | the feature |  |"),
+            format!("| 1 | pending | {short} | implement | the feature |  |"),
             "## Phase 1 [green]".to_string(),
-            format!("review: green @ {short}"),
+            format!("review: {short}"),
             "stage: implement — 1/2 tasks done, 0 outstanding feedback".to_string(),
         ] {
             assert!(
@@ -8253,8 +8288,6 @@ mod e2e {
                 title: format!("P{n} phase"),
                 deliverable: format!("Phase {n} deliverable"),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             });
             for k in TASK_SEED {
@@ -8532,8 +8565,9 @@ mod e2e {
         );
 
         // Move the reviewed definition through the store's own update helper,
-        // then restore the green review and stamps it staled, so the feedback
-        // arm — not the review or stamp gates — is the refusal's subject.
+        // then restore the stamps it staled and re-issue the phase's
+        // `review:implementation-phase-1` stamp, so the feedback arm — not the
+        // stamp gates — is the refusal's subject.
         let mut records = load_plan(&apg_root, "foo").unwrap();
         plan_update_phase_at(
             "foo",
@@ -8545,7 +8579,7 @@ mod e2e {
         )
         .unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
-        plan_review_at(&apg_root, "foo", 1).unwrap();
+        testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         // The pre-merge state a refusal must preserve in full.
@@ -8623,7 +8657,7 @@ mod e2e {
     ///
     /// The planned Function is authored at the LANGUAGE-AGNOSTIC identity
     /// (`agentfrontend.collect_definitions`, no root) BEFORE its code exists:
-    /// `apg plan add … planned` refuses an FQN that already resolves to real
+    /// `apg plan planned add …` refuses an FQN that already resolves to real
     /// scanned code, so the plan records must predate the declaration. The
     /// pre-code scan records the placeholders; landing the separate crate's
     /// `lib.rs` and re-scanning then makes the gate satisfy the bare authored
@@ -8723,9 +8757,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "phase",
                 "add",
                 "demo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -8736,16 +8770,16 @@ mod e2e {
         run(
             &wt,
             &[
-                "plan", "add", "demo", "planned", "module", MODULE, "--name", MODULE,
+                "plan", "planned", "add", "demo", "module", MODULE, "--name", MODULE,
             ],
         );
         run(
             &wt,
             &[
                 "plan",
+                "planned",
                 "add",
                 "demo",
-                "planned",
                 "function",
                 PLANNED_FN,
                 "--name",
@@ -8850,9 +8884,10 @@ mod e2e {
         drop(conn);
         drop(db);
 
-        // Record the authored phase's green review so the review gate passes
-        // and the realization verdict is the subject.
-        plan_review_at(&apg_root, "demo", 1).unwrap();
+        // The authored phase's `review:implementation-phase-1` stamp supplies
+        // its review evidence, so the derived verdict is green and the
+        // realization verdict is the subject.
+        testutil::issue_implementation_phase_stamps(&apg_root, "demo").unwrap();
 
         // GREEN: the bare authored planned node is satisfied by the rooted
         // scanned node (`realization_candidates`' `<root>.<identity>` variant).
@@ -8868,9 +8903,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "planned",
                 "add",
                 "demo",
-                "planned",
                 "function",
                 AWAITING_FN,
                 "--name",
@@ -8996,8 +9031,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::PlanPhase {
@@ -9006,8 +9039,6 @@ mod e2e {
                     title: "P2".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::PlannedNode {
@@ -9045,9 +9076,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "phase",
                 "add",
                 "demo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -9059,9 +9090,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "phase",
                 "add",
                 "demo",
-                "phase",
                 "2",
                 "--title",
                 "P2",
@@ -9069,7 +9100,7 @@ mod e2e {
                 "D",
             ],
         );
-        run(&wt, &["plan", "add", "demo", "planned", "file", PLANNED]);
+        run(&wt, &["plan", "planned", "add", "demo", "file", PLANNED]);
 
         // The tasks' mandatory `implements` Component: a real solution-layer
         // node authored into this worktree BEFORE the scan, so the scan
@@ -9500,142 +9531,6 @@ mod e2e {
         }
     }
 
-    /// E2E: `apg plan review` records the green review the verify gate requires,
-    /// and `apg plan verify` refuses a phase with no green review and a phase
-    /// whose review went stale after a later edit, then passes once every phase
-    /// is green for its current revision.
-    ///
-    /// The plan is deliberately minimal (one phase, no tasks, no planned nodes,
-    /// no feedback, no solution claims), so the review gate is the only blocker
-    /// and every green leg passes on the review alone.
-    #[test]
-    #[ignore = "e2e tier: real I/O (plan store/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_review_records_green_and_verify_refuses_unreviewed_and_stale() {
-        let (apg_root, repo, wt) = fixture("phase-review");
-        store::save_store(
-            &apg_root,
-            "foo",
-            &[Record::PlanPhase {
-                fqn: "foo/plan.phase-01".into(),
-                number: 1,
-                title: "P1".into(),
-                deliverable: "D".into(),
-                status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
-                completion: None,
-            }],
-        )
-        .unwrap();
-
-        // The CLI error line without the `apg: ` prefix main() prints.
-        let refusal = |out: &std::process::Output| -> String {
-            let err = String::from_utf8_lossy(&out.stderr).to_string();
-            err.strip_prefix("apg: ").unwrap_or(&err).to_string()
-        };
-
-        // 1. Never reviewed: verify refuses, naming phase 1 as unreviewed.
-        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
-        assert!(
-            !out.status.success(),
-            "verify must refuse an unreviewed phase"
-        );
-        assert!(
-            refusal(&out).contains("phase review gate: phase 1 has no green review"),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        // 2. `apg plan review` records the green review and prints the revision
-        //    it recorded; the store carries `green` plus that same derived
-        //    revision (the writer and the gate share `phase_review_revision`).
-        let out = testutil::spawn_apg(&["plan", "review", "foo", "1"], &wt);
-        assert!(
-            out.status.success(),
-            "plan review: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.contains("Recorded green review of phase 1 of plan foo (reviewed revision "),
-            "{stdout}"
-        );
-        let reviewed = load_plan(&apg_root, "foo").unwrap();
-        let (status, revision) = reviewed
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase {
-                    number: 1,
-                    review_status,
-                    reviewed_revision,
-                    ..
-                } => Some((review_status.clone(), reviewed_revision.clone())),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(status.as_deref(), Some("green"));
-        assert_eq!(revision, Some(phase_review_revision(&reviewed, 1)));
-
-        // Every phase green for its current revision: the aggregate stamps
-        // clear the stamp gate and verify passes end to end.
-        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
-        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
-        assert!(
-            out.status.success(),
-            "verify after review: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-
-        // 3. Mutate the reviewed phase (title): its recomputed revision no longer
-        //    matches the recorded one, so verify refuses it as stale.
-        let mut records = load_plan(&apg_root, "foo").unwrap();
-        plan_update_phase_at(
-            "foo",
-            &mut records,
-            1,
-            Some("P1 (edited after review)"),
-            None,
-            None,
-        )
-        .unwrap();
-        write_through(&apg_root, "foo", &records).unwrap();
-        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
-        assert!(!out.status.success(), "verify must refuse a stale review");
-        assert!(
-            refusal(&out).contains("phase review gate: phase 1's review is stale"),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        // Re-running `apg plan review` re-records at the new revision: green.
-        let out = testutil::spawn_apg(&["plan", "review", "foo", "1"], &wt);
-        assert!(
-            out.status.success(),
-            "re-review: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        // The re-review moved the plan store under the plan stamps.
-        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
-        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
-        assert!(
-            out.status.success(),
-            "verify after re-review: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-
-        testutil::remove(&repo);
-    }
-
     /// E2E, phase-4 parity: the per-worktree split store holds exactly the
     /// phase/task/progress files of the plan and one plan-wide `planned.jsonl`
     /// once a planned node is authored — never a `plan.jsonl`, a
@@ -9657,8 +9552,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D1".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -9667,8 +9560,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -9770,9 +9661,10 @@ mod e2e {
     }
 
     /// E2E, phase-4 parity: the status split holds end to end through the CLI —
-    /// `apg plan start` and `apg plan done` each rewrite `progress.jsonl` alone
-    /// (every other file's bytes and mtime unchanged), and an operation-edge
-    /// definition edit rewrites only that phase's `tasks-<n>.jsonl`.
+    /// `apg plan task status <project> <task-fqn> started|done` each rewrite
+    /// `progress.jsonl` alone (every other file's bytes and mtime unchanged),
+    /// and an operation-edge definition edit rewrites only that phase's
+    /// `tasks-<n>.jsonl`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/db.lbug/process); run via cargo test-e2e"]
     fn split_store_status_transition_touches_progress_only_and_definition_edit_one_task_file() {
@@ -9786,8 +9678,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D1".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -9814,8 +9704,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -9846,11 +9734,12 @@ mod e2e {
 
         let before = snap(&apg_root);
 
-        // `start` rewrites progress.jsonl alone (`planned` → `started`).
-        let out = testutil::spawn_apg(&["plan", "start", "foo", TASK], &wt);
+        // `task status started` rewrites progress.jsonl alone (`planned` →
+        // `started`).
+        let out = testutil::spawn_apg(&["plan", "task", "status", "foo", TASK, "started"], &wt);
         assert!(
             out.status.success(),
-            "plan start: {}",
+            "task status started: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let after_start = snap(&apg_root);
@@ -9881,11 +9770,12 @@ mod e2e {
             String::from_utf8_lossy(&after_start[&progress_path].0)
         );
 
-        // `done` advances it on progress.jsonl alone (`started` → `done`).
-        let out = testutil::spawn_apg(&["plan", "done", "foo", TASK], &wt);
+        // `task status done` advances it on progress.jsonl alone (`started` →
+        // `done`).
+        let out = testutil::spawn_apg(&["plan", "task", "status", "foo", TASK, "done"], &wt);
         assert!(
             out.status.success(),
-            "plan done: {}",
+            "task status done: {}",
             String::from_utf8_lossy(&out.stderr)
         );
         let after_done = snap(&apg_root);
@@ -9922,9 +9812,9 @@ mod e2e {
         let out = testutil::spawn_apg(
             &[
                 "plan",
+                "task",
                 "update",
                 "foo",
-                "task",
                 "1",
                 "1",
                 "--module-modify",
@@ -9963,163 +9853,7 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// E2E, phase-4 parity: a task-title edit (plan content) invalidates the
-    /// phase's `reviewed_revision` and makes `verify` refuse it as stale — it
-    /// runs while the phase is still unlatched; a re-review then fixes the
-    /// revision, and a `done` recorded after it (a task status, not plan-review
-    /// content) leaves that revision valid so `verify` still passes.
-    #[test]
-    #[ignore = "e2e tier: real I/O (scratch repo/plan store/db.lbug/process); run via cargo test-e2e"]
-    fn split_store_review_survives_status_but_not_a_task_title_edit() {
-        const TASK: &str = "foo/plan.phase-01.task-1";
-        let (apg_root, repo, wt) = fixture("split-review-status");
-        author_component(&apg_root, "implementer");
-        store::save_store(
-            &apg_root,
-            "foo",
-            &[
-                Record::PlanPhase {
-                    fqn: "foo/plan.phase-01".to_string(),
-                    number: 1,
-                    title: "P1".to_string(),
-                    deliverable: "D".to_string(),
-                    status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
-                    completion: None,
-                },
-                Record::Task {
-                    fqn: TASK.to_string(),
-                    title: "T1".to_string(),
-                    status: "started".to_string(),
-                },
-                Record::AssignedTo {
-                    from: TASK.to_string(),
-                    to: "agent.implementer".to_string(),
-                },
-                Record::Implements {
-                    from: TASK.to_string(),
-                    to: IMPLEMENTS.to_string(),
-                },
-                Record::Contains {
-                    from: "foo/plan.phase-01".to_string(),
-                    to: TASK.to_string(),
-                    properties: layers::NodeProperties::default(),
-                },
-            ],
-        )
-        .unwrap();
-
-        let out = testutil::spawn_apg(&["plan", "review", "foo", "1"], &wt);
-        assert!(
-            out.status.success(),
-            "plan review: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let reviewed = load_plan(&apg_root, "foo").unwrap();
-        let recorded = reviewed
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase {
-                    reviewed_revision, ..
-                } => reviewed_revision.clone(),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(phase_review_revision(&reviewed, 1), recorded);
-
-        // A task-title edit is plan content: it invalidates the review. The
-        // edit runs while the phase is still unlatched — the done assertion
-        // below stores its terminal latch.
-        let out = testutil::spawn_apg(
-            &[
-                "plan",
-                "update",
-                "foo",
-                "task",
-                "1",
-                "1",
-                "--title",
-                "T1 (edited)",
-            ],
-            &wt,
-        );
-        assert!(
-            out.status.success(),
-            "task title edit: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let after_edit = load_plan(&apg_root, "foo").unwrap();
-        assert_ne!(
-            phase_review_revision(&after_edit, 1),
-            recorded,
-            "a task-title edit must move the reviewed revision"
-        );
-        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
-        assert!(
-            !out.status.success(),
-            "verify must refuse a stale review: {}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("review is stale"),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        // Re-record the review at the edited revision, then a `done` after it
-        // (a task status, which is not plan-review content) leaves that
-        // revision valid.
-        let out = testutil::spawn_apg(&["plan", "review", "foo", "1"], &wt);
-        assert!(
-            out.status.success(),
-            "re-review after the edit: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let re_reviewed = load_plan(&apg_root, "foo").unwrap();
-        let recorded = re_reviewed
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase {
-                    reviewed_revision, ..
-                } => reviewed_revision.clone(),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(phase_review_revision(&re_reviewed, 1), recorded);
-
-        let out = testutil::spawn_apg(&["plan", "done", "foo", TASK], &wt);
-        assert!(
-            out.status.success(),
-            "plan done: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let after_done = load_plan(&apg_root, "foo").unwrap();
-        assert_eq!(
-            phase_review_revision(&after_done, 1),
-            recorded,
-            "a task status must not move the reviewed revision"
-        );
-        // A status flip moves `progress.jsonl` only, not plan content. The
-        // latch flip the done assertion stores is re-issued against below, so
-        // the plan stamps stay current.
-        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
-        let out = testutil::spawn_apg(&["plan", "verify", "foo"], &wt);
-        assert!(
-            out.status.success(),
-            "verify after done: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("Verify gate passed for foo"),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-
-        testutil::remove(&repo);
-    }
-
-    /// E2E, phase-4 parity: `apg plan rm <p> phase 2 --force` leaves no
+    /// E2E, phase-4 parity: `apg plan phase rm <p> 2 --force` leaves no
     /// `phase-2.jsonl`/`tasks-2.jsonl`, the surviving phases still load, and
     /// emptying every phase removes the store directory itself — the CLI-level
     /// counterpart of the funnel's emptied-bucket test.
@@ -10135,8 +9869,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D1".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -10155,8 +9887,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -10176,7 +9906,7 @@ mod e2e {
             "the second phase starts with both files"
         );
 
-        let out = testutil::spawn_apg(&["plan", "rm", "foo", "phase", "2", "--force"], &wt);
+        let out = testutil::spawn_apg(&["plan", "phase", "rm", "foo", "2", "--force"], &wt);
         assert!(
             out.status.success(),
             "rm phase: {}",
@@ -10216,7 +9946,7 @@ mod e2e {
         );
 
         // Emptying the last phase removes the store directory.
-        let out = testutil::spawn_apg(&["plan", "rm", "foo", "phase", "1", "--force"], &wt);
+        let out = testutil::spawn_apg(&["plan", "phase", "rm", "foo", "1", "--force"], &wt);
         assert!(
             out.status.success(),
             "rm last phase: {}",
@@ -10245,8 +9975,6 @@ mod e2e {
                 title: format!("P{n}"),
                 deliverable: format!("D{n}"),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             });
         }
@@ -10392,8 +10120,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: label.to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {

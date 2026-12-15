@@ -229,6 +229,13 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // The valid implementation-phase stamp evidence, read once for this
+    // worktree: every ingest below (the signature-cascade probe and the
+    // pipeline's own, warm/delta/full alike) folds its `PlanPhase.completion`
+    // column over it, so a re-scan publishes the stamp-derived verdict on
+    // every path.
+    let stamps = artifacts::stamp::gate::implementation_phase_stamps(&apg_root)?;
+
     let available = available_languages();
     if available.is_empty() {
         panic!(
@@ -603,6 +610,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
                     config: config.as_ref(),
                     base: Some(&identity_base),
                     ignore: ignore.as_ref(),
+                    stamps: Some(&stamps),
                 },
                 None,
             );
@@ -961,6 +969,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             Some(&mut progress),
             None,
             tail,
+            Some(&stamps),
         )?
     } else {
         crate::run_pipeline(
@@ -973,6 +982,7 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             Some(&identity_base),
             &mut log,
             Some(&mut progress),
+            Some(&stamps),
         )?
     };
     // The deferred tail's record counts are known only once the ingest has

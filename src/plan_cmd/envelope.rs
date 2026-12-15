@@ -77,7 +77,7 @@ pub fn load_plan(apg_root: &Path, project: &str) -> anyhow::Result<Vec<Record>> 
         .any(|record| matches!(record, Record::PlanPhase { .. }))
     {
         anyhow::bail!(
-            "no plan for project `{project}`: no plan phases under `{}` — author one with `apg plan add {project} phase <n> …`",
+            "no plan for project `{project}`: no plan phases under `{}` — author one with `apg plan phase add {project} <n> …`",
             specs::plan_store_dir(&worktree_root).display()
         );
     }

@@ -36,11 +36,6 @@
       "kind": "contains",
       "target": "domain.service.feedback-lifecycle",
       "properties": {}
-    },
-    {
-      "kind": "contains",
-      "target": "domain.entity.phase-review-activity",
-      "properties": {}
     }
   ],
   "in": []

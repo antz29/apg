@@ -552,14 +552,16 @@ mod e2e {
         // The branch graph must be fresh for verify.
         assert_ok(&scan(&wt, &[]), "branch scan");
         // The plan is implicit: one phase is the store's first write (it
-        // creates the store), and its green review is what the verify half of
-        // `project merge` requires. The plan content stays incidental to this
-        // scenario's subject — the merge rebuild honouring the ignore list.
+        // creates the store). Its `review:implementation-phase-1` stamp is the
+        // phase-review evidence the retired `apg plan review` recorded, issued
+        // here as the implementation-phase reviewer the gate's derived phase
+        // verdict folds. The plan content stays incidental to this scenario's
+        // subject — the merge rebuild honouring the ignore list.
         let plan = ApgCommand::new(&[
             "plan",
+            "phase",
             "add",
             "demo",
-            "phase",
             "1",
             "--title",
             "P",
@@ -569,10 +571,11 @@ mod e2e {
         .cwd(&wt)
         .output();
         assert_ok(&plan, "plan add phase");
-        let review = ApgCommand::new(&["plan", "review", "demo", "1"])
+        let stamp = ApgCommand::new(&["plan", "stamp", "demo", "review:implementation-phase-1"])
             .cwd(&wt)
+            .env("APG_CALLER_AGENT", "agent.implementation-phase-reviewer")
             .output();
-        assert_ok(&review, "plan review");
+        assert_ok(&stamp, "implementation-phase stamp");
         // The verify half of `project merge` requires the aggregate stamp set
         // the gate derives from this plan; the shared fixture helper issues
         // every required name in the worktree's own apg root. No tier node and

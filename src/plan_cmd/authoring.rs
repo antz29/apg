@@ -12,38 +12,37 @@ use crate::specs;
 
 use super::{load_plan, plan_project, require_apg_root, store, write_through};
 
-/// `apg plan update <project> phase <n> [--title …] [--deliverable …]
+/// `apg plan phase update <project> <n> [--title …] [--deliverable …]
 /// [--prereq <n>]*` /
-/// `apg plan update <project> task <phase> <k> [--title …]
+/// `apg plan task update <project> <phase> <k> [--title …]
 /// [--assigned-to <agent-fqn>] --implements <component-fqn>
-/// [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target …]` /
-/// `apg plan update <project> planned <fqn> [--kind …] [--name …] [--parent …]`.
+/// [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target …]`.
 ///
 /// The plan itself is implicit — born with the worktree, one per branch — so
-/// there is no plan-level record: the bare `apg plan update <project>` form
-/// (with or without `--title`/`--strategy`) is a named refusal naming the three
-/// sub-entity forms (a phase's or task's own title is edited there). The
-/// wrapper resolves the named project's worktree root through
+/// there is no plan-level record: a plan-level update (no group positional) is
+/// a named refusal naming the two sub-entity forms (a phase's or task's own
+/// title is edited there). A planned node is revised by removing and
+/// re-declaring it, so the grouped surface advertises no planned-node update.
+/// The wrapper resolves the named project's worktree root through
 /// [`super::envelope::project_apg_root`], so the store read/write and the spec
 /// lock all live in that project's worktree rather than the cwd checkout's.
 ///
 /// A missing flag leaves that dimension unchanged: the phase/task arms update in
 /// place (every phase/task and every edge survives — except the phase's replaced
-/// Gates set and the task's replaced assignment/operation edges), and
-/// the planned arm repoints the parent `Contains` edge. Every arm refuses an
-/// absent target. On the task arm a supplied
+/// Gates set and the task's replaced assignment/operation edges). Every arm
+/// refuses an absent target. On the task arm a supplied
 /// `--assigned-to`/`--implements`/operation flag set replaces that edge
 /// dimension (an omitted one leaves the existing edges untouched); a task
 /// always names exactly one `implements` Component, so an update may neither
 /// clear nor empty it. A renames/moves operation edge takes its destination
 /// from `--target`.
-/// `apg plan link` is retired: its bridge set-semantics live here (`phase` +
-/// `--prereq`).
+/// `apg plan link` is retired: its bridge set-semantics live in
+/// `apg plan phase update <project> <n> --prereq <n>`.
 pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
         anyhow::bail!(
-            "usage: apg plan update <project> [phase <n>|task <phase> <k>|planned <fqn>] …"
+            "usage: apg plan phase update <project> <n> … | apg plan task update <project> <phase> <k> …"
         );
     };
     let Some(kind) = p.positional.get(1).map(|s| s.as_str()) else {
@@ -51,7 +50,7 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
         // Refuse before any project/store resolution so the message is the same
         // whatever the project's registration state.
         anyhow::bail!(
-            "a plan is implicit — born with the worktree, one per branch — so `apg plan update {project}` has no plan-level title or strategy to merge. Update a plan entity with `apg plan update {project} phase <n> …`, `apg plan update {project} task <phase> <k> …`, or `apg plan update {project} planned <fqn> …`; a phase's or task's own title is edited there"
+            "a plan is implicit — born with the worktree, one per branch — so it carries no plan-level title or strategy to merge. Update a plan entity with `apg plan phase update {project} <n> …` or `apg plan task update {project} <phase> <k> …`; a phase's or task's own title is edited there"
         );
     };
     let apg_root = super::envelope::project_apg_root(&require_apg_root()?, project)?;
@@ -61,7 +60,7 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
         "phase" => {
             let Some(n) = p.positional.get(2).and_then(|s| s.parse::<u32>().ok()) else {
                 anyhow::bail!(
-                    "usage: apg plan update <project> phase <n> [--title …] [--deliverable …] [--prereq <n>]*"
+                    "usage: apg plan phase update <project> <n> [--title …] [--deliverable …] [--prereq <n>]*"
                 );
             };
             let prereqs = p.has("prereq").then(|| p.all("prereq"));
@@ -82,7 +81,7 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
                 p.positional.get(3).and_then(|s| s.parse::<u32>().ok()),
             ) else {
                 anyhow::bail!(
-                    "usage: apg plan update <project> task <phase> <k> [--title …] [--assigned-to <agent-fqn>] --implements <component-fqn> [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target <destination-fqn>]"
+                    "usage: apg plan task update <project> <phase> <k> [--title …] [--assigned-to <agent-fqn>] --implements <component-fqn> [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target <destination-fqn>]"
                 );
             };
             // An omitted dimension leaves its edge set untouched; a supplied
@@ -114,29 +113,12 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
             write_through(&apg_root, project, &records)?;
             println!("Updated task {k} in plan.phase-{phase} of {project}");
         }
-        "planned" => {
-            let Some(fqn) = p.positional.get(2) else {
-                anyhow::bail!(
-                    "usage: apg plan update <project> planned <fqn> [--kind module|file|struct|function] [--name <name>] [--parent <parent-fqn>]"
-                );
-            };
-            plan_update_planned_at(
-                &apg_root,
-                &mut records,
-                fqn,
-                p.get("kind").as_deref(),
-                p.get("name").as_deref(),
-                p.get("parent").as_deref(),
-            )?;
-            write_through(&apg_root, project, &records)?;
-            println!("Updated planned `{fqn}` in plan {project}");
-        }
-        other => anyhow::bail!("unknown plan update kind `{other}` — phase|task|planned"),
+        other => anyhow::bail!("unknown plan update kind `{other}` — phase|task"),
     }
     Ok(())
 }
 
-/// Core of the `update phase` arm: update a phase's title/deliverable IN PLACE
+/// Core of the `phase update` arm: update a phase's title/deliverable IN PLACE
 /// (the phase record + the plan `Contains` edge + every task `Contains` edge
 /// survive) and fold `apg plan link`'s `Gates` set-semantics into the same
 /// surface.
@@ -162,7 +144,7 @@ pub fn plan_update_phase_at(
         .any(|r| matches!(r, Record::PlanPhase { fqn: pf, .. } if pf == &fqn))
     {
         anyhow::bail!(
-            "update phase: `{fqn}` is not a phase of `{project}` (author it first with `apg plan add {project} phase {n} …`)"
+            "update phase: `{fqn}` is not a phase of `{project}` (author it first with `apg plan phase add {project} {n} …`)"
         );
     }
     // A phase carrying its stored completion latch is frozen before any
@@ -209,7 +191,7 @@ pub fn plan_update_phase_at(
     Ok(())
 }
 
-/// Core of the `update task` arm: update a task's fields IN PLACE, preserving
+/// Core of the `task update` arm: update a task's fields IN PLACE, preserving
 /// its `status` and every incident `Reviews` edge. A supplied `assigned` or
 /// `implements` dimension replaces that edge set; a supplied `operations`
 /// dimension replaces the task's whole operation edge set (an empty slice is a
@@ -242,7 +224,7 @@ pub fn plan_update_task_at(
         .any(|r| matches!(r, Record::Task { fqn: tf, .. } if tf == &fqn))
     {
         anyhow::bail!(
-            "update task: `{fqn}` is not a task of `{project}` (author it first with `apg plan add {project} task {phase} {k} …`)"
+            "update task: `{fqn}` is not a task of `{project}` (author it first with `apg plan task add {project} {phase} {k} …`)"
         );
     }
     // A task of a terminal (latched) phase is frozen before any validation or
@@ -330,10 +312,13 @@ pub fn plan_update_task_at(
     Ok(())
 }
 
-/// Core of the `update planned` arm: update a planned node's kind/name/parent
-/// IN PLACE, repointing the parent `Contains` edge (set-semantics for parent)
-/// while preserving every other incident edge. Refuses a real code FQN (a
-/// realized placeholder is no longer a plan) and an absent planned node.
+/// Core of the retired planned-node update: update a planned node's
+/// kind/name/parent IN PLACE, repointing the parent `Contains` edge
+/// (set-semantics for parent) while preserving every other incident edge. It is
+/// unreachable from the grouped surface — a planned node is revised by removing
+/// and re-declaring it (`apg plan planned rm` then `apg plan planned add`).
+/// Refuses a real code FQN (a realized placeholder is no longer a plan) and an
+/// absent planned node.
 pub fn plan_update_planned_at(
     apg_root: &Path,
     records: &mut Vec<Record>,
@@ -352,7 +337,7 @@ pub fn plan_update_planned_at(
         _ => None,
     }) else {
         anyhow::bail!(
-            "update planned: `{fqn}` is not declared in this plan (declare it first with `apg plan add <project> planned <kind> {fqn}`)"
+            "update planned: `{fqn}` is not declared in this plan (declare it first with `apg plan planned add <project> <kind> {fqn}`)"
         );
     };
     let eff_kind = node_kind.unwrap_or(cur_kind.as_str());
@@ -403,8 +388,8 @@ pub fn plan_update_planned_at(
     Ok(())
 }
 
-/// `apg plan rm <project> [phase <n>|task <phase> <k>|planned <fqn>] [--force]`
-/// — the remove arm of the strict add/update/rm plan surface. A plan is
+/// `apg plan phase|task|planned rm <project> … [--force]`
+/// — the remove arm of the strict grouped add/update/rm plan surface. A plan is
 /// implicit — born with the worktree, one per branch, dying with it at
 /// `apg project merge` or `apg project delete` — so a missing second positional
 /// has no plan-remove step: that arm keeps a defensive refusal naming the three
@@ -425,21 +410,19 @@ pub fn plan_update_planned_at(
 pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
-        anyhow::bail!(
-            "usage: apg plan rm <project> [phase <n>|task <phase> <k>|planned <fqn>] [--force]"
-        );
+        anyhow::bail!("usage: apg plan phase|task|planned rm <project> … [--force]");
     };
     let force = p.has("force");
     let Some(kind) = p.positional.get(1).map(|s| s.as_str()) else {
         anyhow::bail!(
-            "a plan is implicit — born with the worktree, one per branch, dying with it at `apg project merge` or `apg project delete` — so `apg plan rm {project}` has no plan-remove step. Remove a plan entity with `apg plan rm {project} phase <n> …`, `apg plan rm {project} task <phase> <k> …`, or `apg plan rm {project} planned <fqn> …`"
+            "a plan is implicit — born with the worktree, one per branch, dying with it at `apg project merge` or `apg project delete` — so a plan has no plan-remove step. Remove a plan entity with `apg plan phase rm {project} <n> …`, `apg plan task rm {project} <phase> <k> …`, or `apg plan planned rm {project} <fqn> …`"
         );
     };
     let apg_root = super::envelope::project_apg_root(&require_apg_root()?, project)?;
     match kind {
         "phase" => {
             let Some(n) = p.positional.get(2).and_then(|s| s.parse::<u32>().ok()) else {
-                anyhow::bail!("usage: apg plan rm <project> phase <n> [--force]");
+                anyhow::bail!("usage: apg plan phase rm <project> <n> [--force]");
             };
             plan_rm_phase_at(&apg_root, project, n, force)
         }
@@ -448,13 +431,13 @@ pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
                 p.positional.get(2).and_then(|s| s.parse::<u32>().ok()),
                 p.positional.get(3).and_then(|s| s.parse::<u32>().ok()),
             ) else {
-                anyhow::bail!("usage: apg plan rm <project> task <phase> <k> [--force]");
+                anyhow::bail!("usage: apg plan task rm <project> <phase> <k> [--force]");
             };
             plan_rm_task_at(&apg_root, project, phase, k, force)
         }
         "planned" => {
             let Some(fqn) = p.positional.get(2) else {
-                anyhow::bail!("usage: apg plan rm <project> planned <fqn> [--force]");
+                anyhow::bail!("usage: apg plan planned rm <project> <fqn> [--force]");
             };
             plan_rm_planned_at(&apg_root, project, fqn, force)
         }
@@ -593,7 +576,7 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
     Ok(())
 }
 
-/// Core of the `rm phase` arm: refuse a phase carrying its stored completion
+/// Core of the `phase rm` arm: refuse a phase carrying its stored completion
 /// latch (a complete/terminal phase is frozen — the removal is refused on both
 /// paths, `--force` included), then refuse while the phase still has any task
 /// (naming the task and the `--force` escape). BOTH paths cascade the phase plus
@@ -651,7 +634,7 @@ pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> 
     persist_rm(apg_root, project, &records)
 }
 
-/// Core of the `rm task` arm: refuse a task whose target phase carries its
+/// Core of the `task rm` arm: refuse a task whose target phase carries its
 /// stored completion latch (a complete/terminal phase is frozen — the guard is
 /// per target phase, so a task of a different, unlatched phase still removes),
 /// then refuse when the task is `done` or has ANY
@@ -721,7 +704,7 @@ pub fn plan_rm_task_at(
     persist_rm(apg_root, project, &records)
 }
 
-/// Core of the `rm planned` arm: refuse while a `creates` task still targets
+/// Core of the `planned rm` arm: refuse while a `creates` task still targets
 /// the FQN (naming the task and the `--force` escape); `--force` removes the
 /// PlannedNode plus its parent Contains edge (and every other incident edge).
 /// An absent planned node is an error.
@@ -833,11 +816,11 @@ fn task_operations_supplied(p: &artifacts::ParsedArgs) -> bool {
     p.has("target") || TASK_OPERATION_FLAGS.iter().any(|(flag, _, _)| p.has(flag))
 }
 
-/// `apg plan add <project> phase <n> …` / `task <phase> <k> …` /
-/// `planned <kind> <fqn> …` (R23).
+/// `apg plan phase add <project> <n> …` / `apg plan task add <project> <phase>
+/// <k> …` / `apg plan planned add <project> <kind> <fqn> …` (R23).
 ///
 /// The plan itself is implicit — born with the worktree, one per branch — so
-/// the bare `apg plan add <project>` form (no second positional) is a named
+/// a plan-level add (no kind positional) is a named
 /// refusal naming the three sub-entity forms; there is no plan record to
 /// create. The wrapper resolves the named project's worktree root through
 /// [`super::envelope::project_apg_root`] before locking, so the spec lock, the
@@ -849,14 +832,14 @@ fn task_operations_supplied(p: &artifacts::ParsedArgs) -> bool {
 pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(project) = p.positional.first() else {
-        anyhow::bail!("usage: apg plan add <project> [phase|task|planned] …");
+        anyhow::bail!("usage: apg plan phase|task|planned add <project> …");
     };
     // The kind positional is required and a missing one is refused before any
     // project or store resolution, so the arm stays correct when called
     // directly (the dispatch refuses the same form first).
     let Some(kind) = p.positional.get(1).map(|s| s.as_str()) else {
         anyhow::bail!(
-            "a plan is implicit — born with the worktree, one per branch — so `apg plan add {project}` has no plan record to create. Add a plan entity with `apg plan add {project} phase <n> …`, `apg plan add {project} task <phase> <k> …`, or `apg plan add {project} planned <kind> <fqn> …`"
+            "a plan is implicit — born with the worktree, one per branch — so there is no plan record to create. Add a plan entity with `apg plan phase add {project} <n> …`, `apg plan task add {project} <phase> <k> …`, or `apg plan planned add {project} <kind> <fqn> …`"
         );
     };
     let apg_root = super::envelope::project_apg_root(&require_apg_root()?, project)?;
@@ -869,7 +852,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                 (p.positional.get(2).map(|s| s.as_str()), p.positional.get(3))
             else {
                 anyhow::bail!(
-                    "usage: apg plan add <project> planned <kind> <fqn> [--name <name>] [--parent <parent-fqn>]"
+                    "usage: apg plan planned add <project> <kind> <fqn> [--name <name>] [--parent <parent-fqn>]"
                 );
             };
             plan_add_planned_at(
@@ -886,7 +869,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
         "phase" => {
             let Some(n) = p.positional.get(2).and_then(|s| s.parse::<u32>().ok()) else {
                 anyhow::bail!(
-                    "usage: apg plan add <project> phase <n> --title … [--deliverable …] [--prereq <n>]*"
+                    "usage: apg plan phase add <project> <n> --title … [--deliverable …] [--prereq <n>]*"
                 );
             };
             let Some(title) = p.get("title") else {
@@ -918,7 +901,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                 p.positional.get(3).and_then(|s| s.parse::<u32>().ok()),
             ) else {
                 anyhow::bail!(
-                    "usage: apg plan add <project> task <phase> <k> --title … --assigned-to <agent-fqn> --implements <component-fqn> [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target <destination-fqn>]"
+                    "usage: apg plan task add <project> <phase> <k> --title … --assigned-to <agent-fqn> --implements <component-fqn> [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target <destination-fqn>]"
                 );
             };
             let Some(title) = p.get("title") else {
@@ -956,7 +939,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
 /// Core of the `phase` add arm: refuses an existing
 /// phase (no implicit upsert — the strict surface is add/update/rm), then
 /// appends the PlanPhase + Contains records and every prereq `Gates` edge —
-/// each gated through the same cycle check `apg plan update phase` uses (a
+/// each gated through the same cycle check `apg plan phase update` uses (a
 /// self-gate or transitive Gates cycle is rejected before any write).
 #[allow(clippy::too_many_arguments)]
 pub fn plan_add_phase_at(
@@ -974,8 +957,8 @@ pub fn plan_add_phase_at(
             .iter()
             .any(|r| matches!(r, Record::PlanPhase { fqn: pf, .. } if pf == &fqn)),
         &fqn,
-        &format!("apg plan update {project} phase {n}"),
-        &format!("apg plan rm {project} phase {n}"),
+        &format!("apg plan phase update {project} {n}"),
+        &format!("apg plan phase rm {project} {n}"),
     )?;
     let mut recs = vec![Record::PlanPhase {
         fqn: fqn.clone(),
@@ -983,8 +966,6 @@ pub fn plan_add_phase_at(
         title: title.to_string(),
         deliverable: deliverable.to_string(),
         status: "pending".to_string(),
-        review_status: None,
-        reviewed_revision: None,
         completion: None,
     }];
     recs.push(Record::Contains {
@@ -1044,7 +1025,7 @@ pub fn plan_add_task_at(
         _ => None,
     }) else {
         anyhow::bail!(
-            "task under phase {phase} of `{project}` — no such phase: `{phase_fqn}` (author the phase first with `apg plan add {project} phase {phase} …`)"
+            "task under phase {phase} of `{project}` — no such phase: `{phase_fqn}` (author the phase first with `apg plan phase add {project} {phase} …`)"
         );
     };
     if completion == Some(true) {
@@ -1057,8 +1038,8 @@ pub fn plan_add_task_at(
             .iter()
             .any(|r| matches!(r, Record::Task { fqn: tf, .. } if tf == &fqn)),
         &fqn,
-        &format!("apg plan update {project} task {phase} {k}"),
-        &format!("apg plan rm {project} task {phase} {k}"),
+        &format!("apg plan task update {project} {phase} {k}"),
+        &format!("apg plan task rm {project} {phase} {k}"),
     )?;
     let (agents, components) = task_assignment_universes(apg_root)?;
     validate_task_assignment(assigned, implements, &agents, &components)?;
@@ -1101,8 +1082,9 @@ pub fn plan_add_task_at(
 /// produced, `planned` = the planned-node universe (DB `status: planned`
 /// nodes UNION the plan records' `Record::PlannedNode` FQNs). A
 /// `CodeRefStatus::Real` FQN is refused (a plan never plans existing code);
-/// a `CodeRefStatus::Pending` FQN is already declared and is refused too (the
-/// re-declaration parent correction now lives in `plan update planned`). An
+/// a `CodeRefStatus::Pending` FQN is already declared and is refused too (a
+/// planned node is revised by removing and re-declaring it — the grouped
+/// surface carries no planned-node update). An
 /// absent FQN is `Drift` (a planned node may be declared before anything
 /// exists), and an `UnresolvedTarget` at the FQN is never read
 /// (`code_universes` reads only the four Implementation labels — an unresolved
@@ -1132,13 +1114,15 @@ pub fn plan_add_planned_at(
             "planned node `{fqn}` already resolves to a `{label}` code node — a plan never plans existing code (plan the delta, not the present)"
         );
     }
-    let project = plan_project(records);
-    crate::layers::refuse_if_present(
-        status == crate::layers::CodeRefStatus::Pending,
-        fqn,
-        &format!("apg plan update {project} planned {fqn}"),
-        &format!("apg plan rm {project} planned {fqn}"),
-    )?;
+    // A planned node is revised by removing and re-declaring it: the grouped
+    // surface carries no planned-node update, so the re-add refusal names the
+    // retirement and the grouped removal.
+    if status == crate::layers::CodeRefStatus::Pending {
+        let project = plan_project(records);
+        anyhow::bail!(
+            "planned node `{fqn}` is already declared — updating a planned node is retired (remove it and re-declare it): `apg plan planned rm {project} {fqn}`"
+        );
+    }
     let rec = Record::PlannedNode {
         fqn: fqn.to_string(),
         kind: node_kind.to_string(),
@@ -1486,7 +1470,7 @@ fn task_verb_universes(
 }
 
 // `apg plan link` is retired: its `Gates` set-semantics live in
-// `plan_update_phase_at` (`apg plan update <project> phase <n> --prereq …`),
+// `plan_update_phase_at` (`apg plan phase update <project> <n> --prereq …`),
 // which reuses `link_phase_edges`.
 
 /// Set semantics for a phase's `Gates` edges: replaces the phase's own outgoing
@@ -1521,8 +1505,8 @@ pub(crate) fn link_phase_edges(
 
 /// Validates one `Gates` edge `from → to` against the plan's current records:
 /// rejects a self-gate and any transitive Gates cycle (the same
-/// `cycle_closing_path` machinery `apg spec add phase` / `apg plan update
-/// phase` use) before the edge is ever accumulated into the records — so the
+/// `cycle_closing_path` machinery `apg spec add phase` / `apg plan phase
+/// update` use) before the edge is ever accumulated into the records — so the
 /// JSONL/DB write-through never runs on a cycle. `records` must already have
 /// the phase's stale outgoing gates removed (the phase add/update callers do
 /// this).

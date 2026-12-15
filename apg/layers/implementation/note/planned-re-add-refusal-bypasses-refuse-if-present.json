@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "planned-re-add-refusal-bypasses-refuse-if-present",
+  "body": "The planned re-add refusal in `plan_add_planned_at` is a direct `bail!` rather than a call to `layers::refuse_if_present`, because that helper's fixed \"use X to change it or Y to remove it\" template cannot carry a retirement-only hint (a planned node is revised by removal and re-declaration, with no update form) and `src/layers/node_file.rs` was outside the respell task's file edge. The refusal message still names the `apg plan planned rm <project> <fqn>` remedy and no retired spelling. Upgrade by folding this arm back onto `refuse_if_present` when that helper gains a removal-only or retirement variant, which would also restore the shared duplicate-check wording.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.authoring.plan_add_planned_at",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

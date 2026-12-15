@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "agent-template-body-budget-is-tight",
-  "body": "The agent-template body-budget caps are intentionally tight: each template's cap sits at or just above its current body, so any growth edit fails that template's own cap and forces a deliberate re-pin of its `CAPS` entry rather than silently consuming the prior slack. The corpus cap is a separate aggregate ceiling over the capped template set, re-pinned only when the aggregate actually reaches it. Upgrade when a growth-bearing template edit is planned.",
+  "body": "The agent-template body-budget caps sit at or just above each template's current body, so a growth edit beyond the remaining slack fails that template's own cap and forces a deliberate re-pin of its `CAPS` entry rather than silently consuming headroom. The corpus cap is the exact sum of the sixteen caps, so it moves with any caps change instead of carrying spare room of its own. Upgrade when a growth-bearing template edit is planned.",
   "properties": {},
   "out": [
     {

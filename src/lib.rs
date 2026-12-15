@@ -101,14 +101,21 @@ USAGE:
                                apg/.trans/db.lbug (found by walking up from
                                cwd); CSV by default, --json for JSON rows
   apg plan <sub> …            The phased execution plan (transient, branch-local):
-                              add/update/rm/start/cancel/done/note/complete/review/render/verify
-                              (add <project> creates the plan, then authors
-                              phases, tasks, and planned Implementation nodes —
-                              module/file/struct/function marked planned at the
-                              FQN where the code lands; update edits in place;
-                              rm refuses while dependents exist unless --force;
-                              review records a green review of a phase;
-                              verify is the pre-merge coherence gate)
+                              phase|task add|update|rm <project> …, planned add|rm,
+                              task status <project> <task-fqn> <state> (the state is
+                              planned|started|done|cancelled; done and cancelled are
+                              terminal), stamp <project> <name>, and
+                              render|verify <project>. The plan is implicit — born
+                              with the worktree, dying with its branch — so phase
+                              add authors a phase, task add its tasks (with
+                              --assigned-to/--implements and the per-kind operation
+                              flags), and planned add declares a planned
+                              Implementation node at the FQN where the code lands;
+                              update edits in place; rm refuses while dependents
+                              exist unless --force; stamp issues a signed stamp of
+                              the named relevant set as the calling agent, printing
+                              the content sha it recorded; verify is the pre-merge
+                              coherence gate
   apg project <sub> …         Project contexts (worktrees, git2-operated):
                               start <name> — worktree + branch + branch DB off
                               the default branch (apg/.worktrees/<name>);
@@ -170,9 +177,6 @@ USAGE:
                               section — it writes its node files, commits
                               once and projects into db.lbug — then releases
                               back to read-only. Reads never take the lock.
-  apg stamp <project> <name>  Issue a signed stamp of the named relevant set
-                              as the calling agent (APG_CALLER_AGENT), printing
-                              the content sha it recorded
   apg --version               Print version
   apg --help                  Show this help
 
@@ -195,9 +199,9 @@ fn print_help() {
 }
 
 /// The `apg` entry point: dispatches the CLI subcommands (`init`, `query`,
-/// `scan`, `plan`, `review`, `spec`, `project`, `node`, `edge`, `stamp`),
-/// prints help for `--help`/no args, and turns a returned error into a
-/// non-zero exit. The binary embeds the apg opencode suite — the tool set
+/// `scan`, `plan`, `review`, `spec`, `project`, `node`, `edge`), prints help
+/// for `--help`/no args, and turns a returned error into a non-zero exit.
+/// The binary embeds the apg opencode suite — the tool set
 /// (`SUITE_TOOLS`) and the sixteen distributed agents (`AGENTS`, including the
 /// `conflict-resolver` that works a dispatched `apg/layers` merge conflict)
 /// delivered by `apg init` — whose prompts carry the coordinator-mediated
@@ -222,7 +226,11 @@ pub fn main() {
         "project" => project_cmd::cmd_project(&raw[2..]),
         "node" => node_cmd::cmd_node(&raw[2..]),
         "edge" => node_cmd::cmd_edge(&raw[2..]),
-        "stamp" => stamp_cmd::cmd_stamp(&raw[2..]),
+        // The stamp issuer is an `apg plan stamp` leaf; the retired top-level
+        // spelling is refused by name rather than reported as unknown.
+        "stamp" => Err(anyhow::anyhow!(
+            "`apg stamp` is retired — the issuer moved under `apg plan`: run `apg plan stamp <project> <name>`"
+        )),
         "--version" | "-V" => {
             println!("apg {}", env!("CARGO_PKG_VERSION"));
             Ok(())

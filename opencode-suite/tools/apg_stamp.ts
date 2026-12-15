@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_stamp",
         options: { codemode: false },
         description:
-          "Issue a signed stamp of a named relevant set (`apg stamp <project> <name>`): the binary derives the sha and records the calling agent as the signer.",
+          "Issue a signed stamp of a named relevant set (`apg plan stamp <project> <name>`): the binary derives the sha and records the calling agent as the signer, with attribution from the calling agent's session boundary.",
         input: {
           type: "object",
           properties: {
@@ -41,7 +41,7 @@ export default Plugin.define({
           merged.worktree = await resolveProjectWorktree(merged, input.project)
           const { project, name } = input
           if (!project || !name) return { content: "Error: project and name are required" }
-          return { content: await runInProject(merged, ["stamp", project, name]) }
+          return { content: await runInProject(merged, ["plan", "stamp", project, name]) }
         },
       })
     })

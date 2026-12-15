@@ -7,16 +7,21 @@
 //! metadata, `tasks-<n>.jsonl` that phase's task definitions, `planned.jsonl`
 //! the plan-wide planned Implementation nodes and `progress.jsonl` the task
 //! statuses; `.trans/plans/<project>.jsonl` is only the plans-tier feedback
-//! companion, never the plan. The plan-writer authors the tier-4 additions as
-//! **planned Implementation nodes** (`apg plan add <project> planned <kind>
-//! <fqn>` — Module/File/Struct/Function marked `status: planned` at the FQN
-//! where the code will land, GraphModel-SPEC.md); a task declares how it
-//! touches the Implementation tier through its **verb**
+//! companion, never the plan. The mutating surface is grouped by entity —
+//! `apg plan phase|task|planned add|update|rm <project> …` (the planned group
+//! narrowed to `add|rm`), the `apg plan task status <project> <task-fqn>
+//! <planned|started|done|cancelled>` leaf, and `apg plan stamp <project>
+//! <name>`, beside the `apg plan verify|render <project>` reads. The
+//! plan-writer authors the tier-4 additions as **planned Implementation
+//! nodes** (`apg plan planned add <project> <kind> <fqn>` —
+//! Module/File/Struct/Function marked `status: planned` at the FQN where the
+//! code will land, GraphModel-SPEC.md); a task declares how it touches the
+//! Implementation tier through its **verb**
 //! (`creates`/`modifies`/`deletes`/`renames`/`moves`, SPEC §5) with the target
-//! FQN(s) recorded on the task itself. Nothing advances automatically with
-//! `plan done`/`plan complete` — those are assertion + milestone only; a branch
-//! scan **replaces realized planned nodes**. The plan lives for the branch's
-//! single apply act, whose coherence gate
+//! FQN(s) recorded on the task itself. A task-status move is an assertion
+//! only — `done` writes no promotion, and nothing advances automatically; a
+//! branch scan **replaces realized planned nodes**. The plan lives for the
+//! branch's single apply act, whose coherence gate
 //! (every planned node realized, all feedback resolved, and the change-set
 //! durable-spec delta covered — SPEC §5, requirement
 //! `plan-coverage-scoped-to-change-set-delta`: scoped to the branch's
@@ -51,9 +56,6 @@ pub use verify::*;
 pub(crate) use authoring::{plan_add, plan_rm, plan_update};
 pub(crate) use envelope::{plan_project, require_apg_root};
 pub(crate) use render::plan_render;
-pub(crate) use status::{
-    plan_cancel, plan_complete, plan_done, plan_note, plan_review, plan_start,
-};
 pub(crate) use verify::plan_verify;
 
 #[cfg(test)]
@@ -74,42 +76,93 @@ use std::collections::BTreeSet;
 pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         anyhow::bail!(
-            "usage: apg plan <add|update|rm> <project> <phase|task|planned> … | apg plan <start|cancel|done|note|complete|review> … | apg plan <render|verify> <project>"
+            "usage: apg plan <phase|task> <add|update|rm> <project> … | apg plan planned <add|rm> <project> … | apg plan task status <project> <task-fqn> <planned|started|done|cancelled> | apg plan stamp <project> <name> | apg plan <render|verify> <project>"
         );
     };
     match sub {
-        // Every mutating verb is a project-context act (R3). The guard runs
-        // BEFORE dispatch, so no verb core resolves a project, a registry row
-        // or the worktree's plan store first — an absent context refuses as
-        // such, never as `no plan for project …`, a registry refusal or a
-        // store read.
-        "add" | "update" | "rm" | "start" | "cancel" | "done" | "note" | "complete" | "review" => {
+        // The mutating verbs are grouped by entity — `phase`/`task` take
+        // `add`/`update`/`rm`, `planned` takes `add`/`rm`, and `task` also
+        // takes the `status` leaf. Every one is a project-context act (R3): the guard runs BEFORE
+        // dispatch, so no verb core resolves a project, a registry row or the
+        // worktree's plan store first — an absent context refuses as such,
+        // never as `no plan for project …`, a registry refusal or a store read.
+        "phase" | "task" | "planned" => {
             let apg_root = require_apg_root()?;
             crate::git::require_project_context(&apg_root)?;
-            // The plan is implicit — born with the worktree, one per branch,
-            // dying with it — so `add`/`update`/`rm` take only a sub-entity.
-            // Refuse the bare plan-level form here, before any project or
-            // store resolution.
-            if matches!(sub, "add" | "update" | "rm") {
-                let p = crate::artifacts::parse_args(&args[1..]);
-                if let (Some(project), None) = (p.positional.first(), p.positional.get(1)) {
+            let group = sub;
+            let Some(verb) = args.get(1).map(String::as_str) else {
+                let verbs = if group == "planned" {
+                    "add|rm"
+                } else {
+                    "add|update|rm"
+                };
+                anyhow::bail!("usage: apg plan {group} <{verbs}> <project> …");
+            };
+            // A planned node is declared once and removed once; the grouped
+            // surface advertises no `planned update`, so it is refused by name.
+            if (group, verb) == ("planned", "update") {
+                anyhow::bail!(
+                    "`apg plan planned update` is retired — a planned Implementation node is revised by removing and re-declaring it: `apg plan planned rm <project> <fqn>`, then `apg plan planned add <project> <kind> <fqn> …`"
+                );
+            }
+            let Some(project) = args.get(2) else {
+                anyhow::bail!("usage: apg plan {group} {verb} <project> …");
+            };
+            // The status leaf maps a state token onto the existing transition
+            // cores, whose matrix keeps `done` and `cancelled` terminal.
+            if (group, verb) == ("task", "status") {
+                let (Some(task_fqn), Some(state)) = (args.get(3), args.get(4)) else {
                     anyhow::bail!(
-                        "a plan is implicit — born with the worktree, one per branch, dying with it at `apg project merge` or `apg project delete` — so `apg plan {sub} {project}` has no plan-create, plan-remove or plan-metadata step. Author and edit a plan entity with `apg plan add {project} phase <n> …`, `apg plan add {project} task <phase> <k> …`, `apg plan add {project} planned <kind> <fqn> …`, or the matching `apg plan update` / `apg plan rm` sub-entity forms"
+                        "usage: apg plan task status <project> <task-fqn> <planned|started|done|cancelled>"
                     );
+                };
+                let apg_root = project_apg_root(&apg_root, project)?;
+                return match state.as_str() {
+                    "started" => plan_start_at(&apg_root, project, task_fqn),
+                    "done" => plan_done_at(&apg_root, project, task_fqn),
+                    "cancelled" => plan_cancel_at(&apg_root, project, task_fqn),
+                    // No core moves a task back to `planned`, so the accepted
+                    // token is refused as an unreachable target state rather
+                    // than treated as a re-open transition.
+                    "planned" => anyhow::bail!(
+                        "`planned` is not a reachable task-status target — no plan transition moves a task back to `planned`; the accepted target states are `started`, `done` and `cancelled`"
+                    ),
+                    other => anyhow::bail!(
+                        "unknown task status `{other}` — the accepted states are planned|started|done|cancelled"
+                    ),
+                };
+            }
+            // The authoring cores parse `<project> <phase|task|planned> …`; the
+            // grouped surface supplies `<group> <verb> <project> …`, so forward
+            // the project and group ahead of the remaining coordinates.
+            let mut forwarded = Vec::with_capacity(args.len() - 1);
+            forwarded.push(project.clone());
+            forwarded.push(group.to_string());
+            forwarded.extend_from_slice(&args[3..]);
+            match verb {
+                "add" => plan_add(&forwarded),
+                "update" => plan_update(&forwarded),
+                "rm" => plan_rm(&forwarded),
+                other => {
+                    let verbs = if group == "planned" {
+                        "`add` or `rm`"
+                    } else {
+                        "`add`, `update` or `rm`"
+                    };
+                    anyhow::bail!("unknown `apg plan {group}` subcommand: {other} — use {verbs}")
                 }
             }
-            match sub {
-                "add" => plan_add(&args[1..]),
-                "update" => plan_update(&args[1..]),
-                "rm" => plan_rm(&args[1..]),
-                "start" => plan_start(&args[1..]),
-                "cancel" => plan_cancel(&args[1..]),
-                "done" => plan_done(&args[1..]),
-                "note" => plan_note(&args[1..]),
-                "review" => plan_review(&args[1..]),
-                _ => plan_complete(&args[1..]),
-            }
         }
+        // A plan is implicit — born with the worktree, one per branch, dying with
+        // it — so the plan-level verbs are retired: each names the grouped surface.
+        "add" | "update" | "rm" | "start" | "cancel" | "done" | "note" | "complete" | "review" => {
+            anyhow::bail!(
+                "`apg plan {sub}` is retired — a plan is implicit, born with the worktree and dying with it, so author and edit its entities through the grouped surface: `apg plan phase add|update|rm <project> …`, `apg plan task add|update|rm <project> …`, `apg plan task status <project> <task-fqn> <planned|started|done|cancelled>`, `apg plan planned add|rm <project> …`, `apg plan stamp <project> <name>`, or `apg plan verify|render <project>`"
+            );
+        }
+        // The stamp issuer is a plan leaf; it carries its own project-context
+        // guard inside `cmd_stamp`.
+        "stamp" => crate::stamp_cmd::cmd_stamp(&args[1..]),
         // Reads and the gate stay legal on main: `render` reads the NAMED
         // project's worktree store, and `verify` takes its own
         // `require_membership` inside `plan_verify_at` (the gate is scoped to

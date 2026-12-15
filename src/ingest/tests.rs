@@ -957,6 +957,7 @@ mod unit {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         // A path-less structural module identity is a repo-relative tree in
         // disguise: the bare layout root and anything below it are dropped.
@@ -1011,6 +1012,7 @@ mod unit {
             config: None,
             base: None,
             ignore: Some(&ignore),
+            stamps: None,
         };
         assert!(is_blacklisted(
             "rust.generated.out",

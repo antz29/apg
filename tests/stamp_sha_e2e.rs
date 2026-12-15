@@ -169,8 +169,6 @@ fn fixture_plan_records(project: &str) -> Vec<Record> {
         title: title.to_string(),
         deliverable: String::new(),
         status: "pending".to_string(),
-        review_status: None,
-        reviewed_revision: None,
         completion: None,
     };
     vec![
@@ -769,20 +767,13 @@ mod e2e {
         );
         shas = after;
 
-        // Progress lives in `progress.jsonl`, which the store read excludes: a
-        // phase/task status flip and a recorded review move no plan name.
+        // The definition projection masks a phase's `status` and `completion`
+        // beside a task's `status`, and progress lives in `progress.jsonl`,
+        // which the store read excludes: a phase/task status flip moves no plan
+        // name.
         for record in &mut records {
             match record {
-                Record::PlanPhase {
-                    status,
-                    review_status,
-                    reviewed_revision,
-                    ..
-                } => {
-                    *status = "done".to_string();
-                    *review_status = Some("green".to_string());
-                    *reviewed_revision = Some("rev-1".to_string());
-                }
+                Record::PlanPhase { status, .. } => *status = "done".to_string(),
                 Record::Task { status, .. } => *status = "done".to_string(),
                 _ => {}
             }
@@ -793,7 +784,7 @@ mod e2e {
             &shas,
             &after,
             [false, false, false, false],
-            "a phase/task status and review flip",
+            "a phase/task status flip",
         );
         shas = after;
 
@@ -843,12 +834,12 @@ mod e2e {
     }
 
     /// Flipping a phase's completion latch in the real split plan store moves no
-    /// plan-name content sha: the phase's tasks go terminal while its recorded
-    /// green review stays valid at the revision the predicate itself computes,
-    /// so the store's own `save_store` derives the latch and writes it into the
-    /// phase file — and the skeleton, per-phase and holistic definition
-    /// projections clear it beside status and review, exactly as they already
-    /// do for a status flip.
+    /// plan-name content sha: the phase's tasks go terminal while its issued
+    /// `review:implementation-phase-1` stamp stays current over the stored phase,
+    /// so the store's own `save_store` derives the latch over that stamp evidence
+    /// and writes it into the phase file — and the skeleton, per-phase and
+    /// holistic definition projections clear it beside status, exactly as they
+    /// already do for a status flip.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
     fn plan_name_fold_is_invariant_under_a_stored_completion_latch() {
@@ -873,8 +864,8 @@ mod e2e {
             });
         }
         // Every task starts, so the verdict is incomplete and the store writes
-        // no latch; the green review records the phase's live revision, so only
-        // the task statuses have to move for the latch to hold.
+        // no latch. The store must declare phase 1 first, so this save lands the
+        // phase file the implementation-phase stamp is issued over.
         for record in &mut records {
             if let Record::Task { fqn, status, .. } = record
                 && fqn.starts_with(&format!("{project}/plan.phase-01."))
@@ -882,20 +873,13 @@ mod e2e {
                 *status = "started".to_string();
             }
         }
-        let revision = apg::plan_cmd::phase_review_revision(&records, 1);
-        for record in &mut records {
-            if let Record::PlanPhase {
-                number: 1,
-                review_status,
-                reviewed_revision,
-                ..
-            } = record
-            {
-                *review_status = Some("green".to_string());
-                *reviewed_revision = Some(revision.clone());
-            }
-        }
         write_plan_store(&apg_root, project, &records);
+        // The phases' implementation-phase review stamps are the evidence the
+        // latch derives over. The stamp log lives in the worktree's gitignored
+        // `.trans`, so issuing it moves neither the tracked tree nor any
+        // plan-name sha the no-move assertion below compares.
+        apg::testutil::issue_implementation_phase_stamps(&apg_root, project)
+            .expect("the fixture issues the phases' implementation-phase stamps");
 
         // Phase 1's stored latch, read back through the store's own reader.
         let latch = |apg_root: &Path| -> Option<bool> {
@@ -919,8 +903,9 @@ mod e2e {
         );
         let before = plan_shas(&repo, project);
 
-        // The flip: every task terminal, so the same store write derives the
-        // latch and persists it — a real completion verdict, never a
+        // The flip: every task terminal while the phase's implementation-phase
+        // stamp is current, so the same store write derives the latch over that
+        // stamp evidence and persists it — a real completion verdict, never a
         // hand-written field.
         for record in &mut records {
             if let Record::Task { fqn, status, .. } = record

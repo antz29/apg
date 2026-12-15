@@ -1,6 +1,8 @@
 //! The `apg plan render` arm: PLAN.md-style markdown with the phase table and
 //! each phase's tasks as a checkable list.
 
+use std::collections::BTreeMap;
+
 use crate::artifacts::parse_args;
 use crate::schema::Record;
 use crate::specs;
@@ -21,6 +23,11 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     };
     let apg_root = project_apg_root(&require_apg_root()?, project)?;
     let records = load_plan(&apg_root, project)?;
+    // The valid `review:implementation-phase-<n>` stamp evidence, computed once
+    // and shared by every phase-derived cell below: the phase table's Status,
+    // Review and Stage columns and each phase section's heading marker and
+    // `review:`/`stage:` lines all render from this one input.
+    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(&apg_root)?;
     let mut out = String::new();
     out.push_str(&format!("# Plan — {project}\n\n"));
     let mut phases: Vec<(u32, &str)> = records
@@ -45,11 +52,12 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
                 _ => None,
             })
             .unwrap_or_default();
-        let status = if phase_completion(&records, &plan_blocking_feedback(&records), *n).is_ok() {
-            "done"
-        } else {
-            "pending"
-        };
+        let status =
+            if phase_completion(&records, &plan_blocking_feedback(&records), &stamps, *n).is_ok() {
+                "done"
+            } else {
+                "pending"
+            };
         let prereqs: Vec<String> = records
             .iter()
             .filter_map(|e| match e {
@@ -57,16 +65,14 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
                 _ => None,
             })
             .collect();
-        let (_, review_status, reviewed_revision, done, total) =
-            phase_review_and_counts(&records, pfqn)?;
-        let reviewed = review_status.as_deref().is_some_and(|s| !s.is_empty());
+        let (_, review_sha, done, total) = phase_review_and_counts(&records, pfqn, &stamps)?;
+        let reviewed = review_sha.is_some();
         let stage = phase_stage_position(reviewed, done, total);
-        let review = match (review_status.as_deref(), reviewed_revision.as_deref()) {
-            (Some(status), Some(rev)) if !status.is_empty() && !rev.is_empty() => {
-                let short: String = rev.chars().take(8).collect();
-                format!("{status} @ {short}")
+        let review = match review_sha.as_deref() {
+            Some(sha) if !sha.is_empty() => {
+                let short: String = sha.chars().take(8).collect();
+                short
             }
-            (Some(status), _) if !status.is_empty() => status.to_string(),
             _ => "none".to_string(),
         };
         out.push_str(&format!(
@@ -77,18 +83,19 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     out.push('\n');
     for (n, pfqn) in &phases {
         let pfqn = *pfqn;
-        let marker = if phase_completion(&records, &plan_blocking_feedback(&records), *n).is_ok() {
-            " (complete)"
-        } else {
-            ""
-        };
-        let (_, review_status, _, _, _) = phase_review_and_counts(&records, pfqn)?;
-        let review_marker = match review_status.as_deref() {
-            Some(status) if !status.is_empty() => format!("[{status}]"),
+        let marker =
+            if phase_completion(&records, &plan_blocking_feedback(&records), &stamps, *n).is_ok() {
+                " (complete)"
+            } else {
+                ""
+            };
+        let (_, review_sha, _, _) = phase_review_and_counts(&records, pfqn, &stamps)?;
+        let review_marker = match review_sha.as_deref() {
+            Some(sha) if !sha.is_empty() => "[green]".to_string(),
             _ => "[unreviewed]".to_string(),
         };
         out.push_str(&format!("## Phase {n}{marker} {review_marker}\n\n"));
-        out.push_str(&render_phase_tasks_checked(&records, pfqn)?);
+        out.push_str(&render_phase_tasks_checked(&records, pfqn, &stamps)?);
         out.push('\n');
     }
     match p.get("out").as_deref() {
@@ -137,21 +144,25 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
 ///
 /// A task carrying no operation edge renders the task line alone.
 ///
-/// The section opens with the phase's recorded review state and its derived
-/// stage position. The review line is `review: <status> @ <short revision>`
-/// once `apg plan review` has recorded a green review on the phase (the
-/// `PlanPhase` `review_status`/`reviewed_revision` fields), else `review:
-/// none`. The stage line is the position derived from the three inputs this
-/// pure render can see — the recorded review state, the done/total task count,
+/// The section opens with the phase's valid `review:implementation-phase-<n>`
+/// stamp evidence and its derived stage position. The review line is
+/// `review: <sha8>` once the phase's implementation-phase stamp is present and
+/// current (`stamps`, the same evidence
+/// [`crate::artifacts::stamp::gate::implementation_phase_stamps`] folds), else
+/// `review: none`. The stage line is the position derived from the three inputs
+/// this pure render can see — the stamp's presence, the done/total task count,
 /// and the outstanding (not `resolved`) `Feedback` records whose `Reviews` edge
 /// names the phase or one of its tasks — rendered as
 /// `stage: <plan|implement|implementation review> — <done>/<total> tasks done,
 /// <n> outstanding feedback`. Feedback living only in a tier mirror (outside
 /// the plan store this function is handed) is not counted.
-pub(crate) fn render_phase_tasks_checked(records: &[Record], pfqn: &str) -> anyhow::Result<String> {
-    let (tasks, review_status, reviewed_revision, done, total) =
-        phase_review_and_counts(records, pfqn)?;
-    let reviewed = review_status.as_deref().is_some_and(|s| !s.is_empty());
+pub(crate) fn render_phase_tasks_checked(
+    records: &[Record],
+    pfqn: &str,
+    stamps: &BTreeMap<u32, String>,
+) -> anyhow::Result<String> {
+    let (tasks, review_sha, done, total) = phase_review_and_counts(records, pfqn, stamps)?;
+    let reviewed = review_sha.is_some();
     let targets: Vec<&str> = std::iter::once(pfqn)
         .chain(tasks.iter().map(String::as_str))
         .collect();
@@ -169,13 +180,10 @@ pub(crate) fn render_phase_tasks_checked(records: &[Record], pfqn: &str) -> anyh
         .count();
 
     let mut out = String::new();
-    match (review_status.as_deref(), reviewed_revision.as_deref()) {
-        (Some(status), Some(rev)) if !status.is_empty() && !rev.is_empty() => {
-            let short: String = rev.chars().take(8).collect();
-            out.push_str(&format!("review: {status} @ {short}\n"));
-        }
-        (Some(status), _) if !status.is_empty() => {
-            out.push_str(&format!("review: {status}\n"));
+    match review_sha.as_deref() {
+        Some(sha) if !sha.is_empty() => {
+            let short: String = sha.chars().take(8).collect();
+            out.push_str(&format!("review: {short}\n"));
         }
         _ => out.push_str("review: none\n"),
     }
@@ -243,22 +251,32 @@ pub(crate) fn render_phase_tasks_checked(records: &[Record], pfqn: &str) -> anyh
 /// The infallible form of [`render_phase_tasks_checked`] the unit tests reach:
 /// a malformed task FQN renders as an `error:` line instead of failing.
 #[cfg(test)]
-pub(crate) fn render_phase_tasks(records: &[Record], pfqn: &str) -> String {
-    render_phase_tasks_checked(records, pfqn).unwrap_or_else(|e| format!("error: {e}\n"))
+pub(crate) fn render_phase_tasks(
+    records: &[Record],
+    pfqn: &str,
+    stamps: &BTreeMap<u32, String>,
+) -> String {
+    render_phase_tasks_checked(records, pfqn, stamps).unwrap_or_else(|e| format!("error: {e}\n"))
 }
 
-/// A phase's ordered task FQNs, its recorded review state, and its done/total
-/// task counts.
-type PhaseSummary = (Vec<String>, Option<String>, Option<String>, usize, usize);
+/// A phase's ordered task FQNs, its valid `review:implementation-phase-<n>`
+/// stamp sha (`None` when the phase carries no current implementation-phase
+/// stamp), and its done/total task counts.
+type PhaseSummary = (Vec<String>, Option<String>, usize, usize);
 
-/// One phase's review state and task-completion counts — the shared derivation
-/// behind both the phase section's review/stage lines and the whole-plan phase
-/// table's Review and Stage columns. Returns the phase's task FQNs (those a
-/// `Contains` edge from `pfqn` names and a `Task` record confirms) ordered by
-/// the numeric index parsed from each task FQN, its recorded
-/// `review_status`/`reviewed_revision`, and its terminal/total task counts (a
-/// `done` or `cancelled` task is terminal).
-fn phase_review_and_counts(records: &[Record], pfqn: &str) -> anyhow::Result<PhaseSummary> {
+/// One phase's review evidence and task-completion counts — the shared
+/// derivation behind both the phase section's review/stage lines and the
+/// whole-plan phase table's Review and Stage columns. Returns the phase's task
+/// FQNs (those a `Contains` edge from `pfqn` names and a `Task` record confirms)
+/// ordered by the numeric index parsed from each task FQN, its valid
+/// `review:implementation-phase-<n>` stamp sha read from `stamps` where the
+/// retired recorded-review pair used to travel, and its terminal/total task
+/// counts (a `done` or `cancelled` task is terminal).
+fn phase_review_and_counts(
+    records: &[Record],
+    pfqn: &str,
+    stamps: &BTreeMap<u32, String>,
+) -> anyhow::Result<PhaseSummary> {
     let mut tasks: Vec<(u32, String)> = records
         .iter()
         .filter_map(|e| match e {
@@ -274,18 +292,13 @@ fn phase_review_and_counts(records: &[Record], pfqn: &str) -> anyhow::Result<Pha
         .collect::<anyhow::Result<_>>()?;
     tasks.sort_unstable_by_key(|(k, _)| *k);
     let tasks: Vec<String> = tasks.into_iter().map(|(_, t)| t).collect();
-    let (review_status, reviewed_revision) = records
+    let review_sha = records
         .iter()
         .find_map(|r| match r {
-            Record::PlanPhase {
-                fqn,
-                review_status,
-                reviewed_revision,
-                ..
-            } if fqn.as_str() == pfqn => Some((review_status.clone(), reviewed_revision.clone())),
+            Record::PlanPhase { fqn, number, .. } if fqn.as_str() == pfqn => stamps.get(number),
             _ => None,
         })
-        .unwrap_or_default();
+        .cloned();
     let total = tasks.len();
     let done = tasks
         .iter()
@@ -296,7 +309,7 @@ fn phase_review_and_counts(records: &[Record], pfqn: &str) -> anyhow::Result<Pha
             })
         })
         .count();
-    Ok((tasks, review_status, reviewed_revision, done, total))
+    Ok((tasks, review_sha, done, total))
 }
 
 /// The numeric task index `<k>` a `<project>/plan.phase-<n>.task-<k>` FQN ends
@@ -309,12 +322,12 @@ fn task_index(fqn: &str) -> anyhow::Result<u32> {
         .map_err(|_| anyhow::anyhow!("plan task FQN `{fqn}`: task index `{k}` is not a number"))
 }
 
-/// The change-set stage position derived from a phase's recorded review state
-/// and its task completion: `plan` while no green review is recorded (the
-/// phase's plan is still being authored/reviewed), `implement` once the review
-/// is green and its tasks are incomplete, and `implementation review` once
-/// every task is terminal. The caller's stage line also carries the outstanding
-/// feedback count.
+/// The change-set stage position derived from a phase's valid
+/// `review:implementation-phase-<n>` stamp and its task completion: `plan` while
+/// no current stamp is present (the phase's plan is still being
+/// authored/reviewed), `implement` once the stamp is valid and its tasks are
+/// incomplete, and `implementation review` once every task is terminal. The
+/// caller's stage line also carries the outstanding feedback count.
 fn phase_stage_position(reviewed: bool, done: usize, total: usize) -> &'static str {
     if !reviewed {
         "plan"

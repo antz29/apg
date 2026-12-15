@@ -2390,6 +2390,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             Some(&reuse),
             None,
@@ -2578,6 +2579,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let mut fixed: Vec<Record> = vec![scan_meta()];
         fixed.extend(scaffolding());
@@ -3703,7 +3705,7 @@ mod e2e {
         ] {
             run(
                 &wt,
-                &["plan", "add", "demo", "planned", kind, fqn, "--name", name],
+                &["plan", "planned", "add", "demo", kind, fqn, "--name", name],
             );
         }
 
@@ -3882,7 +3884,8 @@ mod e2e {
     /// rather than suspicion.
     ///
     /// The transient plan rows are authored through the candidate binary's
-    /// `apg plan add` surface (which projects them into the branch DB exactly as
+    /// `apg plan phase|task|planned add` surface (which projects them into the
+    /// branch DB exactly as
     /// an agent authoring the plan would); the durable Component/Note rows are
     /// written under `apg/layers/` and projected through the same
     /// `artifacts::reingest_layers` seam the write-through path uses — this
@@ -4028,9 +4031,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "phase",
                 "add",
                 "demo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -4047,7 +4050,7 @@ mod e2e {
             run(
                 &wt,
                 &[
-                    "plan", "add", "demo", "planned", kind, fqn, "--name", name, "--parent", parent,
+                    "plan", "planned", "add", "demo", kind, fqn, "--name", name, "--parent", parent,
                 ],
             );
         }
@@ -4065,9 +4068,9 @@ mod e2e {
             let k = (i + 1).to_string();
             let args: Vec<String> = vec![
                 "plan".into(),
+                "task".into(),
                 "add".into(),
                 "demo".into(),
-                "task".into(),
                 "1".into(),
                 k,
                 "--title".into(),
@@ -4549,9 +4552,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "phase",
                 "add",
                 "demo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -4567,9 +4570,9 @@ mod e2e {
         ] {
             let mut args: Vec<String> = vec![
                 "plan".into(),
+                "planned".into(),
                 "add".into(),
                 "demo".into(),
-                "planned".into(),
                 kind.into(),
                 fqn.into(),
                 "--name".into(),
@@ -4588,9 +4591,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "task",
                 "add",
                 "demo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -6441,8 +6444,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "d".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -7443,8 +7444,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "d".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -7873,6 +7872,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let both = [CS_TOP, CS_NAMED];
 
@@ -8321,7 +8321,7 @@ mod e2e {
 
         let repo = Repo::new("authored-digest-fallback");
         // The project worktree (`apg/.worktrees/<project>` on branch `<project>`)
-        // is what gives `apg plan done` its membership context.
+        // is what gives `apg plan task status` its membership context.
         let wt = repo.start_project(PROJECT);
         // The raw git2 worktree fixture skips `apg project start`, whose registry
         // row every named-project store resolution (`project_apg_root`) reads.
@@ -8381,8 +8381,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "d".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -8452,8 +8450,16 @@ mod e2e {
 
         // (2) The plan mutation the last scan never saw (the bug's step 1): a
         // task moves `planned` → `started` → `done`.
-        let _ = apg_cli(&wt, &home_s, &["plan", "start", PROJECT, TASK1]);
-        let _ = apg_cli(&wt, &home_s, &["plan", "done", PROJECT, TASK1]);
+        let _ = apg_cli(
+            &wt,
+            &home_s,
+            &["plan", "task", "status", PROJECT, TASK1, "started"],
+        );
+        let _ = apg_cli(
+            &wt,
+            &home_s,
+            &["plan", "task", "status", PROJECT, TASK1, "done"],
+        );
         let done_status: Vec<serde_json::Value> = query_json(
             &wt,
             &home_s,
@@ -8625,8 +8631,16 @@ mod e2e {
         );
 
         // End-to-end: the worktree stays mutable — a real plan mutation lands.
-        let _ = apg_cli(&wt, &home_s, &["plan", "start", PROJECT, TASK2]);
-        let _ = apg_cli(&wt, &home_s, &["plan", "done", PROJECT, TASK2]);
+        let _ = apg_cli(
+            &wt,
+            &home_s,
+            &["plan", "task", "status", PROJECT, TASK2, "started"],
+        );
+        let _ = apg_cli(
+            &wt,
+            &home_s,
+            &["plan", "task", "status", PROJECT, TASK2, "done"],
+        );
 
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
@@ -8724,8 +8738,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "d".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -9170,6 +9182,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             Some(&reuse),
             None,
@@ -9285,6 +9298,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         // The chain-less record cannot publish the namespace chain.
         {
@@ -9965,6 +9979,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
 
         // The reference graph. `demo` is a pure-intermediate module above two

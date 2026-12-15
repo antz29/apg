@@ -85,7 +85,7 @@ export default Plugin.define({
           const rows = phases.slice(1).filter(([pfqn]) => pfqn.startsWith(`${project}/plan.phase-`))
           if (rows.length === 0) {
             return {
-              content: `No plan for \`${project}\`: the plan is implicit — born with the project worktree, transient under apg/.trans/plan/, with no plan-create step. Author its first phase with \`apg plan add ${project} phase 1 --title ... --deliverable ...\`.`,
+              content: `No plan for \`${project}\`: the plan is implicit — born with the project worktree, transient under apg/.trans/plan/, with no plan-create step. Author its first phase with \`apg plan phase add ${project} 1 --title ... --deliverable ...\`.`,
             }
           }
 

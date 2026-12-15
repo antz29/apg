@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "project-seed-stamp-pins-the-write-time-tree",
+  "body": "The project_cmd_e2e seed issues each declared phase's review:implementation-phase-<n> stamp at the tracked tree it sees when the fixture writes the plan, so a fixture that changes tracked code after write_plan leaves that evidence stale at its final verify. Harmless today because plan verify reports derived completion and never requires an implementation-phase name; upgrade by re-issuing the stamp in the consuming test (or moving the issue after the last tracked-code commit) if the gate ever makes an implementation-phase name blocking evidence.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.project_cmd_e2e.write_plan",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

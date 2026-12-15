@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "definition-edit-staleness-rests-on-plan-stamps",
+  "body": "The plan_feedback_lives_in_the_companion_across_store_writes fixture proves that editing a plan definition invalidates the review by relying on review:plan-phase-<n> and review:plan-holistic, not on the implementation-phase stamp: the implementation-phase name folds only the tracked tree, so a plan-store edit cannot move it. The refusal is pinned by two substrings (the stale marker and the review:plan-phase-2 name), not by the exact stale list, so an added stale name would not fail the test. Upgrade the assertions to the exact stale set if the implementation-phase stamp name is ever extended to fold plan content.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.review_cmd_e2e.e2e.plan_feedback_lives_in_the_companion_across_store_writes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

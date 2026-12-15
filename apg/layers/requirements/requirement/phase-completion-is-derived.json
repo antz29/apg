@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "phase-completion-is-derived",
-  "body": "Phase completion is derived — all tasks done or cancelled, green review at current revision, no unresolved phase/task Feedback — and latched once it holds; shown in render, phase-health, verify, sidebar; `apg plan complete` validates it.",
+  "body": "Phase completion is derived — all tasks done or cancelled, a valid `review:implementation-phase-<n>` stamp, zero open Feedback — and latched once it holds, so render, phase-health and verify report that verdict.",
   "properties": {
     "feature": "plan-tooling"
   },

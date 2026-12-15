@@ -65,8 +65,6 @@ mod unit {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -75,8 +73,6 @@ mod unit {
                 title: "P2".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             // A later phase gating this one: incoming edge, must survive.
@@ -337,8 +333,6 @@ mod unit {
                 title: "P".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Contains {
@@ -375,7 +369,7 @@ mod unit {
             "rust.apg.new",
         ));
 
-        let out = render_phase_tasks(&records, "foo/plan.phase-01");
+        let out = render_phase_tasks(&records, "foo/plan.phase-01", &BTreeMap::new());
         // Tasks group under their Agent heading; the assignment-less task falls
         // back to `**unassigned**`.
         let assigned = out.find("**agent.implementer**\n").expect(&out);
@@ -403,8 +397,9 @@ mod unit {
         assert!(!out.contains("**source**"), "{out}");
         assert!(!out.contains("**test**"), "{out}");
         // The section opens with the phase's review state and its derived
-        // stage position: no green review is recorded here, so the stage is
-        // `plan` with the done/total task count and no outstanding feedback.
+        // stage position: no implementation-phase stamp is present here, so the
+        // render reads `review: none` and the stage is `plan` with the
+        // done/total task count and no outstanding feedback.
         assert!(out.contains("review: none\n"), "{out}");
         assert!(
             out.contains("stage: plan — 1/2 tasks done, 0 outstanding feedback\n"),
@@ -412,10 +407,10 @@ mod unit {
         );
     }
 
-    /// The phase section's review/stage lines read the phase's recorded green
-    /// review (its status and short revision), its task statuses and its
-    /// outstanding (not `resolved`) feedback: a green review with tasks not yet
-    /// done is at `implement`, while every task done is at
+    /// The phase section's review/stage lines read the phase's valid
+    /// `review:implementation-phase-<n>` stamp evidence, its task statuses and
+    /// its outstanding (not `resolved`) feedback: a stamped phase with tasks
+    /// not yet done is at `implement`, while every task done is at
     /// `implementation review`. Only unresolved feedback is counted.
     #[test]
     fn render_phase_tasks_reports_review_state_and_stage_position() {
@@ -425,17 +420,14 @@ mod unit {
         let complete_phase = "foo/plan.phase-03";
         let complete_task = "foo/plan.phase-03.task-1";
         let records = vec![
-            // A green review on a content revision; the render shows its short
-            // form. One task is done and one planned, so the stage is
-            // `implement`.
+            // A stamp on the phase names its short sha; one task is done and one
+            // planned, so the stage is `implement`.
             Record::PlanPhase {
                 fqn: mixed_phase.into(),
                 number: 2,
                 title: "P2".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: Some("green".into()),
-                reviewed_revision: Some("deadbeefcafebabe".into()),
                 completion: None,
             },
             Record::Contains {
@@ -480,7 +472,7 @@ mod unit {
                 from: "foo/feedback-2".into(),
                 to: done_task.into(),
             },
-            // A reviewed phase whose every task is done sits at
+            // A stamped phase whose every task is done sits at
             // `implementation review`.
             Record::PlanPhase {
                 fqn: complete_phase.into(),
@@ -488,8 +480,6 @@ mod unit {
                 title: "P3".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: Some("green".into()),
-                reviewed_revision: Some("0123456789abcdef".into()),
                 completion: None,
             },
             Record::Contains {
@@ -504,18 +494,19 @@ mod unit {
             },
         ];
 
-        let mixed = render_phase_tasks(&records, mixed_phase);
-        assert!(mixed.contains("review: green @ deadbeef\n"), "{mixed}");
+        let stamps = BTreeMap::from([
+            (2u32, "deadbeefcafebabe".to_string()),
+            (3u32, "0123456789abcdef".to_string()),
+        ]);
+        let mixed = render_phase_tasks(&records, mixed_phase, &stamps);
+        assert!(mixed.contains("review: deadbeef\n"), "{mixed}");
         assert!(
             mixed.contains("stage: implement — 1/2 tasks done, 1 outstanding feedback\n"),
             "{mixed}"
         );
 
-        let complete = render_phase_tasks(&records, complete_phase);
-        assert!(
-            complete.contains("review: green @ 01234567\n"),
-            "{complete}"
-        );
+        let complete = render_phase_tasks(&records, complete_phase, &stamps);
+        assert!(complete.contains("review: 01234567\n"), "{complete}");
         assert!(
             complete.contains(
                 "stage: implementation review — 1/1 tasks done, 0 outstanding feedback\n"
@@ -525,8 +516,8 @@ mod unit {
     }
 
     /// A cancelled-out phase is terminal in the task-list stage exactly like a
-    /// done one: every task `cancelled` under a green review at the current
-    /// revision reaches `implementation review`, never `implement`.
+    /// done one: every task `cancelled` under a present implementation-phase
+    /// stamp reaches `implementation review`, never `implement`.
     #[test]
     fn render_phase_tasks_stages_an_all_cancelled_phase_at_implementation_review() {
         let mut records = review_fixture();
@@ -535,16 +526,16 @@ mod unit {
                 *status = "cancelled".into();
             }
         }
-        review_green_at_current(&mut records, 1);
-        let out = render_phase_tasks(&records, "foo/plan.phase-01");
+        let stamps = stamp_map(1);
+        let out = render_phase_tasks(&records, "foo/plan.phase-01", &stamps);
         assert!(
             out.contains("stage: implementation review — 1/1 tasks done, 0 outstanding feedback\n"),
             "{out}"
         );
     }
 
-    /// With no recorded review the stage stays `plan` however many tasks are
-    /// terminal — a cancelled-out phase has not left plan review yet.
+    /// With no implementation-phase stamp the stage stays `plan` however many
+    /// tasks are terminal — a cancelled-out phase has not left plan review yet.
     #[test]
     fn render_phase_tasks_stages_an_unreviewed_all_cancelled_phase_at_plan() {
         let mut records = review_fixture();
@@ -553,7 +544,7 @@ mod unit {
                 *status = "cancelled".into();
             }
         }
-        let out = render_phase_tasks(&records, "foo/plan.phase-01");
+        let out = render_phase_tasks(&records, "foo/plan.phase-01", &BTreeMap::new());
         assert!(out.contains("review: none\n"), "{out}");
         assert!(
             out.contains("stage: plan — 1/1 tasks done, 0 outstanding feedback\n"),
@@ -562,8 +553,9 @@ mod unit {
     }
 
     /// `cancelled` counts as terminal beside `done`: a phase mixing a `done`, a
-    /// `cancelled` and a still-`planned` task under a green review sits at
-    /// `implement` with two of three counted, never at `implementation review`.
+    /// `cancelled` and a still-`planned` task under a present
+    /// implementation-phase stamp sits at `implement` with two of three
+    /// counted, never at `implementation review`.
     #[test]
     fn render_phase_tasks_stages_a_mixed_phase_at_implement() {
         let phase = "foo/plan.phase-01";
@@ -573,8 +565,6 @@ mod unit {
             title: "P".into(),
             deliverable: "D".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
         for (k, status) in [(1, "done"), (2, "cancelled"), (3, "planned")] {
@@ -590,8 +580,8 @@ mod unit {
                 status: status.into(),
             });
         }
-        review_green_at_current(&mut records, 1);
-        let out = render_phase_tasks(&records, phase);
+        let stamps = stamp_map(1);
+        let out = render_phase_tasks(&records, phase, &stamps);
         assert!(
             out.contains("stage: implement — 2/3 tasks done, 0 outstanding feedback\n"),
             "{out}"
@@ -612,8 +602,6 @@ mod unit {
             title: "P".into(),
             deliverable: "D".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
         // Deliberately out of order, with `task-10` listed before `task-9`.
@@ -631,7 +619,7 @@ mod unit {
             });
         }
 
-        let out = render_phase_tasks(&records, phase);
+        let out = render_phase_tasks(&records, phase, &BTreeMap::new());
         let pos = |k: u32| {
             let needle = format!("- [ ] `{phase}.task-{k}`");
             out.find(&needle)
@@ -657,8 +645,6 @@ mod unit {
                     title: "P".into(),
                     deliverable: "D".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Contains {
@@ -676,17 +662,25 @@ mod unit {
 
         // A non-numeric index names the FQN and the offending value.
         let non_numeric = "foo/plan.phase-01.task-xyz";
-        let err = crate::plan_cmd::render::render_phase_tasks_checked(&records(non_numeric), phase)
-            .unwrap_err()
-            .to_string();
+        let err = crate::plan_cmd::render::render_phase_tasks_checked(
+            &records(non_numeric),
+            phase,
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains(non_numeric), "{err}");
         assert!(err.contains("`xyz`"), "{err}");
 
         // A task FQN with no `.task-<k>` segment names the FQN.
         let no_segment = "foo/plan.phase-01.badtask";
-        let err = crate::plan_cmd::render::render_phase_tasks_checked(&records(no_segment), phase)
-            .unwrap_err()
-            .to_string();
+        let err = crate::plan_cmd::render::render_phase_tasks_checked(
+            &records(no_segment),
+            phase,
+            &BTreeMap::new(),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains(no_segment), "{err}");
         assert!(err.contains(".task-<k>"), "{err}");
     }
@@ -706,8 +700,6 @@ mod unit {
                 title: "P7".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Contains {
@@ -722,12 +714,12 @@ mod unit {
             },
         ];
 
-        let own = render_phase_tasks(&records, fqn);
+        let own = render_phase_tasks(&records, fqn, &BTreeMap::new());
         assert!(own.contains(&format!("- [ ] `{task_fqn}`")), "{own}");
 
         // The old `<project>/plan.phase-{n:02}` form is a different FQN: no
         // `Contains` edge names it, so no task renders.
-        let padded = render_phase_tasks(&records, "foo/plan.phase-07");
+        let padded = render_phase_tasks(&records, "foo/plan.phase-07", &BTreeMap::new());
         assert!(!padded.contains(task_fqn), "{padded}");
         assert!(padded.contains("0/0 tasks done"), "{padded}");
     }
@@ -747,8 +739,6 @@ mod unit {
                 title: "P1".into(),
                 deliverable: String::new(),
                 status: String::new(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -757,8 +747,6 @@ mod unit {
                 title: "P2".into(),
                 deliverable: String::new(),
                 status: String::new(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -767,8 +755,6 @@ mod unit {
                 title: "P3".into(),
                 deliverable: String::new(),
                 status: String::new(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Gates {
@@ -1319,8 +1305,6 @@ mod unit {
             title: format!("P{number}"),
             deliverable: String::new(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         };
         let task_fqn = |phase: u32, k: u32| format!("foo/plan.phase-{phase:02}.task-{k}");
@@ -1517,8 +1501,6 @@ mod unit {
                 title: "P1".into(),
                 deliverable: "D1".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -1527,8 +1509,6 @@ mod unit {
                 title: "P2".into(),
                 deliverable: "D2".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Gates {
@@ -1570,303 +1550,17 @@ mod unit {
             .expect("fixture record present")
     }
 
-    /// Apply `change` to a clone of `base` and assert phase 1's revision moves
-    /// away from `expected`.
-    fn assert_flipped(base: &[Record], expected: &str, change: impl FnOnce(&mut Vec<Record>)) {
-        let mut records = base.to_vec();
-        change(&mut records);
-        assert_ne!(phase_review_revision(&records, 1), expected);
-    }
-
-    /// `phase_review_revision` is deterministic (record order never matters) and
-    /// scoped to the named phase: a sibling phase and its task change nothing.
-    #[test]
-    fn phase_review_revision_is_deterministic_and_ignores_siblings() {
-        let base = review_fixture();
-        let rev = phase_review_revision(&base, 1);
-
-        // Same records, any storage order -> the same revision.
-        let mut reordered = base.clone();
-        reordered.reverse();
-        assert_eq!(phase_review_revision(&reordered, 1), rev);
-
-        // An absent phase still has a stable revision of its (empty) state.
-        assert_eq!(
-            phase_review_revision(&base, 3),
-            phase_review_revision(&reordered, 3)
-        );
-        assert_ne!(phase_review_revision(&base, 3), rev);
-
-        // Changing phase 2 — title/deliverable/status, its task, a new Gates
-        // edge — leaves phase 1's revision untouched.
-        let p2 = find(&base, |r| matches!(r, Record::PlanPhase { number: 2, .. }));
-        let t2 = find(
-            &base,
-            |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-02.task-1"),
-        );
-        let mut sibling = base.clone();
-        if let Record::PlanPhase {
-            title,
-            deliverable,
-            status,
-            ..
-        } = &mut sibling[p2]
-        {
-            *title = "P2 changed".into();
-            *deliverable = "D2 changed".into();
-            *status = "done".into();
-        }
-        if let Record::Task { title, status, .. } = &mut sibling[t2] {
-            *title = "T2 changed".into();
-            *status = "done".into();
-        }
-        sibling.push(Record::Gates {
-            from: "foo/plan.phase-02".into(),
-            to: "foo/plan.phase-03".into(),
-        });
-        assert_eq!(phase_review_revision(&sibling, 1), rev);
-    }
-
-    /// Every input the revision covers — the phase's own fields, its `Gates`
-    /// edge, and each task's title, assignment edges and
-    /// operation edges — moves it. A task's status does not: it lives in
-    /// `progress.jsonl` (see `phase_review_revision_ignores_task_status`).
-    #[test]
-    fn phase_review_revision_tracks_phase_and_task_changes() {
-        let base = review_fixture();
-        let rev = phase_review_revision(&base, 1);
-        let p1 = find(&base, |r| matches!(r, Record::PlanPhase { number: 1, .. }));
-        let t1 = find(
-            &base,
-            |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"),
-        );
-
-        // Phase title / deliverable / status.
-        assert_flipped(&base, &rev, |r| {
-            if let Record::PlanPhase { title, .. } = &mut r[p1] {
-                *title = "P1 changed".into();
-            }
-        });
-        assert_flipped(&base, &rev, |r| {
-            if let Record::PlanPhase { deliverable, .. } = &mut r[p1] {
-                *deliverable = "D1 changed".into();
-            }
-        });
-        assert_flipped(&base, &rev, |r| {
-            if let Record::PlanPhase { status, .. } = &mut r[p1] {
-                *status = "done".into();
-            }
-        });
-
-        // An added outbound Gates edge.
-        assert_flipped(&base, &rev, |r| {
-            r.push(Record::Gates {
-                from: "foo/plan.phase-01".into(),
-                to: "foo/plan.phase-03".into(),
-            });
-        });
-
-        // Task title, and its assignment/implements edges.
-        assert_flipped(&base, &rev, |r| {
-            if let Record::Task { title, .. } = &mut r[t1] {
-                *title = "T1 changed".into();
-            }
-        });
-        assert_flipped(&base, &rev, |r| {
-            r.push(Record::AssignedTo {
-                from: "foo/plan.phase-01.task-1".into(),
-                to: "agent.other".into(),
-            });
-        });
-        assert_flipped(&base, &rev, |r| {
-            r.push(Record::Implements {
-                from: "foo/plan.phase-01.task-1".into(),
-                to: "solution.component.other".into(),
-            });
-        });
-
-        // A changed operation-edge target and an added operation edge.
-        let op = find(&base, |r| matches!(r, Record::FileModify { .. }));
-        assert_flipped(&base, &rev, |r| {
-            if let Record::FileModify { to, .. } = &mut r[op] {
-                *to = "src/b.rs".into();
-            }
-        });
-        assert_flipped(&base, &rev, |r| {
-            r.push(Record::FileCreate {
-                from: "foo/plan.phase-01.task-1".into(),
-                to: "src/c.rs".into(),
-            });
-        });
-    }
-
-    /// A task's status lives in `progress.jsonl`, not in the plan definition:
-    /// flipping it moves no revision, while editing the task's title does. A
-    /// sibling phase's records never touch this phase's revision.
-    #[test]
-    fn phase_review_revision_ignores_task_status() {
-        let base = review_fixture();
-        let rev = phase_review_revision(&base, 1);
-        let t1 = find(
-            &base,
-            |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"),
-        );
-
-        // Both transition directions leave the revision identical.
-        for status in ["done", "cancelled"] {
-            let mut records = base.clone();
-            if let Record::Task { status: s, .. } = &mut records[t1] {
-                *s = status.into();
-            }
-            assert_eq!(phase_review_revision(&records, 1), rev);
-        }
-
-        // Editing the task definition still moves it.
-        assert_flipped(&base, &rev, |r| {
-            if let Record::Task { title, .. } = &mut r[t1] {
-                *title = "T1 changed".into();
-            }
-        });
-
-        // Adding another phase's full record set changes nothing here.
-        let mut with_third = base.clone();
-        with_third.extend([
-            Record::PlanPhase {
-                fqn: "foo/plan.phase-03".into(),
-                number: 3,
-                title: "P3".into(),
-                deliverable: "D3".into(),
-                status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
-                completion: None,
-            },
-            Record::Contains {
-                from: "foo/plan.phase-03".into(),
-                to: "foo/plan.phase-03.task-1".into(),
-                properties: NodeProperties::default(),
-            },
-            Record::Task {
-                fqn: "foo/plan.phase-03.task-1".into(),
-                title: "T3".into(),
-                status: "planned".into(),
-            },
-        ]);
-        assert_eq!(phase_review_revision(&with_third, 1), rev);
-    }
-
-    /// The stored completion latch is a milestone, not plan content: flipping it
-    /// from `None` to `Some(true)` leaves `phase_review_revision` unchanged, so
-    /// a review recorded before the latch stays green at its current revision.
-    #[test]
-    fn phase_review_revision_ignores_a_stored_completion_latch() {
-        let base = review_fixture();
-        let rev = phase_review_revision(&base, 1);
-        let p1 = find(&base, |r| matches!(r, Record::PlanPhase { number: 1, .. }));
-
-        let mut latched = base.clone();
-        if let Record::PlanPhase { completion, .. } = &mut latched[p1] {
-            *completion = Some(true);
-        }
-        assert_eq!(phase_review_revision(&latched, 1), rev);
-    }
-
-    /// `green_review_gate` is empty only when every phase is green at its current
-    /// revision; a never-reviewed phase is unreviewed and a review whose recorded
-    /// revision no longer matches (a phase or task edited after review) is stale.
-    #[test]
-    fn green_review_gate_flags_unreviewed_and_stale_reviews() {
-        let review = |records: &mut Vec<Record>, number: u32| {
-            let rev = phase_review_revision(records, number);
-            let idx = find(
-                records,
-                |r| matches!(r, Record::PlanPhase { number: n, .. } if *n == number),
-            );
-            if let Record::PlanPhase {
-                review_status,
-                reviewed_revision,
-                ..
-            } = &mut records[idx]
-            {
-                *review_status = Some("green".into());
-                *reviewed_revision = Some(rev);
-            }
-        };
-
-        // Both phases reviewed green at their current revision -> no flags.
-        let mut records = review_fixture();
-        review(&mut records, 1);
-        review(&mut records, 2);
-        assert_eq!(green_review_gate(&records), (Vec::new(), Vec::new()));
-
-        // A never-reviewed phase is unreviewed.
-        let mut unreviewed = records.clone();
-        let p1 = find(&unreviewed, |r| {
-            matches!(r, Record::PlanPhase { number: 1, .. })
-        });
-        if let Record::PlanPhase {
-            review_status,
-            reviewed_revision,
-            ..
-        } = &mut unreviewed[p1]
-        {
-            *review_status = None;
-            *reviewed_revision = None;
-        }
-        assert_eq!(green_review_gate(&unreviewed), (vec![1], Vec::new()));
-
-        // A recorded revision that no longer matches is stale.
-        let mut stale = records.clone();
-        if let Record::PlanPhase {
-            reviewed_revision, ..
-        } = &mut stale[p1]
-        {
-            *reviewed_revision = Some("superseded-revision".into());
-        }
-        assert_eq!(green_review_gate(&stale), (Vec::new(), vec![1]));
-
-        // A status-only flip after its review leaves it green (status is not
-        // plan content), while editing a task definition makes it stale.
-        let t1 = find(
-            &records,
-            |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"),
-        );
-        let mut flipped = records.clone();
-        if let Record::Task { status, .. } = &mut flipped[t1] {
-            *status = "done".into();
-        }
-        assert_eq!(green_review_gate(&flipped), (Vec::new(), Vec::new()));
-
-        let mut edited = records.clone();
-        if let Record::Task { title, .. } = &mut edited[t1] {
-            *title = "T1 changed".into();
-        }
-        assert_eq!(green_review_gate(&edited), (Vec::new(), vec![1]));
-    }
-
-    /// Record a green review at `number`'s current revision — the shape
-    /// `plan review` writes, so the stored revision matches what
-    /// `phase_review_revision` recomputes.
-    fn review_green_at_current(records: &mut [Record], number: u32) {
-        let rev = phase_review_revision(records, number);
-        let idx = find(
-            records,
-            |r| matches!(r, Record::PlanPhase { number: n, .. } if *n == number),
-        );
-        if let Record::PlanPhase {
-            review_status,
-            reviewed_revision,
-            ..
-        } = &mut records[idx]
-        {
-            *review_status = Some("green".into());
-            *reviewed_revision = Some(rev);
-        }
+    /// The valid implementation-phase stamp evidence naming one phase: the map
+    /// a current `review:implementation-phase-<n>` stamp folds to, and the input
+    /// both `phase_completion` and the render take.
+    fn stamp_map(phase: u32) -> BTreeMap<u32, String> {
+        BTreeMap::from([(phase, "0123456789abcdef".to_string())])
     }
 
     /// `phase_completion` is `Ok(())` — the empty reason set — when every task
-    /// is terminal and the review is green at the current revision; a
-    /// caller-supplied `blocking` set with nothing in it adds no reason.
+    /// is terminal and the phase carries a current
+    /// `review:implementation-phase-<n>` stamp; a caller-supplied `blocking` set
+    /// with nothing in it adds no reason.
     #[test]
     fn phase_completion_accepts_an_all_done_phase() {
         let mut records = review_fixture();
@@ -1875,12 +1569,15 @@ mod unit {
                 *status = "done".into();
             }
         }
-        review_green_at_current(&mut records, 1);
-        assert_eq!(phase_completion(&records, &BTreeSet::new(), 1), Ok(()));
+        let stamps = stamp_map(1);
+        assert_eq!(
+            phase_completion(&records, &BTreeSet::new(), &stamps, 1),
+            Ok(())
+        );
     }
 
     /// `cancelled` is terminal exactly like `done`: an abandoned-out phase is
-    /// complete once reviewed green at its current revision.
+    /// complete once its implementation-phase stamp is present.
     #[test]
     fn phase_completion_accepts_a_cancelled_only_phase() {
         let mut records = review_fixture();
@@ -1889,13 +1586,17 @@ mod unit {
                 *status = "cancelled".into();
             }
         }
-        review_green_at_current(&mut records, 1);
-        assert_eq!(phase_completion(&records, &BTreeSet::new(), 1), Ok(()));
+        let stamps = stamp_map(1);
+        assert_eq!(
+            phase_completion(&records, &BTreeSet::new(), &stamps, 1),
+            Ok(())
+        );
     }
 
-    /// A review recorded at an older revision is stale: editing a task
-    /// definition after the review moves `phase_review_revision`, so the
-    /// recorded revision no longer matches and the phase is unfinished.
+    /// A stamp that is no longer current is absent from the evidence map — the
+    /// gate drops a recorded `review:implementation-phase-<n>` whose sha no
+    /// longer recomputes — so the all-done phase is unfinished and refuses
+    /// naming the missing stamp.
     #[test]
     fn phase_completion_refuses_a_stale_review() {
         let mut records = review_fixture();
@@ -1904,37 +1605,27 @@ mod unit {
                 *status = "done".into();
             }
         }
-        review_green_at_current(&mut records, 1);
-        let task = records
-            .iter_mut()
-            .find(|r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-1"))
-            .expect("fixture task present");
-        if let Record::Task { title, .. } = task {
-            *title = "T1 changed".into();
-        }
-        let err = phase_completion(&records, &BTreeSet::new(), 1).unwrap_err();
+        let err = phase_completion(&records, &BTreeSet::new(), &BTreeMap::new(), 1).unwrap_err();
         assert_eq!(
             err,
-            vec!["phase 1 has no green review at its current revision".to_string()]
+            vec!["phase 1 has no `review:implementation-phase-1` stamp".to_string()]
         );
     }
 
     /// A phase whose `Contains`-derived task set is empty is never complete,
-    /// even when its review is green at its current revision.
+    /// even when its implementation-phase stamp is present.
     #[test]
     fn phase_completion_refuses_a_zero_task_phase() {
-        let mut records = vec![Record::PlanPhase {
+        let records = vec![Record::PlanPhase {
             fqn: "foo/plan.phase-01".into(),
             number: 1,
             title: "P1".into(),
             deliverable: "D1".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
-        review_green_at_current(&mut records, 1);
-        let err = phase_completion(&records, &BTreeSet::new(), 1).unwrap_err();
+        let stamps = stamp_map(1);
+        let err = phase_completion(&records, &BTreeSet::new(), &stamps, 1).unwrap_err();
         assert_eq!(
             err,
             vec![
@@ -1954,7 +1645,7 @@ mod unit {
                 *status = "done".into();
             }
         }
-        review_green_at_current(&mut records, 1);
+        let stamps = stamp_map(1);
         records.extend([
             Record::Reviews {
                 from: "foo/feedback-phase".into(),
@@ -1966,7 +1657,7 @@ mod unit {
             },
         ]);
         let blocking: BTreeSet<String> = ["foo/feedback-phase".to_string()].into();
-        let err = phase_completion(&records, &blocking, 1).unwrap_err();
+        let err = phase_completion(&records, &blocking, &stamps, 1).unwrap_err();
         assert_eq!(
             err,
             vec!["feedback `foo/feedback-phase` blocks phase 1".to_string()]
@@ -1984,13 +1675,13 @@ mod unit {
                 *status = "done".into();
             }
         }
-        review_green_at_current(&mut records, 1);
+        let stamps = stamp_map(1);
         records.push(Record::Reviews {
             from: "foo/feedback-task".into(),
             to: "foo/plan.phase-01.task-1".into(),
         });
         let blocking: BTreeSet<String> = ["foo/feedback-task".to_string()].into();
-        let err = phase_completion(&records, &blocking, 1).unwrap_err();
+        let err = phase_completion(&records, &blocking, &stamps, 1).unwrap_err();
         assert_eq!(
             err,
             vec!["feedback `foo/feedback-task` blocks phase 1".to_string()]
@@ -1998,7 +1689,7 @@ mod unit {
     }
 
     /// The stored latch short-circuits every derived condition: a phase with no
-    /// tasks, no review and an unresolved `Feedback` on it fails all three
+    /// tasks, no stamp and an unresolved `Feedback` on it fails all three
     /// reasons unlatched, and reads complete the moment it carries its latch.
     #[test]
     fn phase_completion_accepts_a_latched_phase_with_every_condition_failing() {
@@ -2009,8 +1700,6 @@ mod unit {
                 title: "P1".into(),
                 deliverable: "D1".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Reviews {
@@ -2021,11 +1710,11 @@ mod unit {
         let blocking: BTreeSet<String> = ["foo/feedback-phase".to_string()].into();
         // Unlatched, all three derived conditions fail at once.
         assert_eq!(
-            phase_completion(&records, &blocking, 1),
+            phase_completion(&records, &blocking, &BTreeMap::new(), 1),
             Err(vec![
                 "phase 1 has no tasks — a phase whose task set is empty is never complete"
                     .to_string(),
-                "phase 1 has no green review at its current revision".to_string(),
+                "phase 1 has no `review:implementation-phase-1` stamp".to_string(),
                 "feedback `foo/feedback-phase` blocks phase 1".to_string(),
             ])
         );
@@ -2037,48 +1726,34 @@ mod unit {
         if let Record::PlanPhase { completion, .. } = &mut latched[p1] {
             *completion = Some(true);
         }
-        assert_eq!(phase_completion(&latched, &blocking, 1), Ok(()));
+        assert_eq!(
+            phase_completion(&latched, &blocking, &BTreeMap::new(), 1),
+            Ok(())
+        );
     }
 
-    /// The `PlanPhase` record's review fields are optional on the wire: an old
-    /// JSONL line without them loads as `None`, an unreviewed record omits them
-    /// on serialize, and a reviewed record round-trips both.
+    /// The `PlanPhase` record carries no review column. An older JSONL line
+    /// that still carries `review_status` and `reviewed_revision` loads with
+    /// both ignored and re-serialises with neither, so a store written before
+    /// the retirement stays readable and is never written back carrying the
+    /// retired keys.
     #[test]
-    fn plan_phase_record_serde_round_trips_review_fields() {
-        // Old JSONL lines predate the review fields.
+    fn plan_phase_record_loads_an_older_review_line_without_reserialising_it() {
+        // A retired line: the two review keys are unknown to the record now,
+        // and serde loads it anyway.
         let old: Record = serde_json::from_str(
-            r#"{"type":"plan_phase","fqn":"foo/plan.phase-01","number":1,"title":"P1","deliverable":"D1","status":"pending"}"#,
+            r#"{"type":"plan_phase","fqn":"foo/plan.phase-01","number":1,"title":"P1","deliverable":"D1","status":"pending","review_status":"green","reviewed_revision":"abc123"}"#,
         )
         .unwrap();
-        let Record::PlanPhase {
-            review_status,
-            reviewed_revision,
-            ..
-        } = &old
-        else {
-            panic!("expected a PlanPhase record, got {old:?}");
-        };
-        assert!(review_status.is_none());
-        assert!(reviewed_revision.is_none());
+        assert!(
+            matches!(&old, Record::PlanPhase { number: 1, .. }),
+            "{old:?}"
+        );
 
-        // An unreviewed record omits the keys (skip_serializing_if).
+        // The record writes no review key.
         let wire = serde_json::to_string(&old).unwrap();
         assert!(!wire.contains("review_status"), "{wire}");
         assert!(!wire.contains("reviewed_revision"), "{wire}");
-
-        // A reviewed record round-trips both fields.
-        let reviewed = Record::PlanPhase {
-            fqn: "foo/plan.phase-01".into(),
-            number: 1,
-            title: "P1".into(),
-            deliverable: "D1".into(),
-            status: "pending".into(),
-            review_status: Some("green".into()),
-            reviewed_revision: Some("abc123".into()),
-            completion: None,
-        };
-        let json = serde_json::to_string(&reviewed).unwrap();
-        assert_eq!(serde_json::from_str::<Record>(&json).unwrap(), reviewed);
     }
 
     /// `ProgressRecord` round-trips through serde unchanged.
@@ -2197,8 +1872,6 @@ mod unit {
             title: "P".into(),
             deliverable: "D".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         }];
         for (k, status) in [(1, ""), (2, "planned"), (3, "done"), (4, "cancelled")] {
@@ -2214,7 +1887,7 @@ mod unit {
                 status: status.into(),
             });
         }
-        let out = render_phase_tasks(&records, phase);
+        let out = render_phase_tasks(&records, phase, &BTreeMap::new());
         assert!(
             out.contains("- [ ] `foo/plan.phase-01.task-1` — T1"),
             "{out}"
@@ -2248,8 +1921,6 @@ mod unit {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Gates {

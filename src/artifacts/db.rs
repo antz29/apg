@@ -278,7 +278,12 @@ pub fn write_jsonl_and_reingest(
 /// `task_status_or_planned` pair (the store serialises each task twice — its
 /// status-less definition line and its status-bearing `progress.jsonl` line,
 /// which `specs::plan_files` orders last), then `plan_blocking_feedback` and
-/// `phase_completion` judge every phase over the phase→task `Contains` records.
+/// `phase_completion` judge every phase over the phase→task `Contains` records
+/// and the valid implementation-phase stamp evidence
+/// ([`crate::artifacts::stamp::gate::implementation_phase_stamps`], read here
+/// for this same `apg_root`'s own stamp log), so a funnel invocation publishes
+/// exactly the verdict the scan projection publishes for this worktree — no
+/// rescan.
 ///
 /// One transaction writes every phase's cell. A database built before the
 /// column existed carries no `completion` property and must still take the
@@ -326,12 +331,18 @@ fn reproject_plan_completion(apg_root: &Path, records: &[Record]) -> anyhow::Res
         return Ok(());
     }
 
+    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
+
     conn.query("BEGIN TRANSACTION")?;
     let result = (|| -> anyhow::Result<()> {
         for (number, fqn) in &phases {
-            let complete =
-                crate::plan_cmd::status::phase_completion(&plan_records, &blocking, *number)
-                    .is_ok();
+            let complete = crate::plan_cmd::status::phase_completion(
+                &plan_records,
+                &blocking,
+                &stamps,
+                *number,
+            )
+            .is_ok();
             conn.query(&format!(
                 "MATCH (n:PlanPhase {{fqn: {}}}) SET n.completion = {}",
                 lit(fqn),

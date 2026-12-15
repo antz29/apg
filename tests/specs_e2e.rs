@@ -181,8 +181,6 @@ mod e2e {
                 title: "Phase 1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             }],
         )
@@ -518,8 +516,6 @@ mod e2e {
                 title: "Phase 1".to_string(),
                 deliverable: String::new(),
                 status: String::new(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             }],
         )

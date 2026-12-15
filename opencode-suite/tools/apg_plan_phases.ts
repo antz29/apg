@@ -21,7 +21,7 @@ export default Plugin.define({
         name: "apg_plan_phases",
         options: { codemode: false },
         description:
-          "Plan-phase health for a project: Gates cycles (a phase transitively gated on itself), phases with no tasks, and complete phases still carrying unresolved Feedback on the phase or its tasks. Each phase also prints its derived completion verdict — the scan-projected `PlanPhase.completion`, falling back to the recorded `status` on a database built by an older binary — its recorded review state, and its derived stage position (plan / implement / implementation review), with `done` and `cancelled` tasks both counted as terminal.",
+          "Plan-phase health for a project: Gates cycles (a phase transitively gated on itself), phases with no tasks, and complete phases still carrying unresolved Feedback on the phase or its tasks. Each phase also prints its derived completion verdict — the scan-projected `PlanPhase.completion` cell, projected empty on a database built by an older binary — and its derived stage position (implement / implementation review), with `done` and `cancelled` tasks both counted as terminal.",
         input: {
           type: "object",
           properties: {
@@ -61,16 +61,16 @@ export default Plugin.define({
           const feedbackUnderReview = new Set<string>()
           try {
             // Which plan-surface columns this database carries. `completion` is
-            // the scan-projected derived verdict and the review pair is projected
-            // beside it, so a database built by an older binary lacks them and a
-            // select naming one binder-errors: probe the table once and project
-            // an empty literal in an absent column's place. The recorded `status`
-            // stays the verdict a pre-`completion` database can answer.
+            // the scan-projected derived verdict, so a database built by an older
+            // binary lacks it and a select naming it binder-errors: probe the
+            // table once and project an empty literal in its place. The review
+            // pair is gone, and the recorded `status` answers nothing — the
+            // projected cell is the whole verdict.
             const probe = await runCypher(merged, "CALL table_info('PlanPhase') RETURN name")
             const columns = isQueryError(probe)
               ? new Set<string>()
               : new Set(csvToRows(probe).slice(1).map((row) => row[0]))
-            const phasePrefix = `MATCH (p:PlanPhase) WHERE p.fqn STARTS WITH ${lit(pfx)} RETURN p.fqn, p.number, p.title, p.status, ${planPhaseColumn(columns, "review_status")}, ${planPhaseColumn(columns, "reviewed_revision")}, ${planPhaseColumn(columns)}`
+            const phasePrefix = `MATCH (p:PlanPhase) WHERE p.fqn STARTS WITH ${lit(pfx)} RETURN p.fqn, p.number, p.title, ${planPhaseColumn(columns)}`
             const order = " ORDER BY p.number"
             phases = csvToRows(await runCypher(merged, `${phasePrefix}${order}`))
             if (phases.length <= 1) return { content: `No plan for \`${project}\`.` }
@@ -100,27 +100,18 @@ export default Plugin.define({
           }
 
           const lines: string[] = []
-          for (const [pfqn, number, title, storedStatus, reviewStatus, reviewedRevision, completion] of phases.slice(1)) {
-            const complete = phaseComplete(completion, storedStatus)
+          for (const [pfqn, number, title, completion] of phases.slice(1)) {
+            const complete = phaseComplete(completion)
             lines.push(`Phase ${number} — ${title} (${pfqn})`)
             lines.push(`  complete: ${complete ? "yes" : "no"}`)
-            // Recorded review state (empty on an older database without the
-            // columns) and the same derived stage position the Rust plan
-            // render prints: `plan` until a green review is recorded,
-            // `implement` while its tasks are incomplete, then
-            // `implementation review`.
-            const status = reviewStatus ?? ""
-            const revision = reviewedRevision ?? ""
-            const reviewed = status.length > 0
-            const review = !reviewed
-              ? "none"
-              : revision.length > 0
-                ? `${status} @ ${revision.slice(0, 8)}`
-                : status
+            // The scan-projected completion cell is the only verdict this tool
+            // reads, so its stage ladder has two rungs: `implementation review`
+            // once the cell is `true`, else `implement`. The Rust plan render's
+            // `plan` rung needs stamp evidence this tool does not carry, so it
+            // is never printed here.
             const total = taskCount.get(pfqn) ?? 0
             const terminal = terminalCount.get(pfqn) ?? 0
-            const stage = !reviewed ? "plan" : terminal < total ? "implement" : "implementation review"
-            lines.push(`  review: ${review}`)
+            const stage = complete ? "implementation review" : "implement"
             lines.push(`  stage: ${stage} — ${terminal}/${total} tasks done`)
             if (!total) lines.push(`  !! no tasks`)
             if (complete && feedbackUnderReview.has(pfqn)) lines.push(`  !! complete but under review (unresolved feedback)`)

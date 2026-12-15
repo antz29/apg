@@ -97,11 +97,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.green-phase-review-leaves-a-record",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.discovered-work-re-enters-authoring-before-its-code",
       "properties": {}
     },

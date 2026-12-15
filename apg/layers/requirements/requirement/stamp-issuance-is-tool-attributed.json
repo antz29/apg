@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stamp-issuance-is-tool-attributed",
-  "body": "The stamp tool derives the sha rather than accepting one, records the calling agent as signer, and refuses a stamp name outside that agent's granted role, so attribution comes from the tool and session boundary, not a key.",
+  "body": "`apg plan stamp <project> <name>` derives the sha rather than accepting one, records the calling agent as signer, and refuses a name outside that agent's granted role, so attribution comes from the tool and session boundary, not a key.",
   "properties": {
     "feature": "stamp-issuer"
   },

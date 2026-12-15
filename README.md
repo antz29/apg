@@ -744,7 +744,8 @@ session is impossible by construction.
 Code a plan will build exists in the graph *before* it is written: the
 plan-writer declares it as a **planned Implementation node** — a
 `Module`/`File`/`Struct`/`Function` record at its **real code FQN** carrying
-`status: planned` (`apg plan add <project> planned <kind> <fqn>`). When the
+`status: planned` (`apg plan planned add <project> <kind> <fqn>`; revised by
+`apg plan planned rm` then a re-add — there is no `planned update`). When the
 code actually exists, the next **branch scan replaces the planned node**: the
 scanner finds the FQN, clears `status`, fills in the location, and re-points
 its incident edges. On `main` there are no planned nodes — every Implementation
@@ -756,9 +757,11 @@ The plan lives in the gitignored, branch-local split store at
 `apg/.trans/plan/` — one per worktree, holding `phase-<n>.jsonl`,
 `tasks-<n>.jsonl`, `planned.jsonl` and `progress.jsonl`; its companion
 `.trans/plans/<project>.jsonl` carries feedback on plan targets only and is
-never the plan. A plan is implicit: born with the worktree and dead with its
-branch, with no plan-level `apg plan add` create and no plan-level
-`apg plan rm` removal. Feedback lives in the `.trans/<tier>/`
+never the plan. A plan is implicit — one per worktree, born with it and dead
+with its branch, never created or removed as a whole: the authoring verbs act
+on entities inside it (`apg plan phase|task add|update|rm`,
+`apg plan planned add|rm`), and the plan-level spellings are refused by name.
+Feedback lives in the `.trans/<tier>/`
 mirrors (in the tier dir of the attached node). Both die with the branch —
 nothing is committed. A task's own properties are **title** and **status**;
 everything else about it is edges: exactly one **assigned-to** Agent, exactly
@@ -770,8 +773,15 @@ licensed at verify by a `creates` of the same FQN in an earlier plan phase),
 `target` edge to the planned destination). A target-less activity carries no
 operation edge.
 
-- `apg plan done` is an **implementer assertion** — no graph verification.
-- `apg plan complete` is a **milestone only** — the plan survives until verify.
+- `apg plan task status <project> <task-fqn> done` is an **implementer
+  assertion** — no graph verification.
+- **Phase completion is derived and latched**, never asserted by a milestone
+  verb: a phase owning at least one task completes when every task is terminal,
+  its valid `review:implementation-phase-<n>` stamp is present and zero open
+  Feedback reviews it or its tasks — reported by the plan readers and by the
+  verify gate's green summary, and terminal once latched; the gate itself
+  refuses on missing or stale required stamps and on unresolved Feedback, never
+  on an incomplete phase. The plan itself survives until verify.
 - `apg plan verify <project>` runs the **pre-merge coherence gate** (every
   planned node **realized** — a branch scan found real code at its FQN; all
   feedback resolved; every `implemented-by` claim and added/changed requirement

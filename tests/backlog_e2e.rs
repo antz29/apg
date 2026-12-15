@@ -486,21 +486,24 @@ fn write_merge_spec(apg_root: &Path, implemented_by: &str) {
     layers::write_project(apg_root, &[requirement, user, svc, grp, cmp, role], &[]).unwrap();
 }
 
-/// A one-phase, one-task plan touching the live `go.scratch/a.A` code node —
-/// the transient plan `apg project merge` verifies and lands. `.trans` never
-/// commits, so the branch carries only the spec commit.
-fn merge_plan(project: &str) -> Vec<Record> {
+/// Seeds the one-phase, one-task plan touching the live `go.scratch/a.A` code
+/// node — the transient plan `apg project merge` verifies and lands. The records
+/// are saved first so the declared phase is readable, the phase's
+/// `review:implementation-phase-1` review stamp is issued over them
+/// (`testutil::issue_implementation_phase_stamps`), and the store is saved once
+/// more so that save derives the completion latch over the stamp evidence —
+/// never a recorded review. `.trans` never commits, so the branch carries only
+/// the spec commit.
+fn merge_plan(apg_root: &Path, project: &str) {
     let phase = format!("{project}/plan.phase-01");
     let task = format!("{project}/plan.phase-01.task-1");
-    let mut records = vec![
+    let records = vec![
         Record::PlanPhase {
             fqn: phase.clone(),
             number: 1,
             title: "P1".into(),
             deliverable: "the landed spec".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         },
         Record::Task {
@@ -518,22 +521,9 @@ fn merge_plan(project: &str) -> Vec<Record> {
             properties: layers::NodeProperties::default(),
         },
     ];
-    // `project merge`'s verify gate refuses a phase with no green review, so
-    // record one over the phase's own content revision — the same pure helper
-    // the gate recomputes (its fields are excluded from the revision).
-    let revision = apg::plan_cmd::status::phase_review_revision(&records, 1);
-    if let Some(Record::PlanPhase {
-        review_status,
-        reviewed_revision,
-        ..
-    }) = records
-        .iter_mut()
-        .find(|r| matches!(r, Record::PlanPhase { number: 1, .. }))
-    {
-        *review_status = Some("green".to_string());
-        *reviewed_revision = Some(revision);
-    }
-    records
+    apg::plan_cmd::store::save_store(apg_root, project, &records).unwrap();
+    testutil::issue_implementation_phase_stamps(apg_root, project).unwrap();
+    apg::plan_cmd::store::save_store(apg_root, project, &records).unwrap();
 }
 
 /// Configures the repo-local `apg-durable-node` merge driver to run the built
@@ -3321,7 +3311,7 @@ mod e2e {
         // (one spec commit; `.trans` never commits), then merge from main.
         let wt_apg = repo.project_worktree_dir("life").join(specs::LAYOUT);
         write_merge_spec(&wt_apg, "go.scratch/a.A");
-        apg::plan_cmd::store::save_store(&wt_apg, "life", &merge_plan("life")).unwrap();
+        merge_plan(&wt_apg, "life");
         assert_eq!(
             item_at(&git, &branch_tip, "life").state,
             BacklogState::Doing,
@@ -3329,8 +3319,9 @@ mod e2e {
         );
 
         // Issue the verify gate's aggregate stamp set in the project worktree —
-        // after the spec commit and the plan-store write (the plan records carry
-        // the green phase review), before the merge re-verifies internally.
+        // after the spec commit and the plan-store seed (which issues the
+        // phase's implementation-phase review stamp), before the merge
+        // re-verifies internally.
         testutil::issue_plan_stamps(&wt_apg, "life").unwrap();
 
         let pre_merge = git.head().unwrap().peel_to_commit().unwrap();

@@ -264,8 +264,6 @@ pub(crate) fn assembled_authored_identity_with_previous(
                 row.push(empty(&node.title));
                 row.push(empty(&node.deliverable));
                 row.push(empty(&node.status));
-                row.push(empty(&node.review_status));
-                row.push(empty(&node.reviewed_revision));
                 // The derived verdict, in the `git_clean` true/false/empty
                 // spelling `build_load_files` writes for that column.
                 row.push(node.completion.map(|c| c.to_string()).unwrap_or_default());
@@ -552,8 +550,6 @@ pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
                 "title",
                 "deliverable",
                 "status",
-                "review_status",
-                "reviewed_revision",
                 "completion",
             ],
         ),
@@ -746,6 +742,10 @@ pub fn tree_authored_identity(apg_root: &Path) -> anyhow::Result<String> {
         records.extend(previous.agents.iter().cloned());
     }
 
+    // The same implementation-phase stamp evidence `cmd_scan` threads into its
+    // ingest: `PlanPhase.completion` folds over it, so the tree-side cells are
+    // byte-identical to the seed DB's (projected by a scan over that evidence).
+    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
     let (graph, _) = crate::ingest::ingest(
         records,
         &crate::ingest::IngestOptions {
@@ -754,6 +754,7 @@ pub fn tree_authored_identity(apg_root: &Path) -> anyhow::Result<String> {
             config: None,
             base: None,
             ignore: None,
+            stamps: Some(&stamps),
         },
         None,
     );

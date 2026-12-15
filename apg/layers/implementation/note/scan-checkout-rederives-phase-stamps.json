@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "scan-checkout-rederives-phase-stamps",
+  "body": "scan_checkout_locked recomputes the implementation-phase stamp evidence on every fixture scan; cache it per apg_root in the fixture harness if fixture-scan cost becomes material.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.testutil.scan_checkout_locked",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,7 +1,7 @@
-//! E2E tests for `apg stamp`. Real I/O only; every test is `#[ignore]`d and
+//! E2E tests for `apg plan stamp`. Real I/O only; every test is `#[ignore]`d and
 //! runs through `cargo test-e2e`.
 //!
-//! `apg stamp <project> <name>` is a project-context act whose git/env/DB work
+//! `apg plan stamp <project> <name>` is a project-context act whose git/env/DB work
 //! leaves no pure unit seam, so the verb and every refusal it carries are
 //! proven here by driving the built binary against scratch `/tmp` repos. The
 //! fixture mirrors the `plan_cmd_e2e` / `node_cmd_e2e` project context: a real
@@ -23,8 +23,8 @@ const PROJECT: &str = "foo";
 const SESSION: &str = "session-stamp";
 
 /// Registers `project` at its linked worktree on branch `project`, owned by
-/// `owner` — the row `apg project start` writes, which `apg stamp`'s project
-/// resolution requires and `APG_PROJECT`/`APG_CALLER_SESSION` authorise.
+/// `owner` — the row `apg project start` writes, which `apg plan stamp`'s
+/// project resolution requires and `APG_PROJECT`/`APG_CALLER_SESSION` authorise.
 fn register_owned(repo: &Repo, project: &str, owner: &str) {
     let registry = Registry::open(&registry_path(&repo.root)).unwrap();
     let mut entry = RegistryEntry::new(project, repo.project_worktree_dir(project));
@@ -128,7 +128,7 @@ mod e2e {
         ];
         let mut printed = Vec::new();
         for (agent, name) in issuances {
-            let out = ApgCommand::new(&["stamp", PROJECT, name])
+            let out = ApgCommand::new(&["plan", "stamp", PROJECT, name])
                 .cwd(&wt)
                 .env("APG_PROJECT", PROJECT)
                 .env("APG_CALLER_SESSION", SESSION)
@@ -190,7 +190,7 @@ mod e2e {
 
         // The suite exports `agent.<stem>`; normalising it again would render
         // `agent.agent.constraints-reviewer`, a signer no grant row keys on.
-        let out = ApgCommand::new(&["stamp", PROJECT, "review:global"])
+        let out = ApgCommand::new(&["plan", "stamp", PROJECT, "review:global"])
             .cwd(&wt)
             .env("APG_PROJECT", PROJECT)
             .env("APG_CALLER_SESSION", SESSION)
@@ -232,14 +232,14 @@ mod e2e {
 
         // No project context: the main checkout's default branch is never a
         // mutation place.
-        let outside = ApgCommand::new(&["stamp", PROJECT, "review:requirements"])
+        let outside = ApgCommand::new(&["plan", "stamp", PROJECT, "review:requirements"])
             .cwd(&repo.root)
             .env("APG_PROJECT", "")
             .output();
         assert_refused(&outside, "no project context");
 
         let run = |name: &str, agent: &str| {
-            ApgCommand::new(&["stamp", PROJECT, name])
+            ApgCommand::new(&["plan", "stamp", PROJECT, name])
                 .cwd(&wt)
                 .env("APG_PROJECT", PROJECT)
                 .env("APG_CALLER_SESSION", SESSION)
@@ -254,7 +254,7 @@ mod e2e {
         );
 
         // An undeterminable signer: a blank `APG_CALLER_AGENT`.
-        let blank = ApgCommand::new(&["stamp", PROJECT, "review:requirements"])
+        let blank = ApgCommand::new(&["plan", "stamp", PROJECT, "review:requirements"])
             .cwd(&wt)
             .env("APG_PROJECT", PROJECT)
             .env("APG_CALLER_SESSION", SESSION)
@@ -331,21 +331,47 @@ mod e2e {
         let help = ApgCommand::new(&["--help"]).cwd(&repo.root).output();
         assert!(help.status.success(), "`apg --help` succeeds");
         let stdout = String::from_utf8_lossy(&help.stdout);
+        // The issuer is a `plan` leaf: the plan block documents it, and the
+        // retired top-level `apg stamp` line is gone.
+        let plan_block = stdout
+            .lines()
+            .skip_while(|l| !l.contains("apg plan <sub>"))
+            .take_while(|l| !l.contains("apg project <sub>"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            stdout.contains("apg stamp <project> <name>"),
-            "help names the verb: {stdout}"
+            plan_block.contains("stamp <project> <name>"),
+            "help names the stamp verb under `apg plan`: {plan_block}"
+        );
+        assert!(
+            !stdout.contains("apg stamp <project>"),
+            "the retired top-level `apg stamp` line is gone: {stdout}"
         );
 
-        // The argument-shape refusal names the same verb.
-        let usage = ApgCommand::new(&["stamp"]).cwd(&repo.root).output();
+        // The argument-shape refusal names the moved verb.
+        let usage = ApgCommand::new(&["plan", "stamp"]).cwd(&repo.root).output();
         assert!(
             !usage.status.success(),
-            "`apg stamp` with no arguments refuses"
+            "`apg plan stamp` with no arguments refuses"
         );
         let stderr = String::from_utf8_lossy(&usage.stderr);
         assert!(
-            stderr.contains("usage: apg stamp <project> <name>"),
-            "the usage refusal names the verb: {stderr}"
+            stderr.contains("usage: apg plan stamp <project> <name>"),
+            "the usage refusal names the moved verb: {stderr}"
+        );
+
+        // The retired top-level spelling is refused by name, naming the move.
+        let retired = ApgCommand::new(&["stamp", PROJECT, "review:requirements"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            !retired.status.success(),
+            "the retired top-level `apg stamp` refuses"
+        );
+        let stderr = String::from_utf8_lossy(&retired.stderr);
+        assert!(
+            stderr.contains("apg plan stamp"),
+            "the retired top-level verb names its replacement: {stderr}"
         );
     }
 }

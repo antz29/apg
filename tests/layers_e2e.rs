@@ -1317,8 +1317,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             // The task's own record is title+status alone; its assignment and
@@ -1773,8 +1771,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::PlanPhase {
@@ -1783,8 +1779,6 @@ mod e2e {
                 title: "P2".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Gates {

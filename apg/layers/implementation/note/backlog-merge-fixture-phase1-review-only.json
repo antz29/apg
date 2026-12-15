@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "backlog-merge-fixture-phase1-review-only",
-  "body": "The backlog lifecycle fixture's merge_plan builder records a green review for phase 1 only; if the fixture grows a second phase, each phase needs its own recorded reviewed_revision because green_review_gate checks every PlanPhase. Extend the review loop over phases when the fixture gains one.",
+  "body": "The backlog lifecycle fixture's merge_plan builder seeds the plan through issued implementation-phase stamps: it saves the store, issues every declared phase's review:implementation-phase-<n>, then saves again so that save derives the completion latch — it records no review columns. The issuer emits one stamp per declared phase regardless of task-terminal state, and this fixture relies on that because its single task is pending. Upgrade trigger: if the stamp issuer ever becomes completion-gated (issuing only terminal phases), this seed must issue only the phases whose tasks are terminal, or the second save will latch nothing and the merge lifecycle's verify will refuse.",
   "properties": {},
   "out": [
     {

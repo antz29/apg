@@ -11,10 +11,12 @@
 //! effective stamp — the highest-`seq` log entry whose recorded name denotes the
 //! same stamp under [`relevant_set::parse_name`] — against a fresh recomputation
 //! of the same content sha the issuer recorded, and names every missing or stale
-//! name. It opens the log read-only, so a gate run issues no stamp, resolves no
-//! Feedback, writes nothing and takes no write lock.
+//! name. [`implementation_phase_stamps`] folds the same log into the valid
+//! implementation-phase review evidence. It opens the log read-only, so a gate
+//! run issues no stamp, resolves no Feedback, writes nothing and takes no write
+//! lock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -313,6 +315,74 @@ pub fn gate_refusal(
         }
     }
     Ok(refusal)
+}
+
+/// The log's current implementation-phase reviews: each phase number whose
+/// effective `review:implementation-phase-<n>` stamp still matches a fresh
+/// recomputation of that name's content sha, mapped to the sha.
+///
+/// This is the stamp-derived evidence the plan's completion verdict rests on: a
+/// phase is review-valid only while its implementation-phase stamp is present
+/// and current. The log is opened read-only through [`StampStore::open`], so an
+/// absent log is the empty map, as is a log recording no implementation-phase
+/// name — nothing is hashed in either case. Every other recorded name is
+/// ignored (the tier and plan names, and a `lint:` implementation-phase name,
+/// which asserts something different).
+///
+/// The recomputation is [`relevant_set::stamp_sha`]'s
+/// [`StampName::ImplementationPhase`] arm over exactly the [`WorktreeContent`]
+/// the issuer built — one `RepoStatusSource::scan` capture over the repository
+/// discovered at `apg_root` — whose `project` and code-path inputs are inert for
+/// that name. A stamp whose recorded sha differs from that fresh sha is stale
+/// and dropped: the evidence is the current content, never a recorded claim.
+///
+/// Read-only: this issues no stamp, appends no event and takes no write lock.
+pub fn implementation_phase_stamps(apg_root: &Path) -> anyhow::Result<BTreeMap<u32, String>> {
+    let Some(store) = StampStore::open(apg_root)? else {
+        return Ok(BTreeMap::new());
+    };
+    let events: Vec<(u64, StampEvent)> = store.events()?;
+
+    let mut phases: BTreeSet<u32> = BTreeSet::new();
+    for (_, event) in &events {
+        if let StampEvent::StampIssued { name, .. } = event
+            && let Ok((StampName::ImplementationPhase(number), "review")) =
+                relevant_set::parse_name(name)
+        {
+            phases.insert(number);
+        }
+    }
+    if phases.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    let repo = git2::Repository::discover(apg_root).with_context(|| {
+        format!(
+            "stamp: discovering the repository for `{}`",
+            apg_root.display()
+        )
+    })?;
+    let status = RepoStatusSource::scan(&repo)
+        .capture()
+        .context("stamp: capturing the worktree status")?;
+    let content = WorktreeContent {
+        repo: &repo,
+        status: &status,
+    };
+    let code_paths = BTreeMap::new();
+
+    let mut stamps = BTreeMap::new();
+    for number in phases {
+        let name = StampName::ImplementationPhase(number);
+        let Some(sha) = effective_stamp(&events, (name, "review")) else {
+            continue;
+        };
+        let expected = relevant_set::stamp_sha(name, apg_root, "", &content, &code_paths)?;
+        if sha == expected {
+            stamps.insert(number, sha.to_owned());
+        }
+    }
+    Ok(stamps)
 }
 
 /// Collect every `*.json` file under `dir` into `out`, keyed by its path

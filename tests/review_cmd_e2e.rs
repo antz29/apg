@@ -251,8 +251,6 @@ fn feedback_sha_plan_records(
             title: phase_one_title.to_string(),
             deliverable: "D1".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         },
         Record::Task {
@@ -266,8 +264,6 @@ fn feedback_sha_plan_records(
             title: phase_two_title.to_string(),
             deliverable: "D2".to_string(),
             status: "pending".to_string(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         },
         Record::Task {
@@ -326,22 +322,23 @@ mod e2e {
 
     /// A plan-family feedback target folds the plan's **definition** identity,
     /// never the store's raw bytes: a phase/task-definition edit moves the filing
-    /// sha, while a `progress.jsonl` status flip and a green `plan_review_at`
-    /// re-record (which writes `review_status`/`reviewed_revision` into the phase
-    /// file) move nothing. The bare `<project>/plan` target folds the whole-plan
-    /// definition and behaves the same way.
+    /// sha, while a `progress.jsonl` status flip and an issued
+    /// `review:implementation-phase-<n>` review stamp (which lands in the stamp
+    /// log, never the store's projection) move nothing. The bare
+    /// `<project>/plan` target folds the whole-plan definition and behaves the
+    /// same way.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/db.lbug/git); run via cargo test-e2e"]
     fn feedback_plan_target_sha_folds_the_definition_not_the_store_bytes() {
-        use apg::plan_cmd::status::plan_review_at;
         use apg::plan_cmd::store::save_store;
 
         let (apg_root, repo, _wt) = plan_fixture("feedback-sha");
 
-        // Phase 1 carries a second, permanently non-done task: recording the
-        // green review below can never derive the phase complete, so its one-way
-        // completion latch never flips and the phase file gains no `completion`
-        // field — the definition fold this test pins stays clean.
+        // Phase 1 carries a second, permanently non-done task: the phase can
+        // never derive complete — every task done/cancelled is one leg of the
+        // rule, beside the `review:implementation-phase-<n>` stamp and zero open
+        // Feedback — so its one-way completion latch never flips and the phase
+        // file gains no `completion` field — the definition fold pinned stays clean.
         let records = |phase_one_title: &str,
                        phase_two_title: &str,
                        task_one_title: &str,
@@ -410,14 +407,14 @@ mod e2e {
             "a progress.jsonl status flip must move no plan target"
         );
 
-        // A green `apg plan review` writes `review_status`/`reviewed_revision`
-        // into phase 1's file; the definition projection clears them, so no
-        // target moves.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
+        // An issued `review:implementation-phase-<n>` stamp is the phase
+        // review's evidence: it lands in the stamp log, never in the plan
+        // store's definition projection, so no target moves.
+        testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
         let reviewed = targets.map(|target| feedback_target_sha_at(&repo, &apg_root, target));
         assert_eq!(
             reviewed, flipped,
-            "a green plan review must move no plan target"
+            "an issued implementation-phase review stamp must move no plan target"
         );
 
         testutil::remove(&repo);
@@ -483,8 +480,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -740,7 +735,7 @@ mod e2e {
     }
 
     /// Resolving the **bare** `<project>/plan` item survives the plan store
-    /// losing its phase records: `apg plan rm … --force` cascades only a
+    /// losing its phase records: `apg plan phase rm … --force` cascades only a
     /// departing phase/task/planned target's items, so the bare-plan item and a
     /// plan-wide planned node no task names stay behind. The resolve must still
     /// succeed, persisting the resolution with no plan-store write — the latch
@@ -754,7 +749,7 @@ mod e2e {
         use apg::plan_cmd::store::{load_store, save_store};
 
         let (apg_root, repo, wt) = plan_fixture("bare-plan-resolve");
-        // One phase with one task, so `plan rm --force` can empty the phase
+        // One phase with one task, so `plan phase rm --force` can empty the phase
         // records — beside a plan-wide planned node no task names, which the
         // removal leaves behind (the store stays non-empty and phase-free).
         save_store(
@@ -767,8 +762,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D1".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -799,7 +792,7 @@ mod e2e {
         // `--force` removes the store's only phase; the item on the bare plan
         // target survives, because the cascade removes only a departing
         // phase/task/planned target's items.
-        let removed = spawn_apg(&["plan", "rm", "foo", "phase", "1", "--force"], &wt);
+        let removed = spawn_apg(&["plan", "phase", "rm", "foo", "1", "--force"], &wt);
         assert!(
             removed.status.success(),
             "{}",
@@ -974,8 +967,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1138,14 +1129,15 @@ mod e2e {
     /// — and survives the store's own rewrites: it loads back through
     /// `load_store` beside the phases and tasks, a store write leaves the
     /// companion byte-identical (change-only) with no duplicate, the verify gate
-    /// still reports it unresolved, and `apg plan rm phase` deletes the item
-    /// whose target departed while the surviving phase's item stays. A review
-    /// recorded before a task status flip stays valid (the phase revision
-    /// covers no task status) and is invalidated by a task-definition edit.
+    /// still reports it unresolved, and `apg plan phase rm` deletes the item
+    /// whose target departed while the surviving phase's item stays. The issued
+    /// `review:implementation-phase-<n>` review stamp survives a task status
+    /// flip, and a task-definition edit stales only the definition-scoped
+    /// `review:plan-phase-<n>` stamp evidence.
     #[test]
     #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_feedback_lives_in_the_companion_across_store_writes() {
-        use apg::plan_cmd::status::{phase_review_revision, plan_review_at};
+        use apg::plan_cmd::status::phase_completion;
         use apg::plan_cmd::store::{load_store, save_store};
         use apg::plan_cmd::verify::plan_verify_at;
 
@@ -1160,8 +1152,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D1".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1188,8 +1178,6 @@ mod e2e {
                 title: "P2".to_string(),
                 deliverable: "D2".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -1329,15 +1317,15 @@ mod e2e {
         }
 
         // A store rewrite — a second task added to phase 1 through `apg plan
-        // add` — leaves the companion byte-identical and repeats no record.
+        // task add` — leaves the companion byte-identical and repeats no record.
         author_component(&apg_root, "implementer");
         let companion_bytes = std::fs::read(&companion).unwrap();
         let added = spawn_apg(
             &[
                 "plan",
+                "task",
                 "add",
                 "foo",
-                "task",
                 "1",
                 "2",
                 "--title",
@@ -1385,9 +1373,12 @@ mod e2e {
             "the added task must land in the store"
         );
 
-        // The verify gate still sees all three as unresolved feedback.
-        plan_review_at(&apg_root, "foo", 1).unwrap();
-        plan_review_at(&apg_root, "foo", 2).unwrap();
+        // The verify gate still sees all three as unresolved feedback: the
+        // phases' review evidence is their issued
+        // `review:implementation-phase-<n>` stamps beside the required
+        // tier/plan stamps, so no review arm masks the feedback refusal.
+        testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let err = plan_verify_at(&apg_root, "foo").unwrap_err().to_string();
         assert!(
             err.contains(
@@ -1398,7 +1389,7 @@ mod e2e {
 
         // Removing phase 1 cascades its tasks and deletes the feedback whose
         // target departed; the item on the surviving phase stays.
-        let removed = spawn_apg(&["plan", "rm", "foo", "phase", "1", "--force"], &wt);
+        let removed = spawn_apg(&["plan", "phase", "rm", "foo", "1", "--force"], &wt);
         assert!(
             removed.status.success(),
             "{}",
@@ -1458,22 +1449,46 @@ mod e2e {
             "the departed feedback must be gone from the store read"
         );
 
-        // A review recorded before a task status flip stays valid: the phase
-        // revision covers no task status, so only a definition edit moves it.
-        let revision = plan_review_at(&apg_root, "foo", 2).unwrap();
-        assert_eq!(
-            phase_review_revision(&load_store(&apg_root, "foo").unwrap(), 2),
-            revision,
-            "the recorded revision must be the one the phase's records derive"
+        // The surviving phase's review evidence is its issued
+        // `review:implementation-phase-2` stamp — re-issued after the removal so
+        // it is current for the store the removal left — beside the required
+        // tier/plan stamps re-issued over that same store.
+        testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let review_stamps =
+            || apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
+        let review_sha = review_stamps()
+            .get(&2)
+            .cloned()
+            .expect("phase 2's issued implementation-phase review stamp is current");
+        // `plan task status … done` admits only a `started` task, so start it first.
+        let started = spawn_apg(
+            &[
+                "plan",
+                "task",
+                "status",
+                "foo",
+                "foo/plan.phase-02.task-1",
+                "started",
+            ],
+            &wt,
         );
-        // `plan done` admits only a `started` task, so start it first.
-        let started = spawn_apg(&["plan", "start", "foo", "foo/plan.phase-02.task-1"], &wt);
         assert!(
             started.status.success(),
             "{}",
             String::from_utf8_lossy(&started.stderr)
         );
-        let done = spawn_apg(&["plan", "done", "foo", "foo/plan.phase-02.task-1"], &wt);
+        let done = spawn_apg(
+            &[
+                "plan",
+                "task",
+                "status",
+                "foo",
+                "foo/plan.phase-02.task-1",
+                "done",
+            ],
+            &wt,
+        );
         assert!(
             done.status.success(),
             "{}",
@@ -1489,17 +1504,19 @@ mod e2e {
             "the status flip must land in progress.jsonl's fold"
         );
         assert_eq!(
-            phase_review_revision(&flipped, 2),
-            revision,
-            "a task status flip must not move the phase review revision"
+            review_stamps().get(&2).cloned(),
+            Some(review_sha.clone()),
+            "a task status flip must not move the phase's implementation-phase review stamp"
         );
         assert!(
-            flipped.iter().any(|r| matches!(
-                r,
-                Record::PlanPhase { number: 2, reviewed_revision, .. }
-                    if reviewed_revision.as_deref() == Some(revision.as_str())
-            )),
-            "the recorded green review stays at its revision"
+            phase_completion(
+                &flipped,
+                &std::collections::BTreeSet::new(),
+                &review_stamps(),
+                2
+            )
+            .is_ok(),
+            "the issued green review stays valid: every task is terminal under a current stamp"
         );
         let companion_before_edits = std::fs::read(&companion).unwrap();
         let err = plan_verify_at(&apg_root, "foo").unwrap_err().to_string();
@@ -1508,7 +1525,7 @@ mod e2e {
             "the status flip must not stale the phase review: {err}"
         );
         assert!(
-            !err.contains("review is stale"),
+            !err.contains("stale (the content changed since the stamp was issued)"),
             "the status flip must not stale the phase review: {err}"
         );
         assert_eq!(
@@ -1517,16 +1534,20 @@ mod e2e {
             "a status flip must not touch the companion"
         );
 
-        // A task-definition edit moves the revision: the recorded review is
+        // A task-definition edit is plan content: the definition-scoped
+        // `review:plan-phase-2` stamp (and the whole-plan `review:plan-holistic`)
+        // no longer match what they were issued over, so verify names them
         // stale, while the companion stays untouched by the store write. The
-        // fixture's seeded task carries no stored implements edge, so the
-        // update names the authored Component — a task implements exactly one.
+        // implementation-phase stamp folds the tracked implementation tree, not
+        // the plan store, so it stays current. The fixture's seeded task carries
+        // no stored implements edge, so the update names the authored Component —
+        // a task implements exactly one.
         let retitled = spawn_apg(
             &[
                 "plan",
+                "task",
                 "update",
                 "foo",
-                "task",
                 "2",
                 "1",
                 "--title",
@@ -1541,11 +1562,10 @@ mod e2e {
             "{}",
             String::from_utf8_lossy(&retitled.stderr)
         );
-        let edited = load_store(&apg_root, "foo").unwrap();
-        assert_ne!(
-            phase_review_revision(&edited, 2),
-            revision,
-            "a task-definition edit must move the phase review revision"
+        assert_eq!(
+            review_stamps().get(&2).cloned(),
+            Some(review_sha),
+            "a task-definition edit must leave the implementation-phase review stamp current"
         );
         assert_eq!(
             std::fs::read(&companion).unwrap(),
@@ -1554,8 +1574,12 @@ mod e2e {
         );
         let err = plan_verify_at(&apg_root, "foo").unwrap_err().to_string();
         assert!(
-            err.contains("phase 2's review is stale"),
-            "a task-definition edit must invalidate the recorded review: {err}"
+            err.contains("stale (the content changed since the stamp was issued):"),
+            "a task-definition edit must stale the definition-scoped review stamps: {err}"
+        );
+        assert!(
+            err.contains("review:plan-phase-2"),
+            "the moved review stamp is the phase's own `review:plan-phase-2`: {err}"
         );
 
         testutil::remove(&repo);
@@ -1603,8 +1627,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -2304,8 +2326,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Feedback {
@@ -2521,8 +2541,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {

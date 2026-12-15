@@ -1,8 +1,8 @@
-//! `apg stamp` — issue a signed stamp of a named relevant set.
+//! `apg plan stamp` — issue a signed stamp of a named relevant set.
 //!
-//! One verb: `apg stamp <project> <name>`. It is a project-context act (R3): the
-//! worktree/branch guard runs before the named project is resolved, then the
-//! project is resolved to its own worktree `apg/` root through the plan
+//! One verb: `apg plan stamp <project> <name>`. It is a project-context act
+//! (R3): the worktree/branch guard runs before the named project is resolved,
+//! then the project is resolved to its own worktree `apg/` root through the plan
 //! envelope's one project seam. From there [`cmd_stamp`] carries the whole
 //! issuance refusal surface — a malformed `<kind>:<scope>` name, an
 //! undeterminable signer, a name outside the signer's granted role, and a name
@@ -21,7 +21,7 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
         args.get(1).map(String::as_str),
     ) else {
         anyhow::bail!(
-            "usage: apg stamp <project> <name> — issue a signed stamp of `<name>`'s reviewed set in `<project>`"
+            "usage: apg plan stamp <project> <name> — issue a signed stamp of `<name>`'s reviewed set in `<project>`"
         );
     };
 
@@ -44,7 +44,7 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     }
     if !relevant_set::artifact_exists(stamp, &apg_root, project)? {
         anyhow::bail!(
-            "refused: stamp name `{name}` has no reviewed artifact in project `{project}` — the `apg/layers/` files or plan phase it covers do not exist. Fix: author the artifact this name reviews, then re-run `apg stamp {project} {name}`."
+            "refused: stamp name `{name}` has no reviewed artifact in project `{project}` — the `apg/layers/` files or plan phase it covers do not exist. Fix: author the artifact this name reviews, then re-run `apg plan stamp {project} {name}`."
         );
     }
 

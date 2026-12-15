@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_plan_done",
         options: { codemode: false },
         description:
-          "Mark a plan task done: `apg plan done <project> <task-fqn>`. The implementer's assertion ONLY — no promotion, no code-graph verification (the plan's planned nodes stay declared until the verify gate's coherence check).",
+          "Mark a plan task done: `apg plan task status <project> <task-fqn> done`. The implementer's assertion ONLY — no promotion, no code-graph verification (the plan's planned nodes stay declared until the verify gate's coherence check).",
         input: {
           type: "object",
           properties: {
@@ -43,7 +43,7 @@ export default Plugin.define({
           const { project, task } = input
           if (!project || !task) return { content: "Error: project and task are required" }
           const fqn = task.includes("/") ? task : `${project}/${task.replace(/^plan\./, "plan.")}`
-          return { content: await runInProject(merged, ["plan", "done", project, fqn]) }
+          return { content: await runInProject(merged, ["plan", "task", "status", project, fqn, "done"]) }
         },
       })
     })

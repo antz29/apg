@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "phase-completion-latches",
-  "body": "A latched-complete phase reads complete in render, phase-health, verify, sidebar and `apg plan complete` — the scan-projected `completion` column both readers use — and no revision move, Feedback or tracked-tree change makes it incomplete.",
+  "body": "A latched-complete phase reads complete in render, phase-health, verify and the sidebar — the scan-projected `completion` column those readers share — and no revision move, Feedback or tracked-tree change makes it incomplete.",
   "properties": {
     "feature": "plan-tooling"
   },

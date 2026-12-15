@@ -62,6 +62,14 @@ pub struct IngestOptions<'a> {
     /// is the authoritative drop for every path-carrying record and every
     /// structural module identity it covers.
     pub ignore: Option<&'a Gitignore>,
+    /// The valid implementation-phase stamp evidence —
+    /// [`crate::artifacts::stamp::gate::implementation_phase_stamps`]'s phase
+    /// number → sha map — that the `PlanPhase.completion` projection derives its
+    /// verdict over. A recorded-but-stale `review:implementation-phase-<n>`
+    /// stamp is absent from the map, so this evidence never trusts a recorded
+    /// claim. `None` — a caller with none — stamps no phase complete, so every
+    /// unlatched phase projects `false`.
+    pub stamps: Option<&'a BTreeMap<u32, String>>,
 }
 
 /// Reuse/splice inputs for an incremental assembly: the
@@ -896,14 +904,19 @@ fn ingest_records(
     // The plan tier's own records, accumulated in stream order from BOTH record
     // sources — the scan's authored chain and the deferred tail — so the derived
     // completion verdict is folded once over exactly the set
-    // `plan_cmd::store::load_store` reads. The phase and task records are
-    // unconditional; a containment, `Gates` or task-edge record joins only when
-    // its source is a plan FQN (every authored plan FQN is
+    // `plan_cmd::store::load_store` reads. The phase, task and feedback records
+    // are unconditional; a containment record joins only when its source is a
+    // plan FQN (every authored plan FQN is
     // `<project>/plan.phase-<n>` or one of its tasks), so the scan's code
-    // containment is never buffered here. The plan-tier edges are part of the
-    // set because `phase_review_revision` digests a phase's `Gates` and each
-    // task's assignment/operation records: dropping them would make every
-    // recorded review read stale.
+    // containment is never buffered here. That containment is the one plan-tier
+    // edge record the buffer still needs: `phase_completion`'s task-set
+    // extraction reads the phase→task `Contains` edges. `Gates`, the
+    // `assigned-to`/`implements`/renames-and-moves `target` records and every
+    // per-kind operation record have no reader left — the
+    // `phase_review_revision` fold that digested them is deleted — so they are
+    // not buffered. The unconditional `PlanPhase`/`Task`/`Feedback`/`Reviews`
+    // records still supply the completion projection, the
+    // `task_status_or_planned` fold and the blocking-feedback narrowing.
     let mut plan_records: Vec<Record> = Vec::new();
     // The scanner stream is consumed exactly once. The deferred node passes
     // below run after it (they need every declaration seen); then the scanned
@@ -923,33 +936,7 @@ fn ingest_records(
                 | Record::Task { .. }
                 | Record::Feedback { .. }
                 | Record::Reviews { .. } => plan_records.push(record.clone()),
-                Record::Contains { from, .. }
-                | Record::Gates { from, .. }
-                | Record::AssignedTo { from, .. }
-                | Record::Implements { from, .. }
-                | Record::Target { from, .. }
-                | Record::ModuleCreate { from, .. }
-                | Record::ModuleModify { from, .. }
-                | Record::ModuleDelete { from, .. }
-                | Record::ModuleMove { from, .. }
-                | Record::ModuleRename { from, .. }
-                | Record::FileCreate { from, .. }
-                | Record::FileModify { from, .. }
-                | Record::FileDelete { from, .. }
-                | Record::FileMove { from, .. }
-                | Record::FileRename { from, .. }
-                | Record::StructCreate { from, .. }
-                | Record::StructModify { from, .. }
-                | Record::StructDelete { from, .. }
-                | Record::StructMove { from, .. }
-                | Record::StructRename { from, .. }
-                | Record::FunctionCreate { from, .. }
-                | Record::FunctionModify { from, .. }
-                | Record::FunctionDelete { from, .. }
-                | Record::FunctionMove { from, .. }
-                | Record::FunctionRename { from, .. }
-                    if from.contains("/plan.phase-") =>
-                {
+                Record::Contains { from, .. } if from.contains("/plan.phase-") => {
                     plan_records.push(record.clone())
                 }
                 _ => {}
@@ -1466,8 +1453,6 @@ fn ingest_records(
                     title,
                     deliverable,
                     status,
-                    review_status,
-                    reviewed_revision,
                     ..
                 } => insert_node(
                     &mut graph,
@@ -1477,8 +1462,6 @@ fn ingest_records(
                         title: Some(title),
                         deliverable: opt(deliverable),
                         status: opt(status),
-                        review_status,
-                        reviewed_revision,
                         ..spec_node(NodeKind::PlanPhase)
                     },
                     None,
@@ -2230,8 +2213,13 @@ fn ingest_records(
     let _ = std::fs::remove_file(&spool);
 
     // Project each phase's derived completion onto its `PlanPhase` node from the
-    // plan tier's own accumulated records, so the full, warm-splice and delta
-    // graphs all publish one verdict. The store serialises every task twice —
+    // plan tier's own accumulated records and the valid implementation-phase
+    // stamp evidence (`opts.stamps`), so the full, warm-splice and delta graphs
+    // all publish one verdict. The verdict is stamp-derived: an unlatched phase
+    // completes only with a non-empty terminal task set and a current
+    // `review:implementation-phase-<n>` stamp, so an absent or empty map stamps
+    // no phase complete and every unlatched phase projects `false`. The store
+    // serialises every task twice —
     // its definition with no status in `tasks-<n>.jsonl`, its status-bearing
     // line in `progress.jsonl`, which `specs::plan_files` orders last — so fold
     // the statuses last-wins through the store's own `fold_progress` /
@@ -2260,8 +2248,12 @@ fn ingest_records(
     }
     // The phase's task set is `phase_completion`'s own `Contains`-with-`Task`
     // extraction — never an FQN prefix — so the verdict derives over exactly the
-    // set the predicate, the render and the plan-store callers derive.
+    // set the predicate, the render and the plan-store callers derive. The
+    // stamp evidence rides in `opts`, so `ingest_records` keeps its parameter
+    // list; a caller with none hands the predicate an empty map.
     let blocking = crate::plan_cmd::status::plan_blocking_feedback(&plan_records);
+    let no_stamps = BTreeMap::new();
+    let stamps = opts.stamps.unwrap_or(&no_stamps);
     let phases: BTreeMap<u32, String> = plan_records
         .iter()
         .filter_map(|r| match r {
@@ -2271,7 +2263,8 @@ fn ingest_records(
         .collect();
     for (number, fqn) in phases {
         let complete =
-            crate::plan_cmd::status::phase_completion(&plan_records, &blocking, number).is_ok();
+            crate::plan_cmd::status::phase_completion(&plan_records, &blocking, stamps, number)
+                .is_ok();
         if let Some(node) = graph.nodes.get_mut(&fqn) {
             node.completion = Some(complete);
         }

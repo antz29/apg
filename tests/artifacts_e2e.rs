@@ -117,8 +117,6 @@ fn baseline_records() -> Vec<Record> {
             title: "P1".into(),
             deliverable: "D".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         },
         Record::Note {
@@ -701,8 +699,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "D".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Contains {
@@ -783,8 +779,6 @@ mod e2e {
             title: "P1".into(),
             deliverable: "D".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         };
         let phase_two = Record::PlanPhase {
@@ -793,8 +787,6 @@ mod e2e {
             title: "P2".into(),
             deliverable: "D".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         };
         let task_one = Record::Task {
@@ -971,8 +963,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: String::new(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             // The durable Component the task's `implements` edge joins — it is
@@ -4238,8 +4228,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D1".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::PlanPhase {
@@ -4248,8 +4236,6 @@ mod e2e {
                     title: "P2".to_string(),
                     deliverable: "D2".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Gates {

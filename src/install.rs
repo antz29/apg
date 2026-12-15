@@ -172,7 +172,7 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
         "apg_spec_lint.ts",
         include_str!("../opencode-suite/tools/apg_spec_lint.ts"),
     ),
-    // The reviewer stamp surface: the signed relevant-set stamp (`apg stamp`).
+    // The reviewer stamp surface: the signed relevant-set stamp (`apg plan stamp <project> <name>`).
     (
         "apg_stamp.ts",
         include_str!("../opencode-suite/tools/apg_stamp.ts"),

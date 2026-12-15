@@ -354,21 +354,18 @@ pub enum Record {
 
     /// `{"type":"plan_phase","fqn":"<project>/plan.phase-<n>","number":1,"title":"...","deliverable":"...","status":"pending|done"}`
     /// `status` is a recorded phase field, but completion is derived — from
-    /// every task being `done` or `cancelled`, a green review at the phase's
-    /// current revision, and no unresolved feedback reviewing the phase or its
-    /// tasks. `apg plan complete` validates and reports that verdict without
-    /// writing `status` (PlanExecution-SPEC.md).
-    ///
-    /// `review_status` is the recorded green review state (absent until the
-    /// phase is reviewed) and `reviewed_revision` is the phase content revision
-    /// that review recorded — the verify gate recomputes the same revision and
-    /// refuses a stale review.
+    /// every task being `done` or `cancelled`, a valid
+    /// `review:implementation-phase-<n>` stamp (the implementation-phase review
+    /// stamp's sha over the phase definition), and zero open Feedback reviewing
+    /// the phase or its tasks. The retired plan-level `apg plan complete`
+    /// milestone plays no part in this record.
     ///
     /// `completion` is the stored completion latch: `Some(true)` once the
-    /// phase's completion verdict has held, never cleared, so a completed phase
-    /// stays terminal after the evidence that completed it has gone. It is
-    /// absent until latched, and absent values keep the record's wire form
-    /// unchanged.
+    /// phase's completion verdict has held. The scan projects the same cell
+    /// from that evidence, and a plan-write save latches it one-way — never
+    /// clearing it — so a completed phase stays terminal after the evidence
+    /// that completed it has gone. It is absent until latched, and absent
+    /// values keep the record's wire form unchanged.
     PlanPhase {
         fqn: String,
         number: u32,
@@ -377,10 +374,6 @@ pub enum Record {
         deliverable: String,
         #[serde(default)]
         status: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        review_status: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reviewed_revision: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         completion: Option<bool>,
     },

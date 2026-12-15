@@ -347,6 +347,7 @@ mod e2e {
                 config: None,
                 base: Some(&abs_base),
                 ignore: None,
+                stamps: None,
             },
             None,
         );

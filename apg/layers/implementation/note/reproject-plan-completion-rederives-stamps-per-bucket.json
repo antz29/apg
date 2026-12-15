@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "reproject-plan-completion-rederives-stamps-per-bucket",
+  "body": "reproject_plan_completion recomputes the implementation-phase stamp fold once per changed bucket inside the plan-write funnel; hoist the map to the write_jsonl_and_reingest caller when a funnel invocation writing several buckets needs one computation per invocation.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.reproject_plan_completion",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

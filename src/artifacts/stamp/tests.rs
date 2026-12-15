@@ -80,17 +80,14 @@ fn status_with_paths(paths: &[&str]) -> StatusCollection {
     }
 }
 
-/// A plan's `plan_phase` record numbered `number`, carrying `status` and an
-/// optional recorded `(review_status, reviewed_revision)`.
-fn phase(project: &str, number: u32, status: &str, review: Option<(&str, &str)>) -> Record {
+/// A plan's `plan_phase` record numbered `number`, carrying `status`.
+fn phase(project: &str, number: u32, status: &str) -> Record {
     Record::PlanPhase {
         fqn: format!("{project}/plan.phase-{number:02}"),
         number,
         title: format!("Phase {number}"),
         deliverable: format!("deliverable {number}"),
         status: status.into(),
-        review_status: review.map(|(review_status, _)| review_status.into()),
-        reviewed_revision: review.map(|(_, revision)| revision.into()),
         completion: None,
     }
 }
@@ -114,19 +111,16 @@ fn contains(project: &str, number: u32, k: u32) -> Record {
     }
 }
 
-/// A phase `number`, stored `pending`, with one `done` task `k` and a green
-/// review recorded at the revision
-/// [`phase_review_revision`](crate::plan_cmd::status::phase_review_revision)
-/// computes from the assembled records — the derived-complete state.
+/// A phase `number`, stored `pending`, with one `done` task `k` — the
+/// recorded-progress shape
+/// [`plan_definition_text`](super::relevant_set::plan_definition_text) clears,
+/// so every plan name projects the phase's declared content alone.
 fn derived_complete_phase(project: &str, number: u32, k: u32) -> Vec<Record> {
-    let mut records = vec![
-        phase(project, number, "pending", None),
+    vec![
+        phase(project, number, "pending"),
         contains(project, number, k),
         task(project, number, k, "done"),
-    ];
-    let revision = crate::plan_cmd::status::phase_review_revision(&records, number);
-    records[0] = phase(project, number, "pending", Some(("green", &revision)));
-    records
+    ]
 }
 
 /// The derived-complete records for phase `number` carrying the stored
@@ -369,10 +363,7 @@ mod unit {
     /// the task up.
     #[test]
     fn skeleton_projection_ignores_an_added_task_while_phase_and_holistic_capture_it() {
-        let base = [
-            phase("demo", 1, "pending", None),
-            phase("demo", 2, "pending", None),
-        ];
+        let base = [phase("demo", 1, "pending"), phase("demo", 2, "pending")];
         let mut with_task = base.to_vec();
         with_task.push(task("demo", 1, 1, "pending"));
 
@@ -395,16 +386,13 @@ mod unit {
         );
     }
 
-    /// Progress — a phase's status, review state and review revision, a task's
-    /// status — is cleared and feedback/review records dropped, so neither a
-    /// status clear nor an added feedback item moves any arm's text.
+    /// Progress — a phase's status and a task's status — is cleared and feedback
+    /// records dropped, so neither a status clear nor an added feedback item
+    /// moves any arm's text.
     #[test]
     fn status_review_and_feedback_never_move_a_plan_names_definition() {
-        let base = [
-            phase("demo", 1, "done", Some(("green", "rev-1"))),
-            task("demo", 1, 1, "done"),
-        ];
-        let cleared = [phase("demo", 1, "", None), task("demo", 1, 1, "")];
+        let base = [phase("demo", 1, "done"), task("demo", 1, 1, "done")];
+        let cleared = [phase("demo", 1, ""), task("demo", 1, 1, "")];
 
         let mut with_feedback = base.to_vec();
         with_feedback.push(Record::Feedback {
@@ -427,7 +415,7 @@ mod unit {
             assert_eq!(
                 text,
                 plan_definition_text(name, &cleared),
-                "{name:?}: clearing status/review moved the definition"
+                "{name:?}: clearing status moved the definition"
             );
             assert_eq!(
                 text,
@@ -437,8 +425,8 @@ mod unit {
         }
     }
 
-    /// The stored completion latch is cleared beside status and review, so a
-    /// latch flip never moves any arm's text — the two fixtures differ only in
+    /// The stored completion latch is cleared beside status, so a latch flip
+    /// never moves any arm's text — the two fixtures differ only in
     /// `completion`.
     #[test]
     fn completion_latch_never_moves_a_plan_names_definition() {
@@ -464,9 +452,9 @@ mod unit {
     #[test]
     fn holistic_definition_contains_every_phases_definition() {
         let records = [
-            phase("demo", 1, "done", None),
+            phase("demo", 1, "done"),
             task("demo", 1, 1, "done"),
-            phase("demo", 2, "done", None),
+            phase("demo", 2, "done"),
             task("demo", 2, 1, "done"),
         ];
         let phase_one = plan_definition_text(StampName::PlanPhase(1), &records);
@@ -522,7 +510,7 @@ mod unit {
     fn touched_files_resolve_each_target_form_and_drop_the_excluded_trees() {
         const TASK: &str = "demo/plan.phase-01.task-1";
         let records = [
-            phase("demo", 1, "done", None),
+            phase("demo", 1, "done"),
             task("demo", 1, 1, "done"),
             planned("src/planned.rs", "file", ""),
             planned("demo.proj.Store", "struct", "src/planned.rs"),
@@ -670,9 +658,9 @@ mod unit {
     #[test]
     fn required_names_list_every_tier_and_plan_boundary_while_phases_remain() {
         let records = [
-            phase("demo", 1, "pending", None),
-            phase("demo", 2, "pending", None),
-            phase("demo", 3, "pending", None),
+            phase("demo", 1, "pending"),
+            phase("demo", 2, "pending"),
+            phase("demo", 3, "pending"),
         ];
 
         let names = required_stamp_names(&records, false);
@@ -703,10 +691,7 @@ mod unit {
     #[test]
     fn an_unlatched_derived_complete_phase_keeps_its_per_phase_name() {
         let mut records = derived_complete_phase("demo", 1, 1);
-        records.extend([
-            phase("demo", 2, "pending", None),
-            phase("demo", 3, "pending", None),
-        ]);
+        records.extend([phase("demo", 2, "pending"), phase("demo", 3, "pending")]);
 
         let names = required_stamp_names(&records, false);
 
@@ -726,10 +711,7 @@ mod unit {
     /// does.
     #[test]
     fn a_stored_done_phase_without_a_current_green_review_keeps_its_name() {
-        let records = [
-            phase("demo", 1, "done", None),
-            phase("demo", 2, "done", None),
-        ];
+        let records = [phase("demo", 1, "done"), phase("demo", 2, "done")];
 
         let names = required_stamp_names(&records, false);
 
@@ -780,7 +762,7 @@ mod unit {
     fn a_latched_phase_drops_its_name_under_an_unresolved_feedback() {
         let mut records = latched_complete_phase("demo", 1, 1);
         records.extend([
-            phase("demo", 2, "pending", None),
+            phase("demo", 2, "pending"),
             Record::Feedback {
                 fqn: "demo/feedback-1".into(),
                 body: "a review item".into(),
@@ -814,7 +796,7 @@ mod unit {
     #[test]
     fn the_plan_boundary_drops_only_once_every_phase_is_latched() {
         let mut mixed = latched_complete_phase("demo", 1, 1);
-        mixed.push(phase("demo", 2, "pending", None));
+        mixed.push(phase("demo", 2, "pending"));
 
         let names = required_stamp_names(&mixed, false);
 
@@ -852,8 +834,8 @@ mod unit {
     /// moved, absent when it did not — in both a live and a complete plan.
     #[test]
     fn review_global_is_exactly_the_global_touched_flag() {
-        let live = [phase("demo", 1, "pending", None)];
-        let complete = [phase("demo", 1, "done", None)];
+        let live = [phase("demo", 1, "pending")];
+        let complete = [phase("demo", 1, "done")];
 
         for records in [live.as_slice(), complete.as_slice()] {
             assert!(
@@ -896,10 +878,7 @@ mod unit {
     /// the value it carries is the `StampName` `parse_name` yields for that key.
     #[test]
     fn required_names_are_sorted_parseable_and_round_trip_through_parse_name() {
-        let records = [
-            phase("demo", 10, "pending", None),
-            phase("demo", 2, "pending", None),
-        ];
+        let records = [phase("demo", 10, "pending"), phase("demo", 2, "pending")];
 
         let names = required_stamp_names(&records, true);
         let rendered: Vec<&str> = names.keys().map(String::as_str).collect();
@@ -928,7 +907,7 @@ mod unit {
         assert!(state.stamps.is_empty());
         assert!(state.feedback.is_empty());
 
-        let required = required_stamp_names(&[phase("demo", 1, "pending", None)], true);
+        let required = required_stamp_names(&[phase("demo", 1, "pending")], true);
         assert!(!required.is_empty());
         assert!(
             required.keys().all(|name| !state.stamps.contains_key(name)),

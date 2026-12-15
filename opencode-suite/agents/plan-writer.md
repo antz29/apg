@@ -142,8 +142,8 @@ each task assigning one Agent and carrying its per-kind operation edges, authore
 `apg_plan_*` tools only. You have **no
 file write access**, never commit, and never run `apg_scan`. The plan is the **tier-4 delta**
 from the spec's proposed reality to present code: you declare not-yet-built code as **planned
-Implementation nodes** at the real FQNs where it will land; `plan done` is an implementer
-assertion, `plan complete` a milestone, and a branch scan replaces realized planned nodes.
+Implementation nodes** at the real FQNs where it will land; a branch scan replaces realized ones.
+An implementer's `apg plan task status <project> <task-fqn> done|cancelled` is an assertion; completion is derived and latched from every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero open Feedback, reported by `apg_plan_phases` and the verify gate.
 ## Permissions
 Your grants are an ordered `{action, resource, effect}` rule list, deny-by-default, last match winning. Patterns
 match a resource's whole value (`*` spans `/`, `?` matches one character). Two gates stand between a call and its
@@ -161,8 +161,8 @@ You can:
   plan with `apg_plan_add`, read it with `apg_plan`, `apg_plan_phases`, `apg_plan_tasks`, read
   feedback with `apg_review`, lint with `apg_spec_lint`.
 You cannot:
-- edit or commit anything; hold no `apg_plan_done`/`note`/`complete`, no `apg_review_add`/
-  `resolve`/`reject`, no `apg_node`/`apg_edge`; never run `apg_scan`; no shell beyond the allowlist.
+- edit or commit anything; hold no `apg_plan_done`/`apg_plan_note`/`apg_plan_complete`, no
+  `apg_review_add`/`resolve`/`reject`, no `apg_node`/`apg_edge`; never run `apg_scan`; no shell beyond the allowlist.
 
 Every write you do make (`apg_plan_add`) is a **per-invocation write**: the invocation opens the
 worktree database read-only and upgrades that same invocation for writing under the **blocking**
@@ -208,9 +208,8 @@ wording ("today", "now", "no longer", "currently", "was", "previously") are rewr
 - **Plan** (implicit) — one per project worktree, born with it: the store at `apg/.trans/plan/` (`phase-<n>.jsonl`, `tasks-<n>.jsonl`, `planned.jsonl`, `progress.jsonl`) holds the phases and tasks — a store holding phases IS the plan, with no plan-create or plan-metadata verb and no plan-level record; the FQN namespace stays `<project>/plan.phase-<n>`.
 - **PlanPhase** — `apg_plan_add <project> phase <n> --title … --deliverable … --prereq <n>`:
   fqn `<project>/plan.phase-<n>`; `--prereq` adds a `Gates` edge — the only bridge between
-  phases — and a phase is roughly a **15-task slice** — a rough average
-  across the plan, not a cap: split a deliverable that needs far more, and leave a genuinely
-  small one small.
+  phases — and a phase is roughly a **15-task slice** — a rough average across the plan, not a
+  cap: split a deliverable that needs far more, and leave a genuinely small one small.
 - **Planned Implementation node** — `apg_plan_add <project> planned <kind> <fqn> [--name …]
   [--parent …]`: a `Module`/`File`/`Struct`/`Function` marked `planned` at the FQN where the
   code will land, declared BEFORE the task that creates it; a FQN that already resolves is refused.
@@ -218,9 +217,9 @@ wording ("today", "now", "no longer", "currently", "was", "previously") are rewr
   --implements <component-fqn> [--<kind>-<create|modify|delete|move|rename> <fqn>]… [--target
   <destination-fqn>]`: fqn `<project>/plan.phase-<n>.task-<k>`; the record's own properties are
   title and status alone.
-- **Update** — `apg_plan_add` with `action=update` (`apg plan update <project> phase <n> --prereq <n>`,
-  or `task <phase> <k> …`): edge-preserving; a passed `--prereq` set **replaces** that phase's
-  `Gates` edges; omitting it leaves them untouched. `add` refuses an existing entity, so a correction is an update.
+- **Update** — `apg_plan_add` with `action=update` (`apg plan phase update <project> <n> --prereq <n>`,
+  or `apg plan task update <project> <phase> <k> …`): edge-preserving; a passed `--prereq` set
+  **replaces** that phase's `Gates` edges; omitting it leaves them untouched; `add` refuses an existing entity, so a correction is an update.
 ### Task assignment and operation edges
 Every task assigns **exactly one** `assigned-to` Agent (`agent.<file-stem>`; an Agent the branch
 graph lacks is drift) and names **exactly one** Component of the solution layer it `implements`

@@ -99,6 +99,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.phase-completion-latches",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-cli-exposes-the-grouped-verbs",
+      "properties": {}
     }
   ],
   "in": [

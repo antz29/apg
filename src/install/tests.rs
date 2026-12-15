@@ -262,30 +262,29 @@ Patch only.
             "## Hard limits",
             "## Report",
         ];
-        // Each cap is at or just above the template's current body, so a
-        // growth edit fails the cap and forces a re-pin rather than silently
-        // eating slack. The corpus cap is a fixed ceiling on the sixteen bodies
-        // together: a single template's growth is caught by its own cap, while
-        // a corpus-wide drift fails this aggregate bound.
+        // Each cap sits at or just above the template's current body (most
+        // exactly on it), so a growth edit beyond the remaining slack fails that
+        // template's cap and forces a deliberate re-pin rather than silently
+        // eating the slack; the corpus cap is the exact sum of the sixteen caps.
         const CAPS: [(&str, usize); 16] = [
             ("codebase-navigator.md", 509),
             ("requirements-writer.md", 163),
             ("domain-writer.md", 179),
             ("solution-writer.md", 187),
             ("constraints-writer.md", 166),
-            ("plan-writer.md", 193),
+            ("plan-writer.md", 189),
             ("requirements-reviewer.md", 110),
             ("domain-reviewer.md", 117),
             ("solution-reviewer.md", 121),
             ("constraints-reviewer.md", 129),
-            ("plan-review.md", 142),
+            ("plan-review.md", 138),
             ("implementation-phase-reviewer.md", 272),
             ("agent-builder.md", 473),
             ("migration-agent.md", 95),
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 3_012;
+        const CORPUS_CAP: usize = 3_001;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).

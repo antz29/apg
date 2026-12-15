@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "plan-review-body-cap-exactly-consumed",
-  "body": "The plan-review template body sits a few lines under its pinned cap, so only that small spare is free: growth past it fails `shipped_agent_templates_carry_the_skeleton_and_body_budget` and needs a deliberate re-pin of that template's cap, re-pinning the corpus ceiling only if the aggregate reaches it. Upgrade when the next growth-bearing plan-review edit is planned.",
+  "body": "The plan-review template body sits exactly on its pinned cap, so the next growth edit — even a single line — fails `shipped_agent_templates_carry_the_skeleton_and_body_budget` and needs a deliberate re-pin of that template's `CAPS` entry together with `CORPUS_CAP`, which is the exact sixteen-cap sum. Upgrade when the next growth-bearing plan-review edit is planned.",
   "properties": {},
   "out": [
     {

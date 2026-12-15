@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "main-dispatch-refusals-have-no-unit-seam",
+  "body": "The by-name refusal of the retired top-level `apg stamp` lives in `main()`'s dispatch match, which no lib-tier test can reach: `main()` is only reachable as a process, so the refusal's wording and exit code are pinned by the process-level `tests/stamp_cmd_e2e.rs` case rather than a unit test. The arm stays a two-line refusal over an unchanged error-to-exit tail, so the untested surface is the string only. Upgrade by extracting the dispatch match into a pure `dispatch(args) -> Result<()>` seam if more by-name refusals accumulate, which would let a unit test pin every retired spelling without spawning a process.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.main",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

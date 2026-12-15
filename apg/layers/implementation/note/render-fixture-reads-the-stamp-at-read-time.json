@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "render-fixture-reads-the-stamp-at-read-time",
+  "body": "The plan_render_on_main_prints_the_named_project_store_content fixture reads the phase's implementation-phase sha back with gate::implementation_phase_stamps, which recomputes it over the worktree's current tracked tree at read time, so any commit landing in the worktree between the write_plan_jsonl seed and that read makes the named expect fire rather than a silent eight-character mismatch: keep new fixture commits before the seed. Its seed resolves the store through repo.project_apg_root(\"foo\") rather than the main-root hint the retired save_store used, and the main-root \"no plan store\" assertion still proves the store did not land on main, so that resolution path stays covered only indirectly here.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.plan_cmd_e2e.e2e.plan_render_on_main_prints_the_named_project_store_content",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -87,8 +87,6 @@ pub fn build_load_files(graph: &Graph, dir: &Path) -> anyhow::Result<()> {
     let mut planphase_title = Vec::new();
     let mut planphase_deliverable = Vec::new();
     let mut planphase_status = Vec::new();
-    let mut planphase_review_status = Vec::new();
-    let mut planphase_reviewed_revision = Vec::new();
     let mut planphase_completion = Vec::new();
     let mut task_fqn = Vec::new();
     let mut task_title = Vec::new();
@@ -234,9 +232,6 @@ pub fn build_load_files(graph: &Graph, dir: &Path) -> anyhow::Result<()> {
                 planphase_title.push(node.title.clone().unwrap_or_default());
                 planphase_deliverable.push(node.deliverable.clone().unwrap_or_default());
                 planphase_status.push(node.status.clone().unwrap_or_default());
-                planphase_review_status.push(node.review_status.clone().unwrap_or_default());
-                planphase_reviewed_revision
-                    .push(node.reviewed_revision.clone().unwrap_or_default());
                 // Same STRING "true"/"false"/empty spelling `git_clean` uses.
                 planphase_completion
                     .push(node.completion.map(|c| c.to_string()).unwrap_or_default());
@@ -457,8 +452,6 @@ pub fn build_load_files(graph: &Graph, dir: &Path) -> anyhow::Result<()> {
             ("title", Col::Str(planphase_title)),
             ("deliverable", Col::Str(planphase_deliverable)),
             ("status", Col::Str(planphase_status)),
-            ("review_status", Col::Str(planphase_review_status)),
-            ("reviewed_revision", Col::Str(planphase_reviewed_revision)),
             ("completion", Col::Str(planphase_completion)),
         ],
     )?;
@@ -1358,7 +1351,7 @@ pub fn create_schema(conn: &Connection) -> anyhow::Result<()> {
         "CREATE NODE TABLE Feedback(fqn STRING PRIMARY KEY, body STRING, status STRING, disposition STRING)",
     )?;
     conn.query(
-        "CREATE NODE TABLE PlanPhase(fqn STRING PRIMARY KEY, number INT64, title STRING, deliverable STRING, status STRING, review_status STRING, reviewed_revision STRING, completion STRING)",
+        "CREATE NODE TABLE PlanPhase(fqn STRING PRIMARY KEY, number INT64, title STRING, deliverable STRING, status STRING, completion STRING)",
     )?;
     conn.query("CREATE NODE TABLE Task(fqn STRING PRIMARY KEY, title STRING, status STRING)")?;
     conn.query(

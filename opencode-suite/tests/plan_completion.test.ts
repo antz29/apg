@@ -1,33 +1,36 @@
 // Unit tests for the shared phase-completion helpers (`planPhaseColumn` and
 // `phaseComplete` in `opencode-suite/lib/apg.ts`) that both plan readers —
-// `tools/apg_plan_phases.ts` and `plugins/apg_status/tui.tsx` — project and
-// judge through: the `table_info('PlanPhase')` probe interpretation and the
-// derived verdict (`"true"`, or an empty cell beside a stored `done`). Pure
-// set/string logic — no database, no subprocess — so plain `bun test` runs them.
+// `tools/apg_plan_phases.ts` and `plugins/apg_status/tui.tsx` — read: the
+// `table_info('PlanPhase')` probe interpretation and the scan-projected
+// `completion` cell, which is the whole verdict — `"true"` is complete, an
+// empty cell is incomplete, and the recorded status is never consulted. Pure
+// set/string logic — no database, no subprocess, no filesystem — so plain
+// `bun test` runs them.
 import { test, expect } from "bun:test"
 
 import { phaseComplete, planPhaseColumn } from "../lib/apg.ts"
 
-test("an absent completion column falls back to the stored status: done is complete", () => {
-  // No `completion` column projects the empty cell, as on a database built by
-  // an older binary; the recorded `done` answers the verdict.
-  expect(phaseComplete("", "done")).toBe(true)
-})
-
-test("an absent completion column with a pending status is incomplete", () => {
-  expect(phaseComplete("", "pending")).toBe(false)
-})
-
 test("a projected `true` is complete", () => {
-  expect(phaseComplete("true", "pending")).toBe(true)
+  expect(phaseComplete("true")).toBe(true)
 })
 
-test("a projected `false` is incomplete even when the stored status is done", () => {
-  expect(phaseComplete("false", "done")).toBe(false)
+test("a projected `false` is incomplete even beside a recorded done", () => {
+  // This phase row's recorded status is `done`; the verdict reads only the
+  // scan-projected `completion` cell, so its `false` cell is incomplete.
+  expect(phaseComplete("false")).toBe(false)
 })
 
-test("an empty completion cell beside a stored done is complete", () => {
-  expect(phaseComplete("", "done")).toBe(true)
+test("an absent completion column projects the empty cell, incomplete even beside a recorded done", () => {
+  // No `completion` column projects the empty cell, as on a database built by
+  // an older binary; the phase row's recorded status is `done`, but the
+  // recorded status answers nothing — the empty cell is incomplete.
+  expect(phaseComplete("")).toBe(false)
+})
+
+test("an empty completion cell beside a recorded done is incomplete", () => {
+  // The `completion` column is present but empty and the row's recorded status
+  // is `done`; the verdict reads only the cell, so it is incomplete.
+  expect(phaseComplete("")).toBe(false)
 })
 
 test("the column selection is p.completion for a two-column table_info row set carrying it, the empty literal otherwise", () => {

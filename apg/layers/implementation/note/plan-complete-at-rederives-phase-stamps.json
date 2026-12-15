@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "plan-complete-at-rederives-phase-stamps",
+  "body": "plan_complete_at derives the implementation-phase stamp evidence on every call under the spec lock; hoist one implementation_phase_stamps call across phases when the milestone surface evaluates several or is called in a loop.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.status.plan_complete_at",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -459,16 +459,31 @@ The project builds a single `apg` binary (package `apg`):
   `phase-<n>.jsonl` phase metadata, `tasks-<n>.jsonl` each phase's task
   definitions, `planned.jsonl` plan-wide planned Implementation nodes and
   `progress.jsonl` task statuses — beside the feedback-only companion
-  `.trans/plans/<project>.jsonl`. `add` and `rm` take only the `phase`/`task`/
-  `planned` sub-entities (refusing an existing entity, and refusing while
-  dependents remain on `rm`), and the plan-level forms refuse — a plan is not
-  created or removed, it is implicit. `update` (`phase <n>`/`task <phase> <k>`/
-  `planned <fqn>`; edge-preserving, and sets/replaces a phase's `Gates` via
+  `.trans/plans/<project>.jsonl`. The mutating surface is grouped by entity:
+  `phase add|update|rm` and `task add|update|rm` (refusing an existing entity,
+  and refusing while dependents remain on `rm`) plus `planned add|rm`, which
+  declares a planned Implementation node at the FQN where the code lands — a
+  planned node is revised by removing and re-declaring it, never updated.
+  `update` is edge-preserving and sets/replaces a phase's `Gates` via
   `--prereq` — `Gates` is the only phase bridge, a phase carries no
-  requirement link), `start`/`done`/`cancel`
-  (task status transitions), `note` (task notes — **banned**, see *Plan notes are
-  banned* below), `complete` (milestone-only), `render`, `verify` (the pre-merge
-  coherence gate; the binary applies nothing). A task's edge set is set with
+  requirement link. `task status <project> <task-fqn>
+  <planned|started|done|cancelled>` moves one task, `done` and `cancelled`
+  terminal and `planned` refused as an unreachable target state; `stamp
+  <project> <name>` issues a signed stamp of the named relevant set as the
+  calling agent, printing the content sha it recorded; `render` and `verify`
+  (the pre-merge coherence gate; the binary applies nothing) are the reads.
+  The plan-level `add`/`update`/`rm`/`start`/`done`/`cancel`/`note`/`complete`/
+  `review` spellings are refused by name, naming the grouped forms: a plan is
+  implicit — one per worktree, never created, completed or reviewed as a
+  whole. **Phase completion is derived and latched**, never asserted by a
+  milestone verb: a phase owning at least one task completes when every task
+  is terminal, its valid `review:implementation-phase-<n>` stamp is present
+  and zero open Feedback reviews it or its tasks — reported by the plan
+  readers and by the verify gate's green summary, and terminal once latched.
+  The gate itself refuses on missing or stale required stamps and on
+  unresolved Feedback, never on an incomplete phase — its required set holds
+  no `review:implementation-phase-<n>` name.
+  A task's edge set is set with
   `--assigned-to <agent-fqn>` (exactly one Agent from the branch graph's
   roster), `--implements <component-fqn>` (exactly one Component, on `add` and
   on `update` alike), and one repeated `--<kind>-<verb> <fqn>` flag per
@@ -1051,7 +1066,7 @@ FQN rendering. See *The installed binary is the contract* above.
    "$BIN" node add domain service demo-svc --body "…"
    "$BIN" edge add driven-by domain.service.demo-svc requirements.requirement.demo-req
    "$BIN" node add requirements requirement demo-req --body dup  # must refuse (use update/rm)
-   "$BIN" plan add demo phase 1 --title P1 --deliverable "…"  # the plan is implicit: this first phase creates it
+   "$BIN" plan phase add demo 1 --title P1 --deliverable "…"  # the plan is implicit: this first phase creates it
    "$BIN" plan verify demo                   # pre-merge coherence gate
    cd ../..
    "$BIN" project merge demo                 # verify → merge → main rebuild → self-clean
@@ -1062,7 +1077,7 @@ FQN rendering. See *The installed binary is the contract* above.
 
 Traps the gate enforces that surprise first-timers: `project merge` refuses with
 *"no plan for project …"* until the project has at least one plan phase
-(`apg plan add <project> phase <n> …`); durable
+(`apg plan phase add <project> <n> …`); durable
 `node`/`edge` mutations refuse on the default branch (author **inside** the
 worktree); and a refused merge leaves the worktree and branch untouched, while a
 merge that fails **after** landing is unlanded the same way — a rebuild that
@@ -1444,7 +1459,7 @@ asserted by the binary.
 - Code a plan will build exists in the graph *before* it is written: the
   plan-writer declares it as a **planned Implementation node** — a
   `Module`/`File`/`Struct`/`Function` record at its **real code FQN** carrying
-  `status: planned` (`apg plan add <project> planned <kind> <fqn>`). A planned
+  `status: planned` (`apg plan planned add <project> <kind> <fqn>`). A planned
   node has no location and is the target of a `creates` operation edge.
 - When the code actually exists, the next **branch scan replaces the planned
   node**: the scanner finds the FQN, clears `status`, fills in the location,
@@ -1471,8 +1486,13 @@ asserted by the binary.
   gate + merge act are the single delivery moment.
 - `Feedback {fqn, body, status, disposition}` is a review item;
   `status` ∈ open/actioned/resolved. An artifact is done only when every
-  `Feedback` on it is `resolved` — `apg plan complete` and the verify gate
-  refuse otherwise. Feedback (and the plan itself) lives in the `.trans`
+  `Feedback` on it is `resolved`, and a phase's completion is derived and
+  latched from every task terminal, a valid
+  `review:implementation-phase-<n>` stamp and zero open Feedback — terminal
+  once latched, reported by the plan readers and the verify gate's green
+  summary; the gate itself refuses on missing or stale required stamps and on
+  unresolved Feedback, never on an incomplete phase.
+  Feedback (and the plan itself) lives in the `.trans`
   mirrors and dies with the branch.
 - Query patterns: the spine `MATCH (r:Requirement)<-[:DrivenBy]-(:Service)<-[:Realises]-(c:Component)-[:SpecImplementedBy]->(code) RETURN r.fqn, code.fqn`; plan health via the suite tools (`apg_plan`, `apg_plan_phases`, `apg_plan_tasks`, `apg_review`).
 - `agent-builder` scaffolds agents **into the repo it is run against**. When
@@ -1494,27 +1514,27 @@ asserted by the binary.
 
 ### Plan notes are banned
 
-**Never call `apg_plan_note`** (and never create a plan `Note` by any other
-route).
+**Never create a plan `Note` by any route.**
 
-- **The mechanism.** The plan-note refusal **is** the mechanism: `apg plan
-  note`/`apg_plan_note` refuses unconditionally at `plan_note_at`, before the
-  store is resolved or locked, because the split store holds no note file —
+- **The mechanism.** Two refusals enforce the ban. The plan-level `note`
+  spelling is refused by name in `apg plan`, naming the grouped forms, before
+  dispatch; and the plan suite's note tool refuses locally — it returns an
+  error and spawns no CLI — before the plan store is resolved or locked.
+  Neither can persist a note, because the split store holds no note file —
   `bucket_records` has no `Note` or `Details` bucket and `save_store` never
   writes one. A note is therefore never persisted anywhere, and no spec write
-  is ever poisoned by one. The ban is enforced by the refusal, not merely by
-  convention.
+  is ever poisoned by one. The ban is enforced by these refusals, not merely
+  by convention.
 
 - **Why it is banned.** A plan note has no store home: the split store's
   `bucket_records` has no `Note`/`Details` bucket, so `save_store` can never
-  write one, and `apg plan note` refuses up front (see *The mechanism* above)
+  write one, and the note leaf refuses up front (see *The mechanism* above)
   before any store work. The old FQN-form poisoning is historical — it applied
-  only while `apg plan note` could persist a project-prefixed record that every
+  only while a note could persist a project-prefixed record that every
   later `apg_node`/`apg_edge` write then rejected for not matching
   `<layer>.<type>.<name>`.
 - **The rules.**
-  - **NEVER** call `apg_plan_note`, and never create a plan `Note` by any other
-    route.
+  - **NEVER** create a plan `Note` by any route.
   - Record a deviation / concern / decision / commit hash in your **returned
     report to the coordinator** instead — the coordinator carries it into the
     final human-gate summary. Don't store it in the plan.
@@ -1531,10 +1551,11 @@ route).
   `apg_scan` for that project.
 - **Current state.** The graph has no plan notes right now. The failure
   condition (`MATCH (n:Note) WHERE n.fqn STARTS WITH '<project>/'` non-zero) is
-  not present, and the refusal enforces the ban — `apg plan note`/`apg_plan_note`
-  refuses unconditionally at `plan_note_at` before the store is resolved or
-  locked, and the store holds no `Note`/`Details` bucket, so a note is never
-  persisted — which is the intended posture.
+  not present, and the refusals enforce the ban — `apg plan` refuses the
+  plan-level `note` spelling by name before dispatch, and the note tool
+  refuses locally before the store is resolved or locked, and the store holds
+  no `Note`/`Details` bucket, so a note is never persisted — which is the
+  intended posture.
 
 ### `Struct.code_type` / `Function.code_type`
 

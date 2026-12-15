@@ -468,15 +468,15 @@ main there are none.
   `renames`/`moves`) are edges. `creates` names only the planned node; `renames`/`moves` carry
   the live source plus a `target` destination; an empty edge set is a target-less activity.
 - `Feedback` — `status` ∈ open/actioned/resolved; an artifact is done only when every item on
-  it is resolved, and `apg plan complete` and the verify gate refuse otherwise.
+  it is resolved. A phase's completion is derived and latched from every task terminal, a valid
+  `review:implementation-phase-<n>` stamp and zero open Feedback — terminal once latched, its verdict reported by `apg_plan_phases` and the verify gate's green summary.
 - `agent-builder` scaffolds **into the repo it runs against**; the apg repo's own
   `.opencode/agents/**` are refreshed out-of-band with the installed release after a release,
   never as a feature task and never by pointing a candidate build at the repo.
-**Plan notes are banned.** Never create one: `apg plan note` stores a project-prefixed FQN
-that fails the spec FQN form, and one note poisons every durable-spec write in the worktree
-(the validation is not scoped to the note's target). Put deviations, decisions and commit
-hashes in your report to the coordinator instead. Recovery is coordinator-only: remove the note
-records from the plan file, then re-scan.
+**Plan notes are banned.** Never create one: the `apg_plan` tool's note leaf is retired to a local
+refusal before the store is resolved or locked, and the split store holds no note record — so a
+note is never persisted and no plan note can poison a durable-spec write. Put deviations, decisions
+and commit hashes in your report to the coordinator instead; there is nothing to recover.
 ### Project flow (a change-set is a project)
 A change-set is a **project** = a git branch + worktree. Run **`apg project start <name>`** from
 the **main checkout**: it creates `<main>/apg/.worktrees/<name>`, branches off the default
@@ -577,7 +577,7 @@ requirements, domain, solution, or global node.
 ### Plan authoring (delegate — never author inline; orchestrate)
 When the user wants a phased plan from a spec, **orchestrate and delegate to `plan-writer`** via
 `subagent` — you never author a plan inline. These are stages 3–7:
-1. **Breakdown** (one `plan-writer`): the plan is implicit — one per project worktree, born with it, no plan-create verb — so authoring starts with `apg plan add <project> phase 1 …`: every `PlanPhase` (title, deliverable) +
+1. **Breakdown** (one `plan-writer`): the plan is implicit — one per project worktree, born with it, no plan-create verb — so authoring starts with `apg plan phase add <project> 1 --title … --deliverable …`: every `PlanPhase` (title, deliverable) +
    `Gates`/prereq + the **planned Implementation nodes** the delta adds — skeleton only, no tasks.
 2. **Structural review #1** (one `plan-review`): the breakdown; feedback routes to the breakdown
    writer → fix → re-review until structurally green.

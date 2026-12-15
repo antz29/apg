@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin"
-import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
+import { resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
 type ApgPlanNoteInput = { project: string; task: string; body: string }
 
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_plan_note",
         options: { codemode: false },
         description:
-          "Attach a task note: `apg plan note <project> <task-fqn> --body …`. An implementer records a concern or deviation that arose during execution. The note serializes into the transient plan JSONL (branch-local, survives until the verify gate) and is surfaced to the human at the merge handoff.",
+          "Refuse a plan note by name: `apg_plan_note` returns a local refusal and spawns no CLI, because plan notes are banned — the split plan store has no note home, so no note verb is persisted anywhere, and the ban is enforced by this refusal rather than by convention. A deviation, decision, concern or commit hash belongs in the returned report to the coordinator, not in the plan.",
         input: {
           type: "object",
           properties: {
@@ -43,8 +43,9 @@ export default Plugin.define({
           merged.worktree = await resolveProjectWorktree(merged, input.project)
           const { project, task, body } = input
           if (!project || !task || !body) return { content: "Error: project, task, and body are required" }
-          const fqn = task.includes("/") ? task : `${project}/${task.replace(/^plan\./, "plan.")}`
-          return { content: await runInProject(merged, ["plan", "note", project, fqn, "--body", body]) }
+          return {
+            content: `Error: apg_plan_note refuses locally and spawns no CLI: plan notes are banned for ${project} — the split plan store has no note home, so nothing is persisted. Record the deviation, decision, concern or commit hash in the returned report to the coordinator, not in the plan.`,
+          }
         },
       })
     })

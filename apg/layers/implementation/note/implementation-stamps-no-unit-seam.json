@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "implementation-stamps-no-unit-seam",
+  "body": "implementation_phase_stamps reads the stamp log and the worktree content through git, so it has no pure in-memory unit seam; its valid-stamp fold is covered through the scratch-repo e2e fixtures, and a pure seam is extracted should a unit-level test be needed.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.gate.implementation_phase_stamps",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

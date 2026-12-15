@@ -96,10 +96,10 @@ export async function buildSidebarModel(input: {
   // a row per planned code node across the four code labels that can carry the
   // `planned` status.
   const project = model.project
-  // `completion` is the scan-projected derived verdict and a database built by
+  // `completion` is the scan-projected derived verdict, and a database built by
   // an older binary lacks the column, so probe the table once and project an
-  // empty literal in its place — the recorded `status` then answers the
-  // verdict, exactly as `apg_plan_phases` does.
+  // empty literal in its place. The recorded `status` answers nothing — the
+  // projected cell is the whole verdict, exactly as `apg_plan_phases` reads it.
   const planColumns = await runCypher(context, "CALL table_info('PlanPhase') RETURN name")
   const columns = isQueryError(planColumns) ? new Set<string>() : new Set(csvToRows(planColumns).slice(1).map((row) => row[0]))
   const completion = planPhaseColumn(columns)
@@ -123,7 +123,7 @@ export async function buildSidebarModel(input: {
           number: Number(number) || 0,
           title,
           status,
-          complete: phaseComplete(completion, status),
+          complete: phaseComplete(completion),
           tasks: 0,
           done: 0,
         })

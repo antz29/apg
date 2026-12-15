@@ -363,16 +363,16 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 /// A **plan-family** target never folds the store's raw bytes. The store lives
 /// under gitignored `apg/.trans`, where [`entry_for_path`] sees neither a HEAD
 /// entry nor working-tree content and folds a constant — a plan target's sha
-/// would never move. A raw-byte fold is no better: `apg plan review` writes
-/// `review_status`/`reviewed_revision` into `phase-<n>.jsonl`, so every review
-/// re-record would move every plan target's sha. Instead the target maps to the
+/// would never move. A raw-byte fold is no better: the store's own
+/// `progress.jsonl` records every task status flip, so each one would move
+/// every plan target's sha. Instead the target maps to the
 /// [`StampName`] whose definition projection covers exactly it (see
 /// [`plan_target_name`]) and this function delegates to [`stamp_sha`] with the
 /// same `apg_root`, `project`, `content` and `code_paths`, so the store read, the
 /// `progress.jsonl` status exclusion and the projection's clearing of
-/// `plan_phase.status`, `review_status`, `reviewed_revision` and `task.status`
-/// stay that one function's: a definition edit moves the sha while a status flip
-/// or a green `apg plan review` re-record does not.
+/// `plan_phase.status`, `completion` and `task.status` stay that one function's:
+/// a definition edit moves the sha while a status flip or a completion-latch
+/// write does not.
 ///
 /// The plan store's file list is [`crate::specs::plan_files`] under `apg_root`
 /// — the store's own content files, never the plans-tier feedback mirror, which
@@ -680,10 +680,9 @@ fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec
 /// metadata and task definitions — with no plan record: a plan is identified
 /// by its project, so no arm carries a plan-level title or strategy. `feedback`
 /// and `reviews` records are dropped entirely. Progress is **cleared, not
-/// omitted** — `plan_phase.status`, `review_status`, `reviewed_revision` and
-/// `completion`, and `task.status` — so the projection still shows the
-/// definition while a status, review or completion-latch flip changes nothing
-/// in the text.
+/// omitted** — `plan_phase.status` and `completion`, and `task.status` — so the
+/// projection still shows the definition while a status flip or a
+/// completion-latch flip changes nothing in the text.
 pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
     match name {
         StampName::PlanSkeleton
@@ -757,15 +756,9 @@ pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
             let mut record = record.clone();
             match &mut record {
                 Record::PlanPhase {
-                    status,
-                    review_status,
-                    reviewed_revision,
-                    completion,
-                    ..
+                    status, completion, ..
                 } => {
                     status.clear();
-                    *review_status = None;
-                    *reviewed_revision = None;
                     *completion = None;
                 }
                 Record::Task { status, .. } => status.clear(),

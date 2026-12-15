@@ -27,11 +27,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.green-phase-review-leaves-a-record",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.stamp-sha-has-one-implementation",
       "properties": {}
     },

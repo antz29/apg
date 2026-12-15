@@ -160,8 +160,6 @@ fn plan_records(with_feedback: bool) -> Vec<Record> {
             title: "P1".into(),
             deliverable: "D".into(),
             status: "pending".into(),
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
         },
         Record::Task {
@@ -197,50 +195,21 @@ fn plan_records(with_feedback: bool) -> Vec<Record> {
             to: "foo/plan.phase-01.task-1".into(),
         });
     }
-    green_reviewed(&r)
+    r
 }
 
-/// Records a green review of every `PlanPhase` in `records` at its current
-/// content revision — the in-process equivalent of `apg plan review` — using
-/// the same pure [`plan_cmd::status::phase_review_revision`] helper the writer
-/// records and the verify gate's `green_review_gate` recomputes. A fixture that
-/// pins a later verify/merge/sync blocker clears the gate's check 0 this way,
-/// keeping the original blocker reachable.
-fn green_reviewed(records: &[Record]) -> Vec<Record> {
-    let revisions: BTreeMap<u32, String> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::PlanPhase { number, .. } => Some((
-                *number,
-                plan_cmd::status::phase_review_revision(records, *number),
-            )),
-            _ => None,
-        })
-        .collect();
-    let mut out = records.to_vec();
-    for r in out.iter_mut() {
-        if let Record::PlanPhase {
-            number,
-            review_status,
-            reviewed_revision,
-            ..
-        } = r
-            && let Some(revision) = revisions.get(number)
-        {
-            *review_status = Some("green".to_string());
-            *reviewed_revision = Some(revision.clone());
-        }
-    }
-    out
-}
-
-/// The split store's one write for `project` — every phase green-reviewed (see
-/// [`green_reviewed`]) first, so the stored plan clears the verify gate's early
-/// review check. Each scenario's record set carries only the phases, tasks,
-/// planned nodes and (where asserted) the `Feedback`/`Reviews` pair its subject
-/// needs.
+/// The split store's one write for `project`: the records are saved first so
+/// the declared phases are readable, each phase's
+/// `review:implementation-phase-<n>` review stamp is issued over them
+/// (`testutil::issue_implementation_phase_stamps`), and the store is saved once
+/// more so that save derives the completion latch over the stamp evidence —
+/// never a recorded review. Each scenario's record set carries only the phases,
+/// tasks, planned nodes and (where asserted) the `Feedback`/`Reviews` pair its
+/// subject needs.
 fn write_plan(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
-    plan_cmd::store::save_store(apg_root, project, &green_reviewed(records))
+    plan_cmd::store::save_store(apg_root, project, records)?;
+    testutil::issue_implementation_phase_stamps(apg_root, project)?;
+    plan_cmd::store::save_store(apg_root, project, records)
 }
 
 /// A minimal renderable plan store content for `project`: one `PlanPhase`
@@ -255,8 +224,6 @@ fn plan_with_deliverable(project: &str, deliverable: &str) -> Vec<Record> {
         title: "P1".to_string(),
         deliverable: deliverable.to_string(),
         status: "pending".to_string(),
-        review_status: None,
-        reviewed_revision: None,
         completion: None,
     }]
 }
@@ -962,8 +929,6 @@ fn apg_projects_plan_records(project: &str) -> Vec<Record> {
         title: "rollout".to_string(),
         deliverable: "re-materialized tiers".to_string(),
         status: "pending".to_string(),
-        review_status: None,
-        reviewed_revision: None,
         completion: None,
     }];
     for (i, code) in IMPL_FQNS.iter().enumerate() {
@@ -983,7 +948,7 @@ fn apg_projects_plan_records(project: &str) -> Vec<Record> {
             properties: layers::NodeProperties::default(),
         });
     }
-    green_reviewed(&r)
+    r
 }
 
 /// Every durable FQN the re-materialization authors — the e2e asserts the
@@ -2895,8 +2860,9 @@ mod e2e {
         );
         layers::write_project(&wt_apg, &changed, &[]).unwrap();
 
-        // A minimal plan whose single phase is green-reviewed, clearing the
-        // review gate so the stamp stage is the first blocker.
+        // A minimal plan whose single phase carries an issued
+        // implementation-phase review stamp, so the stamp stage is the first
+        // blocker.
         write_plan(
             &wt_apg,
             "spec-lint",
@@ -2906,8 +2872,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "the seeded model".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             }],
         )
@@ -3023,7 +2987,7 @@ mod e2e {
     // (and stay unreported by any live lint), but the ONE refusal is the stamp
     // gate's: with no stamp issued, its `missing:` list names every required
     // name exactly once, in the gate's deterministic sorted order, under one
-    // header and one `apg stamp <project> <name>` hint. The expected name set is
+    // header and one `apg plan stamp <project> <name>` hint. The expected name set is
     // the gate's own derivation — `required_stamp_names` over the plan store
     // plus `global_delta_touched` — never a restated list. Dedupe is by
     // construction: `required_stamp_names` is a `BTreeMap` and `gate_refusal`
@@ -3107,8 +3071,9 @@ mod e2e {
         );
         layers::write_project(&wt_apg, &changed, &[]).unwrap();
 
-        // A minimal plan whose single phase is green-reviewed, clearing the
-        // review gate so the stamp stage is the first blocker.
+        // A minimal plan whose single phase carries an issued
+        // implementation-phase review stamp, so the stamp stage is the first
+        // blocker.
         write_plan(
             &wt_apg,
             "lint-once",
@@ -3118,8 +3083,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "the seeded model".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             }],
         )
@@ -3189,9 +3152,9 @@ mod e2e {
             last = at;
         }
 
-        // (5) The single `apg stamp <project> <name>` hint is named exactly once.
+        // (5) The single `apg plan stamp <project> <name>` hint is named exactly once.
         assert_eq!(
-            msg.matches("apg stamp lint-once <name>").count(),
+            msg.matches("apg plan stamp lint-once <name>").count(),
             1,
             "the re-issue hint is named exactly once: {msg}"
         );
@@ -3381,8 +3344,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the merged model".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -3586,8 +3547,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::PlannedNode {
@@ -3651,8 +3610,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -3811,8 +3768,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -4005,8 +3960,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -4217,8 +4170,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -4430,8 +4381,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -4651,8 +4600,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -4902,8 +4849,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -5139,8 +5084,6 @@ mod e2e {
                     title: "P1".to_string(),
                     deliverable: "D".to_string(),
                     status: "pending".to_string(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -5409,8 +5352,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             }],
         )
@@ -6180,8 +6121,6 @@ mod e2e {
                 title: "P1".into(),
                 deliverable: "the merged spec".into(),
                 status: "pending".into(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             Record::Task {
@@ -6426,8 +6365,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the landed spec".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -6602,8 +6539,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the synced change-set".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -7088,8 +7023,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "the synced change-set".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             }],
         )
@@ -7279,8 +7212,6 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "the synced change-set".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             }],
         )
@@ -7582,8 +7513,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the landed agent definition".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -9213,9 +9142,9 @@ mod e2e {
         let repo = Repo::new("refusal-plan-add-main");
         let out = testutil::ApgCommand::new(&[
             "plan",
+            "phase",
             "add",
             "demo",
-            "phase",
             "1",
             "--title",
             "P",
@@ -9306,9 +9235,9 @@ mod e2e {
 
         let out = testutil::ApgCommand::new(&[
             "plan",
+            "phase",
             "add",
             "alpha",
-            "phase",
             "1",
             "--title",
             "P",
@@ -9418,9 +9347,9 @@ mod e2e {
 
         let out = testutil::ApgCommand::new(&[
             "plan",
+            "phase",
             "add",
             "demo",
-            "phase",
             "1",
             "--title",
             "P",
@@ -9636,8 +9565,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the landed spec".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -9753,8 +9680,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the item guard".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -9947,8 +9872,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the missing stamp".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -9969,8 +9892,10 @@ mod e2e {
         )
         .unwrap();
 
-        // No stamp is issued: the open phase makes the plan-boundary names
-        // required and the tier names are always required, so the log is empty.
+        // No plan or tier stamp is issued — the seed records only the phase's
+        // implementation-phase review stamp: the open phase makes the
+        // plan-boundary names required and the tier names are always required,
+        // so no required name is recorded.
         let main_tip = repo.head_sha();
         let item_path = repo.apg_root().join("backlog").join("stamp-gate.md");
         let item_before = std::fs::read_to_string(&item_path).unwrap();
@@ -10069,8 +9994,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the staged change-set log".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -10213,8 +10136,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the item guard".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -10337,8 +10258,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the kind gate".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -10445,8 +10364,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the spike completion".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -10592,16 +10509,16 @@ mod e2e {
             stderr.contains(".trans/plan"),
             "the refusal names the store directory: {stderr}"
         );
-        assert!(stderr.contains("apg plan add life phase"), "{stderr}");
+        assert!(stderr.contains("apg plan phase add life"), "{stderr}");
 
         // Authoring from inside the worktree writes the split store there and
         // nowhere else: a phase and a planned node.
         for argv in [
             vec![
                 "plan",
+                "phase",
                 "add",
                 "life",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -10610,9 +10527,9 @@ mod e2e {
             ],
             vec![
                 "plan",
+                "planned",
                 "add",
                 "life",
-                "planned",
                 "struct",
                 "go.fixture.mod.Widget",
             ],
@@ -10645,8 +10562,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the split store".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {
@@ -10688,9 +10603,9 @@ mod e2e {
         // context guard, before any store resolution or write.
         let refused = testutil::ApgCommand::new(&[
             "plan",
+            "phase",
             "add",
             "life",
-            "phase",
             "2",
             "--title",
             "P2",
@@ -10751,8 +10666,6 @@ mod e2e {
                     title: "P1".into(),
                     deliverable: "the landed spec".into(),
                     status: "pending".into(),
-                    review_status: None,
-                    reviewed_revision: None,
                     completion: None,
                 },
                 Record::Task {

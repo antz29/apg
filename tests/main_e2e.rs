@@ -1729,6 +1729,7 @@ mod e2e {
                     config: None,
                     base: None,
                     ignore: None,
+                    stamps: None,
                 },
                 None,
             );
@@ -1926,21 +1927,17 @@ mod e2e {
                 title: "P1".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             // A second phase gated by the first, so the Gates projection
             // `apg_plan_phases` reads for cycle detection has real rows — the
-            // shape `apg plan add phase` authors.
+            // shape `apg plan phase add` authors.
             schema::Record::PlanPhase {
                 fqn: "main/plan.phase-02".to_string(),
                 number: 2,
                 title: "P2".to_string(),
                 deliverable: "D".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             schema::Record::Gates {
@@ -2022,6 +2019,30 @@ mod e2e {
                 "`{query}` must return `{row}`:\n{stdout}"
             );
         }
+
+        // The projected PlanPhase table carries no recorded-review column: the
+        // phase review evidence is the implementation-phase stamp, never a
+        // `review_status`/`reviewed_revision` cell.
+        let out = testutil::spawn_apg(
+            &["query", "CALL table_info('PlanPhase') RETURN name"],
+            &repo.root,
+        );
+        assert!(
+            out.status.success(),
+            "table_info over the projected PlanPhase table must succeed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let columns = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            columns.lines().any(|l| l == "completion"),
+            "table_info must list the projected columns (including `completion`):\n{columns}"
+        );
+        assert!(
+            !columns
+                .lines()
+                .any(|l| l == "review_status" || l == "reviewed_revision"),
+            "the projected PlanPhase table must expose no recorded-review column:\n{columns}"
+        );
 
         // Directional guard: `apg_plan_phases` cycle detection reads Gates as
         // `a → b`, so a projection that swapped the endpoints (or wrote both
@@ -2171,7 +2192,12 @@ mod e2e {
     /// tools (apg_node/apg_edge/apg_project/apg_plan_verify) embed and install,
     /// the retired spec/invariant tools and the retired `apg_session` tool are
     /// gone from both the embed list and the installed set (a stale file in the
-    /// target is pruned).
+    /// target is pruned). The retired **plan** spellings this change-set
+    /// removes from the CLI (`apg plan note`, `apg plan review`,
+    /// `apg plan complete`, `apg plan start`, `apg plan cancel`, `apg plan
+    /// done`, `apg plan update`, and the plan-level `apg plan add`/`apg plan
+    /// rm`) are likewise rejected as retired verbs alongside `plan init`/
+    /// `plan link`, on every shipped tool, agent prompt and AGENTS.md.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn suite_installs_node_edge_project_tools_and_retires_spec_invariant() {
@@ -2321,9 +2347,27 @@ mod e2e {
         );
 
         // Ripple consumers: no shipped tool, agent prompt, or AGENTS.md text
-        // names a retired verb.
+        // names a retired verb — the old `plan init`/`plan link` spellings and
+        // their tools, and every retired plan spelling this change-set removes
+        // from the CLI (`apg plan note`, `apg plan review`, `apg plan
+        // complete`, `apg plan start`, `apg plan cancel`, `apg plan done`,
+        // `apg plan update`, and the plan-level `apg plan add`/`apg plan rm`).
         let agents_md = include_str!("../AGENTS.md");
-        for banned in ["plan init", "plan link", "apg_plan_init", "apg_plan_link"] {
+        for banned in [
+            "plan init",
+            "plan link",
+            "apg_plan_init",
+            "apg_plan_link",
+            "apg plan note",
+            "apg plan review",
+            "apg plan complete",
+            "apg plan start",
+            "apg plan cancel",
+            "apg plan done",
+            "apg plan update",
+            "apg plan add",
+            "apg plan rm",
+        ] {
             for (name, content) in SUITE_TOOLS {
                 assert!(
                     !content.contains(banned),
@@ -6365,10 +6409,11 @@ mod e2e {
 
     /// The strict-mutation surface's
     /// refusal sweep, under the per-invocation session contract. Every create
-    /// arm — `node add`, `edge add`, `plan add` (the plan itself), and `plan add
-    /// phase|task|planned` — refuses an existing entity (non-zero, error naming
-    /// the `update`/`rm` follow-up, no store change); `rm` on an absent plan
-    /// entity is non-zero, never a silent no-op.
+    /// arm — `node add`, `edge add`, the plan-level `plan add` (the plan
+    /// itself), and the grouped `plan phase|task|planned add` — refuses an
+    /// existing entity (non-zero, error naming the `update`/`rm` follow-up, no
+    /// store change); `rm` on an absent plan entity is non-zero, never a
+    /// silent no-op.
     ///
     /// The durable `node`/`edge` arms each run as their OWN invocation: the
     /// top-level `cmd_node`/`cmd_edge` dispatch takes the blocking worktree
@@ -6625,10 +6670,10 @@ mod e2e {
                 .any(|e| e.kind == "requires" && e.source == "requirements.stakeholder.owner"),
             "r2's `requires` in-half from the seeded Stakeholder must survive"
         );
-        // --- plan add (the plan itself) refuses: a plan is implicit ---
+        // --- plan-level add (the plan itself) refuses: a plan is implicit ---
         // The plan-level arm is a named refusal before any project or store
         // resolution, so the store does not exist yet; the surviving
-        // `plan add foo phase 1 …` below is the scenario's first authoring act
+        // `plan phase add foo 1 …` below is the scenario's first authoring act
         // and creates the split store on first use.
         let store_dir = specs::plan_store_dir(&apg_root);
         assert!(
@@ -6640,20 +6685,26 @@ mod e2e {
         });
         let msg = err.to_string();
         assert!(msg.contains("a plan is implicit"), "{msg}");
-        assert!(msg.contains("apg plan add foo phase"), "{msg}");
-        assert!(msg.contains("apg plan update"), "{msg}");
-        assert!(msg.contains("apg plan rm"), "{msg}");
+        assert!(
+            msg.contains("apg plan phase add|update|rm <project>"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("apg plan task add|update|rm <project>"),
+            "{msg}"
+        );
+        assert!(msg.contains("apg plan planned add|rm <project>"), "{msg}");
         assert!(
             !store_dir.exists(),
             "a refused plan-level add must leave the plan store untouched"
         );
 
-        // --- plan add phase refuses an existing phase, naming update/rm ---
+        // --- plan phase add refuses an existing phase, naming update/rm ---
         with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
+                "phase",
                 "add",
                 "foo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -6665,9 +6716,9 @@ mod e2e {
         let phase_before = store_snapshot(&store_dir);
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
+                "phase",
                 "add",
                 "foo",
-                "phase",
                 "1",
                 "--title",
                 "P1b",
@@ -6678,20 +6729,20 @@ mod e2e {
         });
         let msg = err.to_string();
         assert!(msg.contains("already exists"), "{msg}");
-        assert!(msg.contains("apg plan update foo phase 1"), "{msg}");
-        assert!(msg.contains("apg plan rm foo phase 1"), "{msg}");
+        assert!(msg.contains("apg plan phase update foo 1"), "{msg}");
+        assert!(msg.contains("apg plan phase rm foo 1"), "{msg}");
         assert_eq!(
             store_snapshot(&store_dir),
             phase_before,
             "a refused phase re-add must leave the store untouched"
         );
 
-        // --- plan add task refuses an existing task, naming update/rm ---
+        // --- plan task add refuses an existing task, naming update/rm ---
         with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
+                "task",
                 "add",
                 "foo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -6708,9 +6759,9 @@ mod e2e {
         let task_before = store_snapshot(&store_dir);
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
+                "task",
                 "add",
                 "foo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -6726,20 +6777,21 @@ mod e2e {
         });
         let msg = err.to_string();
         assert!(msg.contains("already exists"), "{msg}");
-        assert!(msg.contains("apg plan update foo task 1 1"), "{msg}");
-        assert!(msg.contains("apg plan rm foo task 1 1"), "{msg}");
+        assert!(msg.contains("apg plan task update foo 1 1"), "{msg}");
+        assert!(msg.contains("apg plan task rm foo 1 1"), "{msg}");
         assert_eq!(
             store_snapshot(&store_dir),
             task_before,
             "a refused task re-add must leave the store untouched"
         );
 
-        // --- plan add planned refuses an existing planned node, naming update/rm ---
+        // --- plan planned add refuses an existing planned node, naming the
+        // retired update and the grouped rm ---
         with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
+                "planned",
                 "add",
                 "foo",
-                "planned",
                 "file",
                 "/todo/new.ts",
                 "--name",
@@ -6752,9 +6804,9 @@ mod e2e {
         let planned_before = store_snapshot(&store_dir);
         let err = with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
+                "planned",
                 "add",
                 "foo",
-                "planned",
                 "file",
                 "/todo/new.ts",
                 "--name",
@@ -6765,13 +6817,10 @@ mod e2e {
             .unwrap_err()
         });
         let msg = err.to_string();
-        assert!(msg.contains("already exists"), "{msg}");
+        assert!(msg.contains("already declared"), "{msg}");
+        assert!(msg.contains("updating a planned node is retired"), "{msg}");
         assert!(
-            msg.contains("apg plan update foo planned /todo/new.ts"),
-            "{msg}"
-        );
-        assert!(
-            msg.contains("apg plan rm foo planned /todo/new.ts"),
+            msg.contains("apg plan planned rm foo /todo/new.ts"),
             "{msg}"
         );
         assert_eq!(
@@ -6782,7 +6831,7 @@ mod e2e {
 
         // --- rm on absent plan entities is non-zero ---
         let err = with_cwd(&wt, || {
-            plan_cmd::cmd_plan(&argv(&["rm", "foo", "phase", "9"])).unwrap_err()
+            plan_cmd::cmd_plan(&argv(&["phase", "rm", "foo", "9"])).unwrap_err()
         });
         assert!(err.to_string().contains("no phase 9"), "{err}");
         // The plan-level `rm` is the implicit-plan refusal: there is no plan to
@@ -6793,7 +6842,7 @@ mod e2e {
         });
         assert!(err.to_string().contains("a plan is implicit"), "{err}");
         assert!(
-            err.to_string().contains("apg plan add ghost phase"),
+            err.to_string().contains("apg plan phase add|update|rm"),
             "{err}"
         );
 
@@ -7294,9 +7343,9 @@ mod e2e {
         // first use, so there is no plan-level record to add or assert. ---
         mutate(&[
             "plan",
+            "phase",
             "add",
             "foo",
-            "phase",
             "1",
             "--title",
             "P1",
@@ -7309,9 +7358,9 @@ mod e2e {
         );
         mutate(&[
             "plan",
+            "planned",
             "add",
             "foo",
-            "planned",
             "struct",
             "fixture.mod.Widget",
             "--name",
@@ -7323,16 +7372,16 @@ mod e2e {
             query("MATCH (n:Struct {fqn: 'fixture.mod.Widget'}) RETURN count(n)"),
             "1"
         );
-        mutate(&["plan", "rm", "foo", "planned", "fixture.mod.Widget"]);
+        mutate(&["plan", "planned", "rm", "foo", "fixture.mod.Widget"]);
         assert_eq!(
             query("MATCH (n:Struct {fqn: 'fixture.mod.Widget'}) RETURN count(n)"),
             "0"
         );
         mutate(&[
             "plan",
+            "task",
             "add",
             "foo",
-            "task",
             "1",
             "1",
             "--title",
@@ -7348,7 +7397,7 @@ mod e2e {
             query("MATCH (n:Task {fqn: 'foo/plan.phase-01.task-1'}) RETURN count(n)"),
             "1"
         );
-        mutate(&["plan", "rm", "foo", "task", "1", "1"]);
+        mutate(&["plan", "task", "rm", "foo", "1", "1"]);
         assert_eq!(
             query("MATCH (n:Task {fqn: 'foo/plan.phase-01.task-1'}) RETURN count(n)"),
             "0"
@@ -10496,6 +10545,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -11341,6 +11391,7 @@ mod e2e {
                 config: None,
                 base: Some(&root),
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -11532,6 +11583,7 @@ mod e2e {
                 config: None,
                 base: Some(&root),
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -12221,9 +12273,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "phase",
                 "add",
                 "demo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -12235,9 +12287,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "task",
                 "add",
                 "demo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -12862,6 +12914,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let ingested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             apg::ingest::ingest(records, &opts, None)
@@ -12934,6 +12987,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -13111,9 +13165,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "phase",
                 "add",
                 "demo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -13125,9 +13179,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "task",
                 "add",
                 "demo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -13138,11 +13192,22 @@ mod e2e {
                 "solution.component.implementer",
             ],
         );
-        // Record a green review of the authored phase so the phase-review gate
-        // (check 0 of `plan verify`) admits the plan: this test pins graph
-        // freshness, not review state, and the phase revision never changes
-        // after this point.
-        run(&wt, &["plan", "review", "demo", "1"]);
+        // Issue the phase-1 `review:implementation-phase-1` stamp as the
+        // implementation-phase reviewer: the phase-review evidence the retired
+        // `apg plan review` recorded is now the signed stamp the gate's derived
+        // phase verdict folds. This test pins graph freshness, not phase state.
+        let stamp =
+            testutil::ApgCommand::new(&["plan", "stamp", "demo", "review:implementation-phase-1"])
+                .cwd(&wt)
+                .env("HOME", &home_s)
+                .env("APG_CALLER_AGENT", "agent.implementation-phase-reviewer")
+                .output();
+        assert!(
+            stamp.status.success(),
+            "the implementation-phase stamp must issue: {}{}",
+            String::from_utf8_lossy(&stamp.stdout),
+            String::from_utf8_lossy(&stamp.stderr)
+        );
 
         // The verify gate's stamp stage: issue the aggregate stamps once here,
         // before window A. Window A commits only source bytes, which no stamp
@@ -13450,9 +13515,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "phase",
                 "add",
                 "demo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -13464,9 +13529,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "task",
                 "add",
                 "demo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -13522,9 +13587,9 @@ mod e2e {
             &wt,
             &[
                 "plan",
+                "task",
                 "update",
                 "demo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -13643,7 +13708,7 @@ mod e2e {
         let home_s = home.to_str().unwrap().to_string();
 
         // A ROOT cargo crate. The declared FQNs are absent at this point (only
-        // `placeholder` exists), so `plan add planned` accepts them as a plan
+        // `placeholder` exists), so `plan planned add` accepts them as a plan
         // of the delta, not the present.
         scratch_repo_init(&repo_dir);
         // A Rust scan runs cargo metadata, which writes `Cargo.lock`; target/
@@ -13696,7 +13761,7 @@ mod e2e {
 
         // Declare the four planned nodes through the real authoring surface —
         // exactly the records a scan reads out of the worktree's split plan
-        // store (`apg/.trans/plan/`). The first `plan add … planned` below
+        // store (`apg/.trans/plan/`). The first `plan planned add` below
         // creates that store on first use.
         for (kind, fqn, name) in [
             ("module", MODULE_FQN, "planned-realize"),
@@ -13706,7 +13771,7 @@ mod e2e {
         ] {
             run(
                 &wt,
-                &["plan", "add", "demo", "planned", kind, fqn, "--name", name],
+                &["plan", "planned", "add", "demo", kind, fqn, "--name", name],
             );
         }
 
@@ -13974,7 +14039,7 @@ mod e2e {
 
         // Declare the delta through the real authoring surface: the separate
         // crate's Module + File + Struct + Function, and the root crate's
-        // control Function. The first `plan add … planned` creates the implicit
+        // control Function. The first `plan planned add` creates the implicit
         // store on first use.
         for (kind, fqn, name) in [
             ("module", MODULE_FQN, "agentfrontend"),
@@ -13984,16 +14049,16 @@ mod e2e {
         ] {
             run(
                 &wt,
-                &["plan", "add", "demo", "planned", kind, fqn, "--name", name],
+                &["plan", "planned", "add", "demo", kind, fqn, "--name", name],
             );
         }
         run(
             &wt,
             &[
                 "plan",
+                "planned",
                 "add",
                 "demo",
-                "planned",
                 "function",
                 ROOT_FQN,
                 "--name",
@@ -14369,14 +14434,14 @@ mod e2e {
 
         // Author the planned Function at its ROOTED FQN while no code exists
         // there (the branch DB is main's seed), so this is a plan of the delta.
-        // The `plan add … planned` below creates the implicit store on first use.
+        // The `plan planned add` below creates the implicit store on first use.
         run(
             &wt,
             &[
                 "plan",
+                "planned",
                 "add",
                 "demo",
-                "planned",
                 "function",
                 FUNCTION_FQN,
                 "--name",
@@ -17018,9 +17083,9 @@ mod e2e {
         ok(
             &run(&[
                 "plan",
+                "phase",
                 "add",
                 "foo",
-                "phase",
                 "2",
                 "--title",
                 "P2",
@@ -17032,9 +17097,9 @@ mod e2e {
         ok(
             &run(&[
                 "plan",
+                "phase",
                 "add",
                 "foo",
-                "phase",
                 "1",
                 "--title",
                 "P1",
@@ -17048,9 +17113,9 @@ mod e2e {
         ok(
             &run(&[
                 "plan",
+                "planned",
                 "add",
                 "foo",
-                "planned",
                 "file",
                 "/todo/new.ts",
                 "--name",
@@ -17063,9 +17128,9 @@ mod e2e {
         ok(
             &run(&[
                 "plan",
+                "task",
                 "add",
                 "foo",
-                "task",
                 "1",
                 "1",
                 "--title",
@@ -17082,9 +17147,9 @@ mod e2e {
         ok(
             &run(&[
                 "plan",
+                "task",
                 "add",
                 "foo",
-                "task",
                 "1",
                 "2",
                 "--title",
@@ -17097,12 +17162,26 @@ mod e2e {
             "add task 2",
         );
         ok(
-            &run(&["plan", "start", "foo", "foo/plan.phase-01.task-1"]),
-            "plan start task 1",
+            &run(&[
+                "plan",
+                "task",
+                "status",
+                "foo",
+                "foo/plan.phase-01.task-1",
+                "started",
+            ]),
+            "task status started task 1",
         );
         ok(
-            &run(&["plan", "done", "foo", "foo/plan.phase-01.task-1"]),
-            "plan done task 1",
+            &run(&[
+                "plan",
+                "task",
+                "status",
+                "foo",
+                "foo/plan.phase-01.task-1",
+                "done",
+            ]),
+            "task status done task 1",
         );
 
         // A real re-ingest: the scan reads the store's files (plus the
@@ -17192,14 +17271,28 @@ mod e2e {
 
         // (2) A status transition writes `progress.jsonl` alone...
         ok(
-            &run(&["plan", "start", "foo", "foo/plan.phase-01.task-2"]),
-            "plan start task 2",
+            &run(&[
+                "plan",
+                "task",
+                "status",
+                "foo",
+                "foo/plan.phase-01.task-2",
+                "started",
+            ]),
+            "task status started task 2",
         );
         let store_dir = specs::plan_store_dir(&wt_apg);
         let before = store_snapshot(&store_dir);
         ok(
-            &run(&["plan", "done", "foo", "foo/plan.phase-01.task-2"]),
-            "plan done task 2",
+            &run(&[
+                "plan",
+                "task",
+                "status",
+                "foo",
+                "foo/plan.phase-01.task-2",
+                "done",
+            ]),
+            "task status done task 2",
         );
         let after = store_snapshot(&store_dir);
         let changed: Vec<&str> = after
@@ -17246,6 +17339,11 @@ mod e2e {
             String::from_utf8_lossy(&rendered.stderr)
         );
         let text = String::from_utf8_lossy(&rendered.stdout);
+        // Both phase records are written with no recorded review and neither
+        // is issued a `review:implementation-phase-<n>` stamp, so the
+        // stamp-derived heading marker renders `[unreviewed]`; the phases
+        // carry no `completion` cell either, since a save without stamp
+        // evidence latches nothing.
         for want in [
             "# Plan — foo",
             "## Phases",
@@ -17299,8 +17397,6 @@ mod e2e {
                 title: "L1".to_string(),
                 deliverable: "LD".to_string(),
                 status: "pending".to_string(),
-                review_status: None,
-                reviewed_revision: None,
                 completion: None,
             },
             schema::Record::Task {

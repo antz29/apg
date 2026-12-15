@@ -380,10 +380,13 @@ fn bucket_number(path: &Path) -> Option<(bool, u32)> {
 /// carries the true statuses. A status-only transition therefore rewrites
 /// `progress.jsonl` alone, and an unrelated save leaves every other bucket
 /// byte-identical (its file untouched, never reprojected). The one exception is
-/// a phase's one-way completion latch: a save that first derives a phase
-/// complete adds only `completion` to that phase's file (see
-/// [`super::status::latch_completed_phases`]), leaving an unlatched phase's
-/// wire form unchanged.
+/// a phase's one-way completion latch: the save derives the stamp evidence once
+/// for the resolved worktree `apg` root
+/// ([`crate::artifacts::stamp::gate::implementation_phase_stamps`]) and folds it
+/// through [`super::status::latch_completed_phases`], so a save latches a phase
+/// exactly while its `review:implementation-phase-<n>` stamp is present and
+/// current — never a recorded review — adding only `completion` to that phase's
+/// file and leaving an unlatched phase's wire form unchanged.
 ///
 /// The write is **fail-closed against a legacy plan**: when the plans-tier
 /// companion exists and holds a line that is not `Feedback`/`Reviews` — the
@@ -446,8 +449,10 @@ pub fn save_store(apg_root_hint: &Path, project: &str, records: &[Record]) -> an
 
     // One-way latch: a phase whose verdict holds gains `completion: Some(true)`
     // and an already-latched phase keeps it, so an unlatched phase still
-    // serializes exactly as before.
-    let records = super::status::latch_completed_phases(records);
+    // serializes exactly as before. The verdict rests on the resolved worktree
+    // root's implementation-phase stamp evidence, never a recorded review.
+    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(&project_root)?;
+    let records = super::status::latch_completed_phases(records, &stamps);
     let buckets = bucket_records(project, &records);
 
     let mut phases: BTreeSet<u32> = buckets.phases.keys().copied().collect();

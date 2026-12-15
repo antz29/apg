@@ -626,8 +626,8 @@ test.skipIf(!enabled || !binary)(
       // The verify gate's `review:global` stamp is required whenever the
       // branch's `apg/layers/global/**` delta is non-empty — and the merge-base
       // here carries no durable spec at all, so the global-delta fail-safe counts
-      // the base as touched. `apg stamp` refuses a name whose own artifact layer
-      // is empty (`relevant_set::artifact_exists` reads `apg/layers/<layer>/`),
+      // the base as touched. `apg plan stamp` refuses a name whose own artifact
+      // layer is empty (`relevant_set::artifact_exists` reads `apg/layers/<layer>/`),
       // so a durable global constraint must exist too.
       writeSpecNode(apgRoot, {
         layer: "global",
@@ -639,7 +639,7 @@ test.skipIf(!enabled || !binary)(
       git(["commit", "-q", "-m", "add requirement spine"], worktree)
 
       // `project start` seeded the branch graph at the pre-requirement HEAD, so
-      // the committed requirement leaves it stale and the mutating `plan add`
+      // the committed requirement leaves it stale and the mutating `plan phase add`
       // below refuses a stale graph. Re-scan the worktree so the branch graph is
       // fresh at the requirement commit. The scan writes only the gitignored
       // `apg/.trans/`, so the requirement stays a branch-only commit (still in
@@ -653,9 +653,9 @@ test.skipIf(!enabled || !binary)(
       const phase = run(
         [
           "plan",
+          "phase",
           "add",
           project,
-          "phase",
           "1",
           "--title",
           "Sync",
@@ -665,12 +665,6 @@ test.skipIf(!enabled || !binary)(
         worktree,
       )
       if (phase.exitCode !== 0) throw new Error(`plan phase add failed: ${phase.stderr.toString()}`)
-
-      // The post-rebase re-verify refuses a phase with no green review; record
-      // one at the phase's current content revision (the phase is not edited
-      // afterwards, so the revision stays current).
-      const review = run(["plan", "review", project, "1"], worktree)
-      if (review.exitCode !== 0) throw new Error(`plan review failed: ${review.stderr.toString()}`)
 
       // `project sync`'s post-rebase re-verify (`src/project_cmd/sync.rs` calls
       // `plan_verify_at` once the rebase moves the branch) runs the same stamp
@@ -693,7 +687,7 @@ test.skipIf(!enabled || !binary)(
       ]
       for (const [name, signer] of requiredStamps) {
         const stamp = Bun.spawnSync({
-          cmd: [bin, "stamp", project, name],
+          cmd: [bin, "plan", "stamp", project, name],
           cwd: worktree,
           env: { ...env, APG_CALLER_AGENT: signer },
           stdout: "pipe",
@@ -2256,17 +2250,19 @@ test.skipIf(!enabled || !binary)(
 
 // `PlanPhase.completion` is ONE derived verdict, projected from the plan store:
 // a phase is complete when it owns at least one task, every task is terminal
-// (`done` or `cancelled`), its recorded review is green at its current
-// revision, and no unresolved feedback names it. Every plan write re-projects
-// it, so it is already current before a rescan, and the scan re-projects the
+// (`done` or `cancelled`), it carries a valid `review:implementation-phase-<n>`
+// stamp, and no unresolved feedback names the phase or its tasks. Never a
+// recorded review: the cell is latched by a plan write and re-projected by the
+// scan, so it is already current before a rescan and the scan re-projects the
 // same verdict. Both suite readers — `apg_plan_phases` and the status sidebar —
-// read that projected column and fall back to the recorded `status` only on a
-// database predating it. This scenario drives a scratch /tmp repo: one phase
-// whose only task is CANCELLED out under a green review, so the recorded status
-// stays `pending` while the derived verdict is `true`. The tool reads
-// `complete: yes` both before and after the rescan, and after it the sidebar
-// summary counts the phase and marks its line `✓`. Real I/O (a scratch git
-// repo, real scans, a project worktree + registry), so opt-in suite e2e on
+// read that cell through `phaseComplete(completionCell)` with no recorded
+// `status` fallback. This scenario drives a scratch /tmp repo: one phase whose
+// only task is CANCELLED out under an issued implementation-phase stamp, so the
+// recorded status stays `pending` while the derived verdict is `true`. The stamp
+// is issued before the final plan write, so that write latches the phase and the
+// tool reads `complete: yes` both before and after the rescan; after it the
+// sidebar summary counts the phase and marks its line `✓`. Real I/O (a scratch
+// git repo, real scans, a project worktree + registry), so opt-in suite e2e on
 // scratch /tmp only (`global.constraint.no-real-project-test`).
 
 /// One sidebar slot claim, as captured from a mocked opencode 2.x context: the
@@ -2304,7 +2300,7 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     }
 
     ok(run(["init", "."]), "init")
-    // `apg plan add task` resolves `--assigned-to` against the branch graph's
+    // `apg plan task add` resolves `--assigned-to` against the branch graph's
     // Agent roster and `--implements` against the durable solution layer, so
     // MAIN's scan must carry one of each — the branch DB is copied from it at
     // `project start`, and no later commit may be needed to reach them.
@@ -2333,14 +2329,15 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
 
     // One phase, one task, and the task CANCELLED out — a legal terminal status
-    // — with the phase's green review recorded last, at its current revision.
+    // — with the phase's `review:implementation-phase-1` stamp issued before the
+    // final `plan cancel` write, so that save latches the phase complete.
     ok(
       run(
         [
           "plan",
+          "phase",
           "add",
           project,
-          "phase",
           "1",
           "--title",
           "Boundary",
@@ -2355,9 +2352,9 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
       run(
         [
           "plan",
+          "task",
           "add",
           project,
-          "task",
           "1",
           "1",
           "--title",
@@ -2371,8 +2368,20 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
       ),
       "plan add task",
     )
-    ok(run(["plan", "cancel", project, `${project}/plan.phase-01.task-1`], worktree), "plan cancel")
-    ok(run(["plan", "review", project, "1"], worktree), "plan review")
+    const stamp = Bun.spawnSync({
+      cmd: [bin, "plan", "stamp", project, "review:implementation-phase-1"],
+      cwd: worktree,
+      env: { ...env, APG_CALLER_AGENT: "agent.implementation-phase-reviewer" },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    if (stamp.exitCode !== 0) {
+      throw new Error(`stamp review:implementation-phase-1 failed: ${stamp.stderr.toString()}`)
+    }
+    ok(
+      run(["plan", "task", "status", project, `${project}/plan.phase-01.task-1`, "cancelled"], worktree),
+      "plan cancel",
+    )
 
     // The `apg_plan_phases` tool, captured through its plugin `setup`.
     type AddedTool = {
@@ -2406,13 +2415,15 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     git(["commit", "-q", "-m", "branch work"], worktree)
     ok(run(["scan", "."], worktree), "rescan")
 
-    // AFTER the scan the projected verdict is what the tool reports — pinned
-    // verbatim, including the review's `green @ <revision>` prefix — even though
-    // the phase's recorded status never left `pending`.
+    // AFTER the scan the tool reports phase health from the projected `completion`
+    // cell alone: the `review:implementation-phase-1` stamp was issued before the
+    // final plan write, so that save latched the phase and the pre-rescan and
+    // post-rescan verdicts agree — `complete: yes` and the `implementation review`
+    // stage — even though the phase's recorded status never left `pending`.
     const after = await added[0].execute!({ project }, v2Context(repo))
     expect(after.content).toContain(`Phase 1 — Boundary (${project}/plan.phase-01)`)
     expect(after.content).toContain("  complete: yes")
-    expect(after.content).toContain("  review: green @ ")
+    expect(after.content).not.toContain("  review:")
     expect(after.content).toContain("  stage: implementation review — 1/1 tasks done")
     expect(after.content).not.toContain("!! complete but under review")
 

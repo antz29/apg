@@ -1007,6 +1007,40 @@ pub fn issue_plan_stamps(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Issues each declared phase's `review:implementation-phase-<n>` stamp for
+/// `project` — the shared e2e fixture helper that lets a stamp-derived verdict
+/// (the plan-store latch, the render and the projected completion column) see a
+/// phase as review-valid.
+///
+/// The declared phases are read through
+/// [`crate::plan_cmd::store::load_store`] — the same read `apg plan verify`
+/// performs — and each phase number renders the
+/// `review:implementation-phase-<n>` name [`relevant_set::parse_name`] accepts.
+/// Every name is signed by `agent.implementation-phase-reviewer`, the signer
+/// [`grant::GRANTS`] covers that numbered family for, and issued through
+/// [`issue::issue_stamp`]. Like [`issue_plan_stamps`] it never consults
+/// [`relevant_set::artifact_exists`]: the library issuer does not guard on it
+/// (that refusal is CLI-only in `stamp_cmd`). Real I/O, so fixture-only.
+pub fn issue_implementation_phase_stamps(apg_root: &Path, project: &str) -> anyhow::Result<()> {
+    for record in crate::plan_cmd::store::load_store(apg_root, project)? {
+        let crate::schema::Record::PlanPhase { number, .. } = record else {
+            continue;
+        };
+        let rendered = format!("review:implementation-phase-{number}");
+        // The rendered spelling is authoritative: reparse it so the event records
+        // exactly the name the gate re-parses.
+        let (name, _kind) = relevant_set::parse_name(&rendered)?;
+        issue::issue_stamp(
+            name,
+            &rendered,
+            apg_root,
+            project,
+            "agent.implementation-phase-reviewer",
+        )?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Hermetic scans: tests never spawn frontends, so a fixture checkout's "code"
 // is whatever `*.scan.jsonl` payload files it carries (scanner-shaped records,
@@ -1346,6 +1380,12 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
         }
     }
 
+    // The fixture checkout's own valid implementation-phase stamp evidence, read
+    // exactly as `cmd_scan` reads it, so a fixture that issued
+    // `review:implementation-phase-<n>` stamps projects the same completion
+    // verdict a real scan would. Read before the tail closure takes `apg_root`.
+    let stamps = gate::implementation_phase_stamps(&apg_root)?;
+
     // The deferred spec/plan tail (mirrors `cmd_scan`): `layers::ingest_tree`
     // runs inside the single ingest, against the scanned universe derived from
     // the graph the scanner stream built, and its records plus the transient
@@ -1379,6 +1419,7 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
             None,
             Some(fixture_db_config()),
             Some(tail),
+            Some(&stamps),
         )
         .map(|_| ())
     };

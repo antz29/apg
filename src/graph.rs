@@ -211,19 +211,11 @@ pub struct Node {
     /// planned/started/done/cancelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
-    /// A PlanPhase's recorded green review state; `None` until the phase is
-    /// reviewed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub review_status: Option<String>,
-    /// A PlanPhase's phase content revision at which its green review was
-    /// recorded; the verify gate recomputes the current revision and refuses a
-    /// stale review.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reviewed_revision: Option<String>,
     /// A PlanPhase's derived completion verdict — projected by ingest from the
-    /// phase's task set, its current review revision and its unresolved
-    /// phase/task feedback; `None` until a scan projects it. The write-through
-    /// re-merge never writes this column, so the scan's value survives.
+    /// phase's task set, a valid `review:implementation-phase-<n>` stamp and its
+    /// unresolved phase/task feedback; `None` until a scan projects it. The
+    /// write-through re-merge never writes this column, so the scan's value
+    /// survives.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completion: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -272,8 +264,6 @@ impl Default for Node {
             sub_kind: None,
             deliverable: None,
             status: None,
-            review_status: None,
-            reviewed_revision: None,
             completion: None,
             disposition: None,
             git_sha: None,

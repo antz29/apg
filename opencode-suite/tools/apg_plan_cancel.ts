@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_plan_cancel",
         options: { codemode: false },
         description:
-          "Abandon a plan task: `apg plan cancel <project> <task-fqn>`. Moves a `planned` or `started` task to `cancelled`; every other source status is refused. `cancelled` is terminal.",
+          "Abandon a plan task: `apg plan task status <project> <task-fqn> cancelled`. Moves a `planned` or `started` task to `cancelled`; every other source status is refused. `cancelled` is terminal.",
         input: {
           type: "object",
           properties: {
@@ -43,7 +43,7 @@ export default Plugin.define({
           const { project, task } = input
           if (!project || !task) return { content: "Error: project and task are required" }
           const fqn = task.includes("/") ? task : `${project}/${task}`
-          return { content: await runInProject(merged, ["plan", "cancel", project, fqn]) }
+          return { content: await runInProject(merged, ["plan", "task", "status", project, fqn, "cancelled"]) }
         },
       })
     })

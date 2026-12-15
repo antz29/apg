@@ -143,7 +143,7 @@ test("zero-match appears only for a status-filtered query, distinct from an empt
 })
 
 test("a present-but-empty prereq list emits the bare --prereq flag so the CLI clears the phase's gates", () => {
-  const cli = ["plan", "update", "proj", "phase", "1"]
+  const cli = ["plan", "phase", "update", "proj", "1"]
 
   appendPrereq(cli, [])
 
@@ -155,14 +155,14 @@ test("a present-but-empty prereq list emits the bare --prereq flag so the CLI cl
 })
 
 test("a populated prereq list emits --prereq <phase> once per entry, in order", () => {
-  const cli = ["plan", "update", "proj", "phase", "1"]
+  const cli = ["plan", "phase", "update", "proj", "1"]
 
   appendPrereq(cli, ["1", "2"])
 
   expect(cli.slice(-4)).toEqual(["--prereq", "1", "--prereq", "2"])
 
   // An omitted list emits nothing: the phase's Gates set is left untouched.
-  const untouched = ["plan", "update", "proj", "phase", "1"]
+  const untouched = ["plan", "phase", "update", "proj", "1"]
   appendPrereq(untouched, undefined)
-  expect(untouched).toEqual(["plan", "update", "proj", "phase", "1"])
+  expect(untouched).toEqual(["plan", "phase", "update", "proj", "1"])
 })

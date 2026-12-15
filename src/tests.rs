@@ -4,17 +4,19 @@ mod unit {
 
     use crate::classify::ApgConfig;
 
-    /// The `apg --help` text documents the strict
-    /// `add|update|rm` surface for node/edge/plan, no longer names the retired
-    /// `plan init`/`plan link` verbs, and leaves the `apg review` line
-    /// unchanged. It also pins the per-invocation session model — a read-only
-    /// session by default, a durable write that upgrades under the blocking
-    /// worktree lock to write, commit and project, then releases — and the
-    /// `--force` rebuild text against the database-only artifact.
+    /// The `apg --help` text documents the strict `add|update|rm` surface for
+    /// node/edge and the grouped plan surface (`phase|task`, `planned`, and the
+    /// `task status`/`stamp` leaves), no longer names the retired plan-level
+    /// verbs or the top-level `apg stamp` line, and leaves the `apg review`
+    /// line unchanged. It also pins the per-invocation session model — a
+    /// read-only session by default, a durable write that upgrades under the
+    /// blocking worktree lock to write, commit and project, then releases — and
+    /// the `--force` rebuild text against the database-only artifact.
     #[test]
     fn help_text_documents_strict_surface_and_preserves_review() {
         let help = help_text();
-        // node/edge/plan all document add|update|rm.
+        // node/edge document add|update|rm; the plan block documents the
+        // grouped `phase|task`/`planned` surface instead.
         assert!(help.contains("apg node <sub>"), "node block present");
         assert!(help.contains("apg edge <sub>"), "edge block present");
         // per-invocation sessions (Model C): the help no longer documents an
@@ -55,10 +57,47 @@ mod unit {
             );
         }
         assert!(help.contains("apg plan <sub>"), "plan block present");
-        assert!(
-            help.contains("add/update/rm/start/cancel/done/note/complete/review/render/verify"),
-            "the plan subcommand surface names add/update/rm progress verbs"
-        );
+        // The plan surface is the grouped grammar: the `phase`/`task`/`planned`
+        // groups with the `task status` and `stamp` leaves.
+        let plan_block = help
+            .lines()
+            .skip_while(|l| !l.contains("apg plan <sub>"))
+            .take_while(|l| !l.contains("apg project <sub>"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for documented in [
+            "phase|task add|update|rm",
+            "planned add|rm",
+            "task status <project> <task-fqn> <state>",
+            "planned|started|done|cancelled",
+            "stamp <project> <name>",
+            "render|verify <project>",
+            "--assigned-to/--implements",
+        ] {
+            assert!(
+                plan_block.contains(documented),
+                "the grouped plan surface documents {documented:?}: {plan_block}"
+            );
+        }
+        // The retired plan-level spellings and the retired top-level `apg stamp`
+        // line are absent; the grouped forms above spell none of them.
+        for retired in [
+            "apg plan add ",
+            "apg plan update ",
+            "apg plan rm ",
+            "apg plan start",
+            "apg plan done",
+            "apg plan cancel",
+            "apg plan note",
+            "apg plan complete",
+            "apg plan review",
+            "apg stamp <project>",
+        ] {
+            assert!(
+                !help.contains(retired),
+                "the retired plan spelling {retired:?} is gone: {help}"
+            );
+        }
         assert!(
             help.contains("add/update/rm (type-as-argument"),
             "the node surface names add/update/rm"

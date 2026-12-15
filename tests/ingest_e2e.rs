@@ -395,6 +395,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -440,6 +441,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -535,6 +537,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -625,6 +628,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -708,6 +712,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -792,6 +797,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -821,6 +827,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -876,6 +883,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -944,6 +952,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -1006,6 +1015,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -1068,6 +1078,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: Some(&ignore),
+                stamps: None,
             },
             None,
         );
@@ -1128,6 +1139,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let (graph, report) = ingest(agent_stream.clone(), &opts, None);
         assert!(
@@ -1296,6 +1308,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             Some(&reuse),
             None,
@@ -1456,6 +1469,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             Some(&reuse),
             None,
@@ -1522,6 +1536,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -1756,6 +1771,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let files = [("cs/A.cs", "Alpha", "oid-a"), ("cs/B.cs", "Beta", "oid-b")];
 
@@ -1903,6 +1919,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let files = [("pkg/a.go", "oid-a"), ("pkg/b.go", "oid-b")];
 
@@ -2260,6 +2277,7 @@ mod e2e {
                     config: None,
                     base: None,
                     ignore: None,
+                    stamps: None,
                 },
                 Some(&reuse),
                 Some(&mut progress),
@@ -2336,6 +2354,7 @@ mod e2e {
                     config: None,
                     base: None,
                     ignore: None,
+                    stamps: None,
                 },
                 Some(&mut progress),
             );
@@ -2683,6 +2702,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let scan = Record::ScanMeta {
             git_sha: Some("abc123".to_string()),
@@ -3100,6 +3120,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let cs = || Record::LangSwitch {
             language: "csharp".to_string(),
@@ -3264,6 +3285,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let cs = || Record::LangSwitch {
             language: "csharp".to_string(),
@@ -3504,6 +3526,7 @@ mod e2e {
                 config: None,
                 base: Some(base.as_path()),
                 ignore: None,
+                stamps: None,
             },
             None,
         );
@@ -3585,6 +3608,7 @@ mod e2e {
                     config: None,
                     base: Some(base.as_path()),
                     ignore: None,
+                    stamps: None,
                 },
                 None,
             );
@@ -3657,6 +3681,7 @@ mod e2e {
                     config: None,
                     base: Some(base.as_path()),
                     ignore: None,
+                    stamps: None,
                 },
                 None,
             )
@@ -3770,6 +3795,7 @@ mod e2e {
                     config: None,
                     base: Some(base.as_path()),
                     ignore: None,
+                    stamps: None,
                 },
                 None,
             );
@@ -3912,6 +3938,7 @@ mod e2e {
                 config: None,
                 base: None,
                 ignore: None,
+                stamps: None,
             },
             Some(&reuse),
             None,
@@ -3952,6 +3979,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let in_edges = |graph: &apg::graph::Graph, file: &str| -> BTreeSet<String> {
             graph
@@ -4050,6 +4078,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
         let cs = || Record::LangSwitch {
             language: "csharp".to_string(),
@@ -4520,6 +4549,7 @@ mod e2e {
             config: None,
             base: None,
             ignore: None,
+            stamps: None,
         };
 
         // (1) The tail-carrying ingest. The provider records the universe it was

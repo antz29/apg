@@ -5,7 +5,7 @@
 //! facts, and the derived `db.lbug` database.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -34,6 +34,10 @@ use crate::{cache, classify, graph, incremental, ingest, load, schema, session, 
 /// [`run_pipeline_with`]); an in-process caller that needs a different
 /// `SystemConfig` calls that entry point directly.
 ///
+/// `stamps` is the valid implementation-phase stamp evidence the ingest's
+/// `PlanPhase.completion` projection derives its verdict over; `None` — a
+/// caller with none — stamps no phase complete.
+///
 /// Returns the recorded phase timings, except when the shared fact store is
 /// held by another writer: that named contention error is propagated so the
 /// scan exits non-zero instead of silently skipping the record.
@@ -48,6 +52,7 @@ pub(crate) fn run_pipeline(
     base: Option<&Path>,
     log: &mut Log,
     progress: Option<&mut Progress<'_>>,
+    stamps: Option<&BTreeMap<u32, String>>,
 ) -> anyhow::Result<timing::PipelineTimings> {
     run_pipeline_with(
         records,
@@ -60,13 +65,15 @@ pub(crate) fn run_pipeline(
         log,
         progress,
         None,
+        stamps,
     )
 }
 
 /// [`run_pipeline`] with the derived database's engine config supplied by the
 /// caller. `db_config` is applied at the full load's read-write
 /// `Database::new("db.lbug", …)`; `None` is exactly `SystemConfig::default()`,
-/// the engine default every production scan opens with.
+/// the engine default every production scan opens with. `stamps` is forwarded
+/// to [`run_pipeline_impl`] unchanged.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pipeline_with(
     records: impl IntoIterator<Item = schema::Record>,
@@ -79,6 +86,7 @@ pub(crate) fn run_pipeline_with(
     log: &mut Log,
     progress: Option<&mut Progress<'_>>,
     db_config: Option<SystemConfig>,
+    stamps: Option<&BTreeMap<u32, String>>,
 ) -> anyhow::Result<timing::PipelineTimings> {
     run_pipeline_impl(
         records,
@@ -92,14 +100,19 @@ pub(crate) fn run_pipeline_with(
         progress,
         db_config,
         None,
+        stamps,
     )
 }
 
 /// The pipeline body shared by [`run_pipeline`] and [`run_pipeline_with`]: the
 /// full-scan and delta ingest calls carry the deferred spec/plan `tail`, while
 /// the warm-reuse path has no tail variant and replays its cached facts
-/// unchanged. Crate-visible so `cmd_scan` can pass a tail through the same body;
-/// [`run_pipeline`] and [`run_pipeline_with`] keep passing `None`.
+/// unchanged. `stamps` — the valid implementation-phase stamp evidence — lands
+/// in every `IngestOptions` this body builds, so the warm, delta and full ingest
+/// paths all project the same `PlanPhase.completion` verdict. Crate-visible so
+/// `cmd_scan` can pass a tail through the same body;
+/// [`run_pipeline`] and [`run_pipeline_with`] forward their caller's stamp
+/// evidence and pass `None` for the tail.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pipeline_impl(
     records: impl IntoIterator<Item = schema::Record>,
@@ -113,6 +126,7 @@ pub(crate) fn run_pipeline_impl(
     progress: Option<&mut Progress<'_>>,
     db_config: Option<SystemConfig>,
     tail: Option<ingest::TailProvider<'_>>,
+    stamps: Option<&BTreeMap<u32, String>>,
 ) -> anyhow::Result<timing::PipelineTimings> {
     // This function owns two reported phases. Ingest-assembly
     // covers the ingestor passes, cleanup, and the fact-store recording from
@@ -159,6 +173,7 @@ pub(crate) fn run_pipeline_impl(
             config,
             base,
             ignore: ignore.as_ref(),
+            stamps,
         };
         if warm {
             ingest::ingest_with_reuse(records, &opts, reuse.as_ref(), progress)
@@ -462,6 +477,7 @@ pub(crate) fn run_pipeline_impl(
             config,
             base,
             ignore: ignore.as_ref(),
+            stamps,
         };
         // The fallback re-assembles the FULL graph, so it must carry the
         // authored spec/plan rows the delta tail produced — the same records a
