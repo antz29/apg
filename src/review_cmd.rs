@@ -605,7 +605,9 @@ pub fn set_feedback_at(
 
     // Append the transition through the one typed append entry point, then read
     // the item's status back out of the log: the requested verb is only the
-    // event's input, the fold is the state.
+    // event's input, the fold is the state. The store handle is scoped to this
+    // block so it drops before the mirror write and the latched plan write-through
+    // below, which may reach the same stamp log.
     let event = match status {
         "actioned" => StampEvent::FeedbackActioned {
             sha,
@@ -621,17 +623,19 @@ pub fn set_feedback_at(
         },
         other => anyhow::bail!("unknown feedback status `{other}`"),
     };
-    let store = StampStore::create(apg_root)?;
-    record_event(&store, &event)?;
-    let events: Vec<(u64, StampEvent)> = store.events()?;
-    let derived = fold_events(&events, &[fqn.to_string()])
-        .feedback
-        .get(fqn)
-        .map(|(s, _)| s.clone())
-        // An item with no `feedback-opened` event has no folded status — a
-        // mirror seeded outside the event path — so the requested status is
-        // the only authority there.
-        .unwrap_or_else(|| status.to_string());
+    let derived = {
+        let store = StampStore::create(apg_root)?;
+        record_event(&store, &event)?;
+        let events: Vec<(u64, StampEvent)> = store.events()?;
+        fold_events(&events, &[fqn.to_string()])
+            .feedback
+            .get(fqn)
+            .map(|(s, _)| s.clone())
+            // An item with no `feedback-opened` event has no folded status — a
+            // mirror seeded outside the event path — so the requested status is
+            // the only authority there.
+            .unwrap_or_else(|| status.to_string())
+    };
 
     let mut found = false;
     for r in &mut records {
