@@ -1,8 +1,8 @@
 {
   "layer": "domain",
   "type": "value",
-  "name": "replacement-mode",
-  "body": "The configured replacement shape — handover plus the engine's recent verbatim tail, or handover alone where the project's opencode config removes the tail.",
+  "name": "handover-body",
+  "body": "The state-descriptive markdown body of a handover, measured against the policy's character cap.",
   "properties": {},
   "out": [],
   "in": [

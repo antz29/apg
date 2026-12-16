@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "context-budget-floor-gated-decisions",
-  "body": "The watchdog and interrupt decisions use `contextState` (so `floorTokens` gates them) rather than a raw percentage comparison, keeping the watchdog/interrupt thresholds consistent with `nextBucket`/`contextState`; revisit only if the design wants floor-exempt interrupts.",
+  "body": "The advisory band and the hard-stop decision both gate on `floorTokens`: a fill whose used tokens sit under the floor draws no advisory band and no hard-stop action, whatever its percentage. The gate is applied twice — in `contextState` for the status and hard-stop path, and independently in `advisoryLine` for the advisory band — so a change to the floor rule must reach both, and a new band decision must apply it itself rather than assume a shared one.",
   "properties": {},
   "out": [
     {

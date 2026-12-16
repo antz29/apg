@@ -1,8 +1,8 @@
 {
   "layer": "requirements",
   "type": "requirement",
-  "name": "context-budget-watchdog-readmission",
-  "body": "Under watchdog or interrupt enforcement, an idle visit over the pause threshold, until a handover exists, admits the fixed write-handover instruction at the threshold and each new one-percent band above the last admission, once per visit.",
+  "name": "context-budget-per-request-advisory",
+  "body": "On every request with a measured fill the guard appends a brief context-update message to the request's message tail, stating the line for the current fill band from a fresh reading with no stored band state.",
   "properties": {
     "feature": "context-budget"
   },

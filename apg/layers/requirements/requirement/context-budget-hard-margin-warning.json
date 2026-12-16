@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-hard-margin-warning",
+  "body": "Within the hard-margin band below the hard threshold, the advisory warns of forced compaction at the hard threshold with handover after the next task.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.context-budget-guard",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "context-budget-policy-configurable",
-  "body": "A project's `context` section in `apg/config.json` sets the pause, hard and re-arm percentages, the token floor, the enforcement level, the guarded agents, the replacement mode and the handover cap.",
+  "body": "A project's `context` section in `apg/config.json` sets the lower, pause and hard percentages, the hard-margin percentage, the token floor, the guarded agents and the handover cap, with the hard threshold at most 60 percent.",
   "properties": {
     "feature": "context-budget"
   },

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "navigator-context-check-at-task-boundary",
-  "body": "The navigator reads its context fill at each task boundary, and at the pause threshold it finishes the current task, writes the handover, and dispatches the next task only after the checkpoint.",
+  "body": "The guard only enforces the hard stop; the navigator treats the per-request advisory as guidance, writing the handover at a green phase review or at the project merge, whichever is sooner, moving to task-end handover from the pause threshold.",
   "properties": {
     "feature": "context-budget"
   },

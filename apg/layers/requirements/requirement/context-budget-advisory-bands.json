@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-advisory-bands",
+  "body": "The advisory reports no issues below lower, from lower points at a green phase review or the project merge, whichever is sooner, from pause calls for task-end handover, and from hard margin warns of forced compaction at the hard threshold.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.context-budget-guard",
+      "properties": {}
+    }
+  ]
+}

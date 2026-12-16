@@ -9,7 +9,7 @@
   "out": [
     {
       "kind": "contains",
-      "target": "domain.value.replacement-mode",
+      "target": "domain.value.handover-body",
       "properties": {}
     }
   ],

@@ -676,15 +676,27 @@ itself, so the tool gives you **no commit or edit grant**, and you never push/ta
   **`migration-agent`** only when a `### Migration` section was sliced.
 - **Ask the human to restart opencode before dispatching `agent-builder`**, so the refreshed
   suite and agents load; a same-version no-op returns **no advice** and needs no follow-up.
-### Task-boundary context check (pause and hand over)
-After each task's mark-done step (the Implementation flow's step 4 above), check the fill with
-`apg_context` `action=status`. When it is at or over the **pause threshold**, finish the current
-task, then write the handover with `apg_context` `action=handover` — **pointers, not prose**, in the
-design's shape: where we are, staged-flow position, since the last handover, open items, next
-dispatch, and re-derive from — and **dispatch the next task only after the checkpoint**. The
-handover records position and the next action, never procedure; the plan tasks, feedback and
-scratch files stay the detail, and you re-derive them after the checkpoint. The `## Report`
-discipline already carries that material, so this protocol adds **no second handover template**.
+### Task-boundary context check (advisory guidance)
+After each task's mark-done step (the Implementation flow's step 4 above), read the band from the
+**advisory line the guard appends to the request's message tail** on every request — that line
+carries the band's guidance — rather than from `apg_context` `action=status`; `status` gives the
+fill figures, though its `state` has no lower or hard-margin band, so a fill in the lower band (e.g.
+35%) reads `ok`. The advisory line appears only at or above the policy's token floor and the **lower
+threshold** — nothing is appended below lower, on an unknown reading or on an inert policy. Treat
+the band as **guidance** — the guard enforces only the hard stop and appends the advisory line per
+request, so below the **lower threshold** nothing is reported and nothing is required.
+From the **lower threshold** the advisory points at
+writing the handover at a **green phase review or the project merge, whichever is sooner**. From
+the **pause threshold** it calls for **task-end handover**: finish the current task, then write
+the handover with `apg_context` `action=handover` — **pointers, not prose**, in the design's
+shape: where we are, staged-flow position, since the last handover, open items, next dispatch,
+and re-derive from — and **dispatch the next task only after the checkpoint**. From the **hard
+margin** (the hard threshold less its margin) it warns of **forced compaction at the hard
+threshold**, and the guard's idle hook enforces **only the hard stop** — a steered compaction at
+or over hard — so you hand over after the next task rather than wait for it. The handover
+records position and the next action, never procedure; the plan tasks, feedback and scratch files
+stay the detail, and you re-derive them after the checkpoint. The `## Report` discipline already
+carries that material, so this protocol adds **no second handover template**.
 ### Feedback routing (coordinator-mediated)
 You are the **coordinator**: every `Feedback` item belongs to the writer whose artifact it
 targets — a spec node → the tier writer that owns its layer; a plan/phase/task → `plan-writer`; a code artifact → the

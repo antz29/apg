@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "context-budget-enforcement-levels",
-  "body": "The guard enforces three levels — nudge prompts and leaves the pause to the navigator; watchdog adds an idle-hook admission when a session stops over the pause threshold before a handover; interrupt stops the session at the hard threshold.",
+  "body": "The guard enforces only the hard stop: at or over the hard threshold it forces a steered compaction from the idle hook, and a fill below the hard threshold draws the advisory alone.",
   "properties": {
     "feature": "context-budget"
   },

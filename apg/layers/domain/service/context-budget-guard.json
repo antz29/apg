@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "context-budget-guard",
-  "body": "The capability that keeps a navigator session inside its context budget: it measures the fill, nudges at the pause threshold, installs a durable handover as the new context, and resumes the staged flow.",
+  "body": "The capability that keeps a navigator session inside its context budget: it measures the fill, appends the advisory on every request, forces a compaction at the hard threshold, installs a durable handover, and resumes the staged flow.",
   "properties": {},
   "out": [
     {
@@ -67,12 +67,17 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.context-budget-watchdog-band-reset",
+      "target": "requirements.requirement.context-budget-per-request-advisory",
       "properties": {}
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.context-budget-watchdog-readmission",
+      "target": "requirements.requirement.context-budget-advisory-bands",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-hard-margin-warning",
       "properties": {}
     }
   ],

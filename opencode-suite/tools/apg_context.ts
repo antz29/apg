@@ -4,26 +4,20 @@ import path from "node:path"
 
 import { resolveProjectWorktree, type ToolContext } from "../lib/apg.ts"
 import {
-  clampMaxTokens,
+  advisoryLine,
   contextState,
   effectivePolicyReport,
   measureFill,
-  nextBucket,
-  NUDGE_TEXT,
   parseContextPolicy,
   pendingHandover,
-  shouldInterrupt,
   validateHandover,
-  watchdogDecision,
   type ContextPolicy,
   type ContextState,
-  type FillBucket,
   type FillReading,
   type HandoverPosition,
   type ModelLike,
   type PendingHandover,
   type SessionMessageLike,
-  type WatchdogState,
 } from "../lib/context_budget.ts"
 
 type ApgContextInput = { project: string; action: string; body?: string; nextTask?: string; nextAgent?: string }
@@ -59,7 +53,7 @@ export interface ContextSurface {
     } | null | undefined>
     /** Queues a compaction; `delivery: "steer"` is promoted before the next prompt. */
     compact(input: { sessionID: string; delivery?: "steer" | "queue" }): Promise<unknown>
-    /** Admits input into the running execution; used by the idle watchdog. */
+    /** Admits input into the running execution. */
     synthetic(input: { sessionID: string; text: string }): Promise<unknown>
     /** Interrupts the running execution; lands after the hook returns, never mid-tool. */
     interrupt(input: { sessionID: string; resume?: boolean }): Promise<unknown>
@@ -69,17 +63,19 @@ export interface ContextSurface {
   }
 }
 
-/** The per-step `context` event the guard reads and edits (a structural slice of `SessionContext`). */
+/** The per-request `context` event the guard reads and appends its advisory to (a structural slice of `SessionContext`). */
 export interface ContextHookEvent {
   sessionID: string
   /** The step's model reference, the authoritative source for the catalogue lookup. */
   model: ModelRefLike
   /** The step's agent id, matched against the policy's `agents` scope. */
   agent: string
-  /** The request's system parts; a band's fixed nudge is appended here. */
+  /** The request's system parts; the guard never edits them. */
   system: Array<{ type: "text"; text: string } & Record<string, unknown>>
-  /** The request options; `maxTokens` is clamped when a nudge is pushed. */
+  /** The request options; the guard never edits them. */
   options: { maxTokens?: number } & Record<string, unknown>
+  /** The request's message tail; the band advisory appends here when present. */
+  messages?: Array<{ role: string; content: Array<{ type: "text"; text: string }> }>
 }
 
 /** The `compaction` event the guard may answer with a pending handover (a structural slice of `SessionCompaction`). */
@@ -89,7 +85,7 @@ export interface CompactionHookEvent {
   result?: { summary: string; native?: unknown; metadata?: Record<string, unknown> }
 }
 
-/** The `experimental.idle` event the watchdog reads (a structural slice of `SessionIdle`). */
+/** The `experimental.idle` event the hard-stop guard reads (a structural slice of `SessionIdle`). */
 export interface IdleHookEvent {
   sessionID: string
   /** Work still running when the session reached idle; informational only. */
@@ -104,29 +100,17 @@ interface CachedFill {
   state: ContextState
 }
 
-/** The per-session caches: the last reading and the hysteresis latch. */
+/** The per-session cache of the last measured fill, so `status` answers from the hook's same reading. */
 const sessionFills = new Map<string, CachedFill>()
-const sessionBuckets = new Map<string, FillBucket>()
 
 /** This guard's pending handover per session, consumed by that session's next compaction. */
 const sessionHandovers = new Map<string, PendingHandover>()
-
-/** The idle watchdog's per-session state: the last admitted band plus the checkpoint marker. */
-const sessionWatchdog = new Map<string, WatchdogState>()
 
 /** The per-session handover counter behind the durable copy's `-<n>` suffix, starting at 1. */
 const sessionHandoverCount = new Map<string, number>()
 
 /** The model catalogue is resolved once per provider/model; only hits are cached so a miss retries. */
 const modelInfoCache = new Map<string, ModelLike>()
-
-/** A rough characters-per-token ratio for estimating a pushed nudge's own output cost. */
-const NUDGE_CHARS_PER_TOKEN = 4
-
-/** The nudge's cost in tokens, reserved from the outgoing output budget. */
-function nudgeTokenEstimate(text: string): number {
-  return Math.ceil(text.length / NUDGE_CHARS_PER_TOKEN)
-}
 
 /** The seams the actions reach, injectable for the side-effect-free int tier. */
 export interface ContextDeps {
@@ -234,11 +218,12 @@ export async function contextHandover(
 }
 
 /**
- * The per-step `context` hook: for the primary session only, measures the fill,
- * caches it for `status`, appends the band's fixed nudge on every step the band
- * reports (one part per step, identical text within a band), and reserves the
- * nudge's cost from the output budget. Swallows every fault so a guard error
- * never blocks the step.
+ * The per-request `context` hook: for the primary, in-scope session it measures
+ * a fresh fill, caches it for `status`, and appends the current band's fixed
+ * advisory line to the request's message tail on every request (no stored band
+ * state). Never touches `event.system`, appends nothing below the lower
+ * threshold or on an unknown or inert reading, enforces nothing on the step,
+ * and swallows every fault so a guard error never blocks the request.
  */
 export async function applyContextHook(
   surface: ContextSurface,
@@ -254,18 +239,9 @@ export async function applyContextHook(
     if (policy.agents.length > 0 && event.agent && !policy.agents.includes(event.agent)) return
     const fill = await measureSessionFill(surface, event.sessionID, policy, event.model)
     if (policy.inert) return
-    const previous = sessionBuckets.get(event.sessionID) ?? "fresh"
-    const decision = nextBucket(previous, fill, policy)
-    sessionBuckets.set(event.sessionID, decision.bucket)
-    if (decision.nudge !== null) {
-      const text = NUDGE_TEXT[decision.nudge]
-      event.system.push({ type: "text", text })
-      if (event.options && typeof event.options.maxTokens === "number") {
-        event.options.maxTokens = clampMaxTokens(event.options.maxTokens, policy.floorTokens, nudgeTokenEstimate(text))
-      }
-    }
-    // `interrupt` lands after the hook returns, never mid-tool; only that level acts.
-    if (shouldInterrupt(fill, policy)) await surface.session.interrupt({ sessionID: event.sessionID })
+    const line = advisoryLine(fill, policy)
+    if (line === null || !event.messages) return
+    event.messages.push({ role: "system", content: [{ type: "text", text: line }] })
   } catch {
     // Never throw: a guard fault leaves the session running unguarded.
   }
@@ -288,13 +264,10 @@ export async function applyCompactionHook(event: CompactionHookEvent): Promise<v
 }
 
 /**
- * The `experimental.idle` watchdog: for the primary, in-scope session it admits
- * the fixed write-handover instruction at the pause threshold and each new
- * one-percent band above the last admission, then queues the checkpoint and
- * admits the resume once, and admits nothing after. A below-threshold fill
- * resets the band, a `nudge` policy or an unknown fill leaves the idle session
- * alone, and no checkpoint is queued without a pending handover. Swallows every
- * fault.
+ * The `experimental.idle` hard stop: for the primary, in-scope session it queues
+ * one steered compaction whenever a fresh fill reading is at or over the hard
+ * threshold. A fill below hard, an unknown reading or an inert policy does
+ * nothing. Swallows every fault.
  */
 export async function applyIdleHook(
   surface: ContextSurface,
@@ -309,21 +282,12 @@ export async function applyIdleHook(
     const policy = parseContextPolicy(await deps.readConfig(directory))
     const agent = session.agent
     if (agent && policy.agents.length > 0 && !policy.agents.includes(agent)) return
-    const fill = sessionFills.get(event.sessionID) ?? (await measureSessionFill(surface, event.sessionID, policy, session.model))
-    const state = sessionWatchdog.get(event.sessionID) ?? { band: null, done: false }
-    const decision = watchdogDecision(state, fill, sessionHandovers.get(event.sessionID), policy)
-    // Persist first: a rejecting admit must never repeat the pair.
-    sessionWatchdog.set(event.sessionID, decision.state)
-    if (decision.action === "admit-write-handover" && decision.admit !== null) {
-      await surface.session.synthetic({ sessionID: event.sessionID, text: decision.admit })
-    } else if (decision.action === "queue-checkpoint-and-resume" && decision.admit !== null) {
-      // Compact first: the engine promotes the steered checkpoint ahead of the
-      // resume prompt admitted in this same visit.
-      await surface.session.compact({ sessionID: event.sessionID, delivery: "steer" })
-      await surface.session.synthetic({ sessionID: event.sessionID, text: decision.admit })
-    }
+    if (policy.inert) return
+    const fill = await measureSessionFill(surface, event.sessionID, policy, session.model)
+    if (contextState(fill, policy) !== "over-hard") return
+    await surface.session.compact({ sessionID: event.sessionID, delivery: "steer" })
   } catch {
-    // Never throw: a watchdog fault leaves the session running unguarded.
+    // Never throw: a guard fault leaves the session running unguarded.
   }
 }
 
@@ -339,7 +303,7 @@ export default Plugin.define({
         name: "apg_context",
         options: { codemode: false },
         description:
-          "Context-budget guard. `action=status` resolves the registered `project`, parses its `apg/config.json` `context` policy, measures the caller session's fill (used tokens, the model's context limit and the derived percentage) from opencode's own session messages, and returns `{ used, limit, percent, state, model, since }` as JSON — `state` is `ok`, `over-pause`, `over-hard` or `unknown`, and an unknown reading has null numbers, never zero. `since` is the measurement window's start: the last completed compaction, else the session start. `action=policy` returns the effective context policy as JSON — every resolved pause/hard/re-arm/floor threshold, enforcement, scope, replacement mode and handover cap, plus the inert flag and warnings. `action=handover` validates the `body` markdown against the policy's handover cap, writes the durable copy to `<worktree>/apg/.scratch/handover-<project>-<n>.md`, records the pending handover for the caller session, queues one steer compaction (the next compaction uses the body as its summary, tagged `apg: handover`) and returns the path plus the new-context note; optional `nextTask`/`nextAgent` record the resume position. `status` and `policy` are pure reads; no graph write, no session wait.",
+          "Context-budget guard. `action=status` resolves the registered `project`, parses its `apg/config.json` `context` policy, measures the caller session's fill (used tokens, the model's context limit and the derived percentage) from opencode's own session messages, and returns `{ used, limit, percent, state, model, since }` as JSON — `state` is `ok`, `over-pause`, `over-hard` or `unknown`, and an unknown reading has null numbers, never zero. `since` is the measurement window's start: the last completed compaction, else the session start. `action=policy` returns the effective context policy as JSON — every resolved lower/pause/hard/hard-margin/floor threshold, scope and handover cap, plus the inert flag and warnings. `action=handover` validates the `body` markdown against the policy's handover cap, writes the durable copy to `<worktree>/apg/.scratch/handover-<project>-<n>.md`, records the pending handover for the caller session, queues one steer compaction (the next compaction uses the body as its summary, tagged `apg: handover`) and returns the path plus the new-context note; optional `nextTask`/`nextAgent` record the resume position. `status` and `policy` are pure reads; no graph write, no session wait.",
         input: {
           type: "object",
           properties: {
@@ -396,8 +360,8 @@ export default Plugin.define({
 
 /**
  * Measures a session's fill through the normal `session.context`/model path and
- * caches it, so `status` and the idle watchdog answer from the same reading. An
- * unknown component stays `unknown`, never zero.
+ * caches it, so `status` answers from the same reading. An unknown component
+ * stays `unknown`, never zero.
  */
 async function measureSessionFill(
   surface: ContextSurface,

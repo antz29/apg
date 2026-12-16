@@ -14,26 +14,22 @@ import { describe, expect, test } from "bun:test"
 
 import type { ToolContext } from "../lib/apg.ts"
 import {
+  ADVISORY_HARD_MARGIN_TEXT,
+  ADVISORY_LOWER_TEXT,
+  ADVISORY_PAUSE_TEXT,
   CONTEXT_POLICY_DEFAULTS,
-  DEFAULT_ENFORCEMENT,
-  ENFORCEMENT_LEVELS,
-  NUDGE_TEXT,
-  WATCHDOG_WRITE_HANDOVER,
-  belowRearm,
+  advisoryLine,
   clampMaxTokens,
   contextLimit,
   contextState,
+  effectivePolicyReport,
   measureFill,
   measureHandover,
-  nextBucket,
   parseContextPolicy,
   pendingHandover,
-  resolveEnforcement,
   resumeText,
-  shouldInterrupt,
   totalTokens,
   validateHandover,
-  watchdogDecision,
   type ContextPolicy,
   type FillReading,
   type ModelLike,
@@ -178,9 +174,9 @@ describe("fill arithmetic", () => {
 /** The default policy, parsed from a present empty section (all keys at their defaults). */
 const DEFAULT_POLICY: ContextPolicy = parseContextPolicy({}, () => {})
 
-/** An overridden threshold set: pause 50 / hard 70 / re-arm 20 / floor 1000. */
+/** An overridden threshold set: lower 20 / pause 45 / hard 55 / floor 1000. */
 const OVERRIDDEN_POLICY: ContextPolicy = parseContextPolicy(
-  { pauseAtPercent: 50, hardAtPercent: 70, rearmBelowPercent: 20, floorTokens: 1000 },
+  { lowerAtPercent: 20, pauseAtPercent: 45, hardAtPercent: 55, floorTokens: 1000 },
   () => {},
 )
 
@@ -216,31 +212,160 @@ describe("threshold and hysteresis decision table", () => {
   })
 
   test("contextState follows an overridden threshold set", () => {
-    expect(contextState(fill(4500, 45), OVERRIDDEN_POLICY)).toBe("ok")
-    expect(contextState(fill(5000, 50), OVERRIDDEN_POLICY)).toBe("over-pause")
-    expect(contextState(fill(6900, 69), OVERRIDDEN_POLICY)).toBe("over-pause")
-    expect(contextState(fill(7000, 70), OVERRIDDEN_POLICY)).toBe("over-hard")
+    expect(contextState(fill(4400, 44), OVERRIDDEN_POLICY)).toBe("ok")
+    expect(contextState(fill(4500, 45), OVERRIDDEN_POLICY)).toBe("over-pause")
+    expect(contextState(fill(5400, 54), OVERRIDDEN_POLICY)).toBe("over-pause")
+    expect(contextState(fill(5500, 55), OVERRIDDEN_POLICY)).toBe("over-hard")
     // The overridden floor (1000) gates the band here too.
     expect(contextState(fill(900, 90), OVERRIDDEN_POLICY)).toBe("ok")
   })
 
-  test("belowRearm is true only strictly below the re-arm threshold", () => {
-    expect(belowRearm(fill(900, 9), DEFAULT_POLICY)).toBe(true)
-    expect(belowRearm(fill(0, 0), DEFAULT_POLICY)).toBe(true)
-    expect(belowRearm(fill(1000, 10), DEFAULT_POLICY)).toBe(false)
-    expect(belowRearm(fill(3900, 39), DEFAULT_POLICY)).toBe(false)
+})
+
+describe("fresh-fill advisory mapping", () => {
+  test("unknown or non-finite readings return no advisory line", () => {
+    expect(advisoryLine(fill(null, null), DEFAULT_POLICY)).toBeNull()
+    expect(advisoryLine(fill(5000, null), DEFAULT_POLICY)).toBeNull()
+    expect(advisoryLine(fill(null, 90), DEFAULT_POLICY)).toBeNull()
+    expect(advisoryLine({ used: Number.NaN, limit: 10000, percent: 50 }, DEFAULT_POLICY)).toBeNull()
+    expect(advisoryLine({ used: 5000, limit: Number.NaN, percent: 50 }, DEFAULT_POLICY)).toBeNull()
+    expect(advisoryLine({ used: 5000, limit: 10000, percent: Number.POSITIVE_INFINITY }, DEFAULT_POLICY)).toBeNull()
   })
 
-  test("belowRearm is false on an unknown reading", () => {
-    expect(belowRearm(fill(null, null), DEFAULT_POLICY)).toBe(false)
-    expect(belowRearm(fill(5000, null), DEFAULT_POLICY)).toBe(false)
+  test("a below-floor fill returns no line, and the floor gate outranks the bands", () => {
+    // A high percentage below the 4000-token floor still maps to no line.
+    expect(advisoryLine(fill(3999, 90), DEFAULT_POLICY)).toBeNull()
+    expect(advisoryLine(fill(4000, 90), DEFAULT_POLICY)).toBe(ADVISORY_HARD_MARGIN_TEXT)
   })
 
-  test("belowRearm follows an overridden re-arm threshold", () => {
-    expect(belowRearm(fill(1900, 19), OVERRIDDEN_POLICY)).toBe(true)
-    expect(belowRearm(fill(2000, 20), OVERRIDDEN_POLICY)).toBe(false)
+  test("the default band boundaries each have a pinned just-below and at-threshold reading", () => {
+    // lowerAtPercent = 30: 29 -> null, 30 -> lower line.
+    expect(advisoryLine(fill(5000, 29), DEFAULT_POLICY)).toBeNull()
+    expect(advisoryLine(fill(5000, 30), DEFAULT_POLICY)).toBe(ADVISORY_LOWER_TEXT)
+    // pauseAtPercent = 40: 39 -> lower line, 40 -> pause line.
+    expect(advisoryLine(fill(5000, 39), DEFAULT_POLICY)).toBe(ADVISORY_LOWER_TEXT)
+    expect(advisoryLine(fill(5000, 40), DEFAULT_POLICY)).toBe(ADVISORY_PAUSE_TEXT)
+    // hardAtPercent - hardMarginPercent = 55: 54 -> pause line, 55 -> hard-margin line.
+    expect(advisoryLine(fill(5000, 54), DEFAULT_POLICY)).toBe(ADVISORY_PAUSE_TEXT)
+    expect(advisoryLine(fill(5000, 55), DEFAULT_POLICY)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+    // At the hard threshold itself the hard-margin line stays in force.
+    expect(advisoryLine(fill(5000, 60), DEFAULT_POLICY)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+  })
+
+  test("the lower line names a green phase review or the project merge, whichever is sooner", () => {
+    const line = advisoryLine(fill(5000, 30), DEFAULT_POLICY)
+    expect(line).toBe(ADVISORY_LOWER_TEXT)
+    expect(line).toContain("green phase review")
+    expect(line).toContain("project merge")
+    expect(line).toContain("sooner")
+  })
+
+  test("the pause line calls for task-end handover", () => {
+    const line = advisoryLine(fill(5000, 40), DEFAULT_POLICY)
+    expect(line).toBe(ADVISORY_PAUSE_TEXT)
+    expect(line).toContain("task-end handover")
+  })
+
+  test("the hard-margin line warns of forced compaction at hard with handover after the next task", () => {
+    const line = advisoryLine(fill(5000, 55), DEFAULT_POLICY)
+    expect(line).toBe(ADVISORY_HARD_MARGIN_TEXT)
+    expect(line).toContain("forced compaction")
+    expect(line).toContain("hard threshold")
+    expect(line).toContain("handover")
+    expect(line).toContain("after the next task")
+  })
+
+  test("no advisory line carries a digit, a percent sign or the substring mid", () => {
+    const lines = [
+      ADVISORY_LOWER_TEXT,
+      ADVISORY_PAUSE_TEXT,
+      ADVISORY_HARD_MARGIN_TEXT,
+      advisoryLine(fill(5000, 30), DEFAULT_POLICY),
+      advisoryLine(fill(5000, 40), DEFAULT_POLICY),
+      advisoryLine(fill(5000, 55), DEFAULT_POLICY),
+      advisoryLine(fill(5000, 20), OVERRIDDEN_POLICY),
+      advisoryLine(fill(5000, 45), OVERRIDDEN_POLICY),
+      advisoryLine(fill(5000, 50), OVERRIDDEN_POLICY),
+    ]
+    for (const line of lines) {
+      expect(typeof line).toBe("string")
+      expect(line).not.toMatch(/[0-9]/)
+      expect(line).not.toContain("%")
+      expect(line).not.toContain("mid")
+    }
+  })
+
+  test("overridden thresholds move the lower boundary", () => {
+    // lowerAtPercent 20 (override) vs 30 (default): at 20 the override maps to
+    // the lower line while the default policy returns no line.
+    expect(advisoryLine(fill(5000, 19), OVERRIDDEN_POLICY)).toBeNull()
+    expect(advisoryLine(fill(5000, 20), OVERRIDDEN_POLICY)).toBe(ADVISORY_LOWER_TEXT)
+    expect(advisoryLine(fill(5000, 20), DEFAULT_POLICY)).toBeNull()
+  })
+
+  test("overridden thresholds move the pause boundary", () => {
+    // pauseAtPercent 45 (override) vs 40 (default): at 44 the override maps to
+    // the lower line while the default policy is already in the pause band.
+    expect(advisoryLine(fill(5000, 44), OVERRIDDEN_POLICY)).toBe(ADVISORY_LOWER_TEXT)
+    expect(advisoryLine(fill(5000, 45), OVERRIDDEN_POLICY)).toBe(ADVISORY_PAUSE_TEXT)
+    expect(advisoryLine(fill(5000, 44), DEFAULT_POLICY)).toBe(ADVISORY_PAUSE_TEXT)
+  })
+
+  test("overridden thresholds move the hard-margin boundary", () => {
+    // hardAtPercent 55 with hardMarginPercent 5 moves the hard-margin boundary
+    // from 55 to 50: at 50 the override lands on the hard-margin line while
+    // the default policy is still in the pause band.
+    expect(advisoryLine(fill(5000, 49), OVERRIDDEN_POLICY)).toBe(ADVISORY_PAUSE_TEXT)
+    expect(advisoryLine(fill(5000, 50), OVERRIDDEN_POLICY)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+    expect(advisoryLine(fill(5000, 50), DEFAULT_POLICY)).toBe(ADVISORY_PAUSE_TEXT)
+  })
+
+  test("an overridden hardMarginPercent moves the forced-compaction boundary", () => {
+    // Default hard 60 minus overridden margin 10 = 50, above the default pause
+    // 40, so the policy is legal and non-inert; at 50 the default policy is
+    // still in the pause band.
+    const marginPolicy = parseContextPolicy({ hardMarginPercent: 10 }, () => {})
+    expect(marginPolicy.inert).toBe(false)
+    expect(advisoryLine(fill(5000, 49), marginPolicy)).toBe(ADVISORY_PAUSE_TEXT)
+    expect(advisoryLine(fill(5000, 50), marginPolicy)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+    expect(advisoryLine(fill(5000, 50), DEFAULT_POLICY)).toBe(ADVISORY_PAUSE_TEXT)
+  })
+
+  test("an overridden floorTokens moves the token floor boundary", () => {
+    // OVERRIDDEN_POLICY's floor 1000 vs the default 4000: a 1000-token fill at
+    // 50% maps to the hard-margin line under the override and no line under
+    // the defaults.
+    expect(advisoryLine(fill(999, 50), OVERRIDDEN_POLICY)).toBeNull()
+    expect(advisoryLine(fill(1000, 50), OVERRIDDEN_POLICY)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+    expect(advisoryLine(fill(1000, 50), DEFAULT_POLICY)).toBeNull()
   })
 })
+
+/**
+ * A realistic pre-change `context` section: the four retired keys carry the
+ * values an old `apg/config.json` would have written, beside a valid handover
+ * cap. A config written before the retirement must keep working untouched.
+ */
+const RETIRED_CONFIG_SECTION = {
+  rearmBelowPercent: 10,
+  enforce: "watchdog",
+  replaceMode: "handover-plus-tail",
+  handover: { maxChars: 6000, scratch: true },
+} as const
+
+/** The sorted key set of a resolved `ContextPolicy`. */
+const POLICY_KEYS = [
+  "agents",
+  "basis",
+  "floorTokens",
+  "handover",
+  "hardAtPercent",
+  "hardMarginPercent",
+  "inert",
+  "lowerAtPercent",
+  "pauseAtPercent",
+  "warnings",
+]
 
 /** Parse a section with the loud-warning sink captured. */
 function warningsOf(section: unknown): { policy: ContextPolicy; warnings: string[] } {
@@ -252,15 +377,14 @@ function warningsOf(section: unknown): { policy: ContextPolicy; warnings: string
 /** The default resolution every key takes when the section supplies no override. */
 function expectDefaultPolicy(policy: ContextPolicy): void {
   const defaults = CONTEXT_POLICY_DEFAULTS
+  expect(policy.lowerAtPercent).toBe(defaults.lowerAtPercent)
   expect(policy.pauseAtPercent).toBe(defaults.pauseAtPercent)
   expect(policy.hardAtPercent).toBe(defaults.hardAtPercent)
-  expect(policy.rearmBelowPercent).toBe(defaults.rearmBelowPercent)
+  expect(policy.hardMarginPercent).toBe(defaults.hardMarginPercent)
   expect(policy.floorTokens).toBe(defaults.floorTokens)
   expect(policy.basis).toBe("limit.context")
-  expect(policy.enforce).toBe(defaults.enforce)
   expect(policy.agents).toEqual([...defaults.agents])
-  expect(policy.replaceMode).toBe(defaults.replaceMode)
-  expect(policy.handover).toEqual({ ...defaults.handover })
+  expect(policy.handover.maxChars).toBe(defaults.handover.maxChars)
 }
 
 describe("context policy parsing", () => {
@@ -303,16 +427,13 @@ describe("context policy parsing", () => {
   })
 
   test("an overridden key reports the override beside the defaults", () => {
-    const { policy, warnings } = warningsOf({ pauseAtPercent: 35, enforce: "nudge" })
+    const { policy, warnings } = warningsOf({ pauseAtPercent: 35 })
     expect(policy.inert).toBe(false)
     expect(warnings).toEqual([])
     expect(policy.pauseAtPercent).toBe(35)
-    expect(policy.enforce).toBe("nudge")
     expect(policy.hardAtPercent).toBe(60)
-    expect(policy.rearmBelowPercent).toBe(10)
     expect(policy.floorTokens).toBe(4000)
-    expect(policy.replaceMode).toBe("handover-plus-tail")
-    expect(policy.handover).toEqual({ maxChars: 6000, scratch: true })
+    expect(policy.handover.maxChars).toBe(6000)
   })
 
   test("a wrong-typed key is inert with the default, never the bad value", () => {
@@ -332,18 +453,6 @@ describe("context policy parsing", () => {
     }
   })
 
-  test("an unknown enforce or replaceMode enum is inert", () => {
-    const enforce = warningsOf({ enforce: "force" })
-    expect(enforce.policy.inert).toBe(true)
-    expect(enforce.warnings[0]).toContain("enforce")
-    expect(enforce.policy.enforce).toBe("watchdog")
-
-    const mode = warningsOf({ replaceMode: "summary" })
-    expect(mode.policy.inert).toBe(true)
-    expect(mode.warnings[0]).toContain("replaceMode")
-    expect(mode.policy.replaceMode).toBe("handover-plus-tail")
-  })
-
   test("a basis other than limit.context is inert", () => {
     const { policy, warnings } = warningsOf({ basis: "tokens" })
     expect(policy.inert).toBe(true)
@@ -359,12 +468,29 @@ describe("context policy parsing", () => {
     expect(policy.pauseAtPercent).toBe(40)
   })
 
-  test("a re-arm at or above pause is inert", () => {
-    for (const bad of [40, 45]) {
-      const { policy, warnings } = warningsOf({ rearmBelowPercent: bad })
+  test("a hardAtPercent above 60 is inert with the default", () => {
+    for (const bad of [61, 80]) {
+      const { policy, warnings } = warningsOf({ hardAtPercent: bad })
       expect(policy.inert).toBe(true)
-      expect(warnings[0]).toContain("rearmBelowPercent")
-      expect(policy.rearmBelowPercent).toBe(10)
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain("hardAtPercent")
+      expect(warnings[0]).toContain("at most 60")
+      expect(policy.hardAtPercent).toBe(60)
+      expect(policy.pauseAtPercent).toBe(40)
+      expect(policy.lowerAtPercent).toBe(30)
+    }
+  })
+
+  test("a lowerAtPercent at or above pauseAtPercent is inert with the default", () => {
+    for (const bad of [40, 55]) {
+      const { policy, warnings } = warningsOf({ lowerAtPercent: bad })
+      expect(policy.inert).toBe(true)
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain("lowerAtPercent")
+      expect(warnings[0]).toContain("below `pauseAtPercent`")
+      expect(policy.lowerAtPercent).toBe(30)
+      expect(policy.pauseAtPercent).toBe(40)
+      expect(policy.hardAtPercent).toBe(60)
     }
   })
 
@@ -377,6 +503,134 @@ describe("context policy parsing", () => {
     expect(cap.policy.inert).toBe(true)
     expect(cap.warnings[0]).toContain("handover.maxChars")
     expect(cap.policy.handover.maxChars).toBe(6000)
+  })
+
+  test("the empty-section defaults pin the new keys beside every existing default field", () => {
+    const { policy, warnings } = warningsOf({})
+    expect(policy.inert).toBe(false)
+    expect(warnings).toEqual([])
+    expect(policy.lowerAtPercent).toBe(30)
+    expect(policy.pauseAtPercent).toBe(40)
+    expect(policy.hardAtPercent).toBe(60)
+    expect(policy.hardMarginPercent).toBe(5)
+    expect(policy.floorTokens).toBe(4000)
+    expect(policy.agents).toEqual(["codebase-navigator"])
+    expect(policy.handover.maxChars).toBe(6000)
+    // Every pre-existing default field is still present.
+    expectDefaultPolicy(policy)
+  })
+
+  test("per-key overrides of the new keys are reflected in the parsed policy", () => {
+    const lower = warningsOf({ lowerAtPercent: 25 })
+    expect(lower.policy.inert).toBe(false)
+    expect(lower.warnings).toEqual([])
+    expect(lower.policy.lowerAtPercent).toBe(25)
+    expect(lower.policy.hardMarginPercent).toBe(5)
+
+    const margin = warningsOf({ hardMarginPercent: 10 })
+    expect(margin.policy.inert).toBe(false)
+    expect(margin.warnings).toEqual([])
+    expect(margin.policy.hardMarginPercent).toBe(10)
+    expect(margin.policy.lowerAtPercent).toBe(30)
+  })
+
+  test("a section carrying every retired key parses non-inert with no warnings and exposes none of them", () => {
+    const { policy, warnings } = warningsOf(RETIRED_CONFIG_SECTION)
+    expect(policy.inert).toBe(false)
+    expect(warnings).toEqual([])
+    expect(policy.warnings).toEqual([])
+    const keys = Object.keys(policy).sort()
+    expect(keys).toEqual(POLICY_KEYS)
+    expect(keys).not.toContain("rearmBelowPercent")
+    expect(keys).not.toContain("enforce")
+    expect(keys).not.toContain("replaceMode")
+    // `handover` carries `maxChars` alone: `scratch` is dropped, `maxChars` parsed.
+    expect(Object.keys(policy.handover)).toEqual(["maxChars"])
+    expect(policy.handover.maxChars).toBe(6000)
+    expectDefaultPolicy(policy)
+  })
+})
+
+describe("effective policy report", () => {
+  test("the default policy reports every resolved field", () => {
+    const report = effectivePolicyReport(DEFAULT_POLICY)
+    expect(report.lowerAtPercent).toBe(30)
+    expect(report.pauseAtPercent).toBe(40)
+    expect(report.hardAtPercent).toBe(60)
+    expect(report.hardMarginPercent).toBe(5)
+    expect(report.floorTokens).toBe(4000)
+    expect(report.basis).toBe("limit.context")
+    expect(report.agents).toEqual(["codebase-navigator"])
+    expect(report.handover.maxChars).toBe(6000)
+    expect(report.inert).toBe(false)
+    expect(report.warnings).toEqual([])
+  })
+
+  test("an overridden policy reports the resolved overrides", () => {
+    const { policy } = warningsOf({
+      lowerAtPercent: 15,
+      pauseAtPercent: 35,
+      hardAtPercent: 50,
+      hardMarginPercent: 7,
+      floorTokens: 1234,
+      agents: ["implementer"],
+      handover: { maxChars: 1500 },
+    })
+    expect(policy.inert).toBe(false)
+    const report = effectivePolicyReport(policy)
+    expect(report.lowerAtPercent).toBe(15)
+    expect(report.pauseAtPercent).toBe(35)
+    expect(report.hardAtPercent).toBe(50)
+    expect(report.hardMarginPercent).toBe(7)
+    expect(report.floorTokens).toBe(1234)
+    expect(report.basis).toBe("limit.context")
+    expect(report.agents).toEqual(["implementer"])
+    expect(report.handover.maxChars).toBe(1500)
+    expect(report.inert).toBe(false)
+    expect(report.warnings).toEqual([])
+  })
+
+  test("an inert policy reports the defaults, inert true and its warning verbatim", () => {
+    const { policy, warnings } = warningsOf(undefined)
+    expect(warnings).toEqual([
+      "apg_context: no `context` section in apg/config.json; the context-budget guard is inert with default thresholds.",
+    ])
+    const report = effectivePolicyReport(policy)
+    expect(report.lowerAtPercent).toBe(30)
+    expect(report.pauseAtPercent).toBe(40)
+    expect(report.hardAtPercent).toBe(60)
+    expect(report.hardMarginPercent).toBe(5)
+    expect(report.floorTokens).toBe(4000)
+    expect(report.basis).toBe("limit.context")
+    expect(report.agents).toEqual(["codebase-navigator"])
+    expect(report.handover.maxChars).toBe(6000)
+    expect(report.inert).toBe(true)
+    expect(report.warnings).toEqual([
+      "apg_context: no `context` section in apg/config.json; the context-budget guard is inert with default thresholds.",
+    ])
+  })
+
+  test("a policy parsed from a pre-change section reports no retired field and handover.maxChars alone", () => {
+    const { policy, warnings } = warningsOf(RETIRED_CONFIG_SECTION)
+    expect(policy.inert).toBe(false)
+    expect(warnings).toEqual([])
+    const report = effectivePolicyReport(policy)
+    const keys = Object.keys(report).sort()
+    expect(keys).toEqual(POLICY_KEYS)
+    expect(keys).not.toContain("rearmBelowPercent")
+    expect(keys).not.toContain("enforce")
+    expect(keys).not.toContain("replaceMode")
+    expect(Object.keys(report.handover)).toEqual(["maxChars"])
+    expect(report.lowerAtPercent).toBe(30)
+    expect(report.pauseAtPercent).toBe(40)
+    expect(report.hardAtPercent).toBe(60)
+    expect(report.hardMarginPercent).toBe(5)
+    expect(report.floorTokens).toBe(4000)
+    expect(report.basis).toBe("limit.context")
+    expect(report.agents).toEqual(["codebase-navigator"])
+    expect(report.handover).toEqual({ maxChars: 6000 })
+    expect(report.inert).toBe(false)
+    expect(report.warnings).toEqual([])
   })
 })
 
@@ -584,11 +838,11 @@ describe("status action (fake session, model and config deps)", () => {
     // 4000-token floor.
     expect((await statusWith({}, options)).status.state).toBe("ok")
     // With the floor lowered, the same fill crosses an overridden pause threshold...
-    expect((await statusWith({ pauseAtPercent: 15, hardAtPercent: 80, floorTokens: 1000 }, options)).status.state).toBe("over-pause")
-    // ...and an overridden hard threshold (re-arm must stay strictly below pause).
-    expect((await statusWith({ pauseAtPercent: 12, hardAtPercent: 15, rearmBelowPercent: 5, floorTokens: 1000 }, options)).status.state).toBe("over-hard")
-    // ...but an overridden token floor still gates the band.
-    expect((await statusWith({ pauseAtPercent: 10, hardAtPercent: 15, rearmBelowPercent: 5, floorTokens: 5000 }, options)).status.state).toBe("ok")
+    expect((await statusWith({ lowerAtPercent: 5, pauseAtPercent: 15, hardAtPercent: 40, floorTokens: 1000 }, options)).status.state).toBe("over-pause")
+    // ...and an overridden hard threshold (pause 12 / hard 15, still over-hard at 20%).
+    expect((await statusWith({ lowerAtPercent: 5, pauseAtPercent: 12, hardAtPercent: 15, floorTokens: 1000 }, options)).status.state).toBe("over-hard")
+    // ...but an overridden token floor still gates the band (5000 tokens against a 2000-token fill).
+    expect((await statusWith({ lowerAtPercent: 5, pauseAtPercent: 12, hardAtPercent: 15, floorTokens: 5000 }, options)).status.state).toBe("ok")
   })
 
   test("status is unknown with null numbers when the model or usage is absent", async () => {
@@ -674,125 +928,26 @@ function stepAt(total: number, id = "step"): Message {
   return assistant(id, usage({ input: total - 400, output: 100, reasoning: 100, read: 100, write: 100 }))
 }
 
-/** A `ContextHookEvent` plus its observable `system` parts and `options`. */
+/** A `ContextHookEvent` plus its observable `system` parts, `options` and optional message tail. */
 function hookEvent(
   sessionID: string,
   ref: { id?: string; providerID?: string },
   agent = "codebase-navigator",
   maxTokens?: number,
-): { event: ContextHookEvent; system: ContextHookEvent["system"]; options: ContextHookEvent["options"] } {
+  messages?: ContextHookEvent["messages"],
+): {
+  event: ContextHookEvent
+  system: ContextHookEvent["system"]
+  options: ContextHookEvent["options"]
+  messages: ContextHookEvent["messages"]
+} {
   const system: ContextHookEvent["system"] = []
   const options: ContextHookEvent["options"] = maxTokens === undefined ? {} : { maxTokens }
-  return { event: { sessionID, model: ref, agent, system, options }, system, options }
+  const event: ContextHookEvent = { sessionID, model: ref, agent, system, options }
+  // Only a supplied tail is attached, so the absent-tail path stays testable.
+  if (messages !== undefined) event.messages = messages
+  return { event, system, options, messages }
 }
-
-describe("per-step context hook: stable nudge wording", () => {
-  test("the pause nudge is one fixed text across steps and carries no percentage", async () => {
-    const texts: string[] = []
-    for (const total of [4500, 4700]) {
-      const model = uniqueModel()
-      const messages: Message[] = [stepAt(total)]
-      const { surface } = fakeSurface({ messages, models: [model.info] })
-      const { deps } = fakeDeps({})
-      const { event, system } = hookEvent(uniqueSession("stable"), model.ref)
-      await applyContextHook(surface, event, deps)
-      expect(system).toHaveLength(1)
-      texts.push(system[0].text)
-    }
-    // Byte-identical across the two steps of the same band...
-    expect(texts[0]).toBe(NUDGE_TEXT.pause)
-    expect(texts[1]).toBe(texts[0])
-    // ...and never interpolating the live percentage.
-    expect(texts[0]).not.toContain("%")
-    expect(texts[0]).not.toContain("45")
-    expect(texts[0]).not.toContain("47")
-  })
-
-  test("every in-band step pushes one fixed part, and the wording changes only when the band changes", async () => {
-    const model = uniqueModel()
-    const messages: Message[] = [stepAt(4500)]
-    const { surface } = fakeSurface({ messages, models: [model.info] })
-    const { deps } = fakeDeps({})
-    const sessionID = uniqueSession("band")
-
-    const first = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, first.event, deps)
-    expect(first.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
-
-    messages[0] = stepAt(4700) // same pause band
-    const second = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, second.event, deps)
-    // The next in-band step re-pushes one identical fixed part, so the request
-    // prefix stays the same across the steps of the band.
-    expect(second.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
-
-    messages[0] = stepAt(6500) // hard band
-    const third = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, third.event, deps)
-    expect(third.system.map((part) => part.text)).toEqual([NUDGE_TEXT.hard])
-    expect(third.system[0].text).not.toBe(NUDGE_TEXT.pause)
-
-    messages[0] = stepAt(3000) // below the band: no push
-    const calm = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, calm.event, deps)
-    expect(calm.system).toHaveLength(0)
-  })
-})
-
-describe("hysteresis decision (nextBucket)", () => {
-  test("arms at the pause threshold and holds the latch through the band", () => {
-    expect(nextBucket("fresh", fill(4000, 40), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: "pause" })
-    expect(nextBucket("armed", fill(4500, 45), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: "pause" })
-    expect(nextBucket("armed", fill(6500, 65), DEFAULT_POLICY)).toEqual({ bucket: "paused", nudge: "hard" })
-    expect(nextBucket("paused", fill(4500, 45), DEFAULT_POLICY)).toEqual({ bucket: "paused", nudge: "pause" })
-    expect(nextBucket("fresh", fill(3000, 30), DEFAULT_POLICY)).toEqual({ bucket: "fresh", nudge: null })
-  })
-
-  test("re-arms only strictly below 10, and a transient dip above re-arm holds", () => {
-    expect(nextBucket("paused", fill(900, 9), DEFAULT_POLICY)).toEqual({ bucket: "fresh", nudge: null })
-    expect(nextBucket("armed", fill(2000, 20), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: null })
-    expect(nextBucket("armed", fill(4200, 42), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: "pause" })
-    expect(nextBucket("armed", fill(null, null), DEFAULT_POLICY)).toEqual({ bucket: "armed", nudge: null })
-  })
-})
-
-describe("per-step context hook: hysteresis", () => {
-  test("pushes the band's fixed part on every in-band step and nothing below the band", async () => {
-    const model = uniqueModel()
-    const messages: Message[] = [stepAt(4200)]
-    const { surface } = fakeSurface({ messages, models: [model.info] })
-    const { deps } = fakeDeps({})
-    const sessionID = uniqueSession("hyst")
-
-    const armed = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, armed.event, deps)
-    expect(armed.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause]) // armed at 42%
-
-    messages[0] = stepAt(4500) // still in the pause band
-    const held = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, held.event, deps)
-    // Every in-band step re-pushes the same fixed part, one part this step.
-    expect(held.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
-
-    // A dip above the re-arm threshold is below the band: no push.
-    messages[0] = stepAt(2000) // 20%
-    const dip = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, dip.event, deps)
-    expect(dip.system).toHaveLength(0)
-
-    // The return to the band pushes the pause text again (one part this step).
-    messages[0] = stepAt(4200)
-    const back = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, back.event, deps)
-    expect(back.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
-
-    // Below the band it pushes nothing either.
-    messages[0] = stepAt(500) // 5%
-    const low = hookEvent(sessionID, model.ref)
-    await applyContextHook(surface, low.event, deps)
-    expect(low.system).toHaveLength(0)
-  })
-})
 
 describe("maxTokens clamp", () => {
   test("clampMaxTokens reserves the nudge cost, bounded by the floor and the caller's budget", () => {
@@ -804,88 +959,35 @@ describe("maxTokens clamp", () => {
     expect(clampMaxTokens(3000, 4000, 100)).toBe(3000) // a caller below the floor keeps its own value
     expect(clampMaxTokens(8000, 4000, 100)).toBeLessThanOrEqual(8000) // never above the caller's maxTokens
   })
-
-  test("the hook clamps the outgoing budget by the pushed nudge's cost", async () => {
-    const model = uniqueModel()
-    const messages: Message[] = [stepAt(4500)]
-    const { surface } = fakeSurface({ messages, models: [model.info] })
-    const { deps } = fakeDeps({})
-    const { event, system } = hookEvent(uniqueSession("clamp"), model.ref, "codebase-navigator", 8000)
-
-    await applyContextHook(surface, event, deps)
-    expect(system).toHaveLength(1)
-    const cost = Math.ceil(NUDGE_TEXT.pause.length / 4)
-    expect(event.options.maxTokens).toBe(clampMaxTokens(8000, 4000, cost))
-    expect(event.options.maxTokens).toBe(8000 - cost)
-    expect(event.options.maxTokens).toBeGreaterThanOrEqual(4000)
-    expect(event.options.maxTokens).toBeLessThanOrEqual(8000)
-
-    // A caller already below the floor keeps its own budget.
-    const low = uniqueModel()
-    const lowEvent = hookEvent(uniqueSession("clamp-low"), low.ref, "codebase-navigator", 3000)
-    await applyContextHook(fakeSurface({ messages: [stepAt(4500)], models: [low.info] }).surface, lowEvent.event, deps)
-    expect(lowEvent.system).toHaveLength(1)
-    expect(lowEvent.options.maxTokens).toBe(3000)
-  })
-
-  test("the hook leaves maxTokens untouched when no nudge is pushed", async () => {
-    // A fill below the pause threshold pushes nothing.
-    const calm = uniqueModel()
-    const calmEvent = hookEvent(uniqueSession("calm"), calm.ref, "codebase-navigator", 8000)
-    await applyContextHook(fakeSurface({ messages: [stepAt(3000)], models: [calm.info] }).surface, calmEvent.event, fakeDeps({}).deps)
-    expect(calmEvent.system).toHaveLength(0)
-    expect(calmEvent.options.maxTokens).toBe(8000)
-
-    // A second in-band step re-pushes the same fixed part and clamps again.
-    const model = uniqueModel()
-    const messages: Message[] = [stepAt(4500)]
-    const { surface } = fakeSurface({ messages, models: [model.info] })
-    const { deps } = fakeDeps({})
-    const first = hookEvent(uniqueSession("calm-band"), model.ref, "codebase-navigator", 8000)
-    await applyContextHook(surface, first.event, deps)
-    expect(first.system).toHaveLength(1)
-    const cost = Math.ceil(NUDGE_TEXT.pause.length / 4)
-    expect(first.options.maxTokens).toBe(8000 - cost)
-    messages[0] = stepAt(4700)
-    const second = hookEvent(first.event.sessionID, model.ref, "codebase-navigator", 8000)
-    await applyContextHook(surface, second.event, deps)
-    expect(second.system).toHaveLength(1)
-    expect(second.system[0].text).toBe(NUDGE_TEXT.pause)
-    expect(second.options.maxTokens).toBe(8000 - cost)
-  })
 })
 
 describe("policy action (fake resolution and config deps)", () => {
   test("every key resolves to its default", async () => {
     const { deps, calls } = fakeDeps({})
     const report = await contextPolicy(CONTEXT, "proj-x", deps)
-    expect(report).toEqual({
-      ...CONTEXT_POLICY_DEFAULTS,
-      agents: [...CONTEXT_POLICY_DEFAULTS.agents],
-      handover: { ...CONTEXT_POLICY_DEFAULTS.handover },
-      inert: false,
-      warnings: [],
-    })
+    const defaults = CONTEXT_POLICY_DEFAULTS
+    expect(report.lowerAtPercent).toBe(defaults.lowerAtPercent)
+    expect(report.pauseAtPercent).toBe(defaults.pauseAtPercent)
+    expect(report.hardAtPercent).toBe(defaults.hardAtPercent)
+    expect(report.hardMarginPercent).toBe(defaults.hardMarginPercent)
+    expect(report.floorTokens).toBe(defaults.floorTokens)
+    expect(report.basis).toBe("limit.context")
+    expect(report.agents).toEqual([...defaults.agents])
+    expect(report.handover.maxChars).toBe(defaults.handover.maxChars)
+    expect(report.inert).toBe(false)
+    expect(report.warnings).toEqual([])
     expect(calls.resolve).toEqual(["proj-x"])
     expect(calls.config).toEqual(["/fake/worktree"])
   })
 
   test("an overridden key reports the override beside the defaults", async () => {
-    const { deps } = fakeDeps({ pauseAtPercent: 35, enforce: "nudge" })
+    const { deps } = fakeDeps({ pauseAtPercent: 35 })
     const report = await contextPolicy(CONTEXT, "proj-x", deps)
     expect(report.pauseAtPercent).toBe(35)
-    expect(report.enforce).toBe("nudge")
     expect(report.hardAtPercent).toBe(60)
-    expect(report.rearmBelowPercent).toBe(10)
     expect(report.floorTokens).toBe(4000)
     expect(report.agents).toEqual(["codebase-navigator"])
-    expect(report.replaceMode).toBe("handover-plus-tail")
     expect(report.inert).toBe(false)
-  })
-
-  test("the replacement mode is handover-plus-tail by default and handover-only when declared", async () => {
-    expect((await contextPolicy(CONTEXT, "proj-x", fakeDeps({}).deps)).replaceMode).toBe("handover-plus-tail")
-    expect((await contextPolicy(CONTEXT, "proj-x", fakeDeps({ replaceMode: "handover-only" }).deps)).replaceMode).toBe("handover-only")
   })
 
   test("an inert policy surfaces its warnings and defaults", async () => {
@@ -1183,397 +1285,6 @@ describe("resume text from the recorded position", () => {
   })
 })
 
-// ---------------------------------------------------------------------------
-// Phase 4: the per-band idle watchdog, interrupt enforcement and the phase-4
-// safety floor. The watchdog, fill, bucket and pending maps are module-level, so
-// every case uses a fresh unique session id; the synthetic and interrupt calls
-// are fake-surface spies, so no live session runs.
-
-const INTERRUPT_POLICY = parseContextPolicy({ enforce: "interrupt" })
-const NUDGE_POLICY = parseContextPolicy({ enforce: "nudge" })
-const INERT_POLICY = parseContextPolicy(undefined, () => {})
-
-describe("watchdog per-band re-admission (library)", () => {
-  const POSITION = { task: "proj-x/plan.phase-04.task-3", agent: "agent.implementer" }
-  const PENDING = pendingHandover(HANDOVER_BODY, POSITION)
-  const FRESH = { band: null, done: false }
-
-  test("admission at the pause threshold records the gauge band", () => {
-    // Exactly the pause threshold (40%) at the token floor admits once.
-    expect(watchdogDecision(FRESH, fill(4000, 40), null, DEFAULT_POLICY)).toEqual({
-      action: "admit-write-handover",
-      admit: WATCHDOG_WRITE_HANDOVER,
-      state: { band: 40, done: false },
-    })
-    // The hard band admits the same fixed instruction, never a percentage.
-    expect(watchdogDecision(FRESH, fill(6500, 65), undefined, DEFAULT_POLICY)).toEqual({
-      action: "admit-write-handover",
-      admit: WATCHDOG_WRITE_HANDOVER,
-      state: { band: 65, done: false },
-    })
-  })
-
-  test("no second admission within the same band", () => {
-    expect(watchdogDecision({ band: 45, done: false }, fill(4500, 45), null, DEFAULT_POLICY)).toEqual({
-      action: "none",
-      admit: null,
-      state: { band: 45, done: false },
-    })
-  })
-
-  test("re-admission at the next one-percent band", () => {
-    expect(watchdogDecision({ band: 45, done: false }, fill(4600, 46), null, DEFAULT_POLICY)).toEqual({
-      action: "admit-write-handover",
-      admit: WATCHDOG_WRITE_HANDOVER,
-      state: { band: 46, done: false },
-    })
-  })
-
-  test("a multi-percent jump admits once, then the next band on a later visit", () => {
-    const jumped = watchdogDecision({ band: 45, done: false }, fill(5200, 52), null, DEFAULT_POLICY)
-    expect(jumped).toEqual({
-      action: "admit-write-handover",
-      admit: WATCHDOG_WRITE_HANDOVER,
-      state: { band: 52, done: false },
-    })
-    // The same visit's recorded band admits nothing again...
-    expect(watchdogDecision(jumped.state, fill(5200, 52), null, DEFAULT_POLICY)).toEqual({
-      action: "none",
-      admit: null,
-      state: { band: 52, done: false },
-    })
-    // ...and the next band re-admits.
-    expect(watchdogDecision(jumped.state, fill(5300, 53), null, DEFAULT_POLICY)).toEqual({
-      action: "admit-write-handover",
-      admit: WATCHDOG_WRITE_HANDOVER,
-      state: { band: 53, done: false },
-    })
-  })
-
-  test("a pending handover queues the checkpoint and resume once, marking it done", () => {
-    expect(watchdogDecision({ band: 45, done: false }, fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
-      action: "queue-checkpoint-and-resume",
-      admit: resumeText(POSITION),
-      state: { band: 45, done: true },
-    })
-    // A pending handover is honoured even before the band advances.
-    expect(watchdogDecision(FRESH, fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
-      action: "queue-checkpoint-and-resume",
-      admit: resumeText(POSITION),
-      state: { band: null, done: true },
-    })
-    // A completed state never acts again, with or without the handover.
-    expect(watchdogDecision({ band: 45, done: true }, fill(4500, 45), PENDING, DEFAULT_POLICY)).toEqual({
-      action: "none",
-      admit: null,
-      state: { band: 45, done: true },
-    })
-    expect(watchdogDecision({ band: 45, done: true }, fill(6500, 65), null, DEFAULT_POLICY)).toEqual({
-      action: "none",
-      admit: null,
-      state: { band: 45, done: true },
-    })
-  })
-
-  test("a below-pause fill resets the band, so re-crossing the threshold admits again", () => {
-    const reset = watchdogDecision({ band: 45, done: false }, fill(3000, 30), null, DEFAULT_POLICY)
-    expect(reset).toEqual({ action: "none", admit: null, state: { band: null, done: false } })
-    // Re-crossing at the same band it last admitted is admitted again after the reset.
-    expect(watchdogDecision(reset.state, fill(4500, 45), null, DEFAULT_POLICY)).toEqual({
-      action: "admit-write-handover",
-      admit: WATCHDOG_WRITE_HANDOVER,
-      state: { band: 45, done: false },
-    })
-  })
-
-  test("the floor gate: a known fill under floorTokens resets the band and admits nothing over pause", () => {
-    // 3900 used is under the default 4000 floor while its raw 45% is over the 40% pause.
-    const floored = watchdogDecision({ band: 45, done: false }, fill(3900, 45), null, DEFAULT_POLICY)
-    expect(floored).toEqual({ action: "none", admit: null, state: { band: null, done: false } })
-    // The ladder re-arms from the reset, not from a raw-percent gate.
-    expect(watchdogDecision(floored.state, fill(4100, 41), null, DEFAULT_POLICY)).toEqual({
-      action: "admit-write-handover",
-      admit: WATCHDOG_WRITE_HANDOVER,
-      state: { band: 41, done: false },
-    })
-  })
-
-  test("an unknown fill admits nothing and preserves the recorded band", () => {
-    for (const band of [null, 45]) {
-      expect(watchdogDecision({ band, done: false }, fill(null, null), null, DEFAULT_POLICY)).toEqual({
-        action: "none",
-        admit: null,
-        state: { band, done: false },
-      })
-    }
-  })
-
-  test("an inert policy or the nudge level admits nothing", () => {
-    expect(watchdogDecision(FRESH, fill(4500, 45), null, INERT_POLICY)).toEqual({ action: "none", admit: null, state: FRESH })
-    // `nudge` adds nothing beyond the phase-2 per-step nudge.
-    expect(watchdogDecision(FRESH, fill(4500, 45), null, NUDGE_POLICY)).toEqual({ action: "none", admit: null, state: FRESH })
-    expect(watchdogDecision({ band: 45, done: false }, fill(4500, 45), PENDING, NUDGE_POLICY)).toEqual({
-      action: "none",
-      admit: null,
-      state: { band: 45, done: false },
-    })
-  })
-
-  test("interrupt enforcement still re-instructs at the pause band", () => {
-    expect(watchdogDecision(FRESH, fill(4500, 45), null, INTERRUPT_POLICY)).toEqual({
-      action: "admit-write-handover",
-      admit: WATCHDOG_WRITE_HANDOVER,
-      state: { band: 45, done: false },
-    })
-  })
-
-  test("the fixed instruction carries no percentage", () => {
-    const admitted = watchdogDecision(FRESH, fill(4500, 45), null, DEFAULT_POLICY)
-    expect(admitted.admit).toBe(WATCHDOG_WRITE_HANDOVER)
-    expect(admitted.admit).not.toContain("%")
-    expect(admitted.admit).not.toContain("45")
-  })
-})
-
-describe("interrupt decision (library)", () => {
-  test("ENFORCEMENT_LEVELS is exactly nudge, watchdog, interrupt", () => {
-    expect([...ENFORCEMENT_LEVELS]).toEqual(["nudge", "watchdog", "interrupt"])
-    expect(ENFORCEMENT_LEVELS).toHaveLength(3)
-    expect(ENFORCEMENT_LEVELS).not.toContain("force")
-    expect(DEFAULT_ENFORCEMENT).toBe("watchdog")
-  })
-
-  test("resolveEnforcement maps each level and falls back to watchdog, never force", () => {
-    expect(resolveEnforcement("nudge")).toBe("nudge")
-    expect(resolveEnforcement("watchdog")).toBe("watchdog")
-    expect(resolveEnforcement("interrupt")).toBe("interrupt")
-    expect(resolveEnforcement("force")).toBe("watchdog")
-    expect(resolveEnforcement("INTERRUPT")).toBe("watchdog")
-    expect(resolveEnforcement(undefined)).toBe("watchdog")
-    expect(resolveEnforcement(null)).toBe("watchdog")
-    expect(resolveEnforcement(42)).toBe("watchdog")
-  })
-
-  test("shouldInterrupt is true only at/over hard under enforce interrupt", () => {
-    expect(shouldInterrupt(fill(6500, 65), INTERRUPT_POLICY)).toBe(true)
-    expect(shouldInterrupt(fill(6000, 60), INTERRUPT_POLICY)).toBe(true)
-    expect(shouldInterrupt(fill(10000, 100), INTERRUPT_POLICY)).toBe(true)
-    // Below the hard threshold, even when over pause.
-    expect(shouldInterrupt(fill(5900, 59), INTERRUPT_POLICY)).toBe(false)
-    expect(shouldInterrupt(fill(4500, 45), INTERRUPT_POLICY)).toBe(false)
-    // Any other enforcement level never interrupts.
-    expect(shouldInterrupt(fill(6500, 65), DEFAULT_POLICY)).toBe(false)
-    expect(shouldInterrupt(fill(6500, 65), NUDGE_POLICY)).toBe(false)
-    // An inert policy or an unknown fill never triggers.
-    expect(shouldInterrupt(fill(6500, 65), INERT_POLICY)).toBe(false)
-    expect(shouldInterrupt(fill(null, null), INTERRUPT_POLICY)).toBe(false)
-    expect(shouldInterrupt({ used: 6500, limit: null, percent: null }, INTERRUPT_POLICY)).toBe(false)
-  })
-})
-
-describe("experimental.idle watchdog hook (fake surface)", () => {
-  test("a first over-pause visit admits the write-handover instruction and never compacts", async () => {
-    const model = uniqueModel()
-    const { surface, calls, safety } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
-    const { deps } = fakeDeps({})
-    const sessionID = uniqueSession("idle-first")
-
-    await applyIdleHook(surface, { sessionID }, deps)
-    expect(calls.synthetic).toEqual([{ sessionID, text: WATCHDOG_WRITE_HANDOVER }])
-    expect(calls.compact).toHaveLength(0)
-    expect(calls.interrupt).toHaveLength(0)
-    expect(safety.wait).toBe(0)
-    expect(safety.permission).toBe(0)
-  })
-
-  test("a later visit with a pending handover compacts, then admits the resume once", async () => {
-    const model = uniqueModel()
-    const { surface, calls } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
-    const { deps } = fakeDeps({})
-    const sessionID = uniqueSession("idle-second")
-    const position = { task: "proj-x/plan.phase-04.task-3", agent: "agent.implementer" }
-
-    await applyIdleHook(surface, { sessionID }, deps)
-    expect(calls.synthetic).toEqual([{ sessionID, text: WATCHDOG_WRITE_HANDOVER }])
-    expect(calls.compact).toHaveLength(0)
-
-    // The handover action records the pending value (and queues its own phase-3
-    // steer compaction); clear the spies so the idle visit is measured alone.
-    expectReply(
-      await contextHandover(
-        surface,
-        { ...CONTEXT, sessionID },
-        "proj-x",
-        { body: HANDOVER_BODY, nextTask: position.task, nextAgent: position.agent },
-        deps,
-      ),
-    )
-    calls.compact.length = 0
-    calls.synthetic.length = 0
-    calls.sequence.length = 0
-
-    await applyIdleHook(surface, { sessionID }, deps)
-    expect(calls.compact).toEqual([{ sessionID, delivery: "steer" }])
-    expect(calls.synthetic).toEqual([{ sessionID, text: resumeText(position) }])
-    // Compact first: the checkpoint is promoted ahead of the resume prompt.
-    expect(calls.sequence).toEqual(["compact", "synthetic"])
-
-    // A third visit admits nothing and never compacts: the loop is bounded.
-    await applyIdleHook(surface, { sessionID }, deps)
-    expect(calls.compact).toHaveLength(1)
-    expect(calls.synthetic).toHaveLength(1)
-  })
-
-  test("a repeat visit in the same band admits no second instruction and never compacts", async () => {
-    const model = uniqueModel()
-    const { surface, calls } = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info] })
-    const { deps } = fakeDeps({})
-    const sessionID = uniqueSession("idle-no-handover")
-
-    await applyIdleHook(surface, { sessionID }, deps)
-    await applyIdleHook(surface, { sessionID }, deps)
-    expect(calls.synthetic).toHaveLength(1)
-    expect(calls.compact).toHaveLength(0)
-  })
-
-  test("a nudge policy, an unknown fill or a fill under pause admits nothing", async () => {
-    const nudgeModel = uniqueModel()
-    const nudge = fakeSurface({ messages: [stepAt(4500)], sessionModel: nudgeModel.ref, models: [nudgeModel.info] })
-    await applyIdleHook(nudge.surface, { sessionID: uniqueSession("idle-nudge") }, fakeDeps({ enforce: "nudge" }).deps)
-    expect(nudge.calls.synthetic).toHaveLength(0)
-    expect(nudge.calls.compact).toHaveLength(0)
-
-    const unknown = fakeSurface({})
-    await applyIdleHook(unknown.surface, { sessionID: uniqueSession("idle-unknown") }, fakeDeps({}).deps)
-    expect(unknown.calls.synthetic).toHaveLength(0)
-    expect(unknown.calls.compact).toHaveLength(0)
-
-    const calmModel = uniqueModel()
-    const calm = fakeSurface({ messages: [stepAt(3000)], sessionModel: calmModel.ref, models: [calmModel.info] })
-    await applyIdleHook(calm.surface, { sessionID: uniqueSession("idle-calm") }, fakeDeps({}).deps)
-    expect(calm.calls.synthetic).toHaveLength(0)
-    expect(calm.calls.compact).toHaveLength(0)
-  })
-
-  test("the floor gate: a below-floor fill with a raw percent over pause admits nothing", async () => {
-    // 3900 tokens is under the 4000 floor but 43% of a 9000-token window, over the 40% pause.
-    const model = { id: "floor-9000", providerID: "prov", limit: { context: 9000 } }
-    const floored = fakeSurface({ messages: [stepAt(3900)], sessionModel: { id: model.id, providerID: "prov" }, models: [model] })
-    await applyIdleHook(floored.surface, { sessionID: uniqueSession("idle-floor") }, fakeDeps({}).deps)
-    expect(floored.calls.synthetic).toHaveLength(0)
-    expect(floored.calls.compact).toHaveLength(0)
-  })
-
-  test("the idle hook skips a subagent and an out-of-scope agent", async () => {
-    const model = uniqueModel()
-    const subagent = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info], parentID: "parent-1" })
-    await applyIdleHook(subagent.surface, { sessionID: uniqueSession("idle-subagent") }, fakeDeps({}).deps)
-    expect(subagent.calls.context).toHaveLength(0) // returned before measuring
-    expect(subagent.calls.synthetic).toHaveLength(0)
-
-    const scopedModel = uniqueModel()
-    const scoped = fakeSurface({ messages: [stepAt(4500)], sessionModel: scopedModel.ref, models: [scopedModel.info], agent: "some-other-agent" })
-    await applyIdleHook(scoped.surface, { sessionID: uniqueSession("idle-scope") }, fakeDeps({}).deps)
-    expect(scoped.calls.synthetic).toHaveLength(0)
-    expect(scoped.safety.wait).toBe(0)
-    expect(scoped.safety.permission).toBe(0)
-  })
-
-  test("the idle hook never throws on a rejecting seam or an unknown reading", async () => {
-    const model = uniqueModel()
-    const contextFails = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info], contextFails: true })
-    await expect(applyIdleHook(contextFails.surface, { sessionID: uniqueSession("idle-reject-context") }, fakeDeps({}).deps)).resolves.toBeUndefined()
-    expect(contextFails.calls.synthetic).toHaveLength(0)
-
-    const listFails = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info], listFails: true })
-    await expect(applyIdleHook(listFails.surface, { sessionID: uniqueSession("idle-reject-list") }, fakeDeps({}).deps)).resolves.toBeUndefined()
-    expect(listFails.calls.synthetic).toHaveLength(0)
-
-    const getFails = fakeSurface({ messages: [stepAt(4500)], sessionModel: model.ref, models: [model.info], getFails: true })
-    await expect(applyIdleHook(getFails.surface, { sessionID: uniqueSession("idle-reject-get") }, fakeDeps({}).deps)).resolves.toBeUndefined()
-    expect(getFails.calls.synthetic).toHaveLength(0)
-    expect(getFails.safety.wait).toBe(0)
-    expect(getFails.safety.permission).toBe(0)
-  })
-})
-
-describe("context hook interrupt enforcement (fake surface)", () => {
-  test("at/over hard under enforce interrupt interrupts exactly once and still nudges", async () => {
-    const model = uniqueModel()
-    const { surface, calls, safety } = fakeSurface({ messages: [stepAt(6500)], models: [model.info] })
-    const sessionID = uniqueSession("interrupt-hard")
-    const { event, system } = hookEvent(sessionID, model.ref)
-
-    await applyContextHook(surface, event, fakeDeps({ enforce: "interrupt" }).deps)
-    expect(system.map((part) => part.text)).toEqual([NUDGE_TEXT.hard])
-    expect(calls.interrupt).toEqual([{ sessionID }])
-    expect(safety.wait).toBe(0)
-    expect(safety.permission).toBe(0)
-
-    // Exactly at the hard threshold, a fresh session also interrupts.
-    const atHardModel = uniqueModel()
-    const atHard = fakeSurface({ messages: [stepAt(6000)], models: [atHardModel.info] })
-    const atHardSession = uniqueSession("interrupt-at-hard")
-    await applyContextHook(atHard.surface, hookEvent(atHardSession, atHardModel.ref).event, fakeDeps({ enforce: "interrupt" }).deps)
-    expect(atHard.calls.interrupt).toEqual([{ sessionID: atHardSession }])
-  })
-
-  test("nudge and watchdog levels, a below-hard fill, an unknown fill or an inert policy never interrupt", async () => {
-    // `nudge`: the phase-2 per-step nudge still fires, but nothing interrupts.
-    const nudgeModel = uniqueModel()
-    const nudge = fakeSurface({ messages: [stepAt(6500)], models: [nudgeModel.info] })
-    const nudgeEvent = hookEvent(uniqueSession("interrupt-nudge"), nudgeModel.ref)
-    await applyContextHook(nudge.surface, nudgeEvent.event, fakeDeps({ enforce: "nudge" }).deps)
-    expect(nudge.calls.interrupt).toHaveLength(0)
-    expect(nudgeEvent.system.map((part) => part.text)).toEqual([NUDGE_TEXT.hard])
-
-    // The default watchdog level.
-    const watchdogModel = uniqueModel()
-    const watchdog = fakeSurface({ messages: [stepAt(6500)], models: [watchdogModel.info] })
-    await applyContextHook(watchdog.surface, hookEvent(uniqueSession("interrupt-watchdog"), watchdogModel.ref).event, fakeDeps({}).deps)
-    expect(watchdog.calls.interrupt).toHaveLength(0)
-
-    // Interrupt policy but only over pause, below hard.
-    const pauseModel = uniqueModel()
-    const pause = fakeSurface({ messages: [stepAt(4500)], models: [pauseModel.info] })
-    const pauseEvent = hookEvent(uniqueSession("interrupt-pause"), pauseModel.ref)
-    await applyContextHook(pause.surface, pauseEvent.event, fakeDeps({ enforce: "interrupt" }).deps)
-    expect(pause.calls.interrupt).toHaveLength(0)
-    expect(pauseEvent.system.map((part) => part.text)).toEqual([NUDGE_TEXT.pause])
-
-    // An unknown fill (no model) under interrupt.
-    const unknown = fakeSurface({ messages: [stepAt(6500)] })
-    await applyContextHook(unknown.surface, hookEvent(uniqueSession("interrupt-unknown"), {}).event, fakeDeps({ enforce: "interrupt" }).deps)
-    expect(unknown.calls.interrupt).toHaveLength(0)
-
-    // An inert policy: the malformed section leaves the watchdog defaults inert.
-    const inertModel = uniqueModel()
-    const inert = fakeSurface({ messages: [stepAt(6500)], models: [inertModel.info] })
-    const inertEvent = hookEvent(uniqueSession("interrupt-inert"), inertModel.ref)
-    await applyContextHook(inert.surface, inertEvent.event, fakeDeps({ enforce: "interrupt", pauseAtPercent: "40" }).deps)
-    expect(inert.calls.interrupt).toHaveLength(0)
-    expect(inertEvent.system).toHaveLength(0)
-  })
-
-  test("a rejecting session.context or model.list never throws and never interrupts", async () => {
-    const model = uniqueModel()
-    const contextFails = fakeSurface({ messages: [stepAt(6500)], models: [model.info], contextFails: true })
-    const contextEvent = hookEvent(uniqueSession("interrupt-reject-context"), model.ref)
-    await expect(
-      applyContextHook(contextFails.surface, contextEvent.event, fakeDeps({ enforce: "interrupt" }).deps),
-    ).resolves.toBeUndefined()
-    expect(contextEvent.system).toHaveLength(0)
-    expect(contextFails.calls.interrupt).toHaveLength(0)
-
-    const listFails = fakeSurface({ messages: [stepAt(6500)], models: [model.info], listFails: true })
-    const listEvent = hookEvent(uniqueSession("interrupt-reject-list"), model.ref)
-    await expect(applyContextHook(listFails.surface, listEvent.event, fakeDeps({ enforce: "interrupt" }).deps)).resolves.toBeUndefined()
-    expect(listFails.calls.interrupt).toHaveLength(0)
-    expect(listFails.safety.wait).toBe(0)
-    expect(listFails.safety.permission).toBe(0)
-  })
-})
-
 describe("phase-4 hook safety floor", () => {
   test("every hook swallows a fault and no hook awaits wait or calls permission.assert", async () => {
     const { surface, calls, safety } = fakeSurface({ messages: [stepAt(6500)], contextFails: true })
@@ -1590,5 +1301,258 @@ describe("phase-4 hook safety floor", () => {
     expect(calls.synthetic).toHaveLength(0)
     expect(safety.wait).toBe(0)
     expect(safety.permission).toBe(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Rewritten hooks: the `context` hook appends the fresh-fill advisory line to
+// the request's message tail on every request and enforces nothing; the
+// `experimental.idle` hook queues one steered compaction at or over hard only.
+
+describe("rewritten context hook: message-tail advisory", () => {
+  test("appends the band advisory to event.messages on every request, for each band, never touching event.system", async () => {
+    const cases: Array<{ total: number; section: unknown; line: string }> = [
+      // Overridden thresholds (lower 20 / pause 45 / hard 55 / floor 1000) put
+      // 44% in the lower band; the default policy's 30–39% band needs a fill
+      // above the 4000-token floor at a larger context window.
+      { total: 4400, section: { lowerAtPercent: 20, pauseAtPercent: 45, hardAtPercent: 55, floorTokens: 1000 }, line: ADVISORY_LOWER_TEXT },
+      { total: 5000, section: {}, line: ADVISORY_PAUSE_TEXT },
+      { total: 5500, section: {}, line: ADVISORY_HARD_MARGIN_TEXT },
+    ]
+    for (const { total, section, line } of cases) {
+      const model = uniqueModel()
+      const { surface } = fakeSurface({ messages: [stepAt(total)], models: [model.info] })
+      const { deps } = fakeDeps(section)
+      const { event, system } = hookEvent(uniqueSession("tail"), model.ref, "codebase-navigator", undefined, [])
+      const hostPart = { type: "text" as const, text: "host system prefix" }
+      system.push(hostPart)
+      const systemBefore = system.map((part) => ({ ...part }))
+
+      await applyContextHook(surface, event, deps)
+
+      expect(event.messages).toEqual([{ role: "system", content: [{ type: "text", text: line }] }])
+      expect(system).toHaveLength(1)
+      expect(system).toEqual(systemBefore)
+    }
+  })
+
+  test("two consecutive requests in the same band append byte-identical content with no stored band state", async () => {
+    const model = uniqueModel()
+    const sessionID = uniqueSession("same-band")
+    const { deps } = fakeDeps({})
+
+    const first = hookEvent(sessionID, model.ref, "codebase-navigator", undefined, [])
+    await applyContextHook(fakeSurface({ messages: [stepAt(4500)], models: [model.info] }).surface, first.event, deps)
+    const second = hookEvent(sessionID, model.ref, "codebase-navigator", undefined, [])
+    await applyContextHook(fakeSurface({ messages: [stepAt(4500)], models: [model.info] }).surface, second.event, deps)
+
+    expect(first.event.messages).toHaveLength(1)
+    expect(second.event.messages).toHaveLength(1)
+    const firstText = first.event.messages?.[0]?.content[0]?.text
+    const secondText = second.event.messages?.[0]?.content[0]?.text
+    expect(firstText).toBe(ADVISORY_PAUSE_TEXT)
+    expect(secondText).toBe(firstText)
+    expect(JSON.stringify(second.event.messages?.[0])).toBe(JSON.stringify(first.event.messages?.[0]))
+
+    // No stored band state: the next request in the same session maps its own
+    // fresh fill straight to the hard-margin line.
+    const third = hookEvent(sessionID, model.ref, "codebase-navigator", undefined, [])
+    await applyContextHook(fakeSurface({ messages: [stepAt(5500)], models: [model.info] }).surface, third.event, deps)
+    expect(third.event.messages?.[0]?.content[0]?.text).toBe(ADVISORY_HARD_MARGIN_TEXT)
+  })
+
+  test("appends nothing below lowerAtPercent, below floorTokens, on an unknown reading, on an inert policy or without a message tail", async () => {
+    // Below the lower threshold: override lower 20, fill 19%.
+    {
+      const model = uniqueModel()
+      const { surface } = fakeSurface({ messages: [stepAt(1900)], models: [model.info] })
+      const { deps } = fakeDeps({ lowerAtPercent: 20, pauseAtPercent: 45, hardAtPercent: 55, floorTokens: 1000 })
+      const { event } = hookEvent(uniqueSession("below-lower"), model.ref, "codebase-navigator", undefined, [])
+      await applyContextHook(surface, event, deps)
+      expect(event.messages).toEqual([])
+    }
+    // Below the token floor: default floor 4000, 3999 tokens at 40%.
+    {
+      const model = uniqueModel()
+      const { surface } = fakeSurface({ messages: [stepAt(3999)], models: [model.info] })
+      const { deps } = fakeDeps({})
+      const { event } = hookEvent(uniqueSession("below-floor"), model.ref, "codebase-navigator", undefined, [])
+      await applyContextHook(surface, event, deps)
+      expect(event.messages).toEqual([])
+    }
+    // Unknown reading: no model, and a resolved model with partial usage.
+    {
+      const { surface } = fakeSurface({ messages: [stepAt(4500)] })
+      const { deps } = fakeDeps({})
+      const { event } = hookEvent(uniqueSession("unknown-tail"), {}, "codebase-navigator", undefined, [])
+      await applyContextHook(surface, event, deps)
+      expect(event.messages).toEqual([])
+
+      const model = uniqueModel()
+      const partial: Message[] = [{ id: "u", type: "user" }, { id: "a", type: "assistant", model: model.ref, tokens: { input: 4500 } }]
+      const partialSurface = fakeSurface({ messages: partial, models: [model.info] })
+      const partialEvent = hookEvent(uniqueSession("unknown-partial"), model.ref, "codebase-navigator", undefined, [])
+      await applyContextHook(partialSurface.surface, partialEvent.event, deps)
+      expect(partialEvent.event.messages).toEqual([])
+    }
+    // Inert policy: absent and malformed sections.
+    for (const section of [undefined, { pauseAtPercent: "40" }]) {
+      const model = uniqueModel()
+      const { surface } = fakeSurface({ messages: [stepAt(5500)], models: [model.info] })
+      const { deps } = fakeDeps(section)
+      const { event } = hookEvent(uniqueSession("inert-tail"), model.ref, "codebase-navigator", undefined, [])
+      await applyContextHook(surface, event, deps)
+      expect(event.messages).toEqual([])
+    }
+    // Absent message tail: a legal pause-band fill appends nothing and resolves.
+    {
+      const model = uniqueModel()
+      const { surface } = fakeSurface({ messages: [stepAt(5000)], models: [model.info] })
+      const { deps } = fakeDeps({})
+      const { event, system } = hookEvent(uniqueSession("no-tail"), model.ref)
+      await expect(applyContextHook(surface, event, deps)).resolves.toBeUndefined()
+      expect("messages" in event).toBe(false)
+      expect(system).toEqual([])
+    }
+  })
+
+  test("never compacts, interrupts or injects synthetic input at any fill, including above hard", async () => {
+    for (const total of [4500, 5000, 5500, 6000, 6500, 10000]) {
+      const model = uniqueModel()
+      const { surface, calls, safety } = fakeSurface({ messages: [stepAt(total)], models: [model.info] })
+      const { deps } = fakeDeps({})
+      const { event, system } = hookEvent(uniqueSession("no-enforce"), model.ref, "codebase-navigator", undefined, [])
+      await applyContextHook(surface, event, deps)
+      expect(event.messages).toHaveLength(1)
+      expect(calls.compact).toEqual([])
+      expect(calls.interrupt).toEqual([])
+      expect(calls.synthetic).toEqual([])
+      expect(safety.wait).toBe(0)
+      expect(safety.permission).toBe(0)
+      expect(system).toEqual([])
+    }
+  })
+})
+
+describe("rewritten idle hook: steered compaction hard stop", () => {
+  test("queues a steered compaction at or over hardAtPercent", async () => {
+    for (const total of [6000, 6500, 10000]) {
+      const model = uniqueModel()
+      const sessionID = uniqueSession("idle-hard")
+      const { surface, calls } = fakeSurface({ messages: [stepAt(total)], models: [model.info], sessionModel: model.ref })
+      const { deps } = fakeDeps({})
+      await applyIdleHook(surface, { sessionID }, deps)
+      expect(calls.compact).toEqual([{ sessionID, delivery: "steer" }])
+      expect(calls.interrupt).toEqual([])
+      expect(calls.synthetic).toEqual([])
+    }
+  })
+
+  test("queues no compaction below hardAtPercent", async () => {
+    for (const total of [4500, 5000, 5500, 5900]) {
+      const model = uniqueModel()
+      const sessionID = uniqueSession("idle-below-hard")
+      const { surface, calls } = fakeSurface({ messages: [stepAt(total)], models: [model.info], sessionModel: model.ref })
+      const { deps } = fakeDeps({})
+      await applyIdleHook(surface, { sessionID }, deps)
+      expect(calls.compact).toEqual([])
+    }
+  })
+
+  test("queues no compaction on an unknown fill", async () => {
+    // No model anywhere: the reading is unknown.
+    const sessionID = uniqueSession("idle-unknown")
+    const { surface, calls } = fakeSurface({ messages: [stepAt(4500)] })
+    await applyIdleHook(surface, { sessionID }, fakeDeps({}).deps)
+    expect(calls.compact).toEqual([])
+
+    // A resolved model with partial usage is unknown, never zero.
+    const model = uniqueModel()
+    const partial: Message[] = [{ id: "u", type: "user" }, { id: "a", type: "assistant", model: model.ref, tokens: { input: 4500 } }]
+    const partialSurface = fakeSurface({ messages: partial, models: [model.info], sessionModel: model.ref })
+    await applyIdleHook(partialSurface.surface, { sessionID: uniqueSession("idle-partial") }, fakeDeps({}).deps)
+    expect(partialSurface.calls.compact).toEqual([])
+  })
+
+  test("queues no compaction on an inert policy", async () => {
+    for (const section of [undefined, { pauseAtPercent: "40" }]) {
+      const model = uniqueModel()
+      const sessionID = uniqueSession("idle-inert")
+      const { surface, calls } = fakeSurface({ messages: [stepAt(6500)], models: [model.info], sessionModel: model.ref })
+      const { deps } = fakeDeps(section)
+      await applyIdleHook(surface, { sessionID }, deps)
+      expect(calls.compact).toEqual([])
+    }
+  })
+
+  test("queues no compaction for a subagent session or an out-of-scope agent", async () => {
+    const subagentModel = uniqueModel()
+    const subagentSession = uniqueSession("idle-subagent")
+    const subagent = fakeSurface({
+      messages: [stepAt(6500)],
+      models: [subagentModel.info],
+      sessionModel: subagentModel.ref,
+      parentID: "parent-1",
+    })
+    await applyIdleHook(subagent.surface, { sessionID: subagentSession }, fakeDeps({}).deps)
+    expect(subagent.calls.compact).toEqual([])
+    expect(subagent.calls.context).toEqual([])
+
+    const scopedModel = uniqueModel()
+    const scopedSession = uniqueSession("idle-scope")
+    const scoped = fakeSurface({
+      messages: [stepAt(6500)],
+      models: [scopedModel.info],
+      sessionModel: scopedModel.ref,
+      agent: "some-other-agent",
+    })
+    await applyIdleHook(scoped.surface, { sessionID: scopedSession }, fakeDeps({}).deps)
+    expect(scoped.calls.compact).toEqual([])
+    expect(scoped.calls.context).toEqual([])
+  })
+
+  test("a faulty seam never throws out of the idle hook", async () => {
+    const faultOptions: FakeSurfaceOptions[] = [{ getFails: true }, { contextFails: true }, { listFails: true }]
+    for (const options of faultOptions) {
+      const model = uniqueModel()
+      const sessionID = uniqueSession("idle-fault")
+      const { surface, calls } = fakeSurface({
+        messages: [stepAt(6500)],
+        models: [model.info],
+        sessionModel: model.ref,
+        ...options,
+      })
+      const { deps } = fakeDeps({})
+      await expect(applyIdleHook(surface, { sessionID }, deps)).resolves.toBeUndefined()
+      expect(calls.compact).toEqual([])
+    }
+
+    // The config seam rejects.
+    {
+      const model = uniqueModel()
+      const sessionID = uniqueSession("idle-config-fault")
+      const { surface, calls } = fakeSurface({ messages: [stepAt(6500)], models: [model.info], sessionModel: model.ref })
+      const { deps } = fakeDeps({})
+      const failingDeps: ContextDeps = {
+        ...deps,
+        async readConfig() {
+          throw new Error("readConfig failed")
+        },
+      }
+      await expect(applyIdleHook(surface, { sessionID }, failingDeps)).resolves.toBeUndefined()
+      expect(calls.compact).toEqual([])
+    }
+
+    // The compaction seam itself rejects: swallowed at the final await.
+    {
+      const model = uniqueModel()
+      const sessionID = uniqueSession("idle-compact-fault")
+      const { surface } = fakeSurface({ messages: [stepAt(6500)], models: [model.info], sessionModel: model.ref })
+      surface.session.compact = async () => {
+        throw new Error("compact failed")
+      }
+      const { deps } = fakeDeps({})
+      await expect(applyIdleHook(surface, { sessionID }, deps)).resolves.toBeUndefined()
+    }
   })
 })

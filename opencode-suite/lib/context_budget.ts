@@ -6,36 +6,8 @@
 // library with no live session. It performs no I/O — the caller supplies the
 // parsed `apg/config.json` section, the session's messages and the model info.
 
-/** The enforcement level a parsed policy resolves to. */
-export type Enforcement = "nudge" | "watchdog" | "interrupt"
-
-/**
- * The enforcement levels, in escalation order. The design's `force` level is
- * deliberately absent: it is never parsed, resolved or switched on.
- */
-export const ENFORCEMENT_LEVELS = ["nudge", "watchdog", "interrupt"] as const satisfies readonly Enforcement[]
-
-/** The default enforcement: the stable nudge plus the idle watchdog. */
-export const DEFAULT_ENFORCEMENT: Enforcement = "watchdog"
-
-/** The replacement shape a parsed policy declares for a checkpoint. */
-export type ReplaceMode = "handover-plus-tail" | "handover-only"
-
 /** The guard's reading of a measured fill against the policy thresholds. */
 export type ContextState = "unknown" | "ok" | "over-pause" | "over-hard"
-
-/** The threshold band a nudge belongs to; each band has one fixed wording. */
-export type NudgeBand = "pause" | "hard"
-
-/** The guard's latch across steps: `armed` and `paused` hold until re-arm. */
-export type FillBucket = "fresh" | "armed" | "paused"
-
-/** One step's hysteresis outcome: the latch and the band to nudge this step. */
-export interface BucketDecision {
-  bucket: FillBucket
-  /** The band whose fixed wording to push this step, or null for none. */
-  nudge: NudgeBand | null
-}
 
 /** The five token buckets of one assistant step. */
 export interface TokenUsageLike {
@@ -72,19 +44,17 @@ export interface FillReading {
 /** The handover configuration a policy resolves to. */
 export interface HandoverPolicy {
   maxChars: number
-  scratch: boolean
 }
 
 /** A parsed context policy with every key resolved to its effective value. */
 export interface ContextPolicy {
+  lowerAtPercent: number
   pauseAtPercent: number
   hardAtPercent: number
-  rearmBelowPercent: number
+  hardMarginPercent: number
   floorTokens: number
   basis: "limit.context"
-  enforce: Enforcement
   agents: readonly string[]
-  replaceMode: ReplaceMode
   handover: HandoverPolicy
   /** True when the section is absent or malformed, so the guard must not act. */
   inert: boolean
@@ -101,15 +71,14 @@ export interface HandoverSize {
 
 /** The JSON-serialisable effective policy a `policy` read returns. */
 export interface EffectivePolicyReport {
+  lowerAtPercent: number
   pauseAtPercent: number
   hardAtPercent: number
-  rearmBelowPercent: number
+  hardMarginPercent: number
   floorTokens: number
   basis: "limit.context"
-  enforce: Enforcement
   agents: string[]
-  replaceMode: ReplaceMode
-  handover: HandoverPolicy
+  handover: Pick<HandoverPolicy, "maxChars">
   /** True when the section was absent or malformed, so the defaults are inert. */
   inert: boolean
   /** The loud warning(s) an inert parse emitted; empty for a valid section. */
@@ -144,68 +113,32 @@ export interface PendingHandover {
   position: HandoverPosition
 }
 
-/**
- * The idle watchdog's per-session state. `band` records the integer gauge
- * percent of the last admitted write-handover instruction (null before any
- * admission, and again after a below-threshold reset), so the instruction
- * re-admits at the pause threshold and each new one-percent band above the last
- * admission. `done` marks the one checkpoint-and-resume pair as already admitted.
- */
-export interface WatchdogState {
-  /** The integer gauge percent of the last admission, or null before any (and after a reset). */
-  band: number | null
-  /** True once the checkpoint-and-resume pair has been admitted for this session. */
-  done: boolean
-}
-
-/** One idle-visit outcome: nothing, the handover instruction, or the checkpoint-plus-resume pair. */
-export type WatchdogAction = "none" | "admit-write-handover" | "queue-checkpoint-and-resume"
-
-/** The idle watchdog's decision for one visit, with the text to admit and the next state. */
-export interface WatchdogDecision {
-  action: WatchdogAction
-  /** The synthetic input to admit, or null when the visit admits nothing. */
-  admit: string | null
-  /** The state the next visit starts from. */
-  state: WatchdogState
-}
-
 /** Every default a missing `context` key takes. */
 export const CONTEXT_POLICY_DEFAULTS = {
+  lowerAtPercent: 30,
   pauseAtPercent: 40,
   hardAtPercent: 60,
-  rearmBelowPercent: 10,
+  hardMarginPercent: 5,
   floorTokens: 4000,
   basis: "limit.context",
-  enforce: "watchdog",
   agents: ["codebase-navigator"],
-  replaceMode: "handover-plus-tail",
-  handover: { maxChars: 6000, scratch: true },
+  handover: { maxChars: 6000 },
 } as const
 
 /** A fill with no known component. */
 export const UNKNOWN_FILL: FillReading = { used: null, limit: null, percent: null }
 
 /**
- * The stable nudge wording, one constant per band. Neither string carries the
- * live percentage or any per-step number: `system` is the request prefix, so a
- * changing nudge would invalidate provider prompt-cache reuse. The text is
- * byte-identical across the steps of one band and differs across bands.
+ * The fixed per-band advisory lines. Each is a constant string — no live
+ * percentage and no band ordinal — so the appended bytes are identical across
+ * steps within one band.
  */
-export const NUDGE_TEXT: Readonly<Record<NudgeBand, string>> = {
-  pause:
-    "Context budget: past the pause threshold — finish the current task at its next boundary, then write the handover before dispatching the next task.",
-  hard: "Context budget: past the hard threshold — write the handover now and continue only after the checkpoint.",
-}
-
-/**
- * The fixed instruction the idle watchdog admits at the pause threshold and each
- * new one-percent band above the last admission (fill over threshold, no pending
- * handover). Stable wording, like the nudge, and it names the tool action rather
- * than carrying the percentage.
- */
-export const WATCHDOG_WRITE_HANDOVER =
-  "Context budget: the session is stopping over the pause threshold without a handover — write the handover now with the apg_context handover action, then continue."
+export const ADVISORY_LOWER_TEXT =
+  "Context budget advisory: write the handover at a green phase review or the project merge, whichever is sooner."
+export const ADVISORY_PAUSE_TEXT =
+  "Context budget advisory: begin task-end handover — finish the current task, then write the handover before dispatching the next task."
+export const ADVISORY_HARD_MARGIN_TEXT =
+  "Context budget warning: forced compaction at the hard threshold — write the handover after the next task."
 
 /** Sums the five token buckets, or `null` when any bucket is not a finite number. */
 export function totalTokens(tokens: TokenUsageLike | null | undefined): number | null {
@@ -274,24 +207,15 @@ export function parseContextPolicy(section: unknown, warn: (message: string) => 
   const problems: string[] = []
   const defaults = CONTEXT_POLICY_DEFAULTS
 
+  const lowerAtPercent = readPercent(section, "lowerAtPercent", defaults.lowerAtPercent, problems)
   const pauseAtPercent = readPercent(section, "pauseAtPercent", defaults.pauseAtPercent, problems)
   const hardAtPercent = readPercent(section, "hardAtPercent", defaults.hardAtPercent, problems)
-  const rearmBelowPercent = readPercent(section, "rearmBelowPercent", defaults.rearmBelowPercent, problems)
+  const hardMarginPercent = readPercent(section, "hardMarginPercent", defaults.hardMarginPercent, problems)
   const floorTokens = readNumber(section, "floorTokens", defaults.floorTokens, "zero or more", (value) => value >= 0, problems)
 
   const basis = section.basis
   if (basis !== undefined && basis !== "limit.context") {
     problems.push('`basis` must be "limit.context"')
-  }
-
-  const enforce = section.enforce
-  if (enforce !== undefined && enforce !== "nudge" && enforce !== "watchdog" && enforce !== "interrupt") {
-    problems.push('`enforce` must be "nudge", "watchdog" or "interrupt"')
-  }
-
-  const replaceMode = section.replaceMode
-  if (replaceMode !== undefined && replaceMode !== "handover-plus-tail" && replaceMode !== "handover-only") {
-    problems.push('`replaceMode` must be "handover-plus-tail" or "handover-only"')
   }
 
   const agents = section.agents
@@ -307,36 +231,30 @@ export function parseContextPolicy(section: unknown, warn: (message: string) => 
     } else {
       handover = {
         maxChars: readNumber(handoverValue, "maxChars", defaults.handover.maxChars, "positive", (value) => value > 0, problems, "handover.maxChars"),
-        scratch: readBoolean(handoverValue, "scratch", defaults.handover.scratch, problems),
       }
     }
   }
 
+  if (lowerAtPercent >= pauseAtPercent) problems.push("`lowerAtPercent` must be below `pauseAtPercent`")
   if (hardAtPercent < pauseAtPercent) problems.push("`hardAtPercent` must be at least `pauseAtPercent`")
-  if (rearmBelowPercent >= pauseAtPercent) problems.push("`rearmBelowPercent` must be below `pauseAtPercent`")
+  if (hardAtPercent > 60) problems.push("`hardAtPercent` must be at most 60")
 
   if (problems.length > 0) {
     return inertPolicy(`malformed \`context\` section (${problems.join("; ")})`, warn)
   }
 
   return {
+    lowerAtPercent,
     pauseAtPercent,
     hardAtPercent,
-    rearmBelowPercent,
+    hardMarginPercent,
     floorTokens,
     basis: "limit.context",
-    enforce: resolveEnforcement(enforce),
     agents: agents === undefined ? [...defaults.agents] : [...(agents as string[])],
-    replaceMode: replaceMode === undefined ? defaults.replaceMode : (replaceMode as ReplaceMode),
     handover,
     inert: false,
     warnings: [],
   }
-}
-
-/** Resolves a raw or parsed value to one of the three levels; anything else takes the watchdog default. */
-export function resolveEnforcement(value: unknown): Enforcement {
-  return value === "nudge" || value === "watchdog" || value === "interrupt" ? value : DEFAULT_ENFORCEMENT
 }
 
 /** Builds the inert policy: defaults in force, one loud warning emitted. */
@@ -361,11 +279,6 @@ export function contextState(fill: FillReading, policy: ContextPolicy): ContextS
   return "ok"
 }
 
-/** True only when the fill re-arms: below the re-arm threshold, never on unknown. */
-export function belowRearm(fill: FillReading, policy: ContextPolicy): boolean {
-  return fill.percent !== null && fill.percent < policy.rearmBelowPercent
-}
-
 /** Measures a handover body against the policy's character cap. */
 export function measureHandover(body: string, policy: ContextPolicy): HandoverSize {
   const chars = body.length
@@ -374,21 +287,17 @@ export function measureHandover(body: string, policy: ContextPolicy): HandoverSi
 }
 
 /**
- * Advances the guard's hysteresis latch one step. A fill at/over the pause
- * threshold arms a fresh latch (`armed`), the hard threshold escalates it
- * (`paused`), and a paused latch stays paused across the band; only a fill
- * below the re-arm threshold returns to `fresh`. A transient dip above re-arm
- * holds the latch, and an unknown reading (or one under the token floor) never
- * arms. The returned `nudge` is the band whose fixed text to push this step
- * (null for none), keyed to the current fill so a band's prefix is stable.
+ * Maps a fresh fill reading to the fixed advisory line for its band, reading
+ * every boundary from the passed policy and holding no band state.
  */
-export function nextBucket(previous: FillBucket, fill: FillReading, policy: ContextPolicy): BucketDecision {
-  const state = contextState(fill, policy)
-  if (state === "unknown") return { bucket: previous, nudge: null }
-  if (belowRearm(fill, policy)) return { bucket: "fresh", nudge: null }
-  if (state === "ok") return { bucket: previous, nudge: null }
-  const bucket: FillBucket = state === "over-hard" || previous === "paused" ? "paused" : "armed"
-  return { bucket, nudge: state === "over-hard" ? "hard" : "pause" }
+export function advisoryLine(fill: FillReading, policy: ContextPolicy): string | null {
+  if (!knownFill(fill)) return null
+  const { used, percent } = fill
+  if (used < policy.floorTokens) return null
+  if (percent < policy.lowerAtPercent) return null
+  if (percent < policy.pauseAtPercent) return ADVISORY_LOWER_TEXT
+  if (percent < policy.hardAtPercent - policy.hardMarginPercent) return ADVISORY_PAUSE_TEXT
+  return ADVISORY_HARD_MARGIN_TEXT
 }
 
 /**
@@ -406,15 +315,14 @@ export function clampMaxTokens(maxTokens: number, floorTokens: number, nudgeToke
 /** The effective-policy report a `policy` read returns: every key resolved, inert flag and warnings included. */
 export function effectivePolicyReport(policy: ContextPolicy): EffectivePolicyReport {
   return {
+    lowerAtPercent: policy.lowerAtPercent,
     pauseAtPercent: policy.pauseAtPercent,
     hardAtPercent: policy.hardAtPercent,
-    rearmBelowPercent: policy.rearmBelowPercent,
+    hardMarginPercent: policy.hardMarginPercent,
     floorTokens: policy.floorTokens,
     basis: policy.basis,
-    enforce: policy.enforce,
     agents: [...policy.agents],
-    replaceMode: policy.replaceMode,
-    handover: { ...policy.handover },
+    handover: { maxChars: policy.handover.maxChars },
     inert: policy.inert,
     warnings: [...policy.warnings],
   }
@@ -459,53 +367,6 @@ export function pendingHandover(body: string, position?: HandoverPosition): Pend
   return { body, position: { ...position } }
 }
 
-/**
- * The idle watchdog's per-band decision. A pending handover over the threshold
- * queues the checkpoint and admits the resume text once, marking the state done;
- * the hook queues the checkpoint itself. Without a handover, a fill at/over the
- * pause threshold admits the fixed write-handover instruction when the integer
- * gauge percent is at least one band above the last admission (or no band is
- * recorded yet), recording the new band — at most one admission per visit, so a
- * multi-percent jump admits once and the next band re-admits later. An unknown
- * fill admits nothing and preserves the band; a known fill below the threshold
- * (including one under the token floor even when its raw percent is over pause)
- * admits nothing and resets the band, so re-crossing the threshold re-admits. An
- * inert policy, `enforce: "nudge"` or a completed state admits nothing.
- */
-export function watchdogDecision(
-  state: WatchdogState,
-  fill: FillReading,
-  handover: PendingHandover | null | undefined,
-  policy: ContextPolicy,
-): WatchdogDecision {
-  if (state.done || policy.inert || policy.enforce === "nudge") return { action: "none", admit: null, state }
-  if (!knownFill(fill)) return { action: "none", admit: null, state }
-  const level = contextState(fill, policy)
-  if (level !== "over-pause" && level !== "over-hard") {
-    // A fill below the threshold re-arms the ladder, keeping the completed marker.
-    return { action: "none", admit: null, state: { band: null, done: state.done } }
-  }
-  if (handover) {
-    return { action: "queue-checkpoint-and-resume", admit: resumeText(handover.position), state: { band: state.band, done: true } }
-  }
-  const band = Math.round(fill.percent)
-  if (state.band === null || band > state.band) {
-    return { action: "admit-write-handover", admit: WATCHDOG_WRITE_HANDOVER, state: { band, done: state.done } }
-  }
-  return { action: "none", admit: null, state }
-}
-
-/**
- * True only when enforcement is `interrupt` and the known fill is at/over the
- * hard threshold. Unknown fills and inert policies never trigger; an interrupt
- * at another level is left to the nudge/watchdog path.
- */
-export function shouldInterrupt(fill: FillReading, policy: ContextPolicy): boolean {
-  if (policy.inert || policy.enforce !== "interrupt") return false
-  if (!knownFill(fill)) return false
-  return contextState(fill, policy) === "over-hard"
-}
-
 /** True for a plain JSON object, never an array or null. */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -542,14 +403,5 @@ function readNumber(
   if (value === undefined) return fallback
   if (typeof value === "number" && Number.isFinite(value) && valid(value)) return value
   problems.push(`\`${label}\` must be ${expectation}`)
-  return fallback
-}
-
-/** Reads a boolean, recording a problem for a present bad value. */
-function readBoolean(section: Record<string, unknown>, key: string, fallback: boolean, problems: string[]): boolean {
-  const value = section[key]
-  if (value === undefined) return fallback
-  if (typeof value === "boolean") return value
-  problems.push(`\`handover.${key}\` must be a boolean`)
   return fallback
 }

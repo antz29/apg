@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "navigator-prose-line-budget",
-  "body": "The navigator's migration-agent roster purpose is restated in long prose lines rather than wrapped, and its can-list bullet carries the phone-notify clause inline, to hold each addition within a zero-line body-budget delta; upgrade the layout if the navigator body cap rises or either prose site is next edited.",
+  "body": "The navigator's migration-agent roster purpose and the phone-notify clause in its can-list read as long unwrapped lines, a compression once used to keep additions within a zero-line body-budget delta. That delta no longer binds: the template's cap is re-pinned whenever the body grows, so keep the file's existing line shape and re-measure the body, the cap and the sixteen-cap corpus sum in the same commit as any growth edit.",
   "properties": {},
   "out": [
     {

@@ -532,16 +532,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.context-budget-watchdog-readmission",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
-      "target": "requirements.requirement.context-budget-watchdog-band-reset",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.backlog-doing-is-project-occupancy",
       "properties": {}
     },
@@ -703,6 +693,21 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.first-task-start-requires-the-plan-boundary-review",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-per-request-advisory",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-advisory-bands",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-hard-margin-warning",
       "properties": {}
     }
   ],

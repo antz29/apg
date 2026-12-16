@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "context-fill",
-  "body": "A context reading's three numbers — used tokens, context limit and derived percentage — with the guard's over-pause, over-hard and unknown states derived from them.",
+  "body": "A context reading's three numbers — used tokens, context limit and derived percentage — with the guard's advisory band and hard-stop state derived from them.",
   "properties": {},
   "out": [],
   "in": [
