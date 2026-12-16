@@ -68,6 +68,7 @@ permissions:
   - { action: apg_uses, resource: "*", effect: allow }
   - { action: apg_unresolved, resource: "*", effect: allow }
   - { action: apg_hunk, resource: "*", effect: allow }
+  - { action: apg_spec_lint, resource: "*", effect: allow }
   - { action: apg_plan, resource: "*", effect: allow }
   - { action: apg_plan_tasks, resource: "*", effect: allow }
   - { action: apg_plan_phases, resource: "*", effect: allow }
@@ -131,7 +132,7 @@ git trick to reach a denied path or verb).
   code suite (`apg_query`, `apg_find_symbol`, `apg_modules`,
   `apg_module_files`, `apg_module_structs`, `apg_file_units`, `apg_file_path`,
   `apg_methods`, `apg_struct`, `apg_callers`, `apg_callees`, `apg_uses`,
-  `apg_unresolved`, `apg_hunk`), the plan read tools (`apg_plan`,
+  `apg_unresolved`, `apg_hunk`, `apg_spec_lint`), the plan read tools (`apg_plan`,
   `apg_plan_tasks`, `apg_plan_phases`), and the **read-only** `apg_review`.
   You never read the durable spec node files or the transient plan/feedback
   files directly.
@@ -213,8 +214,8 @@ Exactly one command runs per shell call: no allowed pattern contains `&&`,
    bottles, report it; do not retag.
 
 Afterwards, report to the coordinator that the regenerate-after-RELEASE
-follow-up is due: install the released binary, run `apg init`, restart opencode,
-then run agent-builder on main.
+follow-up is due: install the released binary, run `apg upgrade` on the main
+checkout, restart opencode, then run agent-builder on main.
 
 ## Feedback (coordinator-mediated)
 

@@ -127,11 +127,12 @@ permissions:
   - { action: apg_uses, resource: "*", effect: allow }
   - { action: apg_unresolved, resource: "*", effect: allow }
   - { action: apg_hunk, resource: "*", effect: allow }
+  - { action: apg_spec_lint, resource: "*", effect: allow }
   - { action: apg_plan, resource: "*", effect: allow }
   - { action: apg_plan_tasks, resource: "*", effect: allow }
   - { action: apg_plan_phases, resource: "*", effect: allow }
+  - { action: apg_plan_start, resource: "*", effect: allow }
   - { action: apg_plan_done, resource: "*", effect: allow }
-  - { action: apg_plan_undone, resource: "*", effect: allow }
   - { action: apg_review, resource: "*", effect: allow }
   - { action: todowrite, resource: "*", effect: allow }
 ---
@@ -230,8 +231,9 @@ Solve the whole problem with the **least new code**. The level is fixed at
   code suite (`apg_query`, `apg_find_symbol`, `apg_modules`, `apg_module_files`,
   `apg_module_structs`, `apg_file_units`, `apg_file_path`, `apg_methods`,
   `apg_struct`, `apg_callers`, `apg_callees`, `apg_uses`, `apg_unresolved`,
-  `apg_hunk`); the plan tools `apg_plan`, `apg_plan_tasks`, `apg_plan_phases`,
-  `apg_plan_done`, `apg_plan_undone`; and the **read-only** `apg_review`.
+  `apg_hunk`, `apg_spec_lint`); the plan tools `apg_plan`, `apg_plan_tasks`,
+  `apg_plan_phases`, `apg_plan_start`, `apg_plan_done`; and the **read-only**
+  `apg_review`.
 - The durable spec node files and the transient plan/feedback files are **never
   read directly**; the graph-state paths are denied to `read`/`glob`/`grep`.
 - You write only your crate (worktree-rooted). You never author spec/plan/
@@ -269,9 +271,10 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 - A change-set is a **project** = branch + worktree; you operate with cwd inside
   the printed worktree (`<main>/apg/.worktrees/<name>`). Your grants are
   worktree-rooted; the main checkout is denied.
-- Durable spec mutations are the spec-writer's, not yours — each durable write
-  takes the blocking worktree lock inside its one invocation (node file, one
-  commit, projection; no session to start, save or end). You hold no
+- Durable spec mutations are the spec-tier writers' (`requirements-writer`,
+  `domain-writer`, `solution-writer`, `constraints-writer`), not yours — each
+  durable write takes the blocking worktree lock inside its one invocation (node
+  file, one commit, projection; no session to start, save or end). You hold no
   `apg_node`/`apg_edge` grant. Plan and feedback are transient.
 - Tasks carry a verb (`creates`/`modifies`/`deletes`/`renames`/`moves`) and
   target; read them with `apg_plan_tasks`.
@@ -327,7 +330,8 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 ## Workflow
 
 1. Graph first.
-2. Read the task's verb + target (`apg_plan_tasks`).
+2. Read the task's verb + target (`apg_plan_tasks`) and start it with
+   `apg_plan_start <project> <task-fqn>` (planned→started) before working.
 3. Scope, then the smallest complete change — stop and report if uncovered or
    unjustified (nothing written yet).
 4. Run your gates (Done gate) — all green.
@@ -337,9 +341,8 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
    **without marking the task done**. The navigator checks the change and
    rescans the worktree so the recorded HEAD catches up.
 7. When the navigator resumes this session after its rescan, run
-   `apg_plan_done` for that task (`apg_plan_undone` if the assertion was wrong)
-   and **nothing else**. Marking done with uncommitted changes, or before the
-   rescan, fails the graph's staleness check.
+   `apg_plan_done` for that task and **nothing else**. Marking done with
+   uncommitted changes, or before the rescan, fails the graph's staleness check.
 8. Feedback: work one dispatched item at a time → an ACTIONED/WONT-FIX claim.
 
 A target-less task that writes nothing needs no commit: report and return; it
@@ -349,7 +352,7 @@ is marked done (step 7) when the navigator says its condition holds.
 
 - Never author spec/plan/review nodes; never call `apg_plan_note`.
 - Never action Feedback; never scan; never run `apg project start|merge`; never
-  complete a phase; never push or tag.
+  assert phase completion (it is derived and latched); never push or tag.
 - Never mark a task done before its commit and the navigator's rescan —
   `apg_plan_done` runs only when the navigator resumes you for it.
 - Never edit outside `apg/.worktrees/*/src/csharplib/**` (never `bin/`/`obj/`).

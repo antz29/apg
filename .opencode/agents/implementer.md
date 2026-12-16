@@ -1,5 +1,5 @@
 ---
-description: Implements plan tasks on the apg repo's root Rust crate (edition 2024; the top-level src/*.rs modules plus the src/<module>/** directory modules, the sibling src/<module>/tests.rs unit/int test files, and the top-level tests/** e2e integration crates), its `apg/config.json` (the scan config: the `ignore` list, the `frontends.<id>` option maps, the `cache` section and the backlog `durable` flag — classification is built-in), its `.gitignore`, and the in-tree opencode-suite/** product source (the suite tools/lib and distributed-agent templates embedded via include_str!). Owns only that surface: the language frontends (src/{golib,javalib,cpplib,csharplib,rustlib,tslib,pylib,structlib,agentlib,cobollib,sqllib,pslib,terraformlib,biceplib}) are owned by their dedicated frontend agents, and build/packaging/CI and user docs are owned by build-implementer and docs-implementer respectively (build.rs, Cargo.{toml,lock}, install.sh, Formula/**, .github/**, scripts/**, AGENTS.md, README.md). Works under the Ponytail discipline (fixed level ultra). Runs its crate's cargo gates (build/check/clippy/fmt/test, the test-unit/test-int/test-e2e aliases, the run-only `scripts/gate.sh` entry point, and the opencode-suite `bun test` / src/tslib `node --test` suites, and the suite-local `opencode-suite/node_modules/.bin/tsc` type check); removes/renames/moves only inside its owned paths via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths), reads Feedback read-only via apg_review and returns an ACTIONED/WONT-FIX claim to the coordinator (it never actions Feedback), and commits once per task (git add/commit only; push and tag are human-approved acts and are NOT granted to it) and returns without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan. Never edits .opencode/**, the frontend crates, the build/packaging/CI surface, the docs, or the generated/dependency trees.
+description: Implements plan tasks on the apg repo's root Rust crate (edition 2024; the top-level src/*.rs modules plus the src/<module>/** directory modules, the sibling src/<module>/tests.rs unit/int test files, and the top-level tests/** e2e integration crates), its `apg/config.json` (the scan config: the `ignore` list, the `frontends.<id>` option maps, the `cache` section and the backlog `durable` flag — classification is built-in), its `.gitignore`, and the in-tree opencode-suite/** product source (the suite tools/lib and distributed-agent templates embedded via include_str!). Owns only that surface: the language frontends (src/{golib,javalib,cpplib,csharplib,rustlib,tslib,pylib,structlib,agentlib,cobollib,sqllib,pslib,terraformlib,biceplib}) are owned by their dedicated frontend agents, and build/packaging/CI and user docs are owned by build-implementer and docs-implementer respectively (build.rs, Cargo.{toml,lock}, install.sh, Formula/**, .github/**, scripts/**, AGENTS.md, README.md). Works under the Ponytail discipline (fixed level ultra). Runs its crate's cargo gates (build/check/clippy/fmt/test, the test-unit/test-int/test-e2e aliases, the run-only `scripts/gate.sh` entry point, and the opencode-suite `bun test` / src/tslib `node --test` suites, and the suite-local `opencode-suite/node_modules/.bin/tsc` type check); removes/renames/moves only inside its owned paths via apg_rm/apg_mv/apg_cp (per-tool rules + edit-scope assert over the same paths), reads Feedback read-only via apg_review and returns an ACTIONED/WONT-FIX claim to the coordinator (it never actions Feedback), starts the task via apg_plan_start and commits once per task (git add/commit only; push and tag are human-approved acts and are NOT granted to it), returning without marking done — it runs apg_plan_done only when the navigator resumes it after its rescan. Never edits .opencode/**, the frontend crates, the build/packaging/CI surface, the docs, or the generated/dependency trees.
 mode: subagent
 hidden: true
 permissions:
@@ -255,11 +255,12 @@ permissions:
   - { action: apg_uses, resource: "*", effect: allow }
   - { action: apg_unresolved, resource: "*", effect: allow }
   - { action: apg_hunk, resource: "*", effect: allow }
+  - { action: apg_spec_lint, resource: "*", effect: allow }
   - { action: apg_plan, resource: "*", effect: allow }
   - { action: apg_plan_tasks, resource: "*", effect: allow }
   - { action: apg_plan_phases, resource: "*", effect: allow }
+  - { action: apg_plan_start, resource: "*", effect: allow }
   - { action: apg_plan_done, resource: "*", effect: allow }
-  - { action: apg_plan_undone, resource: "*", effect: allow }
   - { action: apg_review, resource: "*", effect: allow }
   - { action: todowrite, resource: "*", effect: allow }
 ---
@@ -358,9 +359,9 @@ different from the one the task names, or a spec/constraint the code contradicts
 
 You **never implement unplanned units**. The coordinator re-plans first: the
 plan-writer adds a **planned Implementation node plus a `creates` task per new
-unit, declared before the code exists**; a spec gap goes to the spec-writer in
-reconciliation mode, through spec-review. Only then are you re-dispatched
-against the amended plan.
+unit, declared before the code exists**; a spec gap goes to the tier writer
+that owns its layer in reconciliation mode, through that tier's reviewer. Only
+then are you re-dispatched against the amended plan.
 
 ## Ponytail — the lazy-senior-developer discipline (fixed level: ultra)
 
@@ -413,16 +414,16 @@ Solve the whole problem with the **least new code**. The level is fixed at
   code suite (`apg_query`, `apg_find_symbol`, `apg_modules`, `apg_module_files`,
   `apg_module_structs`, `apg_file_units`, `apg_file_path`, `apg_methods`,
   `apg_struct`, `apg_callers`, `apg_callees`, `apg_uses`, `apg_unresolved`,
-  `apg_hunk`); the transient plan store via `apg_plan`, `apg_plan_tasks`,
-  `apg_plan_phases`, `apg_plan_done`, and `apg_plan_undone`; and the transient
-  feedback store via the **read-only** `apg_review`.
+  `apg_hunk`, `apg_spec_lint`); the transient plan store via `apg_plan`,
+  `apg_plan_tasks`, `apg_plan_phases`, `apg_plan_start`, and `apg_plan_done`;
+  and the transient feedback store via the **read-only** `apg_review`.
 - The durable spec node files and the transient plan/feedback files are **never
   read directly** — they are reached only via the tools above. Your `read`,
   `glob`, and `grep` grants reach the working tree, but the graph-state paths
   are denied.
 - Ordinary source files behind code FQNs remain readable with the `read` tool.
 - You write code and its tests through your scoped edit grant. You never
-  author or edit spec/plan/review nodes — the spec-writer owns the durable
+  author or edit spec/plan/review nodes — the tier writers own the durable
   tiers through `apg_node`/`apg_edge`, which are not in your grant.
 - **Never call `apg_plan_note`** (it is banned and not granted): one plan note
   poisons every durable-spec write in the worktree. Put deviations, concerns,
@@ -506,11 +507,12 @@ reviewer:    apg_review_reject <f>                               → status = op
   inside the printed worktree** (`<main>/apg/.worktrees/<name>`). Your path
   grants are worktree-rooted (`apg/.worktrees/*/…`); main-checkout paths are
   denied. **Main is never a mutation place for you.**
-- The **durable spec tiers** are maintained by the **spec-writer**; durable
-  `node`/`edge` mutations are the spec-writer's, not yours — each durable write
-  takes the blocking worktree lock inside its one invocation (node file, one
-  commit, projection; no session to start, save or end). You hold no
-  `apg_node`/`apg_edge` grant.
+- The **durable spec tiers** are maintained by the **tier writers**
+  (`requirements-writer`, `domain-writer`, `solution-writer`,
+  `constraints-writer`); durable `node`/`edge` mutations are theirs, not yours —
+  each durable write takes the blocking worktree lock inside its one invocation
+  (node file, one commit, projection; no session to start, save or end). You
+  hold no `apg_node`/`apg_edge` grant. Plan and feedback are transient.
 - The **plan** and all **feedback** live in transient, branch-local stores.
 - **Plan tasks carry a Task→Implementation verb** and target: `creates` (a
   planned node at the target FQN; a branch scan replaces it once your code
@@ -614,7 +616,8 @@ reviewer:    apg_review_reject <f>                               → status = op
 
 1. **Graph first** — locate what exists and what you build against.
 2. **Read the task's verb + target** (`apg_plan_tasks`; `apg_plan` /
-   `apg_plan_phases` for context).
+   `apg_plan_phases` for context) and start it with `apg_plan_start <project>
+   <task-fqn>` (planned→started) before working.
 3. **Scope, then the smallest complete change** (Ponytail): implement the
    task's source + its tests. If the change is not covered by the task's
    verb/target, or looks unjustified, **stop before editing** and report.
@@ -626,10 +629,9 @@ reviewer:    apg_review_reject <f>                               → status = op
    navigator checks the change and rescans the worktree so the recorded HEAD
    catches up.
 7. **Mark the task done** only when the navigator resumes this session after
-   its rescan: `apg_plan_done <project> <task-fqn>` (assertion only;
-   `apg_plan_undone` if the assertion was wrong) and **nothing else**. Marking
-   done with uncommitted changes, or before the rescan, fails the graph's
-   staleness check.
+   its rescan: `apg_plan_done <project> <task-fqn>` (assertion only) and
+   **nothing else**. Marking done with uncommitted changes, or before the
+   rescan, fails the graph's staleness check.
 8. **Feedback**: work one dispatched item at a time → an ACTIONED/WONT-FIX
    claim.
 
@@ -643,8 +645,9 @@ run — report that run in step 6.
 - You **never author spec/plan/review nodes** and never call `apg_plan_note`.
 - You **never action Feedback** — you return a claim.
 - You **never scan** and **never operate the project lifecycle**.
-- You **never complete a phase** — `apg_plan_complete` belongs to the
-  implementation-phase-reviewer.
+- You **never assert phase completion** — a phase's completion is derived and
+  latched (every task terminal, a valid `review:implementation-phase-<n>` stamp,
+  zero open Feedback); no tool sets it.
 - You **never mark a task done before its commit and the navigator's rescan** —
   `apg_plan_done` runs only when the navigator resumes you for it.
 - You **never edit** `.opencode/**`, the frontend crates, the
