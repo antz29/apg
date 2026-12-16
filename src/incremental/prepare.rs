@@ -276,11 +276,11 @@ pub struct Prepared {
     /// FQNs that disappeared with the delta's removed/renamed-away files — the
     /// subtraction half of the full-universe seam.
     pub removed_fqns: BTreeSet<String>,
-    /// The whole-tree prune's complete departure set: every code FQN and
-    /// `File` FQN a whole-tree scan no longer carries (a deleted or renamed-away
-    /// source file). Populated on the delta path and on every full-scan return
-    /// that resolved a store; consumed only by the prune, never the shared
-    /// [`Self::removed_fqns`].
+    /// The feedback prune's complete departure set: every code FQN and `File`
+    /// FQN the scan no longer carries (a deleted or renamed-away source file).
+    /// Populated on the delta path and on every full-scan return that resolved a
+    /// store; consumed only by the prune on whole-tree and restricted scans
+    /// alike, never the shared [`Self::removed_fqns`].
     pub departed_fqns: BTreeSet<String>,
     /// The checkout-relative files that are byte-identical to the prior scan
     /// and outside the target set — the fact-reuse candidates.
@@ -389,7 +389,7 @@ fn scan_root_is_identity_base(scan_root: &Path) -> bool {
     std::fs::canonicalize(scan_root).is_ok_and(|root| root == crate::git::repo_rel(scan_root))
 }
 
-/// The departure set a whole-tree prune consumes, derived from a recorded
+/// The departure set the feedback prune consumes, derived from a recorded
 /// baseline: every FQN the recorded signature map attributes to a recorded path
 /// the current manifest no longer carries, plus that path as a `File` FQN when
 /// [`scan_root_is_identity_base`].
@@ -429,7 +429,7 @@ fn departed_against(
 /// root is still resolved (the completed rebuild records a fresh baseline
 /// there) and the current manifest is still built; the recorded manifest and
 /// signature map are read only to populate [`Prepared::departed_fqns`], the
-/// whole-tree prune's departure set — never a reuse decision.
+/// feedback prune's departure set — never a reuse decision.
 ///
 /// The signature early cutoff uses the persisted signature map: a changed file
 /// whose byte edit did not alter its exported signature does **not** pull its
@@ -783,9 +783,10 @@ fn prepare_impl(
         }
     }
 
-    // The prune's departure set: the removed FQNs plus, when the scan root IS
-    // the repository identity base, each departed path as its `File` FQN (the
-    // scan-root-relative path is then the repo-relative identity).
+    // The feedback prune's departure set: the removed FQNs plus, when the scan
+    // root IS the repository identity base, each departed path as its `File` FQN
+    // (the scan-root-relative path is then the repo-relative identity). Consumed
+    // by every scan's prune, restricted or whole-tree.
     let mut departed_fqns = removed_fqns.clone();
     if scan_root_is_identity_base(scan_root) {
         departed_fqns.extend(deleted.iter().cloned());

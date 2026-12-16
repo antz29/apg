@@ -24,6 +24,11 @@
       "kind": "implemented-by",
       "target": "rust.apg.review_cmd.set_feedback_at",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.review_cmd.prune_feedback_for_departed_targets",
+      "properties": {}
     }
   ],
   "in": [

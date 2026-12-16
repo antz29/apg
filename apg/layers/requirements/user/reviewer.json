@@ -89,6 +89,11 @@
       "kind": "requires",
       "target": "requirements.requirement.code-durable-plan-targets-stay-review-filable",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.restricted-scan-prunes-a-departed-target",
+      "properties": {}
     }
   ],
   "in": []

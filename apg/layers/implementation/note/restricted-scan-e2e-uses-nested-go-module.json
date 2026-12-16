@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "restricted-scan-e2e-uses-nested-go-module",
+  "body": "`restricted_scan_prunes_feedback_for_a_deleted_target` builds a nested Go module (`a/go.mod`) inside the scratch repository's subdirectory because the Go frontend discovers modules only under its scan root: a restricted scan of a Go package with only a parent go.mod yields no structs, so the departed target would never be seeded in the baseline graph. It also runs the baseline with `--force` to bypass the whole-root scan row seeded by `apg project start`. Upgraded when the Go frontend resolves a parent module from a subdirectory scan root or the fixture seeds the baseline without a force scan.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.restricted_scan_prunes_feedback_for_a_deleted_target",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -15769,12 +15769,12 @@ mod e2e {
     }
 
     /// The whole-tree scan prune of `global.constraint.feedback-follows-its-target`:
-    /// a Feedback dies with its target, but only a scan that saw the WHOLE tree
-    /// can call a target departed. A scratch git repo's Go source declares a
-    /// Struct in `a.go` and one in `b.go`; four review items cover a code FQN
-    /// and a File FQN on each side. `a.go` is deleted and the rescan deletes
-    /// exactly the departed pair (item + `Reviews` edge), keeps both survivors,
-    /// and reports the removed count.
+    /// a Feedback dies with its target — a whole-tree scan and a restricted
+    /// subdirectory scan alike prune whatever their delta records as departed.
+    /// A scratch git repo's Go source declares a Struct in `a.go` and one in
+    /// `b.go`; four review items cover a code FQN and a File FQN on each side.
+    /// `a.go` is deleted and the rescan deletes exactly the departed pair (item
+    /// + `Reviews` edge), keeps both survivors, and reports the removed count.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn whole_tree_scan_prunes_feedback_for_a_deleted_target() {
@@ -16365,10 +16365,205 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // The restricted-scan feedback test retired with the flagless whole-base
-    // scan: `--module` and the positional blacklist are gone, and the prune gate
-    // is the scan root equalling the identity base (the config `ignore` list
-    // narrows nothing for pruning purposes).
+    /// `requirements.requirement.restricted-scan-prunes-a-departed-target`: a
+    /// scan rooted at a repository subdirectory prunes each feedback item whose
+    /// reviewed target its delta records as gone, with the item's `Reviews`
+    /// edge, and keeps every other item. A scratch git repo's Go source declares
+    /// `Alpha` in `a/drop.go` and `Keep` in `a/keep.go`; one open Feedback
+    /// reviews each Struct FQN. A restricted baseline scan of the `a`
+    /// subdirectory records a scan-root-relative delta baseline; `a/drop.go` is
+    /// deleted and committed, and the restricted rescan deletes exactly the
+    /// departed code node's item and `Reviews` edge, keeps the survivor's item
+    /// and edge, and reports the removed count.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn restricted_scan_prunes_feedback_for_a_deleted_target() {
+        let (base, repo_dir) = winb_scratch(
+            "restricted-prune-feedback",
+            &[
+                ("a/go.mod", "module scratch/a\n\ngo 1.21\n"),
+                ("a/drop.go", "package a\n\ntype Alpha struct{}\n"),
+                ("a/keep.go", "package a\n\ntype Keep struct{}\n"),
+            ],
+        );
+        let home = base.join("home");
+        let init = winb_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            init.status.success(),
+            "init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        // A project context, so `apg review add` (a project-bound mutation)
+        // runs in a worktree on its branch.
+        seed_start_item(&repo_dir, "restricted");
+        let start = winb_run(&repo_dir, &home, &["project", "start", "restricted"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join("apg").join(".worktrees").join("restricted");
+
+        // A RESTRICTED baseline scan rooted at the `a` subdirectory: --force
+        // bypasses the seeded whole-root warm cache so the scan really runs
+        // over only `a` and records a scan-root-relative delta baseline.
+        let baseline = winb_run(&wt, &home, &["scan", "a", "--force"]);
+        let baseline_err = String::from_utf8_lossy(&baseline.stderr).into_owned();
+        assert!(
+            baseline.status.success(),
+            "restricted baseline scan: {baseline_err}"
+        );
+        assert!(
+            baseline_err.contains("[scan] forced rebuild (--force) — full scan"),
+            "the baseline must take the forced full path: {baseline_err}"
+        );
+
+        // Discover the real rendered identities from the scanned graph rather
+        // than hardcoding the FQN rendering.
+        let query_one = |q: &str| -> String {
+            let out = testutil::spawn_apg(&["query", q], &wt);
+            assert!(
+                out.status.success(),
+                "{q}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .nth(1)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let drop_code = query_one("MATCH (s:Struct) WHERE s.path = 'a/drop.go' RETURN s.fqn");
+        let keep_code = query_one("MATCH (s:Struct) WHERE s.path = 'a/keep.go' RETURN s.fqn");
+        assert_eq!(drop_code, "go.scratch/a.Alpha", "a/drop.go's Struct FQN");
+        assert_eq!(keep_code, "go.scratch/a.Keep", "a/keep.go's Struct FQN");
+
+        // One open item per target; the Feedback FQNs are the ones `review add`
+        // actually attached.
+        let mut attached = Vec::new();
+        for target in [&drop_code, &keep_code] {
+            let out = testutil::spawn_apg(
+                &[
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    "restricted prune probe",
+                    "--project",
+                    "restricted",
+                ],
+                &wt,
+            );
+            assert!(
+                out.status.success(),
+                "review add {target}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            attached.push(
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .strip_prefix("Attached ")
+                    .and_then(|rest| rest.split(' ').next())
+                    .expect("review add names the attached feedback")
+                    .to_string(),
+            );
+        }
+        let (drop_fb, keep_fb) = (&attached[0], &attached[1]);
+
+        // Delete `a/drop.go` and commit: the restricted delta sees its file
+        // depart, leaving `a/keep.go` a valid `a` package.
+        std::fs::remove_file(wt.join("a/drop.go")).unwrap();
+        apg::git::commit_files(
+            &wt.join("apg"),
+            &[],
+            &[wt.join("a/drop.go").as_path()],
+            "delete a/drop.go",
+        )
+        .unwrap();
+
+        // The restricted rescan: the delta records the departed code target, so
+        // the item and its `Reviews` edge are pruned and the count reported.
+        let rescan = winb_run(&wt, &home, &["scan", "a"]);
+        let stderr = String::from_utf8_lossy(&rescan.stderr).into_owned();
+        assert!(rescan.status.success(), "restricted rescan: {stderr}");
+        assert!(
+            stderr.contains("[scan] incremental:"),
+            "the restricted rescan must take the delta path: {stderr}"
+        );
+        assert!(
+            stderr.contains("[scan] pruned 1 feedback record(s) whose target departed the scan"),
+            "the restricted scan must report the one removed record: {stderr}"
+        );
+
+        let query_rows = |q: &str| -> Vec<String> {
+            let out = testutil::spawn_apg(&["query", q], &wt);
+            assert!(
+                out.status.success(),
+                "{q}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .skip(1)
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        // The departure really happened: the deleted file's code node is gone
+        // and the surviving file's code node stays.
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (s:Struct {{fqn: '{drop_code}'}}) RETURN s.fqn"
+            )),
+            Vec::<String>::new(),
+            "a/drop.go's Struct must depart the graph"
+        );
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (s:Struct {{fqn: '{keep_code}'}}) RETURN s.fqn"
+            )),
+            vec![keep_code.clone()],
+            "a/keep.go's Struct must stay in the graph"
+        );
+        // The departed item and its Reviews edge are gone.
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (f:Feedback {{fqn: '{drop_fb}'}}) RETURN f.fqn"
+            )),
+            Vec::<String>::new(),
+            "the departed target's feedback must be deleted"
+        );
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (f:Feedback {{fqn: '{drop_fb}'}})-[:Reviews]->(n) RETURN n.fqn"
+            )),
+            Vec::<String>::new(),
+            "the departed target's Reviews edge must be deleted"
+        );
+        // The survivor keeps its item and its edge to the live target.
+        assert_eq!(
+            query_rows(&format!(
+                "MATCH (f:Feedback {{fqn: '{keep_fb}'}})-[:Reviews]->(n) RETURN n.fqn"
+            )),
+            vec![keep_code.clone()],
+            "the still-present target's review must survive"
+        );
+        assert_eq!(
+            query_rows("MATCH (f:Feedback) RETURN f.fqn"),
+            vec![keep_fb.clone()],
+            "only the surviving item remains"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// `requirements.requirement.rename-prunes-feedback-on-the-old-fqn`:
     /// a rename takes the old identities out and brings new ones in, and the

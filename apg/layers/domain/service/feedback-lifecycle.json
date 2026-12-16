@@ -104,6 +104,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.code-durable-plan-targets-stay-review-filable",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.restricted-scan-prunes-a-departed-target",
+      "properties": {}
     }
   ],
   "in": [

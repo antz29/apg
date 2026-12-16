@@ -765,15 +765,10 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
             None
         };
 
-    // The whole-tree prune of `global.constraint.feedback-follows-its-target`:
-    // a Feedback dies with its target, but only a scan that saw the WHOLE tree
-    // can call a target departed. The scan is flagless and whole-base, so the
-    // only narrowing gate left is that the scan root BE the identity base (the
-    // git toplevel, or the scan root outside a repo): then a departed FQN is a
-    // real departure and not a path-identity mismatch. The config `ignore` list
-    // narrows nothing for pruning purposes.
-    let whole_tree = std::fs::canonicalize(&project_dir)
-        .is_ok_and(|root| root == crate::git::repo_rel(&project_dir));
+    // The prune of `global.constraint.feedback-follows-its-target`: a Feedback
+    // dies with its target, whether the scan saw the whole tree or only a
+    // restricted root's delta — a departed FQN is whatever the delta records
+    // gone. The config `ignore` list narrows nothing for pruning purposes.
     let mut pruned_feedback = 0usize;
     for file in specs::plan_files(&apg_root)
         .into_iter()
@@ -783,7 +778,6 @@ pub(crate) fn cmd_scan(args: &[String]) -> anyhow::Result<()> {
         let (kept, removed) = crate::review_cmd::prune_feedback_for_departed_targets(
             &records,
             &incremental.departed_fqns,
-            whole_tree,
         );
         if removed > 0 {
             specs::write_jsonl(&file, &kept)?;

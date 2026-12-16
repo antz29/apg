@@ -31,6 +31,11 @@
       "kind": "contains",
       "target": "requirements.requirement.review-list-shows-orphaned-feedback",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.restricted-scan-prunes-a-departed-target",
+      "properties": {}
     }
   ],
   "in": [

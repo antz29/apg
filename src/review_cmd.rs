@@ -469,10 +469,10 @@ fn set_feedback(
 ///
 /// Under `global.constraint.feedback-follows-its-target`, a Feedback dies with
 /// its target: an explicit removal deletes the item and its `Reviews` edge in
-/// the same operation, a whole-tree scan deletes it when a source deletion or
-/// rename takes its target out, and a restricted scan deletes none. A status
-/// update therefore applies only to an item still present in the transient
-/// record set — the `!found` bail below is that enforcement.
+/// the same operation, and a scan — whole-tree or restricted — deletes it when
+/// a source deletion or rename takes its target out. A status update therefore
+/// applies only to an item still present in the transient record set — the
+/// `!found` bail below is that enforcement.
 ///
 /// **The event log is the authority**: the transition is appended as the
 /// matching [`StampEvent`] variant (`feedback-actioned` / `feedback-resolved` /
@@ -692,23 +692,17 @@ pub fn set_feedback_at(
     Ok(())
 }
 
-/// The whole-tree prune of `global.constraint.feedback-follows-its-target`:
-/// a Feedback dies with its target. With `whole_tree` false nothing is
-/// deleted — a restricted scan prunes no review state, however much of the
-/// tree it skipped. With `whole_tree` true every Feedback whose `Reviews`
-/// edge targets a member of `departed` is removed together with that edge,
-/// and every other record is kept (a Feedback reviewing a still-present
-/// target keeps its item and its edge). Pure list logic over the
-/// caller-supplied records; returns the kept records and the deleted
-/// Feedback count.
+/// The prune of `global.constraint.feedback-follows-its-target`: a Feedback
+/// dies with its target. Every Feedback whose `Reviews` edge targets a member
+/// of `departed` is removed together with that edge, and every other record is
+/// kept (a Feedback reviewing a still-present target keeps its item and its
+/// edge) — a restricted scan's delta records the departed FQNs it saw go, so it
+/// prunes the same way. Pure list logic over the caller-supplied records;
+/// returns the kept records and the deleted Feedback count.
 pub fn prune_feedback_for_departed_targets(
     records: &[Record],
     departed: &BTreeSet<String>,
-    whole_tree: bool,
 ) -> (Vec<Record>, usize) {
-    if !whole_tree {
-        return (records.to_vec(), 0);
-    }
     let feedback: BTreeSet<&str> = records
         .iter()
         .filter_map(|r| match r {
@@ -744,12 +738,11 @@ pub fn prune_feedback_for_departed_targets(
 /// constraint `feedback-follows-its-target`).
 ///
 /// A Feedback dies with its target: an explicit removal deletes the item and
-/// its `Reviews` edge in the same operation, a whole-tree scan deletes it when
-/// a source deletion or rename takes its target out, and a restricted scan
-/// deletes none. This list therefore reports the **surviving** transient
-/// records — including one retained for a reason the law does not police (an
-/// out-of-band target removal, a restricted scan's config-scope view, or the
-/// crash window) — each with its status and disposition.
+/// its `Reviews` edge in the same operation, and a scan — whole-tree or
+/// restricted — deletes it when a source deletion or rename takes its target
+/// out. This list therefore reports the **surviving** transient records —
+/// including one retained for a reason the law does not police (an out-of-band
+/// target removal or the crash window) — each with its status and disposition.
 ///
 /// The record set — `.trans/plans/<project>.jsonl` (the plan store) plus the
 /// five `.trans/<tier>/<project>.jsonl` tier mirrors ([`specs::

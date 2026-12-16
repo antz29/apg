@@ -4,11 +4,10 @@ use super::*;
 mod unit {
     use super::*;
 
-    /// `global.constraint.feedback-follows-its-target`: on a whole-tree scan a
-    /// Feedback dies with its `Reviews` target — the item and its
-    /// `Reviews` edge are removed, every other item and edge survives. A
-    /// restricted scan (`whole_tree` false) deletes nothing, however much of
-    /// the tree it skipped.
+    /// `global.constraint.feedback-follows-its-target`: a Feedback dies with
+    /// its `Reviews` target — the item and its `Reviews` edge are removed,
+    /// every other item and edge survives, on a whole-tree scan and a
+    /// restricted scan's delta alike.
     #[test]
     fn prune_feedback_for_departed_targets_filters_the_record_set() {
         let records = vec![
@@ -38,7 +37,7 @@ mod unit {
         ];
         let departed: BTreeSet<String> = ["rust.apg.gone".to_string()].into_iter().collect();
 
-        let (kept, removed) = prune_feedback_for_departed_targets(&records, &departed, true);
+        let (kept, removed) = prune_feedback_for_departed_targets(&records, &departed);
         // Exactly the one item whose target departed, counted once.
         assert_eq!(removed, 1);
         assert_eq!(kept.len(), records.len() - 2);
@@ -69,11 +68,11 @@ mod unit {
             fqn: "rust.apg".into(),
         }));
 
-        // A restricted scan prunes nothing: the record set comes back whole.
-        let (kept_restricted, removed_restricted) =
-            prune_feedback_for_departed_targets(&records, &departed, false);
-        assert_eq!(removed_restricted, 0);
-        assert_eq!(kept_restricted, records);
+        // A departed target's feedback is pruned with no whole-tree gate: the
+        // delta's departed set alone decides (a restricted scan prunes too).
+        let (kept_again, removed_again) = prune_feedback_for_departed_targets(&records, &departed);
+        assert_eq!(removed_again, 1);
+        assert_eq!(kept_again, kept);
     }
 
     /// The `review add` usage names the four review-filable target classes and
