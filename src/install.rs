@@ -317,8 +317,12 @@ whose version trails the binary is advanced by `apg upgrade`.
    the blocked command.
 4. **Release follow-up, in order**: install the release → run `apg upgrade` on
    the main checkout (it advances the layout and prints its advice lines) →
-   restart opencode (to load the updated suite and agents) → dispatch
-   `agent-builder` (and `migration-agent` too when it was advised).
+   dispatch `agent-builder` (and `migration-agent` too when it was advised).
+   opencode 2.x hot-reloads its config and agent definitions, so no restart is
+   needed; a restart still applies when `~/.config/opencode` is a symlink (which
+   may defeat the file watcher), when environment variables, service settings or
+   the opencode binary itself change, and after an `apg init` or `apg upgrade` that changed the
+   `@opencode/plugin` pin (and ran `bun install`) until that is verified.
 5. **The reviewer became a distributed agent.** When upgrading to the release
    that first distributes `implementation-phase-reviewer.md` (0.18.0), a repo
    that already carries its own repo-local

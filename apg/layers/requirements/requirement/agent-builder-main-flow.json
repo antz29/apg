@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "agent-builder-main-flow",
-  "body": "When a project's code-writer agents are missing or outdated, the navigator tasks the agent-builder on the main checkout to update and commit them there, after which the navigator rebases and re-scans the worktree and the user restarts opencode.",
+  "body": "When a project's code-writer agents are missing or outdated, the navigator tasks the agent-builder on the main checkout to update and commit them, rebases and re-scans the worktree, and opencode hot-reloads the new agents without a restart.",
   "properties": {
     "feature": "agent-builder-main-flow"
   },

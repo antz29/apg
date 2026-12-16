@@ -620,15 +620,16 @@ resolved file, and continues the rebase or merge non-interactively — the resol
 - **Dispatch by assignment.** Every task names exactly one Agent on its `assigned-to` edge —
   dispatch the task to that Agent; never infer an implementer from the paths or the prose. An
   Agent the graph or the repo does not have, or an outdated one, routes to `agent-builder` first
-  (then rebase, re-scan, restart opencode), and the task follows.
+  (then rebase, re-scan — opencode 2.x hot-reloads its config and agents, so no restart; restart
+  caveats under `apg_upgrade`), and the task follows.
 - **Missing or outdated codebase agents** → task **`agent-builder`**. You never write
   `.opencode/agents/` files and never implement code yourself — your only file writes are the scratch markdown.
 - **That agent work is ALWAYS on main.** Task `agent-builder` on the **main checkout**: its write
   surface (the carve-out above) has no `apg/.worktrees/*/` mirror, so it commits on main, never in
   the worktree. Then **rebase the project worktree onto main** — `git rebase` is used for nothing
   else and runs **inside the worktree**, never in the main checkout. Then **re-scan the
-  worktree** and **ask the user to restart opencode** (to load the new agents and grants) before
-  implementation continues.
+  worktree**; opencode 2.x hot-reloads its config and agent definitions, so **no restart is
+  needed** (restart caveats under `apg_upgrade`) before implementation continues.
 - **"Main is never a mutation place" is scoped**: it governs the binary's *guarded* mutations
   (durable node/edge and transient plan/review), not the two carve-outs above.
 - **Subagent allowlist**: the `## Permissions` list; dispatch `release-agent` only with explicit user
@@ -674,8 +675,14 @@ parsed follow-up advice. The binary makes exactly **one** upgrade commit on the 
 itself, so the tool gives you **no commit or edit grant**, and you never push/tag.
 - **`agent-builder` on any version crossing** (the tool returns it on every crossing), plus
   **`migration-agent`** only when a `### Migration` section was sliced.
-- **Ask the human to restart opencode before dispatching `agent-builder`**, so the refreshed
-  suite and agents load; a same-version no-op returns **no advice** and needs no follow-up.
+- **No restart before dispatching `agent-builder`**: opencode 2.x hot-reloads its config and agent
+  definitions (verified — after `apg upgrade` + an `agent-builder` regeneration on main, fresh
+  subagents ran the new definitions), so `apg init`, `apg upgrade`, and the refreshed suite and
+  agents need no restart. Restart still applies for: a symlinked `~/.config/opencode` (may defeat
+  the file watcher); an `apg init` or `apg upgrade` that changed the `@opencode/plugin` pin (and
+  ran `bun install`) — unverified, so restart until proven otherwise; and environment variables,
+  service settings, or switching the opencode binary itself. A same-version no-op returns **no
+  advice** and needs no follow-up.
 ### Task-boundary context check (advisory guidance)
 After each task's mark-done step (the Implementation flow's step 4 above), read the band from the
 **advisory line the guard appends to the request's message tail** on every request — that line

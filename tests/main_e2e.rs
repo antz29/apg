@@ -6247,6 +6247,12 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn upgrade_doc_covers_version_field_gate_and_fix_steps() {
+        // Collapse the doc's hard line wraps so the assertions pin the prose,
+        // not its wrapping.
+        let doc = APG_UPGRADE_DOC
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         for needle in [
             "version",
             "apg/config.json",
@@ -6257,10 +6263,21 @@ mod e2e {
             "apg-upgrade.md",
             "~/.config/opencode/lib/apg-upgrade.md",
             "implementation-phase-reviewer",
+            // Release follow-up: opencode 2.x hot-reloads config and agents,
+            // with the restart caveats kept explicit.
+            "opencode 2.x hot-reloads its config and agent definitions, so no restart is needed",
+            "`~/.config/opencode` is a symlink (which may defeat the file watcher)",
+            "environment variables, service settings or the opencode binary itself change",
+            "an `apg init` or `apg upgrade` that changed the `@opencode/plugin` pin (and ran `bun install`) until that is verified",
         ] {
+            assert!(doc.contains(needle), "doc must mention {needle}");
+        }
+        // The old unconditional restart instruction (restart opencode to load
+        // the updated suite and agents) must not return.
+        for banned in ["restart opencode", "to load the updated suite and agents"] {
             assert!(
-                APG_UPGRADE_DOC.contains(needle),
-                "doc must mention {needle}"
+                !doc.contains(banned),
+                "doc must not contain the unconditional restart instruction: {banned}"
             );
         }
     }

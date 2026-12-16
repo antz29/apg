@@ -218,9 +218,12 @@ mutations (durable `apg node`/`apg edge` and transient plan/review mutations, wh
 worktree) and never forbade these three file edits and their commit on main. Three write paths, still one
 carve-out. `git push` and `git tag` remain human-approved acts.
 
-After you commit on main the navigator **rebases the project worktree onto main**, **re-scans the worktree**,
-and the user **restarts opencode** and reconnects (to load the new agents and their grants) before
-implementation continues.
+After you commit on main the navigator **rebases the project worktree onto main** and **re-scans the
+worktree** before implementation continues. opencode 2.x hot-reloads its config and agent definitions,
+so **no restart** (or reconnect) is needed for the new/updated agents and their grants to load; a
+restart still applies only to a symlinked `~/.config/opencode` (may defeat the file watcher), an
+`apg init` or `apg upgrade` that changed the `@opencode/plugin` pin (and ran `bun install`) — unverified, restart
+until proven otherwise — and environment variables, service settings, or switching the opencode binary.
 ### Per-invocation durable writes (no session daemon)
 A durable `apg node add|update|rm` / `apg edge add|update|rm` mutation is applied by the **same invocation** that
 runs it: the invocation takes the worktree's **blocking** flock — a concurrent writer **waits** for it, never
@@ -630,6 +633,10 @@ Return to the coordinator:
 - **that the changes were committed on the MAIN checkout** — `.opencode/agents/**` written there and
   `git add` + `git commit` run there, with the repo-root `opencode.json` model map and the repo-root `AGENTS.md`
   hygiene edit committed alongside;
-- **that the navigator must now rebase the project worktree onto main and re-scan it**, and the user must restart
-  opencode and reconnect before implementation continues, so the new/updated agents and their grants load;
+- **that the navigator must now rebase the project worktree onto main and re-scan it** before
+  implementation continues; opencode 2.x hot-reloads its config and agent definitions, so the
+  new/updated agents and their grants load with **no restart** (or reconnect) — a restart still
+  applies only to a symlinked `~/.config/opencode` (may defeat the file watcher), an `apg init` or `apg upgrade`
+  that changed the `@opencode/plugin` pin (and ran `bun install`) — unverified, restart until proven
+  otherwise — and environment variables, service settings, or switching the opencode binary;
 - that these agents are the repo's to tune — you scaffold, they own.

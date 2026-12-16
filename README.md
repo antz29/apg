@@ -303,12 +303,17 @@ that duplicate the installed suite, `apg init` prints a loud warning listing
 them — it never deletes anything. The `agent-builder` may also generate an
 optional per-repo `release-agent` — a hidden subagent the `codebase-navigator`
 dispatches only after explicit user consent, and the only agent granted
-push/tag (as `ask`). The plugin and agents are auto-discovered by opencode.
-**Restart opencode** after `apg init` or `apg upgrade` so the tools and agents
-are available in chat. The post-release follow-up is: install the release, run
-`apg upgrade` on the main checkout, restart opencode, then dispatch
-`agent-builder` (plus `migration-agent` when `apg upgrade` advises it) so the
-repo's own agents are regenerated.
+push/tag (as `ask`). The plugin and agents are auto-discovered by opencode, and
+opencode 2.x hot-reloads its config and agent definitions — no restart is
+needed after `apg init`, `apg upgrade`, or `agent-builder` regeneration. The
+post-release follow-up is: install the release, run `apg upgrade` on the main
+checkout, then dispatch `agent-builder` (plus `migration-agent` when `apg
+upgrade` advises it) so the repo's own agents are regenerated. A restart is
+still needed when `~/.config/opencode` is a symlink (which may defeat the file
+watcher), and after changing environment variables, service settings, or the
+opencode binary itself; an `apg init` or `apg upgrade` that changed the
+`@opencode/plugin` pin (and ran `bun install`) may also need a restart until
+that is verified.
 
 The suite targets opencode **2.x** and installs at the opencode 2.x global
 config root `~/.config/opencode/`; `apg init` and `apg upgrade` neither read nor

@@ -1162,8 +1162,13 @@ Forward release (the `scripts/release.sh <version>` helper automates steps 4–5
    binary's major.minor (the version gate blocks otherwise), re-installs the
    suite + agents, and prints its follow-up advice (`agent-builder` on any
    version crossing, `migration-agent` too when a `### Migration` section was
-   sliced) — then restart opencode and dispatch `agent-builder` (and
-   `migration-agent` when advised).
+   sliced) — then dispatch `agent-builder` (and `migration-agent` when
+   advised). opencode 2.x hot-reloads its config and agent definitions, so no
+   restart is needed; a restart is still needed when `~/.config/opencode` is a
+   symlink (which may defeat the file watcher) and after changing environment
+   variables, service settings, or the opencode binary itself, and an
+   `apg init` or `apg upgrade` that changed the `@opencode/plugin` pin (and ran
+   `bun install`) may also need one until that is verified.
 3. **Commit the release content** (the version bump + whatever ships in it).
    This commit is the **release HEAD**.
 4. **Repoint every formula (the base `scanner` plus each per-language formula)** (`Formula/scanner.rb`, `apg-go`, `apg-java`,
@@ -1503,10 +1508,15 @@ asserted by the binary.
   release → install the released binary → run `apg upgrade` on the main
   checkout (advances the layout version, re-installs the suite + agents into
   `~/.config/opencode/`, and advises `agent-builder`, plus `migration-agent`
-  when migrations were sliced) → **restart opencode** (to load the new/updated
-  suite and agents) → dispatch `agent-builder` **on the main
+  when migrations were sliced) → dispatch `agent-builder` **on the main
   checkout** to regenerate the
   repo's own `.opencode/agents/**` (and `migration-agent` when advised).
+  opencode 2.x hot-reloads its config and agent definitions — no restart is
+  needed — except where a restart still applies: a symlinked
+  `~/.config/opencode` may defeat the file watcher, an `apg init` or
+  `apg upgrade` that changed the `@opencode/plugin` pin (and ran `bun install`)
+  may need a restart until proven otherwise, and changing environment variables,
+  service settings, or the opencode binary itself needs one.
   Regeneration follows a **release**, never an
   `apg project merge`. A change-set that changes the agent-builder template
   edits `opencode-suite/agents/**` (product source, embedded via `include_str!`);

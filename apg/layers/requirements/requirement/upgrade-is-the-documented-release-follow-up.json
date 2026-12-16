@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "upgrade-is-the-documented-release-follow-up",
-  "body": "The documented post-release follow-up runs `apg upgrade` on the main checkout, restarts opencode, then dispatches `agent-builder` to regenerate the repository's own agents.",
+  "body": "The documented post-release follow-up runs `apg upgrade` on the main checkout, then dispatches `agent-builder` to regenerate the repository's own agents, whose opencode 2.x definitions hot-reload without a restart.",
   "properties": {},
   "out": [],
   "in": [
