@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "surface-pin-omits-feedback-tier-doc",
+  "body": "The pinning e2e test asserts the review_add usage text and the filing and refusal behaviour across all four filable classes and the three refused classes, but it does not assert the feedback_tier doc comment prose because that doc is not runtime-readable. Limit: the feedback_tier doc half of the documented surface is pinned only by review and the unit surface text. Upgrade by asserting the doc text through a source-level test when the doc comment becomes part of the tested contract.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.review_cmd_e2e.e2e.review_add_filable_surface_is_pinned",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -75,4 +75,27 @@ mod unit {
         assert_eq!(removed_restricted, 0);
         assert_eq!(kept_restricted, records);
     }
+
+    /// The `review add` usage names the four review-filable target classes and
+    /// the refused surface, so a reviewer sees what a target may be.
+    #[test]
+    fn review_add_usage_names_filable_target_classes() {
+        let usage = review_add(&[])
+            .expect_err("no target positional refuses with the usage")
+            .to_string();
+        for expected in [
+            "usage: apg review add <target-fqn>",
+            "located code (Module/File/Struct/Function)",
+            "durable layer node (<layer>.<type>.<name>)",
+            "plan-family node (<project>/plan, <project>/plan.phase-<n>, \
+             <project>/plan.phase-<n>.task-<k>)",
+            "Agent definition (agent.<stem>)",
+            "planned code nodes, Feedback nodes and UnresolvedTargets are refused",
+        ] {
+            assert!(
+                usage.contains(expected),
+                "review add usage must name `{expected}`, got:\n{usage}"
+            );
+        }
+    }
 }

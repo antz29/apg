@@ -135,18 +135,28 @@ pub fn cmd_review(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// `apg review add <target-fqn> --body … [--kind …] [--project <p>]
-/// [--checks <invariant-fqn>]*` — attach a `Feedback` (`open`) to any artifact
-/// node (a durable layer node, a plan/phase/task, or code). Routing (SPEC
-/// §5): both halves land in the `.trans` tier mirror of the attached node —
-/// plan-phase/task targets in `.trans/plans/<project>.jsonl` (the plan
-/// store), durable/code targets in `.trans/<tier>/<project>.jsonl`. Code and
+/// [--checks <invariant-fqn>]*` — attach a `Feedback` (`open`) to a
+/// review-filable target: a located code node (Module/File/Struct/Function),
+/// a durable layer node (`<layer>.<type>.<name>`), a plan-family node
+/// (`<project>/plan`, `<project>/plan.phase-<n>` or
+/// `<project>/plan.phase-<n>.task-<k>`), or an Agent definition
+/// (`agent.<stem>`, its `.opencode/agents/<stem>.md` file). Planned code
+/// nodes, `Feedback` nodes and `UnresolvedTarget`s are refused by
+/// `feedback_target_sha`, naming their class and reason. Routing (SPEC §5):
+/// both halves land in the `.trans` tier mirror of the attached node —
+/// plan-family targets in `.trans/plans/<project>.jsonl` (the plan store),
+/// durable/code/Agent targets in `.trans/<tier>/<project>.jsonl`. Code and
 /// durable-layer targets (whose FQNs carry no project prefix) need an
 /// explicit `--project`; plan-family targets derive it from their FQN.
 fn review_add(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     if p.positional.is_empty() {
         anyhow::bail!(
-            "usage: apg review add <target-fqn> --body … [--kind …] [--project <p>] [--checks <invariant-fqn>]*"
+            "usage: apg review add <target-fqn> --body … [--kind …] [--project <p>] [--checks <invariant-fqn>]*\n       \
+             <target-fqn> is a review-filable target: located code (Module/File/Struct/Function), a durable layer node \
+             (<layer>.<type>.<name>), a plan-family node (<project>/plan, <project>/plan.phase-<n>, \
+             <project>/plan.phase-<n>.task-<k>), or an Agent definition (agent.<stem>); planned code nodes, \
+             Feedback nodes and UnresolvedTargets are refused"
         );
     }
     if p.get("body").is_none() {
@@ -317,12 +327,16 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The tier a feedback target routes to (SPEC §5): a plan-family FQN
-/// (`<project>/plan…` — plan, phase, task, plan note) → Plans, whose
-/// `.trans` dir is the plan store itself; a durable node FQN with a layer
-/// prefix (`requirements.`/`domain.`/`solution.`/`implementation.`/`global.`)
-/// → that layer's tier mirror; anything else (a code-shaped FQN that
-/// resolved to a non-code label, e.g. a Feedback) → Global.
+/// The tier a feedback target routes to (SPEC §5), for the four review-filable
+/// target classes [`relevant_set::feedback_target_sha`] accepts: a plan-family
+/// FQN (`<project>/plan…` — plan, phase, task) → Plans, whose `.trans` dir is
+/// the plan store itself; a durable node FQN with a layer prefix
+/// (`requirements.`/`domain.`/`solution.`/`implementation.`/`global.`) → that
+/// layer's tier mirror; a located code node and an Agent definition
+/// (`agent.<stem>`, its `.opencode/agents/<stem>.md` file) → Global. Planned
+/// code nodes, `Feedback` nodes and `UnresolvedTarget`s are not review-filable
+/// and are refused by `feedback_target_sha` before routing, naming the class
+/// and reason.
 fn feedback_tier(target: &str, project: &str) -> Layer {
     if target.starts_with(&format!("{project}/plan")) {
         return Layer::Plans;

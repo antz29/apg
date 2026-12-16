@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "agent-target-path-assumes-md-convention",
+  "body": "feedback_target_paths maps an Agent target FQN `agent.<stem>` to `.opencode/agents/<stem>.md` by naming convention, because the code-path map carries only Module/File/Struct/Function nodes. Limit: an Agent definition stored at a path that does not follow the `<stem>.md` convention is not mapped by this helper. Upgrade by reading the Agent node's actual path from the graph when extension-less or relocated Agent definitions must be review-filed.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.feedback_target_paths",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "reviews-edge-to-agent-not-projected",
+  "body": "The durable-spec Reviews relation has no Feedback-to-Agent target arm in the load tables, so a Reviews edge to an Agent target is dropped by projection; the e2e test therefore pins CLI success, the transient mirror records and the definition-file filing sha rather than a graph-queryable Reviews-to-Agent edge. Limit: an Agent-target review item is not queryable as a Reviews edge in the branch database. Upgrade with a schema or projection change when a graph-queryable Reviews-to-Agent edge is required.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.review_cmd_e2e.e2e.review_add_agent_target_files_against_its_definition_file",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

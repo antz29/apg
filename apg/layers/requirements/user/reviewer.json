@@ -69,6 +69,26 @@
       "kind": "requires",
       "target": "requirements.requirement.head-entry-refuses-an-unsupported-path",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.agent-target-is-review-filable",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.unreviewable-target-refusal-names-class-and-reason",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.review-filable-surface-is-documented-and-pinned",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.code-durable-plan-targets-stay-review-filable",
+      "properties": {}
     }
   ],
   "in": []

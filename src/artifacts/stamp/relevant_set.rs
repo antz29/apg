@@ -267,21 +267,30 @@ pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String>
 ///   `code_paths` ([`branch_code_paths`]' FQN → path(s) map) — is the file(s) it
 ///   lives in, so a `File` FQN maps to itself and a `Module` to every file it
 ///   directly contains;
+/// - an **Agent definition** (`agent.<stem>`) is its `.opencode/agents/<stem>.md`
+///   definition file, the source a review of that agent reads;
 /// - a **durable authored node** (`<layer>.<type>.<name>`, via
 ///   [`crate::layers::parse_fqn`]) is its own node file under
 ///   `apg/layers/<layer>/<type>/<name>.json` — the reviewed node alone, never
-///   its neighbours;
+///   its neighbours — only when `<type>` is one of that layer's declared node
+///   types. The mapping is shape-only; [`feedback_target_sha`] classifies the
+///   target from the branch DB before folding, so a foreign symbol shaped like
+///   an authored FQN (an `UnresolvedTarget`) is refused rather than filed
+///   against a phantom node file;
 /// - a **plan-family node** (`<project>/plan…`) is the plan store's content
 ///   files, the ones the corresponding plan name's sha reads through
 ///   [`WorktreeContent::plan_store_bytes`], with `progress.jsonl` dropped: a
 ///   task's status is runtime progress, never plan content.
 ///
-/// Pure: the caller hands in the model it already holds — the branch graph's
-/// code-path map and the plan store's own file list rendered repo-relative
-/// ([`crate::specs::plan_files`], which is the store and never the plans-tier
-/// feedback mirror). Nothing here reads a file, a repository or a database, and
-/// an FQN outside all three classes contributes nothing. The result is sorted
-/// and deduplicated.
+/// Planned code (`status: planned` — no location, so absent from `code_paths`),
+/// `Feedback` nodes (`<project>/feedback-<n>`) and `UnresolvedTarget` targets are
+/// not review-filable: [`feedback_target_sha`] classifies the target from the
+/// branch DB, independently of the path set, and refuses them naming the class.
+/// Pure: the caller hands in the model it already holds
+/// — the branch graph's code-path map and the plan store's own file list
+/// rendered repo-relative ([`crate::specs::plan_files`], which is the store and
+/// never the plans-tier feedback mirror). Nothing here reads a file, a
+/// repository or a database. The result is sorted and deduplicated.
 pub fn feedback_target_paths(
     target: &str,
     project: &str,
@@ -290,13 +299,24 @@ pub fn feedback_target_paths(
 ) -> Vec<String> {
     let mut paths: Vec<String> = if let Some(paths) = code_paths.get(target) {
         paths.clone()
+    } else if let Some(stem) = target.strip_prefix("agent.") {
+        if stem.is_empty() || stem.contains('/') {
+            Vec::new()
+        } else {
+            vec![format!(".opencode/agents/{stem}.md")]
+        }
+    } else if target.starts_with(&format!("{project}/feedback-")) {
+        Vec::new()
     } else if target.starts_with(&format!("{project}/plan")) {
         plan_files
             .iter()
             .filter(|path| path.rsplit('/').next() != Some("progress.jsonl"))
             .cloned()
             .collect()
-    } else if let Ok((layer, node_type, name)) = crate::layers::parse_fqn(target) {
+    } else if let Ok((layer, node_type, name)) = crate::layers::parse_fqn(target)
+        && layer.node_types().contains(&node_type.as_str())
+        && !name.is_empty()
+    {
         vec![format!(
             "{LAYOUT}/{LAYERS_DIR}/{}/{node_type}/{name}.json",
             layer.layer_dir()
@@ -355,10 +375,11 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 /// A **code or durable-node** target folds its selected paths once through
 /// [`entry_for_path`] and [`content_sha`], exactly as a stamp's content identity
 /// is. **An empty path set is refused**, never folded to a defined constant: a
-/// target outside the three classes [`feedback_target_paths`] serves — not
-/// scanned code, not a durable node, not a plan-family node — cannot be filed
-/// against, and a silent constant would file an item that can never go stale.
-/// `apg review add` surfaces the refusal as its own error.
+/// target outside the four classes [`feedback_target_paths`] serves — not
+/// scanned code, not a durable node, not a plan-family node, not an Agent
+/// definition — cannot be filed against, and a silent constant would file an
+/// item that can never go stale. `apg review add` surfaces the refusal as its
+/// own error.
 ///
 /// A **plan-family** target never folds the store's raw bytes. The store lives
 /// under gitignored `apg/.trans`, where [`entry_for_path`] sees neither a HEAD
@@ -373,6 +394,19 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 /// `plan_phase.status`, `completion` and `task.status` stay that one function's:
 /// a definition edit moves the sha while a status flip or a completion-latch
 /// write does not.
+///
+/// An **Agent** target resolves its definition file from the branch database's
+/// located `Agent` row rather than restating the `.opencode/agents/<stem>.md`
+/// shape, so its filing sha folds the actual definition file the graph records.
+///
+/// The target's graph node is classified from the branch database **before**
+/// the path set is folded — independently of whether [`feedback_target_paths`]
+/// found a path — and a `status: planned` code node, a `Feedback` node or an
+/// `UnresolvedTarget` is refused with its **class and reason**: a planned code
+/// node has no source file yet, a `Feedback` node is a review item rather than
+/// a file-backed target, and an `UnresolvedTarget` is an unresolved symbol
+/// reference with no source file (even when its FQN has a durable node's
+/// shape). An empty path set for any other target is refused generically.
 ///
 /// The plan store's file list is [`crate::specs::plan_files`] under `apg_root`
 /// — the store's own content files, never the plans-tier feedback mirror, which
@@ -395,10 +429,52 @@ pub fn feedback_target_sha(
         .iter()
         .map(|path| crate::cache::rel_path_of(workdir, path.to_string_lossy().as_ref()))
         .collect();
-    let paths = feedback_target_paths(target, project, code_paths, &plan_files);
+    let mut paths = feedback_target_paths(target, project, code_paths, &plan_files);
+    if target.starts_with("agent.") && !code_paths.contains_key(target) {
+        let db = ArtifactDb::open_read_only(apg_root)?;
+        let conn = db.conn()?;
+        let query = format!(
+            "MATCH (n:Agent {{fqn: {}}}) RETURN n.path",
+            crate::artifacts::db::lit(target)
+        );
+        for row in conn.query(&query)? {
+            let path = row.first().map(|v| v.to_string()).unwrap_or_default();
+            if !path.is_empty() {
+                paths = vec![path];
+            }
+        }
+    }
+    // Classify from the graph independently of the path set: a durable-shaped
+    // UnresolvedTarget maps to a phantom node path above.
+    let classified = ArtifactDb::open_read_only(apg_root).ok().and_then(|db| {
+        if db.is_planned(target) {
+            Some((
+                "planned code",
+                "a `status: planned` code node has no source file until it is realized",
+            ))
+        } else {
+            match db.node_label(target) {
+                Some("Feedback") => Some((
+                    "a Feedback node",
+                    "a Feedback node is a review item, not a file-backed review target",
+                )),
+                Some("UnresolvedTarget") => Some((
+                    "an UnresolvedTarget",
+                    "an unresolved symbol reference has no source file",
+                )),
+                _ => None,
+            }
+        }
+    });
+    const FILABLE_TARGET_CLASSES: &str = "a review-filable target is located code (Module/File/Struct/Function), a durable layer node (<layer>.<type>.<name>), a plan-family node (<project>/plan, <project>/plan.phase-<n>, <project>/plan.phase-<n>.task-<k>), or an Agent definition (agent.<stem>)";
+    if let Some((class, reason)) = classified {
+        anyhow::bail!(
+            "feedback: target `{target}` has no reviewable file for project `{project}` — it is {class}: {reason}, so there is nothing to file against; {FILABLE_TARGET_CLASSES}"
+        );
+    }
     if paths.is_empty() {
         anyhow::bail!(
-            "feedback: target `{target}` resolves to no tracked file for project `{project}` — it is neither scanned code, a durable layer node, nor a plan node, so there is nothing to file against"
+            "feedback: target `{target}` resolves to no tracked file for project `{project}` — it is not one of the review-filable target classes, so there is nothing to file against; {FILABLE_TARGET_CLASSES}"
         );
     }
     if let Some(name) = plan_target_name(target, project)? {

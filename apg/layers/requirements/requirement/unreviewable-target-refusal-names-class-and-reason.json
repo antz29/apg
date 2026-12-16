@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "unreviewable-target-refusal-names-class-and-reason",
+  "body": "`apg review add` refuses a `status: planned` code node, a `Feedback` node and an `UnresolvedTarget`, naming the target's class and the reason it has no reviewable file.",
+  "properties": {
+    "feature": "review-integrity"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ]
+}

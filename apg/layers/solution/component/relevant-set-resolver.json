@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "relevant-set-resolver",
-  "body": "The name-to-path resolver maps each stamp name to its relevant file set — the cumulative spec layers, the plan store, the touched files, or every tracked path — with the store's file layout mapping to paths in that one place.",
+  "body": "The resolver maps each stamp name and each review-filable target — located code, durable node, plan family or Agent definition — to its relevant file set, refusing planned code, Feedback and UnresolvedTarget.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,16 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.artifacts.stamp.relevant_set.resolve_relevant_set",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.stamp.relevant_set.feedback_target_paths",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.stamp.relevant_set.feedback_target_sha",
       "properties": {}
     }
   ],

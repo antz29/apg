@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "review-filable-surface-is-documented-and-pinned",
+  "body": "The `feedback_tier` doc comment, the `apg review add` help and the refusal message for a non-review-filable target name the same review-filable target classes, and a test pins that surface so it cannot narrow silently.",
+  "properties": {
+    "feature": "review-integrity"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ]
+}

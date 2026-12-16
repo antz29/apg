@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "review-filable-target-class",
+  "body": "The class a review target names, one of located code, durable node, plan family, or Agent, each selecting its relevant file set, while a planned code node, a Feedback node, and an UnresolvedTarget name a class with no reviewable file.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.reviewed-target-reference",
+      "properties": {}
+    }
+  ]
+}

@@ -376,6 +376,51 @@
       "kind": "contains",
       "target": "solution.component.stage-boundary-preconditions",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-index",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-cli",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-item-store",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-ordering",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-mode",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-merge-driver",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-lint",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-project-link",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.code-universe-read",
+      "properties": {}
     }
   ],
   "in": [

@@ -378,6 +378,36 @@ mod unit {
         }
     }
 
+    /// An `agent.<stem>` target is its `.opencode/agents/<stem>.md` definition
+    /// file, the source a review of that agent reads; a malformed agent target
+    /// and the non-filable shapes — `Feedback`, an `UnresolvedTarget` — select
+    /// no path.
+    #[test]
+    fn feedback_target_paths_map_an_agent_to_its_definition_file() {
+        assert_eq!(
+            feedback_target_paths(
+                "agent.implementation-phase-reviewer",
+                "demo",
+                &BTreeMap::new(),
+                &[],
+            ),
+            strings(&[".opencode/agents/implementation-phase-reviewer.md"])
+        );
+
+        for target in [
+            "agent.",
+            "agent.has/slash",
+            "demo/feedback-1",
+            "fmt.Errorf",
+            "rust.apg.planned_fn",
+        ] {
+            assert!(
+                feedback_target_paths(target, "demo", &BTreeMap::new(), &[]).is_empty(),
+                "{target}"
+            );
+        }
+    }
+
     /// A plan-family target selects the plan store's content files — what the
     /// corresponding plan name's sha reads — and drops `progress.jsonl`, so a
     /// task's status flip never moves a plan target's filing set.

@@ -2722,6 +2722,506 @@ mod e2e {
 
         testutil::remove(&repo);
     }
+
+    /// `apg review add` files an item against an Agent target by resolving the
+    /// agent's `.opencode/agents/<stem>.md` definition file from the branch's
+    /// located `Agent` row, and records a filing sha that folds that definition
+    /// file's content. The feedback lands in the global tier mirror (Agent
+    /// targets route to Global) with its `Reviews` edge naming the Agent target.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn review_add_agent_target_files_against_its_definition_file() {
+        use apg::artifacts::stamp::event::StampEvent;
+        use apg::artifacts::stamp::identity::WorktreeContent;
+        use apg::artifacts::stamp::relevant_set::feedback_target_sha;
+        use apg::artifacts::stamp::store::StampStore;
+        use apg::git::{RepoStatusSource, StatusSource};
+
+        let (apg_root, repo, wt) = plan_fixture("agent-target");
+
+        // The scratch worktree carries the agent's real definition file — the
+        // path the fixture's located `Agent` row names — committed on the
+        // project branch, with the scan re-anchored so the review write reads a
+        // fresh graph.
+        let definition = ".opencode/agents/implementer.md";
+        std::fs::create_dir_all(wt.join(".opencode").join("agents")).unwrap();
+        std::fs::write(wt.join(definition), "# implementer\n").unwrap();
+        testutil::wt_commit(&wt, &[definition], "add implementer definition");
+        testutil::write_scan_meta(&apg_root, Some(&wt_head(&wt)), true, "2026-09-07T00:00:00Z");
+
+        let target = "agent.implementer";
+        let expected = {
+            let wt_repo = git2::Repository::open(&wt).unwrap();
+            let status = RepoStatusSource::scan(&wt_repo)
+                .capture()
+                .expect("the scratch worktree status capture must succeed");
+            let content = WorktreeContent {
+                repo: &wt_repo,
+                status: &status,
+            };
+            feedback_target_sha(
+                target,
+                &apg_root,
+                "foo",
+                &content,
+                &std::collections::BTreeMap::new(),
+            )
+            .expect("an Agent target resolves to its definition file")
+        };
+
+        let added = spawn_apg(
+            &[
+                "review",
+                "add",
+                target,
+                "--body",
+                "agent review",
+                "--project",
+                "foo",
+            ],
+            &wt,
+        );
+        assert!(
+            added.status.success(),
+            "review add against an Agent target must attach: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+
+        let store = StampStore::open(&apg_root)
+            .unwrap()
+            .expect("review add must create the event log");
+        let events: Vec<(u64, StampEvent)> = store.events().unwrap();
+        assert_eq!(events.len(), 1, "review add appends exactly one event");
+        match &events[0].1 {
+            StampEvent::FeedbackOpened { sha, feedback } => {
+                assert_eq!(feedback, "foo/feedback-1");
+                assert_eq!(
+                    sha, &expected,
+                    "the opened event must name the definition file's computed content sha"
+                );
+            }
+            other => panic!("expected a feedback-opened event, got {other:?}"),
+        }
+
+        let mirror = specs::transient_feedback_path(&apg_root, "foo", layers::Layer::Global);
+        let recs = specs::read_jsonl::<Record>(&mirror).unwrap();
+        assert!(
+            recs.iter()
+                .any(|r| matches!(r, Record::Feedback { fqn, .. } if fqn == "foo/feedback-1")),
+            "the agent review must land in the global tier mirror"
+        );
+        assert!(
+            recs.iter().any(|r| matches!(
+                r,
+                Record::Reviews { from, to }
+                    if from == "foo/feedback-1" && to == target
+            )),
+            "the Reviews edge to {target} must land beside the Feedback"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// The narrowed review-filing surface keeps located code, durable layer
+    /// nodes and plan-family nodes filable: each `apg review add` succeeds and
+    /// records a `feedback-opened` event naming the target's computed filing sha.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn review_add_code_durable_plan_targets_remain_filable() {
+        use apg::artifacts::stamp::event::StampEvent;
+        use apg::artifacts::stamp::identity::WorktreeContent;
+        use apg::artifacts::stamp::relevant_set::feedback_target_sha;
+        use apg::artifacts::stamp::store::StampStore;
+        use apg::git::{RepoStatusSource, StatusSource};
+
+        let (apg_root, repo, wt) = fixture("filable-targets");
+        seed_plan_store(
+            &apg_root,
+            &feedback_sha_plan_records("P1", "P2", "T1", "pending"),
+        );
+
+        let code_paths: std::collections::BTreeMap<String, Vec<String>> = [(
+            "github.com/x/y.Store".to_string(),
+            vec!["store.go".to_string()],
+        )]
+        .into_iter()
+        .collect();
+        let expected_sha = |target: &str| {
+            let wt_repo = git2::Repository::open(&wt).unwrap();
+            let status = RepoStatusSource::scan(&wt_repo)
+                .capture()
+                .expect("the scratch worktree status capture must succeed");
+            let content = WorktreeContent {
+                repo: &wt_repo,
+                status: &status,
+            };
+            feedback_target_sha(target, &apg_root, "foo", &content, &code_paths)
+                .unwrap_or_else(|e| panic!("{target} must resolve a filing sha: {e}"))
+        };
+
+        let targets = [
+            "github.com/x/y.Store",
+            "implementation.note.design",
+            "foo/plan.phase-01.task-1",
+        ];
+        for (i, target) in targets.into_iter().enumerate() {
+            let sha = expected_sha(target);
+            let body = format!("review {target}");
+            let args: Vec<&str> = if target.starts_with("foo/plan") {
+                vec!["review", "add", target, "--body", body.as_str()]
+            } else {
+                vec![
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    body.as_str(),
+                    "--project",
+                    "foo",
+                ]
+            };
+            let added = spawn_apg(&args, &wt);
+            assert!(
+                added.status.success(),
+                "review add against {target} must remain filable: {}",
+                String::from_utf8_lossy(&added.stderr)
+            );
+
+            let store = StampStore::open(&apg_root)
+                .unwrap()
+                .expect("review add must create the event log");
+            let events: Vec<(u64, StampEvent)> = store.events().unwrap();
+            assert_eq!(
+                events.len(),
+                i + 1,
+                "review add appends exactly one event per add"
+            );
+            match &events[i].1 {
+                StampEvent::FeedbackOpened {
+                    sha: recorded,
+                    feedback,
+                } => {
+                    assert_eq!(feedback, &format!("foo/feedback-{}", i + 1));
+                    assert_eq!(
+                        recorded, &sha,
+                        "the feedback-opened event for {target} must name its computed filing sha"
+                    );
+                }
+                other => panic!("expected a feedback-opened event, got {other:?}"),
+            }
+        }
+
+        testutil::remove(&repo);
+    }
+
+    /// `apg review add` refuses the three unreviewable target classes — planned
+    /// code, a `Feedback` node and an `UnresolvedTarget` — naming the target's
+    /// class and the reason it has no reviewable file, and files nothing.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn review_add_refuses_unreviewable_targets_naming_class_and_reason() {
+        let (apg_root, repo, wt) = fixture("unreviewable-targets");
+
+        // Seed the three unreviewable target classes in the branch graph: a
+        // planned code placeholder (no source file yet), a Feedback node, and
+        // an UnresolvedTarget (an unresolved symbol reference).
+        {
+            let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+            let conn = db.conn().unwrap();
+            for statement in [
+                "CREATE (s:Struct {fqn: 'github.com/x/y.Planned', path: '', start: 0, `end`: 0, start_line: 0, end_line: 0, code_type: '', status: 'planned'})",
+                "CREATE (f:Feedback {fqn: 'foo/feedback-seed', body: 'seed', status: 'open', disposition: ''})",
+                "CREATE (u:UnresolvedTarget {fqn: 'fmt.Errorf', category: 'stdlib'})",
+                "CREATE (u:UnresolvedTarget {fqn: 'domain.entity.Foo', category: 'unknown'})",
+            ] {
+                conn.query(statement)
+                    .unwrap_or_else(|e| panic!("fixture statement failed: {e}\n{statement}"));
+            }
+        }
+
+        let cases = [
+            (
+                "github.com/x/y.Planned",
+                "planned code",
+                "a `status: planned` code node has no source file until it is realized",
+            ),
+            (
+                "foo/feedback-seed",
+                "a Feedback node",
+                "a Feedback node is a review item, not a file-backed review target",
+            ),
+            (
+                "fmt.Errorf",
+                "an UnresolvedTarget",
+                "an unresolved symbol reference has no source file",
+            ),
+            (
+                "domain.entity.Foo",
+                "an UnresolvedTarget",
+                "an unresolved symbol reference has no source file",
+            ),
+        ];
+        for (target, class, reason) in cases {
+            let added = spawn_apg(
+                &[
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    "must refuse",
+                    "--project",
+                    "foo",
+                ],
+                &wt,
+            );
+            assert!(
+                !added.status.success(),
+                "review add against the unreviewable target {target} must be refused"
+            );
+            let stderr = String::from_utf8_lossy(&added.stderr);
+            assert!(
+                stderr.contains("has no reviewable file"),
+                "the refusal for {target} must say it has no reviewable file: {stderr}"
+            );
+            assert!(
+                stderr.contains(class),
+                "the refusal for {target} must name its class `{class}`: {stderr}"
+            );
+            assert!(
+                stderr.contains(reason),
+                "the refusal for {target} must name the reason `{reason}`: {stderr}"
+            );
+        }
+
+        // No Feedback item was filed: no transient mirror and no event log.
+        for layer in [
+            layers::Layer::Implementation,
+            layers::Layer::Global,
+            layers::Layer::Requirements,
+            layers::Layer::Domain,
+            layers::Layer::Solution,
+        ] {
+            let mirror = specs::transient_feedback_path(&apg_root, "foo", layer);
+            assert!(
+                !mirror.exists(),
+                "a refused review add must write no transient mirror: {}",
+                mirror.display()
+            );
+        }
+        let events = apg::artifacts::stamp::store::StampStore::open(&apg_root)
+            .unwrap()
+            .map(|store| {
+                store
+                    .events::<apg::artifacts::stamp::event::StampEvent>()
+                    .unwrap()
+                    .len()
+            })
+            .unwrap_or(0);
+        assert_eq!(
+            events, 0,
+            "a refused review add must append no feedback-opened event"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// Pins the documented review-filable surface end to end: the `apg review
+    /// add` usage names the four filable target classes and the refused ones,
+    /// and each class behaves as documented — located code, a durable layer
+    /// node, a plan-family node and an Agent definition file successfully,
+    /// while planned code, a `Feedback` node and an `UnresolvedTarget` are
+    /// refused naming class and reason and file nothing.
+    #[test]
+    #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
+    fn review_add_filable_surface_is_pinned() {
+        let (apg_root, repo, wt) = fixture("filable-surface");
+
+        // The documented surface: the CLI usage names every filable class and
+        // the refused ones.
+        let usage_run = spawn_apg(&["review", "add"], &wt);
+        assert!(
+            !usage_run.status.success(),
+            "review add with no target must refuse with its usage"
+        );
+        let usage = String::from_utf8_lossy(&usage_run.stderr);
+        for expected in [
+            "usage: apg review add <target-fqn>",
+            "located code (Module/File/Struct/Function)",
+            "durable layer node (<layer>.<type>.<name>)",
+            "plan-family node (<project>/plan, <project>/plan.phase-<n>, \
+             <project>/plan.phase-<n>.task-<k>)",
+            "Agent definition (agent.<stem>)",
+            "planned code nodes, Feedback nodes and UnresolvedTargets are refused",
+        ] {
+            assert!(
+                usage.contains(expected),
+                "review add usage must name `{expected}`, got:\n{usage}"
+            );
+        }
+
+        // The fixture worktree carries the agent's real definition file, the
+        // path its located `Agent` row names, with the scan re-anchored so the
+        // review write reads a fresh graph.
+        let definition = ".opencode/agents/implementer.md";
+        std::fs::create_dir_all(wt.join(".opencode").join("agents")).unwrap();
+        std::fs::write(wt.join(definition), "# implementer\n").unwrap();
+        testutil::wt_commit(&wt, &[definition], "add implementer definition");
+        testutil::write_scan_meta(
+            &apg_root,
+            Some(&wt_head(&wt)),
+            false,
+            "2026-09-07T00:00:00Z",
+        );
+
+        seed_plan_store(
+            &apg_root,
+            &feedback_sha_plan_records("P1", "P2", "T1", "pending"),
+        );
+
+        // Each documented filable class attaches.
+        for target in [
+            "github.com/x/y.Store",
+            "implementation.note.design",
+            "foo/plan.phase-01.task-1",
+            "agent.implementer",
+        ] {
+            let body = format!("review {target}");
+            let args: Vec<&str> = if target.starts_with("foo/plan") {
+                vec!["review", "add", target, "--body", body.as_str()]
+            } else {
+                vec![
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    body.as_str(),
+                    "--project",
+                    "foo",
+                ]
+            };
+            let added = spawn_apg(&args, &wt);
+            assert!(
+                added.status.success(),
+                "review add against the filable target {target} must attach: {}",
+                String::from_utf8_lossy(&added.stderr)
+            );
+        }
+
+        // The three unreviewable classes seed into the branch graph and refuse
+        // with the same class and reason the surface documents; a pathless code
+        // node exercises the generic fallback refusal. Every refusal names the
+        // same four review-filable target classes the usage does.
+        {
+            let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+            let conn = db.conn().unwrap();
+            for statement in [
+                "CREATE (s:Struct {fqn: 'github.com/x/y.Planned', path: '', start: 0, `end`: 0, start_line: 0, end_line: 0, code_type: '', status: 'planned'})",
+                "CREATE (s:Struct {fqn: 'github.com/x/y.Pathless', path: '', start: 0, `end`: 0, start_line: 0, end_line: 0, code_type: ''})",
+                "CREATE (f:Feedback {fqn: 'foo/feedback-seed', body: 'seed', status: 'open', disposition: ''})",
+                "CREATE (u:UnresolvedTarget {fqn: 'fmt.Errorf', category: 'stdlib'})",
+            ] {
+                conn.query(statement)
+                    .unwrap_or_else(|e| panic!("fixture statement failed: {e}\n{statement}"));
+            }
+        }
+        let filable_classes = [
+            "located code (Module/File/Struct/Function)",
+            "durable layer node (<layer>.<type>.<name>)",
+            "plan-family node (<project>/plan, <project>/plan.phase-<n>, \
+             <project>/plan.phase-<n>.task-<k>)",
+            "Agent definition (agent.<stem>)",
+        ];
+        for (target, class, reason) in [
+            (
+                "github.com/x/y.Planned",
+                "planned code",
+                "a `status: planned` code node has no source file until it is realized",
+            ),
+            (
+                "foo/feedback-seed",
+                "a Feedback node",
+                "a Feedback node is a review item, not a file-backed review target",
+            ),
+            (
+                "fmt.Errorf",
+                "an UnresolvedTarget",
+                "an unresolved symbol reference has no source file",
+            ),
+        ] {
+            let added = spawn_apg(
+                &[
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    "must refuse",
+                    "--project",
+                    "foo",
+                ],
+                &wt,
+            );
+            assert!(
+                !added.status.success(),
+                "review add against the unreviewable target {target} must be refused"
+            );
+            let stderr = String::from_utf8_lossy(&added.stderr);
+            for expected in ["has no reviewable file", class, reason] {
+                assert!(
+                    stderr.contains(expected),
+                    "the refusal for {target} must name `{expected}`: {stderr}"
+                );
+            }
+            for expected in filable_classes {
+                assert!(
+                    stderr.contains(expected),
+                    "the refusal for {target} must name the filable class `{expected}`: {stderr}"
+                );
+            }
+        }
+        {
+            let target = "github.com/x/y.Pathless";
+            let added = spawn_apg(
+                &[
+                    "review",
+                    "add",
+                    target,
+                    "--body",
+                    "must refuse",
+                    "--project",
+                    "foo",
+                ],
+                &wt,
+            );
+            assert!(
+                !added.status.success(),
+                "review add against the pathless target {target} must be refused"
+            );
+            let stderr = String::from_utf8_lossy(&added.stderr);
+            assert!(
+                stderr.contains("resolves to no tracked file"),
+                "the fallback refusal for {target} must say it resolves to no tracked file: {stderr}"
+            );
+            for expected in filable_classes {
+                assert!(
+                    stderr.contains(expected),
+                    "the fallback refusal for {target} must name the filable class `{expected}`: {stderr}"
+                );
+            }
+        }
+
+        // Exactly one event per successful add; the refusals filed nothing.
+        let store = apg::artifacts::stamp::store::StampStore::open(&apg_root)
+            .unwrap()
+            .expect("review add must create the event log");
+        let events: Vec<(u64, apg::artifacts::stamp::event::StampEvent)> = store.events().unwrap();
+        assert_eq!(
+            events.len(),
+            4,
+            "the four filable adds append one event each and the three refusals append none"
+        );
+
+        testutil::remove(&repo);
+    }
 }
 
 /// The worktree branch's HEAD sha — the branch an auto-commit would land

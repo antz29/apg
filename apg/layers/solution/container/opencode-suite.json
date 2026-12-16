@@ -111,6 +111,11 @@
       "kind": "contains",
       "target": "solution.component.opencode-plugin-version-pin",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-suite-tools",
+      "properties": {}
     }
   ],
   "in": [

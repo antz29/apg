@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "review-filable-target-classes",
+  "body": "A review-filable target is a located code node, a durable node, a plan-family node, or an Agent, each filed against its class's relevant set; a planned code node, a Feedback node, and an UnresolvedTarget are refused naming class and reason.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

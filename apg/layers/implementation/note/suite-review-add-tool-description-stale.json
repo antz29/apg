@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "suite-review-add-tool-description-stale",
+  "body": "The Rust review_add usage and doc name the four review-filable target classes and the refusal surface, while the opencode-suite apg_review_add tool description still lists only durable, plan and code targets and omits the refusal note. Limit: the suite tool description is the only review-add surface not naming the Agent class or the refusal. Upgrade by aligning opencode-suite/tools/apg_review_add.ts in a change-set that owns the opencode-suite component.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.review_cmd.review_add",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
