@@ -8,14 +8,14 @@ class ApgTerraform < Formula
   desc "Terraform scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.37.0",
-      revision: "6d2dc165a13749a25707461185f9ce5f09e2347c"
+      tag:      "v0.38.0",
+      revision: "b8d7d325e1779e2c0415800ec838d2b800cbab0c"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.37.0"
-    rebuild 11
+    root_url "https://github.com/antz29/apg/releases/download/v0.38.0"
+    rebuild 12
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "684e46e4d2f5e422636ae56683b199c32bd2d08aa110308d4614343111aecb1f"
   end
 
