@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "head-entry-panics-on-unreadable-repository",
-  "body": "The HEAD-tree lookup returns Option and so has no error channel: a path absent from HEAD, an unborn HEAD and a HEAD that resolves to an existing non-commit object all read as absence, while a dangling ref, a damaged object store or a malformed path aborts the invocation rather than folding into \"not committed\". The split is decided by object identity, not by libgit2 error code, and neither new shape has direct e2e coverage; a HEAD naming a tag object that reaches no commit also reads as absence. Upgrade to a Result-bearing accessor when a caller such as the stamp issuer must report the failure instead of aborting, adding both uncovered shapes then.",
+  "body": "The HEAD-tree lookup keeps a Result channel only for an unsupported path: an absolute or otherwise non-repo-relative path, or a path git cannot resolve, fails with a named error naming that path. An absent path, an unborn HEAD and a HEAD resolving to a non-commit object still read as Ok(None), while a repository that cannot be read at all (a dangling ref or a damaged object store) still panics rather than folding into \"not committed\". Limit: those unreadable-repository shapes abort the invocation instead of returning an error, and the refusal's invalid-spec wording embeds libgit2's detail. Upgrade to an error channel for the unreadable shapes when a caller must report the failure instead of aborting, and to stable refusal wording if the message becomes a contract.",
   "properties": {},
   "out": [
     {

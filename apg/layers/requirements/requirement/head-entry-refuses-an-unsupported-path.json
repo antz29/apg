@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "head-entry-refuses-an-unsupported-path",
+  "body": "A HEAD-tree entry lookup for a path that is absolute or otherwise unsupported yields a named error naming that path, while an unreadable repository panics with its named message.",
+  "properties": {
+    "feature": "stamp-sha"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.stamp-signer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

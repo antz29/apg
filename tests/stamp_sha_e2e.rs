@@ -36,6 +36,7 @@ fn work_entry(content: &WorktreeContent<'_>, path: &str) -> ResolvedEntry {
         path: path.to_string(),
         bytes: content
             .working_tree_bytes(path)
+            .expect("working_tree_bytes must succeed")
             .unwrap_or_else(|| panic!("`{path}` must have working-tree bytes")),
     }
 }
@@ -45,15 +46,25 @@ fn work_entry(content: &WorktreeContent<'_>, path: &str) -> ResolvedEntry {
 fn spec_shas(repo: &git2::Repository, status: &StatusCollection) -> [String; 3] {
     let content = WorktreeContent { repo, status };
     [
-        content_sha(&resolve_relevant_set(StampName::Requirements, &content)),
-        content_sha(&resolve_relevant_set(StampName::Domain, &content)),
-        content_sha(&resolve_relevant_set(StampName::Solution, &content)),
+        content_sha(
+            &resolve_relevant_set(StampName::Requirements, &content)
+                .expect("the spec resolver must succeed"),
+        ),
+        content_sha(
+            &resolve_relevant_set(StampName::Domain, &content)
+                .expect("the spec resolver must succeed"),
+        ),
+        content_sha(
+            &resolve_relevant_set(StampName::Solution, &content)
+                .expect("the spec resolver must succeed"),
+        ),
     ]
 }
 
 /// The repo-relative paths one spec name's relevant set resolves to.
 fn resolved_paths(name: StampName, content: &WorktreeContent<'_>) -> Vec<String> {
     resolve_relevant_set(name, content)
+        .expect("the spec resolver must succeed")
         .into_iter()
         .map(|entry| entry.path)
         .collect()
@@ -74,6 +85,7 @@ fn plan_entries(
     let text = String::from_utf8(bytes).expect("the plan store is UTF-8");
     let records = parse_plan_records(&text).expect("the fixture plan store parses");
     resolve_plan_relevant_set(name, project, content, &records, &BTreeMap::new())
+        .expect("the plan resolver must succeed")
 }
 
 /// The four plan names' content shas over one status capture, in
@@ -266,6 +278,7 @@ mod e2e {
 
         let (mode, oid) = content
             .head_entry("src/notes.txt")
+            .expect("head_entry must succeed")
             .expect("a committed path has a HEAD entry");
         let head = git.head().unwrap().peel_to_commit().unwrap();
         let entry = head
@@ -292,7 +305,10 @@ mod e2e {
         let blob = git.find_blob(entry.id()).unwrap();
         assert_eq!(blob.content(), b"committed content\n");
         assert_eq!(
-            content.working_tree_bytes("src/notes.txt").as_deref(),
+            content
+                .working_tree_bytes("src/notes.txt")
+                .expect("working_tree_bytes must succeed")
+                .as_deref(),
             Some(blob.content()),
             "a clean tracked path's working-tree bytes are its HEAD blob"
         );
@@ -318,7 +334,9 @@ mod e2e {
                 status: &clean,
             };
             (
-                content.head_entry("src/notes.txt"),
+                content
+                    .head_entry("src/notes.txt")
+                    .expect("head_entry must succeed"),
                 work_entry(&content, "src/notes.txt"),
             )
         };
@@ -347,7 +365,9 @@ mod e2e {
             "the edited entry must move the content sha"
         );
         assert_eq!(
-            content.head_entry("src/notes.txt"),
+            content
+                .head_entry("src/notes.txt")
+                .expect("head_entry must succeed"),
             head_before,
             "an uncommitted edit leaves the HEAD entry untouched"
         );
@@ -448,12 +468,16 @@ mod e2e {
         };
 
         assert_eq!(
-            content.head_entry("src/missing.txt"),
+            content
+                .head_entry("src/missing.txt")
+                .expect("head_entry must succeed"),
             None,
             "an uncommitted path has no HEAD entry"
         );
         assert_eq!(
-            content.working_tree_bytes("src/missing.txt"),
+            content
+                .working_tree_bytes("src/missing.txt")
+                .expect("working_tree_bytes must succeed"),
             None,
             "an absent path has no working-tree bytes"
         );
@@ -1203,7 +1227,9 @@ mod e2e {
             StampName::Domain,
             StampName::Solution,
         ] {
-            let expected = content_sha(&resolve_relevant_set(name, &content));
+            let expected = content_sha(
+                &resolve_relevant_set(name, &content).expect("the spec resolver must succeed"),
+            );
             let actual = stamp_sha(name, &apg_root, project, &content, &code_paths)
                 .expect("a specification name reads no plan store");
             assert_eq!(
@@ -1211,7 +1237,10 @@ mod e2e {
                 "stamp_sha({name:?}) must be resolve_relevant_set's fold"
             );
         }
-        let expected = content_sha(&resolve_implementation_set(&content));
+        let expected = content_sha(
+            &resolve_implementation_set(&content)
+                .expect("the implementation resolver must succeed"),
+        );
         let actual = stamp_sha(
             StampName::Implementation,
             &apg_root,
@@ -1238,13 +1267,10 @@ mod e2e {
             StampName::PlanPhase(1),
             StampName::PlanHolistic,
         ] {
-            let expected = content_sha(&resolve_plan_relevant_set(
-                name,
-                project,
-                &content,
-                &parsed,
-                &code_paths,
-            ));
+            let expected = content_sha(
+                &resolve_plan_relevant_set(name, project, &content, &parsed, &code_paths)
+                    .expect("the plan resolver must succeed"),
+            );
             let actual = stamp_sha(name, &apg_root, project, &content, &code_paths)
                 .expect("the fixture carries a plan store");
             assert_eq!(
@@ -1252,6 +1278,52 @@ mod e2e {
                 "stamp_sha({name:?}) must be the plan resolver's fold"
             );
         }
+        testutil::remove(&repo);
+    }
+
+    /// An absolute path is refused with a named error naming it, while a
+    /// repository whose HEAD cannot be read still panics with its named message
+    /// rather than folding into an absent entry.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
+    fn head_entry_refuses_an_absolute_path_and_panics_on_an_unreadable_repository() {
+        let repo = Repo::new("head-entry-refusal");
+        repo.write("src/notes.txt", "committed content\n");
+        repo.commit_all("notes");
+
+        let git = git2_repo(&repo);
+        let status = capture(&git);
+        let content = WorktreeContent {
+            repo: &git,
+            status: &status,
+        };
+
+        let absolute = "/absolute/src/notes.txt";
+        let err = content
+            .head_entry(absolute)
+            .expect_err("an absolute path must be refused");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains(absolute) && message.contains("not a repo-relative path"),
+            "the refusal must name the refused path: {message}"
+        );
+
+        // Corrupt HEAD so the repository itself cannot be read: libgit2 reports
+        // a repository failure, never an absent entry.
+        std::fs::write(repo.root.join(".git/HEAD"), "not a valid head\n").unwrap();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            content.head_entry("src/notes.txt")
+        }))
+        .expect_err("an unreadable repository must panic");
+        let panic_message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .expect("the panic payload is a string");
+        assert!(
+            panic_message.starts_with("stamp: HEAD unreadable:"),
+            "the panic must keep its named message: {panic_message}"
+        );
         testutil::remove(&repo);
     }
 

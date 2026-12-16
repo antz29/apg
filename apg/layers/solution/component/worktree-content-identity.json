@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "worktree-content-identity",
-  "body": "The worktree content identity reads each relevant tracked path's HEAD-tree entry and working-tree content through the scan's one status collection and the transient plan-store files directly, so an uncommitted edit moves the sha.",
+  "body": "The worktree content identity reads each relevant tracked path's HEAD-tree entry and working-tree content so an uncommitted edit moves the sha, refuses an unsupported path with a named error naming it, and panics on an unreadable repository.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.artifacts.stamp.identity.WorktreeContent",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.stamp.identity.WorktreeContent.head_entry",
       "properties": {}
     }
   ],

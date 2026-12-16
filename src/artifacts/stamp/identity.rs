@@ -116,20 +116,24 @@ impl WorktreeContent<'_> {
     /// The HEAD-tree entry for the repo-relative `path`: its filemode and its
     /// blob oid as lowercase hex, read from the HEAD commit's tree.
     ///
-    /// `None` when nothing is committed at `path` — the tree holds no such
+    /// `Ok(None)` when nothing is committed at `path` — the tree holds no such
     /// entry, HEAD is unborn or missing, or HEAD does not peel to a commit:
     /// every one of those means the same thing to a content identity, so none
-    /// of them is an error. A repository that cannot be read at all (a broken
-    /// object store, a malformed path) is **not** an absence and fails loudly
-    /// instead of folding into "not committed" — a silently absent entry would
+    /// of them is an error. An absolute or otherwise unsupported path (not a
+    /// repo-relative path) is refused with a named `Err` naming it, and a
+    /// repository that cannot be read at all (a broken object store) panics
+    /// rather than folding into "not committed" — a silently absent entry would
     /// let a broken checkout share another worktree's stamp.
     ///
     /// Reads only the HEAD tree: never `self.status`, never the working tree,
     /// never a second repository handle.
-    pub fn head_entry(&self, path: &str) -> Option<(u32, String)> {
+    pub fn head_entry(&self, path: &str) -> anyhow::Result<Option<(u32, String)>> {
+        if !super::relevant_set::is_repo_relative_path(path) {
+            anyhow::bail!("stamp: HEAD tree entry for `{path}` is not a repo-relative path");
+        }
         let head = match self.repo.head() {
             Ok(head) => head,
-            Err(e) if is_absent(&e) => return None,
+            Err(e) if is_absent(&e) => return Ok(None),
             Err(e) => panic!("stamp: HEAD unreadable: {e}"),
         };
         // A HEAD that does not peel to a commit has no tree to look the path up
@@ -146,7 +150,7 @@ impl WorktreeContent<'_> {
                     .and_then(|oid| self.repo.find_object(oid, None).ok())
                     .is_some_and(|object| object.kind() != Some(git2::ObjectType::Commit));
                 if not_a_commit {
-                    return None;
+                    return Ok(None);
                 }
                 panic!("stamp: HEAD commit unreadable: {e}");
             }
@@ -156,8 +160,11 @@ impl WorktreeContent<'_> {
             Err(e) => panic!("stamp: HEAD commit tree unreadable: {e}"),
         };
         match tree.get_path(Path::new(path)) {
-            Ok(entry) => Some((entry.filemode() as u32, entry.id().to_string())),
-            Err(e) if is_absent(&e) => None,
+            Ok(entry) => Ok(Some((entry.filemode() as u32, entry.id().to_string()))),
+            Err(e) if is_absent(&e) => Ok(None),
+            Err(e) if e.code() == git2::ErrorCode::InvalidSpec => {
+                anyhow::bail!("stamp: HEAD tree entry for `{path}` is unsupported: {e}")
+            }
             Err(e) => panic!("stamp: HEAD tree entry for `{path}` unreadable: {e}"),
         }
     }
@@ -175,17 +182,20 @@ impl WorktreeContent<'_> {
     /// both are `None`. So `Some(vec![])` is a legitimately empty file, never a
     /// deletion, and a deletion is a HEAD entry with `None` bytes.
     ///
-    /// Absence is `None`; an unreadable repository panics with a named message
-    /// rather than folding into "absent", exactly as [`Self::head_entry`] does.
-    pub fn working_tree_bytes(&self, path: &str) -> Option<Vec<u8>> {
+    /// Absence is `Ok(None)`; an unsupported path is a named `Err` and an
+    /// unreadable repository panics with a named message rather than folding
+    /// into "absent", exactly as [`Self::head_entry`] does.
+    pub fn working_tree_bytes(&self, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
         if let Some(entry) = self.status.entries.iter().find(|entry| entry.path == path) {
-            return entry.content.clone();
+            return Ok(entry.content.clone());
         }
-        let (mode, oid) = self.head_entry(path)?;
+        let Some((mode, oid)) = self.head_entry(path)? else {
+            return Ok(None);
+        };
         // A gitlink (a nested repository) holds no file content of its own.
         // `filemode()` reports the raw mode, not the enum's discriminant.
         if mode == u32::from(git2::FileMode::Commit) {
-            return None;
+            return Ok(None);
         }
         let oid = git2::Oid::from_str(&oid)
             .unwrap_or_else(|e| panic!("stamp: HEAD tree entry oid for `{path}` unreadable: {e}"));
@@ -193,7 +203,7 @@ impl WorktreeContent<'_> {
             .repo
             .find_blob(oid)
             .unwrap_or_else(|e| panic!("stamp: HEAD blob for `{path}` unreadable: {e}"));
-        Some(blob.content().to_vec())
+        Ok(Some(blob.content().to_vec()))
     }
 
     /// The raw bytes of `project`'s transient plan store — the content files of

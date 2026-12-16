@@ -404,12 +404,11 @@ pub fn feedback_target_sha(
     if let Some(name) = plan_target_name(target, project)? {
         return stamp_sha(name, apg_root, project, content, code_paths);
     }
-    Ok(content_sha(
-        &paths
-            .iter()
-            .map(|path| entry_for_path(path, content))
-            .collect::<Vec<_>>(),
-    ))
+    let entries = paths
+        .iter()
+        .map(|path| entry_for_path(path, content))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(content_sha(&entries))
 }
 
 /// The canonical per-path content entry: `path`'s committed and working-tree
@@ -431,11 +430,12 @@ pub fn feedback_target_sha(
 /// length prefix is a fixed-width `u64`, never `usize`, and the oid contributes
 /// its hex-string bytes, never a raw oid.
 ///
-/// A `head_entry` or `working_tree_bytes` panic propagates: a corruption is
-/// never folded into the absent tag.
-pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> ResolvedEntry {
+/// A `head_entry` refusal propagates as a named `Err`; a `head_entry` or
+/// `working_tree_bytes` panic propagates: a corruption is never folded into
+/// the absent tag.
+pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> anyhow::Result<ResolvedEntry> {
     let mut bytes = Vec::new();
-    match content.head_entry(path) {
+    match content.head_entry(path)? {
         None => bytes.push(0x00),
         Some((mode, oid)) => {
             bytes.push(0x01);
@@ -444,7 +444,7 @@ pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> ResolvedEntr
             bytes.extend_from_slice(oid.as_bytes());
         }
     }
-    match content.working_tree_bytes(path) {
+    match content.working_tree_bytes(path)? {
         None => bytes.push(0x00),
         Some(work) if work.is_empty() => bytes.push(0x01),
         Some(work) => {
@@ -453,10 +453,10 @@ pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> ResolvedEntr
             bytes.extend_from_slice(&work);
         }
     }
-    ResolvedEntry {
+    Ok(ResolvedEntry {
         path: path.to_owned(),
         bytes,
-    }
+    })
 }
 
 /// `name`'s content entries: every relevant path folded through
@@ -467,7 +467,10 @@ pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> ResolvedEntr
 /// [`StampName::Global`] — are served; a plan name is the plan resolver's and
 /// an implementation name is [`resolve_implementation_set`]'s, and reaching
 /// here with either is a caller bug.
-pub fn resolve_relevant_set(name: StampName, content: &WorktreeContent<'_>) -> Vec<ResolvedEntry> {
+pub fn resolve_relevant_set(
+    name: StampName,
+    content: &WorktreeContent<'_>,
+) -> anyhow::Result<Vec<ResolvedEntry>> {
     match name {
         StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {}
         StampName::PlanSkeleton
@@ -485,9 +488,9 @@ pub fn resolve_relevant_set(name: StampName, content: &WorktreeContent<'_>) -> V
     let mut entries: Vec<ResolvedEntry> = relevant_paths(name, content.status)
         .into_iter()
         .map(|path| entry_for_path(&path, content))
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
-    entries
+    Ok(entries)
 }
 
 /// The implementation name's content entries: every path in the worktree's
@@ -499,7 +502,9 @@ pub fn resolve_relevant_set(name: StampName, content: &WorktreeContent<'_>) -> V
 /// [`WorktreeContent::tracked_paths`] already returns the set sorted and
 /// deduplicated (its ordering is `merge_tracked_paths`'s), so mapping it
 /// preserves the path order and nothing is re-sorted behind that guarantee.
-pub fn resolve_implementation_set(content: &WorktreeContent<'_>) -> Vec<ResolvedEntry> {
+pub fn resolve_implementation_set(
+    content: &WorktreeContent<'_>,
+) -> anyhow::Result<Vec<ResolvedEntry>> {
     content
         .tracked_paths()
         .into_iter()
@@ -532,7 +537,7 @@ pub fn resolve_plan_relevant_set(
     content: &WorktreeContent<'_>,
     records: &[Record],
     code_paths: &BTreeMap<String, Vec<String>>,
-) -> Vec<ResolvedEntry> {
+) -> anyhow::Result<Vec<ResolvedEntry>> {
     let definition_path = match name {
         StampName::PlanSkeleton => format!("{project}/plan.skeleton"),
         StampName::PlanPhase(number) | StampName::PhasePreStart(number) => {
@@ -557,13 +562,13 @@ pub fn resolve_plan_relevant_set(
     let mut entries: Vec<ResolvedEntry> = paths
         .into_iter()
         .map(|path| entry_for_path(&path, content))
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     entries.push(ResolvedEntry {
         path: definition_path,
         bytes: plan_definition_text(name, records).into_bytes(),
     });
     entries.sort_by(|a, b| a.path.cmp(&b.path));
-    entries
+    Ok(entries)
 }
 
 /// Parses plan-store JSONL text into records — the pure, path-free twin of
@@ -869,7 +874,7 @@ pub fn plan_touched_files(
 /// carrying no `.` or `..` segment. Anything else cannot be a tracked path, so
 /// [`plan_touched_files`] drops it beside the excluded trees rather than
 /// letting a malformed `file` target reach a HEAD-tree lookup.
-fn is_repo_relative_path(path: &str) -> bool {
+pub(super) fn is_repo_relative_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !Path::new(path).is_absolute()
@@ -1012,10 +1017,10 @@ pub fn stamp_sha(
 ) -> anyhow::Result<String> {
     match name {
         StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {
-            Ok(content_sha(&resolve_relevant_set(name, content)))
+            Ok(content_sha(&resolve_relevant_set(name, content)?))
         }
         StampName::Implementation | StampName::ImplementationPhase(_) => {
-            Ok(content_sha(&resolve_implementation_set(content)))
+            Ok(content_sha(&resolve_implementation_set(content)?))
         }
         StampName::PlanSkeleton
         | StampName::PlanPhase(_)
@@ -1034,7 +1039,7 @@ pub fn stamp_sha(
             let records = parse_plan_records(text)?;
             Ok(content_sha(&resolve_plan_relevant_set(
                 name, project, content, &records, code_paths,
-            )))
+            )?))
         }
     }
 }

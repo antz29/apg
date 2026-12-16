@@ -79,6 +79,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.phase-pre-start-stamp-preconditions",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.head-entry-refuses-an-unsupported-path",
+      "properties": {}
     }
   ],
   "in": [

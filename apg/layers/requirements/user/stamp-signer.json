@@ -84,6 +84,11 @@
       "kind": "requires",
       "target": "requirements.requirement.stamp-issuance-is-tool-attributed",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.head-entry-refuses-an-unsupported-path",
+      "properties": {}
     }
   ],
   "in": []

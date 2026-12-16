@@ -64,6 +64,11 @@
       "kind": "requires",
       "target": "requirements.requirement.implementation-phase-review-requires-its-tasks-terminal",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.head-entry-refuses-an-unsupported-path",
+      "properties": {}
     }
   ],
   "in": []
