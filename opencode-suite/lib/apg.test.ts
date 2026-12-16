@@ -55,7 +55,6 @@ import apgPlanVerify from "../tools/apg_plan_verify.ts"
 import apgPlanDone from "../tools/apg_plan_done.ts"
 import apgPlanStart from "../tools/apg_plan_start.ts"
 import apgPlanCancel from "../tools/apg_plan_cancel.ts"
-import apgPlanComplete from "../tools/apg_plan_complete.ts"
 import apgPlanRender from "../tools/apg_plan_render.ts"
 import apgPlanNote from "../tools/apg_plan_note.ts"
 import apgReview from "../tools/apg_review.ts"
@@ -881,7 +880,6 @@ const SUITE_TOOLS: Record<string, RegisteredPlugin> = {
   apg_plan_done: apgPlanDone,
   apg_plan_start: apgPlanStart,
   apg_plan_cancel: apgPlanCancel,
-  apg_plan_complete: apgPlanComplete,
   apg_plan_render: apgPlanRender,
   apg_plan_note: apgPlanNote,
   apg_review: apgReview,
@@ -907,7 +905,7 @@ const SUITE_TOOLS: Record<string, RegisteredPlugin> = {
 // REQUIRED registered `project` name, resolves it to that project's worktree,
 // and exposes no `directory` input at all.
 test("every registered suite tool declares a required project and no directory selector", async () => {
-  expect(Object.keys(SUITE_TOOLS)).toHaveLength(45)
+  expect(Object.keys(SUITE_TOOLS)).toHaveLength(44)
   for (const [name, plugin] of Object.entries(SUITE_TOOLS)) {
     const tool = await registeredTool(plugin)
     expect(tool.name).toBe(name)

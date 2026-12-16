@@ -1399,93 +1399,6 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    #[test]
-    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_complete_is_milestone_only_with_gate_and_no_retirement() {
-        let (apg_root, repo, _wt) = fixture("milestone-complete");
-
-        // Pending task → complete is rejected by the gate.
-        let _path = write_plan(&apg_root);
-        assert!(plan_complete_at(&apg_root, "foo", 1).is_err());
-
-        // Mark the task done (from a seeded started status) so the derived
-        // verdict holds; the `review:implementation-phase-1` stamp the seed's
-        // `write_plan` issued already covers the phase.
-        seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
-        plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        plan_complete_at(&apg_root, "foo", 1).unwrap();
-
-        // Milestone-only: the plan store survives (no retirement) — the phase
-        // validates its derived verdict and writes no `status`, nothing
-        // materialized elsewhere.
-        assert!(specs::plan_store_dir(&apg_root).exists());
-        let recs = load_plan(&apg_root, "foo").unwrap();
-        let status = recs
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase { fqn, status, .. } if fqn == "foo/plan.phase-01" => {
-                    Some(status.as_str())
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(
-            status, "pending",
-            "complete must never write a phase status"
-        );
-        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
-        assert!(
-            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
-            "the milestone's verdict is the derived predicate, not the stored status"
-        );
-
-        testutil::remove(&repo);
-    }
-
-    #[test]
-    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_complete_accepts_a_cancelled_phase() {
-        // A terminal phase counts whether its tasks finished or were abandoned:
-        // a cancelled task satisfies the derived verdict beside the phase's
-        // `review:implementation-phase-1` stamp (issued by `write_plan`'s
-        // `write_plan_jsonl` seed) and the empty blocking-feedback set.
-        let (apg_root, repo, _wt) = fixture("complete-cancelled");
-        let _path = write_plan(&apg_root);
-        plan_cancel_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-
-        let recs = load_plan(&apg_root, "foo").unwrap();
-        assert!(
-            recs.iter()
-                .any(|r| matches!(r, Record::Task { status, .. } if status == "cancelled")),
-            "the task must be terminal as cancelled"
-        );
-        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
-        assert!(
-            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
-            "a cancelled task is terminal"
-        );
-        plan_complete_at(&apg_root, "foo", 1).unwrap();
-
-        testutil::remove(&repo);
-    }
-
-    #[test]
-    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_complete_refuses_a_zero_task_phase() {
-        // A phase owning no task is never complete, however valid its
-        // `review:implementation-phase-1` stamp:
-        // the derived predicate names the empty task set and complete refuses.
-        let (apg_root, repo, _wt) = fixture("complete-zero-tasks");
-        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
-
-        let err = plan_complete_at(&apg_root, "foo", 1).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("has no tasks"), "{msg}");
-        assert!(msg.contains("never complete"), "{msg}");
-
-        testutil::remove(&repo);
-    }
-
     /// E2e (real plan store/db): a task note has no store home — `plan_note_at`
     /// refuses with a named message and persists neither its `Note` nor its
     /// `Details` edge: it never resolves or creates the plan store and the
@@ -4062,82 +3975,6 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
-    fn plan_complete_validates_and_writes_no_phase_status() {
-        let (apg_root, repo, _wt) = fixture("durable-phase");
-
-        // Pending task → the derived completion predicate rejects (nothing
-        // written).
-        let _path = write_plan(&apg_root);
-        assert!(plan_complete_at(&apg_root, "foo", 1).is_err());
-        let recs = load_plan(&apg_root, "foo").unwrap();
-        let status = recs
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase { fqn, status, .. } if fqn == "foo/plan.phase-01" => {
-                    Some(status.as_str())
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(
-            status, "pending",
-            "a rejected complete must not flip status"
-        );
-
-        // Gate green → the milestone validates the derived verdict and writes
-        // no `status`: the stored phase stays `pending` while the predicate
-        // reports completion from its tasks and its
-        // `review:implementation-phase-1` stamp.
-        seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
-        plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        plan_complete_at(&apg_root, "foo", 1).unwrap();
-        let recs = load_plan(&apg_root, "foo").unwrap();
-        let status = recs
-            .iter()
-            .find_map(|r| match r {
-                Record::PlanPhase { fqn, status, .. } if fqn == "foo/plan.phase-01" => {
-                    Some(status.as_str())
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(
-            status, "pending",
-            "complete must never write the durable milestone"
-        );
-        assert!(
-            phase_completion(
-                &recs,
-                &BTreeSet::new(),
-                &apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap(),
-                1,
-            )
-            .is_ok(),
-            "the milestone verdict is derived from the tasks and the stamp"
-        );
-
-        // The DB keeps the stored `pending` status too — completion is derived,
-        // never projected as a status flip.
-        let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
-        let out = db
-            .q(&format!(
-                "MATCH (p:PlanPhase {{fqn: {}}}) RETURN p.status",
-                artifacts::lit("foo/plan.phase-01")
-            ))
-            .unwrap()
-            .to_string();
-        assert!(out.contains("pending"), "phase status in DB: {out}");
-        assert!(
-            !out.contains("done"),
-            "complete must not write a status into the DB: {out}"
-        );
-        drop(db);
-
-        testutil::remove(&repo);
-    }
-
-    #[test]
-    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn apply_gate_rejects_unresolved_target_as_unrealized() {
         let (apg_root, repo, _wt) = fixture("apply-unresolved");
 
@@ -4724,13 +4561,17 @@ mod e2e {
         // derives completion; a completed phase keeps the stamp evidence it
         // completed with.
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        // Completion is derived, so the milestone validates the phase's current
-        // verdict rather than flipping a status that would stale the stamp.
-        plan_complete_at(&apg_root, "foo", 1).unwrap();
+        // Completion is derived: the phase's current verdict holds over the done
+        // task, its stamp and no blocking feedback.
+        let mut recs = load_plan(&apg_root, "foo").unwrap();
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
+        assert!(
+            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
+            "the done task's phase is derived complete"
+        );
 
         // The done assertion stored phase 1's terminal latch, so its definition
         // is frozen: an update is refused naming the terminal phase.
-        let mut recs = load_plan(&apg_root, "foo").unwrap();
         let err = plan_update_phase_at("foo", &mut recs, 1, Some("P1b"), None, None).unwrap_err();
         assert!(err.to_string().contains("complete (terminal)"), "{err}");
 
@@ -5922,9 +5763,9 @@ mod e2e {
     fn scoped_review_feedback_routes_and_gates_by_scope() {
         // Scoped-review routing (structural vs phase): feedback on the Plan
         // FQN is the structural scope, feedback on a PlanPhase is the phase
-        // scope. The phase-complete gate only checks its phase's scope; the
-        // apply gate checks every scope — so structural feedback does not
-        // block a phase's completion milestone but blocks apply.
+        // scope. The derived completion verdict only checks its phase's scope;
+        // the apply gate checks every scope — so structural feedback does not
+        // block a phase's completion verdict but blocks apply.
         let (apg_root, repo, _wt) = fixture("scoped-review");
         let records = vec![
             Record::PlanPhase {
@@ -5942,7 +5783,8 @@ mod e2e {
             },
             // The phase's task set is its `Contains` edge — the same derivation
             // every helper reads; without it the phase is zero-task and the
-            // milestone would refuse for that reason instead of the feedback.
+            // completion verdict would refuse for that reason instead of the
+            // feedback.
             Record::Contains {
                 from: "foo/plan.phase-01".to_string(),
                 to: "foo/plan.phase-01.task-1".to_string(),
@@ -5980,7 +5822,7 @@ mod e2e {
         write_plan_jsonl(&apg_root, "foo", &records).unwrap();
 
         // Phase completion is blocked by the PHASE-scope feedback but NOT the
-        // structural (Plan-scope) feedback — the milestone routes by scope.
+        // structural (Plan-scope) feedback — the verdict routes by scope.
         // So: resolve the phase feedback, leave the structural open.
         let mut recs = load_plan(&apg_root, "foo").unwrap();
         for r in &mut recs {
@@ -5991,9 +5833,24 @@ mod e2e {
             }
         }
         write_through(&apg_root, "foo", &recs).unwrap();
+        // Build the blocking set from the in-memory records (not the reloaded
+        // latch) so the open structural item is genuinely passed in and the
+        // scope-routing arm of the verdict is exercised.
+        let blocking: BTreeSet<String> = recs
+            .iter()
+            .filter_map(|r| match r {
+                Record::Feedback { fqn, status, .. } if status != "resolved" => Some(fqn.clone()),
+                _ => None,
+            })
+            .collect();
         assert!(
-            plan_complete_at(&apg_root, "foo", 1).is_ok(),
-            "structural (Plan-scope) feedback must not block the phase milestone"
+            blocking.contains("foo/feedback-structural"),
+            "the structural feedback must be in the blocking set: {blocking:?}"
+        );
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
+        assert!(
+            phase_completion(&recs, &blocking, &stamps, 1).is_ok(),
+            "structural (Plan-scope) feedback must not block phase completion"
         );
         // Completion derives from every task being done/cancelled, a valid
         // `review:implementation-phase-<n>` stamp and zero open Feedback on the
@@ -6021,9 +5878,9 @@ mod e2e {
     ///    while the phase is still unlatched (one task done, one started): the
     ///    forced removal and the re-review after it must reach their own guards,
     ///    and the second task is then finished to store the phase's latch.
-    /// 2. The milestone-only `plan complete` stays phase-scoped — it reads only
-    ///    the plan store, so an open Feedback outside its phase/tasks does not
-    ///    gate it.
+    /// 2. The derived completion verdict stays phase-scoped — it reads only the
+    ///    plan store, so an open Feedback outside its phase/tasks does not gate
+    ///    it.
     /// 3. That same open item in the requirements tier mirror does block
     ///    verify, named by FQN, and a reviewer's resolution clears the gate.
     /// 4. A retained item the law does not police (the crash window: an open or
@@ -6132,7 +5989,7 @@ mod e2e {
         );
 
         // Finish the remaining task: the phase now derives complete and stores
-        // its one-way latch, so the milestone below reads a terminal phase.
+        // its one-way latch, so the verdict below reads a terminal phase.
         seed_task_status(&apg_root, "foo/plan.phase-01.task-2", "done");
 
         // A durable-node review lands in the requirements tier mirror — NOT the
@@ -6153,12 +6010,14 @@ mod e2e {
         ];
         artifacts::write_jsonl_and_reingest(&apg_root, &mirror, "foo", &feedback).unwrap();
 
-        // `plan complete` is phase-scoped: the open item in the requirements
-        // tier mirror is outside the phase/its tasks, so it does not gate the
-        // milestone even though verify still sees it.
+        // The derived completion verdict is phase-scoped: the open item in the
+        // requirements tier mirror is outside the phase/its tasks, so it does
+        // not gate the verdict even though verify still sees it.
+        let recs = load_plan(&apg_root, "foo").unwrap();
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
         assert!(
-            plan_complete_at(&apg_root, "foo", 1).is_ok(),
-            "phase milestone must ignore feedback outside its scope"
+            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
+            "phase completion must ignore feedback outside its scope"
         );
 
         // The coherence gate DOES see it: verify refuses, naming the FQN.
@@ -7401,8 +7260,8 @@ mod e2e {
         // closes the rest of the mutation surface: task add (an accepted
         // creates through the write-through funnel, and a refused modifies
         // leaving the on-disk store byte-identical), planned-node declaration,
-        // phase update (the retired link's successor), and complete (the
-        // durable milestone).
+        // phase update (the retired link's successor), and the derived
+        // completion verdict.
         // Every mutation writes only the gitignored `.trans/plan/` store:
         // the project branch HEAD (where an auto-commit would land), the main
         // HEAD, and the tree all stay untouched.
@@ -7485,21 +7344,24 @@ mod e2e {
         write_through(&apg_root, "foo", &records).unwrap();
 
         // update phase (an in-place write-through — the retired link's
-        // successor), then done → review → complete (the derived milestone).
+        // successor), then done → review → the derived completion verdict.
         plan_update_phase_at("foo", &mut records, 1, Some("P1b"), None, None).unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        // The milestone validates the derived verdict over the store's own
-        // `review:implementation-phase-1` stamp; completion then writes no
-        // status.
+        // The derived verdict holds over the store's own
+        // `review:implementation-phase-1` stamp; completion writes no status.
         testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
-        plan_complete_at(&apg_root, "foo", 1).unwrap();
-
-        // The state landed in the transient store: the milestone (stored
-        // `status` still `pending`, the verdict derived), the task (done) with
-        // its verb + target, and the planned node.
         let recs = load_plan(&apg_root, "foo").unwrap();
+        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
+        assert!(
+            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
+            "the derived completion verdict must hold"
+        );
+
+        // The state landed in the transient store: the derived verdict (stored
+        // `status` still `pending`), the task (done) with its verb + target,
+        // and the planned node.
         let phase_status = recs
             .iter()
             .find_map(|r| match r {
@@ -7511,12 +7373,7 @@ mod e2e {
             .unwrap();
         assert_eq!(
             phase_status, "pending",
-            "complete must never write the durable milestone status"
-        );
-        let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
-        assert!(
-            phase_completion(&recs, &BTreeSet::new(), &stamps, 1).is_ok(),
-            "the milestone is the derived verdict"
+            "completion must never write the durable phase status"
         );
         // The derived `(complete)` marker reports that verdict on a phase whose
         // stored status is not `done`.
@@ -8862,7 +8719,6 @@ mod e2e {
             vec!["plan", "cancel", "ghost", ghost_task],
             vec!["plan", "done", "ghost", ghost_task],
             vec!["plan", "note", "ghost", ghost_task, "--body", "why"],
-            vec!["plan", "complete", "ghost", "1"],
         ] {
             let out = testutil::spawn_apg(&argv, &repo.root);
             assert!(!out.status.success(), "{argv:?} must refuse on main");

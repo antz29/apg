@@ -1,16 +1,16 @@
 //! The `apg plan` status surface: the task-status transition cores behind the
-//! grouped `task status` leaf, plus the derived completion milestone, over the
+//! grouped `task status` leaf, plus the derived completion verdict, over the
 //! transient plan JSONL.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::artifacts;
 use crate::artifacts::stamp::gate;
 use crate::artifacts::stamp::relevant_set::StampName;
-use crate::artifacts::{self, parse_args};
 use crate::schema::Record;
 
-use super::{load_plan, project_apg_root, require_apg_root, write_through};
+use super::{load_plan, write_through};
 
 /// The task FQNs one phase holds: the `Contains` edges whose `from` is the phase
 /// FQN and whose `to` a [`Record::Task`] names, sorted and deduplicated — the
@@ -450,48 +450,4 @@ pub fn plan_note_at(
     anyhow::bail!(
         "plan note refused — a plan note has no store home: the split plan store holds no note file, so a note on `{project}` `{task_fqn}` is never persisted. Record the deviation or decision in the agent's report to the coordinator instead"
     )
-}
-
-/// Reports the derived [`phase_completion`] verdict for one phase — a milestone
-/// only, exposed with no plan-level spelling of its own. Validates and reports
-/// that every phase task is `done` or `cancelled`, the phase carries a valid
-/// `review:implementation-phase-<n>` stamp, and no unresolved feedback reviews
-/// the phase or its tasks — naming every failing condition; it writes no
-/// `status`. NO `Implements` materialization and NO plan retirement: the plan
-/// survives until the apply act (PlanCompletion-SPEC.md), which materializes all
-/// delivery records in one act (coherence gate → merge → rebuild). Non-code
-/// deliverables are recorded consciously at apply time.
-pub fn plan_complete(args: &[String]) -> anyhow::Result<()> {
-    let p = parse_args(args);
-    let (Some(project), Some(phase)) = (
-        p.positional.first(),
-        p.positional.get(1).and_then(|s| s.parse::<u32>().ok()),
-    ) else {
-        anyhow::bail!("usage: plan_complete <project> <phase-n>");
-    };
-    let apg_root = project_apg_root(&require_apg_root()?, project)?;
-    plan_complete_at(&apg_root, project, phase)
-}
-
-/// Core of `plan_complete` — milestone only. Loads the plan records and
-/// validates the derived [`phase_completion`] verdict over
-/// [`plan_blocking_feedback`] and the valid implementation-phase stamp evidence
-/// [`crate::artifacts::stamp::gate::implementation_phase_stamps`] reads for this
-/// worktree, naming every blocking reason in the error. Completion is never
-/// written back as a `status` — it is derived from the phase's tasks, its
-/// `review:implementation-phase-<n>` stamp and its feedback, never a recorded
-/// review. NO `Implements` materialization and NO plan retirement.
-pub fn plan_complete_at(apg_root: &Path, project: &str, phase: u32) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
-    let records = load_plan(apg_root, project)?;
-    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
-    if let Err(reasons) =
-        phase_completion(&records, &plan_blocking_feedback(&records), &stamps, phase)
-    {
-        anyhow::bail!("phase {phase} is not complete: {}", reasons.join("; "));
-    }
-    println!(
-        "Phase {phase} of plan {project} is complete (derived — no status written; plan survives until apply)"
-    );
-    Ok(())
 }

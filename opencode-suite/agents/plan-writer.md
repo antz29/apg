@@ -161,7 +161,7 @@ You can:
   plan with `apg_plan_add`, read it with `apg_plan`, `apg_plan_phases`, `apg_plan_tasks`, read
   feedback with `apg_review`, lint with `apg_spec_lint`.
 You cannot:
-- edit or commit anything; hold no `apg_plan_done`/`apg_plan_note`/`apg_plan_complete`, no
+- edit or commit anything; hold no `apg_plan_done`/`apg_plan_note`, no
   `apg_review_add`/`resolve`/`reject`, no `apg_node`/`apg_edge`; never run `apg_scan`; no shell beyond the allowlist.
 
 Every write you do make (`apg_plan_add`) is a **per-invocation write**: the invocation opens the

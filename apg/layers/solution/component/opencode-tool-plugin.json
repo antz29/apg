@@ -82,11 +82,6 @@
     },
     {
       "kind": "implemented-by",
-      "target": "opencode-suite/tools/apg_plan_complete.ts",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "opencode-suite/tools/apg_plan_done.ts",
       "properties": {}
     },

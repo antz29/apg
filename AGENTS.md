@@ -472,7 +472,7 @@ The project builds a single `apg` binary (package `apg`):
   <project> <name>` issues a signed stamp of the named relevant set as the
   calling agent, printing the content sha it recorded; `render` and `verify`
   (the pre-merge coherence gate; the binary applies nothing) are the reads.
-  The plan-level `add`/`update`/`rm`/`start`/`done`/`cancel`/`note`/`complete`/
+  The plan-level `add`/`update`/`rm`/`start`/`done`/`cancel`/`note`/
   `review` spellings are refused by name, naming the grouped forms: a plan is
   implicit — one per worktree, never created, completed or reviewed as a
   whole. **Phase completion is derived and latched**, never asserted by a
@@ -595,7 +595,7 @@ machine-readable follow-up advice), `apg_node` / `apg_edge` (durable
 node-file add/update/rm mutations), `apg_spec_lint` (deterministic durable-spec
 lint), `apg_plan_add`
 (the plan add/update/rm
-authoring surface), `apg_plan` (+ phases/tasks/verify/start/done/cancel/note/complete/
+authoring surface), `apg_plan` (+ phases/tasks/verify/start/done/cancel/note/
 render), `apg_review` (+ add/action/resolve/reject), the backlog queue's
 `apg_backlog` (board/list) plus `apg_backlog_add` / `apg_backlog_move` /
 `apg_backlog_update` / `apg_backlog_rm` / `apg_backlog_promote` / `apg_backlog_complete`, `apg_context`

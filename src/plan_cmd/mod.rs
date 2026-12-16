@@ -155,7 +155,7 @@ pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
         }
         // A plan is implicit — born with the worktree, one per branch, dying with
         // it — so the plan-level verbs are retired: each names the grouped surface.
-        "add" | "update" | "rm" | "start" | "cancel" | "done" | "note" | "complete" | "review" => {
+        "add" | "update" | "rm" | "start" | "cancel" | "done" | "note" | "review" => {
             anyhow::bail!(
                 "`apg plan {sub}` is retired — a plan is implicit, born with the worktree and dying with it, so author and edit its entities through the grouped surface: `apg plan phase add|update|rm <project> …`, `apg plan task add|update|rm <project> …`, `apg plan task status <project> <task-fqn> <planned|started|done|cancelled>`, `apg plan planned add|rm <project> …`, `apg plan stamp <project> <name>`, or `apg plan verify|render <project>`"
             );

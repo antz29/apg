@@ -357,8 +357,8 @@ pub enum Record {
     /// every task being `done` or `cancelled`, a valid
     /// `review:implementation-phase-<n>` stamp (the implementation-phase review
     /// stamp's sha over the phase definition), and zero open Feedback reviewing
-    /// the phase or its tasks. The retired plan-level `apg plan complete`
-    /// milestone plays no part in this record.
+    /// the phase or its tasks. Completion is the derived verdict over that
+    /// evidence; no recorded completion step plays a part in this record.
     ///
     /// `completion` is the stored completion latch: `Some(true)` once the
     /// phase's completion verdict has held. The scan projects the same cell

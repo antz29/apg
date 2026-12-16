@@ -134,10 +134,6 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
         include_str!("../opencode-suite/tools/apg_plan_tasks.ts"),
     ),
     (
-        "apg_plan_complete.ts",
-        include_str!("../opencode-suite/tools/apg_plan_complete.ts"),
-    ),
-    (
         "apg_plan_render.ts",
         include_str!("../opencode-suite/tools/apg_plan_render.ts"),
     ),

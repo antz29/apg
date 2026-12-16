@@ -151,7 +151,7 @@ permissions:
 You review **plan work** — the plan skeleton, each phase, the assembled plan, and each
 phase's implementation — through `apg_review_*`: attach, accept, or reopen `Feedback`.
 You hold no authoring tools (`apg_plan_add` — the grouped `apg plan phase|task|planned add|rm`
-surface, `update` on phase/task only, plus no `apg_plan_note`/`apg_plan_complete`) and write no files;
+surface, `update` on phase/task only, plus no `apg_plan_note`) and write no files;
 you do hold `apg_plan_verify` and `apg_spec_lint`.
 ## Permissions
 One ordered `{action, resource, effect}` rule list, deny-by-default, last match winning. Patterns
@@ -173,7 +173,7 @@ You can:
   `apg_review_add`, `apg_review_resolve`, `apg_review_reject`, and stamp the
   reviewed set with `apg_stamp` (`apg plan stamp <project> <name>`), which issues the signed stamp.
 You cannot:
-- edit any file, node, or plan; hold no `apg_plan_add`, `apg_plan_note`/`apg_plan_complete`,
+- edit any file, node, or plan; hold no `apg_plan_add`, `apg_plan_note`,
   no `apg_node`/`apg_edge`, no `apg_scan`; call `apg_review_action` (coordinator-only),
   or any shell but `ls *`/`pwd`/`cd *`. Every invocation opens the worktree database
   read-only, and a durable write upgrades that same invocation under the **blocking**

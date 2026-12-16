@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "suite-roster-count-not-cross-checked",
+  "body": "The SUITE_TOOLS roster count in opencode-suite/lib/apg.test.ts is a hand-maintained literal (`toHaveLength`), and nothing cross-checks it against src/install.rs's embedded tool list, so a roster change made in only one of the two places passes the gate silently; derive the pin from the install list, or cross-check the two, if the lists ever drift apart.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "opencode-suite/lib/apg.test.ts",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
