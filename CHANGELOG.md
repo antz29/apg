@@ -9,6 +9,129 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.38.0
+
+Minor release: the **plan model rework** (implicit per-worktree plan, grouped
+plan CLI, derived and latched phase completion, terminal phases, boundary
+preconditions), the **stamp and feedback audit family** (append-only stamp
+store, content-sha relevant sets, the stamp tool and gate, feedback sha
+freshness), the **read-only graph grants** and **spec-tier writer/reviewer
+agents**, the **context-budget advisory message**, the **opencode plugin
+2.5.1 pin**, the dangling-half edge-add commit fix, and the **`apg plan
+complete` retirement**. Landed across the twenty change-sets merged between
+v0.37.0 and this release.
+
+**Plan model (`plan-model`, `plan-store`, `plan-drop-satisfies`,
+`plan-derived-completion`, `plan-terminal-phase`, `plan-verbs`,
+`boundary-preconditions`, `phase-pre-start-review`).** The plan became implicit
+per worktree: the `Plan` record and its plan-level adds/removes and `satisfies`
+links are gone, and the plan is identified by its project, held in the
+per-worktree split store (`phase-<n>.jsonl`, `tasks-<n>.jsonl`,
+`planned.jsonl`, `progress.jsonl`). The CLI is grouped by entity —
+`phase`/`task`/`planned` `add|update|rm`, `task status`, `stamp`, `verify`,
+`render` — and the plan-level `add`/`update`/`rm`/`start`/`done`/`cancel`/`note`/
+`review` spellings are refused by name. A task carries exactly one
+`implements` Component and a four-state status (`planned`, `started`, `done`,
+`cancelled`) with exactly four legal moves and terminal `done`/`cancelled`.
+Phase completion is **derived and latched**: every task terminal, a valid
+`review:implementation-phase-<n>` stamp (the implementation-phase review
+stamp's content sha over the phase definition) and zero open Feedback
+reviewing the phase or its tasks — reported by the plan readers and the verify
+gate's green summary, and terminal once latched (`completion: Some(true)`,
+never cleared). Stage-boundary and phase-pre-start preconditions gate the
+mutating verbs and the stamp issuance, and review feedback is scoped to the
+reviewed target.
+
+**Stamp and feedback audit trail (`stamp-store`, `stamp-sha`, `stamp-tool`,
+`stamp-gate`, `feedback-sha`, `feedback-stamp-store-scope`).** An append-only,
+monotonic-sequence stamped change-set log at the tracked log path records stamp
+and feedback events, staged into the squashed merge and excluded from the scan
+freshness key. Each stamp names a deterministic content sha (the relevant-set
+digest over branch code paths, spec names cumulative, plan phase/holistic
+sets), computed from the working tree via the content-identity core. The
+`apg_stamp` suite tool issues a signed stamp attributed to the calling agent
+and prints the content sha it recorded. The verify gate runs the stamp gate:
+it refuses on each missing and each stale required stamp name (the three spec
+tiers' `lint:`/`review:` names, `review:global` when the global layer is
+touched, and while a phase lacks the `completion` latch the plan-skeleton,
+plan-holistic and per-phase names) beside the unresolved-Feedback arm; Feedback
+records the sha it was filed against, and feedback on an outdated sha is
+re-checked and blocks the gate while unresolved.
+
+**Context-budget advisory (`context-budget-advisory-message`).** The opencode
+`apg_context` plugin now appends one fixed `role: "system"` advisory line per
+request to the request's message tail (three fixed band texts, the
+`lowerAtPercent` 30 and `hardMarginPercent` 5 policy keys, pure
+`advisoryLine(fill, policy)`), and the idle hook steers compaction only at or
+over the hard threshold; the old nudge/hysteresis/watchdog/enforce surface and
+`belowRearm`/`replaceMode`/`handover.scratch` are retired (every retired config
+key is still tolerated as an unknown key). The navigator prompt's
+`### Task-boundary context check` was rewritten and the body caps re-pinned.
+
+**Agents and suite (`spec-tier-agents`, `read-only-graph-grants`,
+`pin-opencode-plugin-2-5-line`).** The distributed `spec-writer`/`spec-review`
+agents split into the ordered tier writer/reviewer agents —
+`requirements-writer`/`requirements-reviewer`, `domain-writer`/
+`domain-reviewer`, `solution-writer`/`solution-reviewer`, and
+`constraints-writer`/`constraints-reviewer` — with the tier stage order and the
+tier-edge ownership rules stated in the prompts and durable spec. The agent
+roster's read-only graph grants are uniform across the suite. The
+`@opencode/plugin` suite pin moves to the exact `2.5.1` line.
+
+**Edge pairing and plan-complete retirement
+(`edge-add-commits-a-dangling-half`, `plan-complete-retirement`).** `apg edge
+add` now pairs the assembled node set after the commit so a dangling half is
+not left behind. `apg plan complete` is retired end to end: the
+`apg_plan_complete` suite tool file, its `src/install.rs` embed, its registry
+entry and count pin, the binary `plan_complete`/`plan_complete_at`, the
+dispatch's retired-spelling token, the e2e tests and call sites, and every
+shipped prose mention; `apg_plan_note` stays installed and banned. The stale
+`implemented-by` claim on the deleted tool file and the orphaned note were
+reconciled in the same change-set.
+
+**Verification.** The release gate `scripts/gate.sh --e2e-full` is run at this
+release HEAD; it exercises the release-version guards that read the version
+surfaces from disk, the complete cargo e2e tier (real-frontend acceptance scans
+included), the suite type check, `bun test`, `node --test`, and the
+opencode-suite boundary e2e.
+
+**No durable-spec model change — no migration required.** The release changes
+the transient plan and feedback model, the stamp log and tooling, and the agent
+prompts, but adds no durable layer, layer node type, edge kind or cardinality,
+so no `### Migration` subsection is emitted and `apg upgrade` slices an empty
+migration range. The layout version stays on the `0.x` line; a checkout
+advances its layout through the normal post-install `apg upgrade` (or
+`apg init` on a fresh tree) and needs no manual migration.
+
+**Known limitations (accepted).** `apg/.scratch/defects.md` is absent on this
+checkout (an absent tracker means no open item). The limitations below are the
+accepted items recorded at the change-sets' merge gates:
+
+- **Two unprobed host properties of the context-budget advisory** — both need a
+  live `opencode` build to probe (no agent has that grant): (a) whether
+  opencode's `wrappedSystemUpdate` lowers a plugin-appended `role: "system"`
+  message to in-order XML-wrapped user text; (b) where the resolved
+  `CachePolicy` breakpoint lands relative to the appended line.
+- **The context-budget advisory's cache-cost bound is one cache miss per band
+  crossing, not per session** — the band mapping is deliberately stateless.
+- **The navigator's `Task-boundary context check` guidance** still tells the
+  navigator that `apg_context` `action=status` has no lower or hard-margin band
+  (it returns `ok`/`over-pause`/`over-hard`/`unknown`); the band comes from the
+  appended advisory line.
+- **This repo's own generated consumer agent `.opencode/agents/implementer.md`
+  (line 646) still names `apg_plan_complete`** — `.opencode/agents/**` is
+  regenerated out of band by `agent-builder` after the release; no shipped
+  template names the tool any more.
+- **`tests/main_e2e.rs` doc comments (≈2195–2200) and the banned-spelling list
+  (2363) still mention `apg plan complete`** as a retired-spelling negative pin
+  (test-only, passes).
+- **`src/artifacts/db.rs:56` still uses "plan complete loading both plan and
+  spec"** as a worked lock-acquisition example in an internal doc comment.
+- **`implementation.note.suite-roster-count-not-cross-checked`** records that
+  the suite roster count in `opencode-suite/lib/apg.test.ts` is a
+  hand-maintained literal not cross-checked against `src/install.rs`'s embed
+  list.
+
 ## v0.37.0
 
 Minor release: **scan performance**, **backlog-queue hardening** (item kinds,
