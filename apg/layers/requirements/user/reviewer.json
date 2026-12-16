@@ -59,6 +59,11 @@
       "kind": "requires",
       "target": "requirements.requirement.completed-phase-feedback-is-frozen",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.implementation-phase-review-requires-its-tasks-terminal",
+      "properties": {}
     }
   ],
   "in": []

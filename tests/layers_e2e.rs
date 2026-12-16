@@ -129,6 +129,126 @@ fn query_cells(db: &artifacts::ArtifactDb, sql: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// A file-local `foo` project row — the entry `apg project start` writes, which
+/// [`mutation_fixture`]'s raw git2 [`Repo::start_project`] never writes and
+/// [`testutil::issue_plan_stamps`]'s `load_store` → `project_apg_root`
+/// resolution reads.
+fn register_fixture_project(repo: &Repo) {
+    // Scoped so the handle releases the registry DB before the store read
+    // reopens it.
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new("foo", repo.project_worktree_dir("foo"));
+    entry.branch = Some("foo".to_string());
+    registry.put(&entry).unwrap();
+}
+
+/// [`mutation_fixture`] plus the `foo` project row its raw git2 worktree skips,
+/// so the fixture can issue its predecessor stamps.
+fn gated_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
+    let (wt_apg, repo, wt) = mutation_fixture(tag);
+    register_fixture_project(&repo);
+    (wt_apg, repo, wt)
+}
+
+/// Every file under `<apg_root>/layers/**` with its bytes, sorted by path —
+/// the whole-tree equality a refused write must not break.
+fn layers_snapshot(apg_root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.map(|entry| entry.unwrap().path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&apg_root.join(LAYERS_DIR), &mut out);
+    out
+}
+
+/// One query's every cell, read through a fresh [`artifacts::ArtifactDb::open`]
+/// handle that is dropped before a write may need the database.
+fn db_cells(apg_root: &Path, sql: &str) -> Vec<Vec<String>> {
+    let db = artifacts::ArtifactDb::open(apg_root).unwrap();
+    query_cells(&db, sql)
+}
+
+/// The worktree state a refused write must leave byte-identical: the durable
+/// `apg/layers/**` tree, the branch's commit count, and the checkout's HEAD and
+/// cleanliness.
+struct WorktreeState {
+    layers: Vec<(PathBuf, Vec<u8>)>,
+    commits: usize,
+    head: String,
+    clean: bool,
+}
+
+fn worktree_state(repo: &Repo, wt: &Path, wt_apg: &Path) -> WorktreeState {
+    WorktreeState {
+        layers: layers_snapshot(wt_apg),
+        commits: testutil::commit_count(wt),
+        head: repo.head_sha(),
+        clean: repo.is_clean(),
+    }
+}
+
+impl WorktreeState {
+    /// Asserts a refusal left the durable tree, the branch and the checkout
+    /// exactly as they were.
+    fn assert_untouched(&self, repo: &Repo, wt: &Path, wt_apg: &Path) {
+        assert!(self.clean, "the refusal baseline must be a clean checkout");
+        assert_eq!(
+            layers_snapshot(wt_apg),
+            self.layers,
+            "a refused write must not add, alter or remove a node file under apg/layers/**"
+        );
+        assert_eq!(
+            testutil::commit_count(wt),
+            self.commits,
+            "a refused write must not commit"
+        );
+        assert_eq!(
+            repo.head_sha(),
+            self.head,
+            "a refused write must not move the checkout's HEAD"
+        );
+        assert!(
+            repo.is_clean(),
+            "a refused write must leave the checkout clean"
+        );
+    }
+}
+
+/// Asserts a gated write refused on its predecessor evidence and left the
+/// worktree untouched; returns the rendered refusal for the arm's own
+/// assertions.
+fn assert_refused_untouched(
+    err: &anyhow::Error,
+    state: &WorktreeState,
+    repo: &Repo,
+    wt: &Path,
+    wt_apg: &Path,
+) -> String {
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("the predecessor stamp evidence is incomplete"),
+        "the refusal must be the predecessor gate: {msg}"
+    );
+    assert!(
+        msg.contains("`apg plan stamp <project> <name>`"),
+        "the refusal must offer the stamp fix: {msg}"
+    );
+    state.assert_untouched(repo, wt, wt_apg);
+    msg
+}
+
 /// e2e tier -- real I/O: every test here writes node files / `apg/layers`
 /// trees under the temp dir, reads them back, or opens `db.lbug` / runs
 /// git. Each is `#[ignore]`d, so a plain `cargo test` never runs one; the
@@ -424,10 +544,11 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
     fn update_node_file_preserves_edges_and_merges_body_and_properties() {
-        let (wt_apg, repo, _wt) = mutation_fixture("node-update");
+        let (wt_apg, repo, _wt) = gated_fixture("node-update");
         let (mut a, b) = authored_pair("a", "b");
         a.properties.insert("a".to_string(), "0".to_string());
         a.properties.insert("b".to_string(), "2".to_string());
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         write_project(&wt_apg, &[a.clone(), b.clone()], &[]).unwrap();
 
         // refuse_if_present: a present FQN is refused, naming update/rm.
@@ -829,7 +950,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
     fn write_project_checks_code_ref_drift_before_writing_or_committing() {
-        let (wt_apg, repo, wt) = mutation_fixture("write-drift");
+        let (wt_apg, repo, wt) = gated_fixture("write-drift");
 
         // (a) implemented-by -> a FQN neither scanned nor planned: drift.
         let mut ghost = node("solution", "component", "ghost-sys");
@@ -843,6 +964,7 @@ mod e2e {
             .peel_to_commit()
             .unwrap()
             .id();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let err = write_project(&wt_apg, &[ghost], &[]).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("spec drift"), "{msg}");
@@ -955,7 +1077,7 @@ mod e2e {
     fn write_through_with_deletes_removes_file_and_rewrites_referencing() {
         // A real project worktree carrying a scanned branch database: every
         // write below is one per-invocation `write_project` critical section.
-        let (apg_root, repo, wt) = mutation_fixture("delete-commit");
+        let (apg_root, repo, wt) = gated_fixture("delete-commit");
         let wt_sha = |wt: &Path| {
             git2::Repository::open(wt)
                 .unwrap()
@@ -969,6 +1091,7 @@ mod e2e {
 
         // Author A --contains--> B (both halves) and commit both files once.
         let (a, b) = authored_pair("a", "b");
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         write_project(&apg_root, &[a.clone(), b.clone()], &[]).unwrap();
         let first = wt_sha(&wt);
 
@@ -1412,7 +1535,7 @@ mod e2e {
         // (a) No db.lbug: the write path refuses with its scan-first error
         // rather than recording the code refs unvalidated. A fresh fixture's
         // db.lbug is removed before the mutation.
-        let (wt_apg, repo, wt) = mutation_fixture("decoupled-no-db");
+        let (wt_apg, repo, wt) = gated_fixture("decoupled-no-db");
         std::fs::remove_file(wt_apg.join(apg::specs::TRANS).join("db.lbug")).unwrap();
         let head_before = testutil::commit_count(&wt);
 
@@ -1420,6 +1543,7 @@ mod e2e {
         no_db
             .out
             .push(out_edge("implemented-by", "go.fixture.mod.Store"));
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let err = write_project(&wt_apg, &[no_db], &[]).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
@@ -1444,7 +1568,7 @@ mod e2e {
 
         // (b)/(c)/(d) The fixture database present: the drift check resolves
         // against its scanned/planned universes.
-        let (wt_apg, repo, wt) = mutation_fixture("decoupled-db");
+        let (wt_apg, repo, wt) = gated_fixture("decoupled-db");
 
         // (b) implemented-by -> a FQN neither scanned nor planned: drift.
         let head_before = testutil::commit_count(&wt);
@@ -1452,6 +1576,7 @@ mod e2e {
         drift
             .out
             .push(out_edge("implemented-by", "fixture.mod.Gone"));
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let err = write_project(&wt_apg, &[drift], &[]).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("spec drift"), "expected drift refusal: {msg}");
@@ -1532,7 +1657,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
     fn validated_multi_file_write_without_a_database_refuses_scan_first() {
-        let (wt_apg, repo, wt) = mutation_fixture("multi-file-no-db");
+        let (wt_apg, repo, wt) = gated_fixture("multi-file-no-db");
         std::fs::remove_file(wt_apg.join(apg::specs::TRANS).join("db.lbug")).unwrap();
         let head_before = testutil::commit_count(&wt);
 
@@ -1545,6 +1670,7 @@ mod e2e {
         svc.in_edges
             .push(in_edge("realises", "solution.component.no-db-multi-sys"));
 
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let err = write_project(&wt_apg, &[sys, svc], &[]).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
@@ -1586,7 +1712,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
     fn commit_then_project_orders_durable_write_before_projection() {
-        let (wt_apg, repo, wt) = mutation_fixture("commit-project");
+        let (wt_apg, repo, wt) = gated_fixture("commit-project");
         let r2_path = node_file_path(&wt_apg, Layer::Requirements, "requirement", "r2");
         let r3_path = node_file_path(&wt_apg, Layer::Requirements, "requirement", "r3");
 
@@ -1595,6 +1721,7 @@ mod e2e {
             anyhow::bail!("forced failure before commit")
         });
         let head_before = testutil::commit_count(&wt);
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let err =
             write_project(&wt_apg, &[node("requirements", "requirement", "r2")], &[]).unwrap_err();
         assert!(format!("{err:#}").contains("before commit"), "{err:#}");
@@ -1664,7 +1791,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
     fn projection_equals_sources_two_way_nodes_and_edges() {
-        let (wt_apg, repo, _wt) = mutation_fixture("projection-eq");
+        let (wt_apg, repo, _wt) = gated_fixture("projection-eq");
 
         // --- durable sources: one node file per kind, with paired edges ---
         let mut user = node("requirements", "user", "customer");
@@ -1753,6 +1880,7 @@ mod e2e {
         // file, so only the note's out-half exists).
         notes.out.push(out_edge("details", "go.fixture.mod.Store"));
 
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         write_project(
             &wt_apg,
             &[
@@ -1927,7 +2055,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
     fn durable_mutation_preserves_transient_review_pairing() {
-        let (wt_apg, repo, _wt) = mutation_fixture("review-pairing");
+        let (wt_apg, repo, _wt) = gated_fixture("review-pairing");
         let req_fqn = "requirements.requirement.timer";
 
         // The durable node, via the real `apg node add` command shape.
@@ -1942,6 +2070,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         write_project(&wt_apg, &add.writes, &add.deletes).unwrap();
 
         // A transient review of that durable node: both halves (the Feedback
@@ -2164,6 +2293,270 @@ mod e2e {
                 "a refused applies-to write must not commit"
             );
         }
+
+        testutil::remove(&repo);
+    }
+
+    // --- Layer-write stage precondition (phase-02 task-2) ---
+
+    /// The layer-rule matrix at the library write path: a `domain` write needs a
+    /// current `review:requirements`, a `solution` write a current
+    /// `review:domain`, and a `requirements` write a current `review:global` on
+    /// this fixture's fail-safe-true delta (the branch carries no parseable
+    /// `apg/layers/**` base, so the whole branch is the delta).
+    ///
+    /// Every refusing arm is observed on the file's own [`mutation_fixture`]
+    /// scratch repo and leaves the worktree untouched: the arm's target still
+    /// absent and a `std::fs` walk of the whole `apg/layers/**` tree equal, the
+    /// same commit count and checkout HEAD, a clean checkout, and no added or
+    /// altered projected row in the branch DB.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
+    fn layer_write_precondition_refuses_each_tier_arm_without_touching_the_worktree() {
+        let (wt_apg, repo, wt) = gated_fixture("layer-precondition-matrix");
+
+        // (a) A requirements write demands the global review: the fixture delta
+        //     is fail-safe true, so the branch is the delta.
+        let state = worktree_state(&repo, &wt, &wt_apg);
+        let cells = db_cells(&wt_apg, "MATCH (r:Requirement) RETURN r.fqn ORDER BY r.fqn");
+        let mut req = node("requirements", "requirement", "gated-req");
+        req.body = "A gated requirement.".to_string();
+        let err = write_project(&wt_apg, &[req], &[]).unwrap_err();
+        let msg = assert_refused_untouched(&err, &state, &repo, &wt, &wt_apg);
+        assert!(msg.contains("missing: review:global"), "{msg}");
+        assert!(
+            !node_file_path(&wt_apg, Layer::Requirements, "requirement", "gated-req").exists(),
+            "a refused requirements write must not land its node file"
+        );
+        assert_eq!(
+            db_cells(&wt_apg, "MATCH (r:Requirement) RETURN r.fqn ORDER BY r.fqn"),
+            cells,
+            "a refused requirements write must not project a row"
+        );
+
+        // (b) A domain write demands review:requirements.
+        let state = worktree_state(&repo, &wt, &wt_apg);
+        let cells = db_cells(&wt_apg, "MATCH (s:Service) RETURN s.fqn ORDER BY s.fqn");
+        let err =
+            write_project(&wt_apg, &[node("domain", "service", "gated-svc")], &[]).unwrap_err();
+        let msg = assert_refused_untouched(&err, &state, &repo, &wt, &wt_apg);
+        assert!(msg.contains("missing: review:requirements"), "{msg}");
+        assert!(
+            !node_file_path(&wt_apg, Layer::Domain, "service", "gated-svc").exists(),
+            "a refused domain write must not land its node file"
+        );
+        assert_eq!(
+            db_cells(&wt_apg, "MATCH (s:Service) RETURN s.fqn ORDER BY s.fqn"),
+            cells,
+            "a refused domain write must not project a row"
+        );
+
+        // (c) A solution write demands review:domain.
+        let state = worktree_state(&repo, &wt, &wt_apg);
+        let cells = db_cells(&wt_apg, "MATCH (c:Component) RETURN c.fqn ORDER BY c.fqn");
+        let err = write_project(&wt_apg, &[node("solution", "component", "gated-comp")], &[])
+            .unwrap_err();
+        let msg = assert_refused_untouched(&err, &state, &repo, &wt, &wt_apg);
+        assert!(msg.contains("missing: review:domain"), "{msg}");
+        assert!(
+            !node_file_path(&wt_apg, Layer::Solution, "component", "gated-comp").exists(),
+            "a refused solution write must not land its node file"
+        );
+        assert_eq!(
+            db_cells(&wt_apg, "MATCH (c:Component) RETURN c.fqn ORDER BY c.fqn"),
+            cells,
+            "a refused solution write must not project a row"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// The two exemptions — a `global` write and an `implementation` write —
+    /// demand no predecessor and land with an empty stamp log; the same
+    /// requirements write, once the shared seam makes `review:global` current,
+    /// lands: one node file, one commit and one projected row.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
+    fn layer_write_precondition_exempts_global_and_implementation_and_lands_once_stamped() {
+        let (wt_apg, repo, wt) = gated_fixture("layer-precondition-exempt");
+        let mut commits = testutil::commit_count(&wt);
+
+        // A global-layer write is exempt: it requires no predecessor at all.
+        let mut law = node("global", "constraint", "gated-law");
+        law.body = "Every mutation obeys its boundary.".to_string();
+        write_project(&wt_apg, &[law], &[]).unwrap();
+        assert!(
+            node_file_path(&wt_apg, Layer::Global, "constraint", "gated-law").exists(),
+            "the exempt global write must land its node file"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "one durable write commits once"
+        );
+        assert_eq!(
+            db_cells(
+                &wt_apg,
+                "MATCH (c:Constraint) WHERE c.fqn = 'global.constraint.gated-law' RETURN c.fqn"
+            ),
+            vec![vec!["global.constraint.gated-law".to_string()]],
+            "the exempt global write must project its row"
+        );
+        commits += 1;
+
+        // An implementation-layer write is exempt too.
+        let mut rule = node("implementation", "constraint", "gated-rule");
+        rule.body = "Tier-4 code obeys this rule.".to_string();
+        rule.out.push(out_edge("applies-to", "go"));
+        write_project(&wt_apg, &[rule], &[]).unwrap();
+        assert!(
+            node_file_path(&wt_apg, Layer::Implementation, "constraint", "gated-rule").exists(),
+            "the exempt implementation write must land its node file"
+        );
+        assert_eq!(testutil::commit_count(&wt), commits + 1);
+        commits += 1;
+
+        // The requirements write needs review:global; the log is still empty.
+        let state = worktree_state(&repo, &wt, &wt_apg);
+        let cells = db_cells(&wt_apg, "MATCH (r:Requirement) RETURN r.fqn ORDER BY r.fqn");
+        let mut req = node("requirements", "requirement", "gated-req");
+        req.body = "A gated requirement.".to_string();
+        let err = write_project(&wt_apg, &[req], &[]).unwrap_err();
+        let msg = assert_refused_untouched(&err, &state, &repo, &wt, &wt_apg);
+        assert!(msg.contains("missing: review:global"), "{msg}");
+        assert!(
+            !node_file_path(&wt_apg, Layer::Requirements, "requirement", "gated-req").exists(),
+            "a refused requirements write must not land its node file"
+        );
+        assert_eq!(
+            db_cells(&wt_apg, "MATCH (r:Requirement) RETURN r.fqn ORDER BY r.fqn"),
+            cells,
+            "a refused requirements write must not project a row"
+        );
+
+        // Once the predecessor is current the same write lands.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        let mut req = node("requirements", "requirement", "gated-req");
+        req.body = "A gated requirement.".to_string();
+        write_project(&wt_apg, &[req], &[]).unwrap();
+        assert!(
+            node_file_path(&wt_apg, Layer::Requirements, "requirement", "gated-req").exists(),
+            "the landed requirements write must write its node file"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "one durable write commits once"
+        );
+        assert_eq!(
+            db_cells(
+                &wt_apg,
+                "MATCH (r:Requirement) WHERE r.fqn = 'requirements.requirement.gated-req' RETURN r.fqn"
+            ),
+            vec![vec!["requirements.requirement.gated-req".to_string()]],
+            "the landed requirements write must project its row"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// A cross-layer `apg edge` write covers **both** endpoints' layers: the
+    /// union of the requirements and domain rules. The landed requirements
+    /// write stales `review:requirements` — one of the two names that union
+    /// demands — so the edge is refused as stale with both endpoints untouched;
+    /// re-issuing makes it current and the same edge lands, carrying both halves
+    /// in one commit and both projected rows.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
+    fn layer_write_precondition_covers_both_layers_of_a_cross_layer_edge() {
+        let (wt_apg, repo, wt) = gated_fixture("layer-precondition-edge");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+
+        // The requirements endpoint lands while review:global is current.
+        let mut req = node("requirements", "requirement", "place-order");
+        req.body = "A customer can place an order.".to_string();
+        write_project(&wt_apg, &[req], &[]).unwrap();
+        let commits = testutil::commit_count(&wt);
+        let req_path = node_file_path(&wt_apg, Layer::Requirements, "requirement", "place-order");
+        let req_bytes = std::fs::read(&req_path).unwrap();
+        let svc_path = node_file_path(&wt_apg, Layer::Domain, "service", "checkout");
+        assert!(!svc_path.exists());
+        let req_cells = db_cells(&wt_apg, "MATCH (r:Requirement) RETURN r.fqn ORDER BY r.fqn");
+        let svc_cells = db_cells(&wt_apg, "MATCH (s:Service) RETURN s.fqn ORDER BY s.fqn");
+
+        // Both endpoint halves of the one cross-layer edge.
+        let edge_writes = || {
+            let mut svc = node("domain", "service", "checkout");
+            svc.out.push(out_edge(
+                "driven-by",
+                "requirements.requirement.place-order",
+            ));
+            let mut target = read_node_file(&wt_apg, "requirements", "requirement", "place-order");
+            target
+                .in_edges
+                .push(in_edge("driven-by", "domain.service.checkout"));
+            vec![svc, target]
+        };
+
+        // The landed write staled review:requirements, so the union refuses as
+        // stale before anything is written.
+        let state = worktree_state(&repo, &wt, &wt_apg);
+        let err = write_project(&wt_apg, &edge_writes(), &[]).unwrap_err();
+        let msg = assert_refused_untouched(&err, &state, &repo, &wt, &wt_apg);
+        assert!(msg.contains("review:requirements"), "{msg}");
+        assert!(
+            msg.contains("stale (the content changed since the stamp was issued)"),
+            "{msg}"
+        );
+        assert!(
+            !svc_path.exists(),
+            "a refused cross-layer edge must not land the domain endpoint"
+        );
+        assert_eq!(
+            std::fs::read(&req_path).unwrap(),
+            req_bytes,
+            "a refused cross-layer edge must leave the existing endpoint byte-identical"
+        );
+        assert_eq!(
+            db_cells(&wt_apg, "MATCH (r:Requirement) RETURN r.fqn ORDER BY r.fqn"),
+            req_cells,
+            "a refused cross-layer edge must not alter the requirements row"
+        );
+        assert_eq!(
+            db_cells(&wt_apg, "MATCH (s:Service) RETURN s.fqn ORDER BY s.fqn"),
+            svc_cells,
+            "a refused cross-layer edge must not add a domain row"
+        );
+        assert_eq!(testutil::commit_count(&wt), commits);
+
+        // A current predecessor lets the same edge land on both endpoints.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        write_project(&wt_apg, &edge_writes(), &[]).unwrap();
+        let svc = read_node_file(&wt_apg, "domain", "service", "checkout");
+        assert!(
+            svc.out
+                .iter()
+                .any(|oe| oe.kind == "driven-by"
+                    && oe.target == "requirements.requirement.place-order"),
+            "the landed edge must carry the service's out half"
+        );
+        let req = read_node_file(&wt_apg, "requirements", "requirement", "place-order");
+        assert!(
+            req.in_edges
+                .iter()
+                .any(|ie| ie.kind == "driven-by" && ie.source == "domain.service.checkout"),
+            "the landed edge must carry the requirement's in half"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "one cross-layer edge write commits once"
+        );
+        assert_eq!(
+            db_cells(&wt_apg, "MATCH (s:Service) RETURN s.fqn ORDER BY s.fqn"),
+            vec![vec!["domain.service.checkout".to_string()]],
+            "the landed edge must project the domain endpoint"
+        );
 
         testutil::remove(&repo);
     }

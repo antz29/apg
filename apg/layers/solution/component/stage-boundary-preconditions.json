@@ -1,0 +1,51 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "stage-boundary-preconditions",
+  "body": "The stage-boundary precondition check: the shared predecessor lookup every mutating verb and the stamp tool call, refusing a stage whose predecessor's review is absent or stale before the write.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/layers/write.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/artifacts/stamp/gate.rs",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.plan_cmd.authoring.plan_add_phase_at",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.plan_cmd.status.plan_start_at",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.stamp_cmd.cmd_stamp",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

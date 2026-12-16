@@ -194,6 +194,80 @@ pub fn global_delta_touched(apg_root: &Path) -> anyhow::Result<bool> {
     Ok(branch_global != base_global)
 }
 
+/// The boundary a write crosses, keyed by the predecessor set it must satisfy.
+///
+/// It is the one key the predecessor map renders, and it exists because a bare
+/// [`Layer`] cannot separate the plans layer's two plan boundaries, while a bare
+/// [`StampName`] would make `Solution` → `Domain` a layer-write rule rather than
+/// the phase-add rule. The mapping, by rendered `<kind>:<scope>` name:
+///
+/// - `LayerWrite(Layer::Requirements)` → `[review:global]` iff the delta touches
+///   `apg/layers/global/**`, else `[]`;
+/// - `LayerWrite(Layer::Domain)` → `[review:requirements]`;
+/// - `LayerWrite(Layer::Solution)` → `[review:domain]`;
+/// - `LayerWrite(Layer::Plans)` → the same set as [`Stage::PhaseAdd`]: a
+///   plans-layer record is a store record under `apg/.trans/plan/` and no node
+///   file ever carries that layer, so the write path never constructs it;
+/// - `LayerWrite(Layer::Implementation)` and `LayerWrite(Layer::Global)` → `[]`;
+/// - [`Stage::PhaseAdd`] → `[review:solution]` plus `[review:global]` iff the
+///   delta touches the global layer, the arm requirement
+///   `plan-authoring-requires-the-spec-review` names;
+/// - [`Stage::FirstTaskAdd`] → `[review:plan-skeleton]` alone.
+///
+/// [`StampName::PhasePreStart`] and [`StampName::ImplementationPhase`] are
+/// neither keys nor returned values: the first-start boundary and the
+/// implementation-phase arms name them straight to the predecessor check from
+/// plan state.
+///
+/// Declared before its consumer: the unit that maps it lands first and adds no
+/// variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// A durable node-file write touching that layer.
+    LayerWrite(Layer),
+    /// The plan's first record, written by `apg plan phase add`.
+    PhaseAdd,
+    /// The first `apg plan task add` into a phase whose member set is empty.
+    FirstTaskAdd,
+}
+
+/// The typed review names the write at `stage` requires, in ascending
+/// rendered-name order and deduplicated.
+///
+/// It is the pure map [`Stage`] renders: `global_touched` is the caller's
+/// [`global_delta_touched`] answer and the only input beyond the stage, and
+/// every arm is exactly the mapping the [`Stage`] doc states. The order is the
+/// rendered `<kind>:<scope>` string's — the inverse of
+/// [`relevant_set::parse_name`] — so `review:global` sorts before
+/// `review:solution` and the two-name arms list [`StampName::Global`] first.
+/// [`StampName::PhasePreStart`] and [`StampName::ImplementationPhase`] are never
+/// returned: plan state names them straight to the predecessor check.
+///
+/// Pure: no stamp log, no [`ArtifactDb`], no plan records, no filesystem.
+pub fn predecessor_requirements(stage: Stage, global_touched: bool) -> Vec<StampName> {
+    match stage {
+        Stage::LayerWrite(Layer::Requirements) => {
+            if global_touched {
+                vec![StampName::Global]
+            } else {
+                Vec::new()
+            }
+        }
+        Stage::LayerWrite(Layer::Domain) => vec![StampName::Requirements],
+        Stage::LayerWrite(Layer::Solution) => vec![StampName::Domain],
+        Stage::LayerWrite(Layer::Plans) | Stage::PhaseAdd => {
+            let mut names = Vec::new();
+            if global_touched {
+                names.push(StampName::Global);
+            }
+            names.push(StampName::Solution);
+            names
+        }
+        Stage::LayerWrite(Layer::Implementation | Layer::Global) => Vec::new(),
+        Stage::FirstTaskAdd => vec![StampName::PlanSkeleton],
+    }
+}
+
 /// The required stamp names that block verify, split into the names the log
 /// never recorded and the names it recorded under a stale content sha.
 ///
@@ -315,6 +389,139 @@ pub fn gate_refusal(
         }
     }
     Ok(refusal)
+}
+
+/// Refuses unless every predecessor in `required` holds a present, current
+/// `review:` stamp — the write-path gate beside [`gate_refusal`], the verify
+/// gate's read.
+///
+/// `required` is exactly the typed slice [`predecessor_requirements`] returns,
+/// plus the plan-state names a phase boundary passes straight through. Each
+/// entry is rendered for the refusal text as the inverse of
+/// [`relevant_set::parse_name`] spells it — `review:requirements`,
+/// `review:domain`, `review:solution`, `review:global`, `review:plan-skeleton`,
+/// `review:plan-holistic`, and `review:plan-phase-<n>`,
+/// `review:phase-pre-start-<n>`, `review:implementation-phase-<n>` — and matched
+/// through [`effective_stamp`] with kind `"review"`. An empty slice requires
+/// nothing and reads nothing.
+///
+/// The log is opened read-only through [`StampStore::open`], so an absent log
+/// (or one holding no event) means every required name is
+/// [`missing`](GateRefusal::missing) and nothing is hashed. Otherwise each name
+/// a stamp denotes has its sha recomputed with the assembly [`gate_refusal`]
+/// uses — one `RepoStatusSource::scan` capture over the repository discovered at
+/// `apg_root`, and for the plan names ([`StampName::PlanSkeleton`],
+/// [`StampName::PlanPhase`], [`StampName::PhasePreStart`],
+/// [`StampName::PlanHolistic`]) the branch database's FQN → path map through
+/// [`relevant_set::branch_code_paths`], whose read-only
+/// [`ArtifactDb`] handle refuses a missing `db.lbug` rather than degrading. The
+/// tier names need no database. `project` feeds [`relevant_set::stamp_sha`]
+/// exactly as it does for the issuer, because a plan name hashes the synthetic
+/// `{project}/plan.*` paths; the tier names ignore it.
+///
+/// Read-only: it writes neither the log nor the plan store, appends no event and
+/// takes no write lock.
+pub fn require_predecessor(
+    apg_root: &Path,
+    project: &str,
+    required: &[StampName],
+) -> anyhow::Result<()> {
+    if required.is_empty() {
+        return Ok(());
+    }
+    // The exact inverse of `parse_name`'s vocabulary for the `review` kind.
+    let render = |name: StampName| -> String {
+        match name {
+            StampName::Requirements => "review:requirements".to_owned(),
+            StampName::Domain => "review:domain".to_owned(),
+            StampName::Solution => "review:solution".to_owned(),
+            StampName::Global => "review:global".to_owned(),
+            StampName::PlanSkeleton => "review:plan-skeleton".to_owned(),
+            StampName::PlanPhase(number) => format!("review:plan-phase-{number}"),
+            StampName::PhasePreStart(number) => format!("review:phase-pre-start-{number}"),
+            StampName::PlanHolistic => "review:plan-holistic".to_owned(),
+            StampName::ImplementationPhase(number) => {
+                format!("review:implementation-phase-{number}")
+            }
+            StampName::Implementation => unreachable!(
+                "a predecessor name is a review name; `implementation` has no `<kind>:<scope>` spelling"
+            ),
+        }
+    };
+
+    let events: Vec<(u64, StampEvent)> = match StampStore::open(apg_root)? {
+        Some(store) => store.events()?,
+        None => Vec::new(),
+    };
+
+    let mut missing: Vec<String> = Vec::new();
+    let mut stale: Vec<String> = Vec::new();
+    if events.is_empty() {
+        missing.extend(required.iter().copied().map(render));
+    } else {
+        let repo = git2::Repository::discover(apg_root).with_context(|| {
+            format!(
+                "stamp: discovering the repository for `{}`",
+                apg_root.display()
+            )
+        })?;
+        let status = RepoStatusSource::scan(&repo)
+            .capture()
+            .context("stamp: capturing the worktree status")?;
+        let content = WorktreeContent {
+            repo: &repo,
+            status: &status,
+        };
+        let code_paths = if required.iter().any(|name| {
+            matches!(
+                name,
+                StampName::PlanSkeleton
+                    | StampName::PlanPhase(_)
+                    | StampName::PhasePreStart(_)
+                    | StampName::PlanHolistic
+            )
+        }) {
+            let db = ArtifactDb::open_read_only(apg_root)?;
+            relevant_set::branch_code_paths(&db)?
+        } else {
+            BTreeMap::new()
+        };
+
+        for name in required {
+            match effective_stamp(&events, (*name, "review")) {
+                None => missing.push(render(*name)),
+                Some(sha) => {
+                    let expected =
+                        relevant_set::stamp_sha(*name, apg_root, project, &content, &code_paths)?;
+                    if sha != expected {
+                        stale.push(render(*name));
+                    }
+                }
+            }
+        }
+    }
+
+    if missing.is_empty() && stale.is_empty() {
+        return Ok(());
+    }
+    let mut evidence: Vec<String> = Vec::new();
+    if !missing.is_empty() {
+        evidence.push(format!("missing: {}", missing.join(", ")));
+    }
+    if !stale.is_empty() {
+        evidence.push(format!(
+            "stale (the content changed since the stamp was issued): {}",
+            stale.join(", ")
+        ));
+    }
+    let fix = match project.is_empty() {
+        true => "`apg plan stamp <project> <name>`".to_owned(),
+        false => format!("`apg plan stamp {project} <name>`"),
+    };
+    anyhow::bail!(
+        "refused: the predecessor stamp evidence is incomplete — {} — issue each predecessor with {fix} (a stale stamp must be re-issued)",
+        evidence.join("; ")
+    )
 }
 
 /// The log's current implementation-phase reviews: each phase number whose

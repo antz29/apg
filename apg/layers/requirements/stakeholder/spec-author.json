@@ -124,6 +124,11 @@
       "kind": "requires",
       "target": "requirements.requirement.constraints-owner-signs-review-global",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.spec-write-requires-the-preceding-tiers-review",
+      "properties": {}
     }
   ],
   "in": []

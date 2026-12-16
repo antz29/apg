@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::artifacts;
+use crate::artifacts::stamp::{gate, relevant_set::StampName};
 use crate::git;
 use crate::schema::Record;
 
@@ -530,6 +531,42 @@ fn projection_deletes(
 /// them to `db.lbug` in one transaction.
 pub type ProjectionApply<'a> = &'a dyn Fn(&BTreeSet<String>, &[Record]) -> anyhow::Result<()>;
 
+/// The typed predecessor reviews a write's touched layers require — the union,
+/// deduplicated, of each touched layer's [`gate::predecessor_requirements`]
+/// slice: every written node file's layer and every deleted path's
+/// [`identity_from_path`] layer are mapped through the one shared table, never a
+/// restated one, so an `apg edge` write whose halves sit in different layers
+/// satisfies both. `global_touched` is the caller's
+/// [`gate::global_delta_touched`] answer, so the git probe stays in the caller
+/// and this map stays pure.
+///
+/// `pub(super)` so the sibling unit tests reach it as `super::write::…`.
+pub(super) fn required_predecessors(
+    apg_root: &Path,
+    writes: &[NodeFile],
+    deletes: &[PathBuf],
+    global_touched: bool,
+) -> Vec<StampName> {
+    let mut touched: BTreeSet<Layer> = BTreeSet::new();
+    for write in writes {
+        touched.insert(layer_of(&write.layer));
+    }
+    for path in deletes {
+        if let Some((layer, _, _)) = identity_from_path(apg_root, path) {
+            touched.insert(layer);
+        }
+    }
+    let mut names: Vec<StampName> = Vec::new();
+    for layer in touched {
+        for name in gate::predecessor_requirements(gate::Stage::LayerWrite(layer), global_touched) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 /// The durable-mutation orchestrator (SPEC §2.2/§4.1/§4.2): one logical
 /// node/edge mutation — the full set of affected node files `writes` plus the
 /// paths `deletes` to remove — run as **one critical section over a
@@ -549,7 +586,9 @@ pub type ProjectionApply<'a> = &'a dyn Fn(&BTreeSet<String>, &[Record]) -> anyho
 /// files:
 ///
 /// 1. **Membership guard** — node files have no project segment, so any
-///    project context satisfies the guard (`git::require_project_context`).
+///    project context satisfies the guard (`git::require_project_context`); the
+///    touched layers' predecessor review stamps are then required before
+///    anything is written ([`gate::require_predecessor`]).
 /// 2. **Staleness gate** — refuse-on-stale when a DB exists, before any write.
 /// 3. **Validate the complete change** ([`validate_change`]) before writing.
 /// 4. **Atomic write + delete + single commit** ([`write_set`]) — the
@@ -610,6 +649,20 @@ pub fn write_project_with(
 ) -> anyhow::Result<()> {
     // 1. Membership guard (writes only happen inside a project context).
     git::require_project_context(apg_root)?;
+
+    // 1b. Stage precondition: every touched layer's predecessor review must be
+    //     current before any node file, commit or projection row exists. The
+    //     write path holds no project name (the `project` parameter is the
+    //     projection apply), and the `LayerWrite` arms yield only tier names —
+    //     project-inert shas that open no `ArtifactDb` — so the empty project
+    //     is correct rather than a placeholder.
+    let required = required_predecessors(
+        apg_root,
+        writes,
+        deletes,
+        gate::global_delta_touched(apg_root)?,
+    );
+    gate::require_predecessor(apg_root, "", &required)?;
 
     // 2. Staleness gate (refuse-on-stale when a DB exists).
     if apg_root.join(TRANS_DIR).join("db.lbug").exists()

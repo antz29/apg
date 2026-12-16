@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "spec-write-requires-the-preceding-tiers-review",
+  "body": "A `domain` write requires a current `review:requirements`, a `solution` write a current `review:domain`, a `requirements` write a current `review:global` when the delta touches `apg/layers/global/**`, and a `global` write requires none.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    }
+  ]
+}

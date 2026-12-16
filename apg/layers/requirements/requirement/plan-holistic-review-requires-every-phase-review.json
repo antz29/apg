@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-holistic-review-requires-every-phase-review",
+  "body": "`review:plan-holistic` requires a current `review:plan-phase-<n>` for every phase n that is not yet latched complete.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.plan-review-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    }
+  ]
+}

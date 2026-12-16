@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-authoring-requires-the-spec-review",
+  "body": "`apg plan phase add` requires a current `review:solution` and, when the branch changes `apg/layers/global/**`, a current `review:global`; `apg plan task add` into an empty phase requires a current `review:plan-skeleton`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.plan-writer-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    }
+  ]
+}

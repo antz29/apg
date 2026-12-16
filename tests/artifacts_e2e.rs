@@ -1999,9 +1999,11 @@ mod e2e {
         use std::os::unix::fs::MetadataExt;
 
         let (repo, wt, wt_apg) = testutil::project_with_db("accept-scan-rebuild");
+        register_project(&repo, "foo");
 
         // A durable mutation lands write-through: immediately queryable with no
-        // scan.
+        // scan. The write gate's predecessor reviews are current first.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(
             &wt_apg,
             &[layers::NodeFile {
@@ -2083,6 +2085,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn durable_node_files_reconstruct_the_projected_columns_and_write_through_exactly() {
         let (repo, wt, wt_apg) = testutil::project_with_db("node-files-from-db");
+        register_project(&repo, "foo");
 
         let props = |pairs: &[(&str, &str)]| -> layers::NodeProperties {
             pairs
@@ -2450,6 +2453,9 @@ mod e2e {
                 .id()
                 .to_string();
             let built = change(kind, argv);
+            // Each apply's predecessor reviews must be current over the node
+            // files the prior applies committed.
+            testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
             layers::write_project(&wt_apg, &built.writes, &built.deletes).unwrap();
             let after = snap(&layers_root);
             let changed_set: BTreeSet<String> = after
@@ -2908,11 +2914,13 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn durable_node_files_round_trip_every_property_through_the_write_through() {
         let (repo, wt, wt_apg) = testutil::project_with_db("lossless-write-through");
+        register_project(&repo, "foo");
         let expected = lossless_authored_nodes();
 
         // One invocation writes every node file, lands exactly ONE commit and
         // projects the whole set into its write handle.
         let commits_before = testutil::commit_count(&wt);
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &expected, &[]).unwrap();
         assert_eq!(
             testutil::commit_count(&wt),
@@ -2985,6 +2993,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn durable_node_files_round_trip_every_property_through_the_partial_delta() {
         let (repo, wt, wt_apg) = testutil::project_with_db("lossless-partial-delta");
+        register_project(&repo, "foo");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3166,6 +3175,7 @@ mod e2e {
         // half from the untouched customer, and the projection applies that
         // delta to the worktree database in the same critical section.
         let commits_before = testutil::commit_count(&wt);
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let update = testutil::ApgCommand::new(&[
             "node",
             "update",
@@ -3319,6 +3329,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn per_invocation_admission_resolves_the_node_set_and_code_universes_from_the_branch_db() {
         let (repo, wt, wt_apg) = testutil::project_with_db("branch-db-admission");
+        register_project(&repo, "foo");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3337,6 +3348,7 @@ mod e2e {
                 target: "go.fixture.mod.Store".to_string(),
                 properties: NodeProperties::default(),
             });
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &model, &[]).unwrap();
         testutil::scan_checkout(&wt).unwrap();
 
@@ -3362,6 +3374,7 @@ mod e2e {
 
         // (1) The edge-preserving update admits and re-validates the existing
         // REAL target, landing its node file and exactly one commit.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let update = testutil::ApgCommand::new(&[
             "node",
             "update",
@@ -3416,6 +3429,7 @@ mod e2e {
         let component_file =
             layers::node_file_path(&wt_apg, Layer::Solution, "component", "order-handler");
         let bytes_before = std::fs::read(&component_file).unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let bogus = testutil::ApgCommand::new(&[
             "edge",
             "add",
@@ -3953,6 +3967,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/git/process); run via cargo test-e2e"]
     fn per_invocation_partial_delta_converges_to_a_full_rebuild() {
         let (repo, wt, wt_apg) = testutil::project_with_db("write-through-convergence");
+        register_project(&repo, "foo");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -4296,7 +4311,11 @@ mod e2e {
 
         // (1) N separate write invocations: adds, an update of the reviewed node
         // (which also carries the untouched incoming `requires`), an `edge add`,
-        // an `edge rm`, and a `node rm`.
+        // an `edge rm`, and a `node rm`. Each write needs the predecessor reviews
+        // the earlier writes in this run staled; `review:global` folds the
+        // never-written global layer, so it stays current.
+        let seed = || testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        seed();
         run(&[
             "node",
             "add",
@@ -4306,6 +4325,7 @@ mod e2e {
             "--body",
             "added requirement",
         ]);
+        seed();
         run(&[
             "node",
             "add",
@@ -4324,6 +4344,7 @@ mod e2e {
             "--body",
             "checkout updated",
         ]);
+        seed();
         run(&[
             "edge",
             "add",
@@ -4340,6 +4361,7 @@ mod e2e {
             "requirements.stakeholder.customer",
             "requirements.requirement.added-req",
         ]);
+        seed();
         run(&[
             "edge",
             "add",
@@ -4347,6 +4369,7 @@ mod e2e {
             "domain.group.ordering",
             "domain.service.added-svc",
         ]);
+        seed();
         run(&[
             "edge",
             "add",
@@ -4354,6 +4377,7 @@ mod e2e {
             "solution.component.worker",
             "domain.service.added-svc",
         ]);
+        seed();
         run(&[
             "edge",
             "rm",
@@ -4362,6 +4386,7 @@ mod e2e {
             "requirements.requirement.checkout",
         ]);
         // `scratch` must stay driven by a Requirement after the `driven-by` rm.
+        seed();
         run(&[
             "edge",
             "add",
@@ -4369,6 +4394,7 @@ mod e2e {
             "domain.service.scratch",
             "requirements.requirement.added-req",
         ]);
+        seed();
         run(&["node", "rm", "domain", "value", "doomed"]);
 
         // Capture the projected database state through read-only queries.

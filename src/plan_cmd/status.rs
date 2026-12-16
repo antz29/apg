@@ -5,10 +5,41 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::artifacts::stamp::gate;
+use crate::artifacts::stamp::relevant_set::StampName;
 use crate::artifacts::{self, parse_args};
 use crate::schema::Record;
 
 use super::{load_plan, project_apg_root, require_apg_root, write_through};
+
+/// The task FQNs one phase holds: the `Contains` edges whose `from` is the phase
+/// FQN and whose `to` a [`Record::Task`] names, sorted and deduplicated — the
+/// one membership derivation [`phase_completion`] and the first-start boundary
+/// share, so the completion latch and the start gate cannot disagree about what
+/// a phase holds.
+///
+/// A [`Record::Task`] filed under the phase's `tasks-<n>.jsonl` bucket is no
+/// evidence of membership on its own — `bucket_records` files a task by its
+/// [`task_phase`](crate::plan_cmd::store::task_phase) identity and keeps a
+/// `Contains` only when one is supplied — and an FQN prefix is never evidence
+/// either. Pure — no filesystem, database, git or process.
+pub(crate) fn phase_members<'a>(records: &'a [Record], phase_fqn: &str) -> Vec<&'a str> {
+    let mut tasks: Vec<&str> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Contains { from, to, .. } if from.as_str() == phase_fqn => Some(to.as_str()),
+            _ => None,
+        })
+        .filter(|t| {
+            records
+                .iter()
+                .any(|r| matches!(r, Record::Task { fqn, .. } if fqn.as_str() == *t))
+        })
+        .collect();
+    tasks.sort_unstable();
+    tasks.dedup();
+    tasks
+}
 
 /// The completion verdict for one phase, pure — no filesystem,
 /// database, git or process: `Ok(())` when every condition holds, otherwise
@@ -24,8 +55,9 @@ use super::{load_plan, project_apg_root, require_apg_root, write_through};
 /// definition record reads `planned`), `stamps` carries this phase's valid
 /// `review:implementation-phase-<n>` review, and no item of the caller's
 /// `blocking` set reviews the phase or one of its tasks. The phase's
-/// task set is the `Contains` edges from its FQN that a [`Record::Task`] names —
-/// never an FQN prefix — and a zero-task phase is *not* complete.
+/// task set is the [`phase_members`] set — the `Contains` edges from its FQN
+/// that a [`Record::Task`] names, never an FQN prefix — and a zero-task phase
+/// is *not* complete.
 ///
 /// `stamps` is the valid implementation-phase stamp evidence —
 /// [`crate::artifacts::stamp::gate::implementation_phase_stamps`]'s phase
@@ -61,20 +93,7 @@ pub fn phase_completion(
         return Ok(());
     }
 
-    let mut tasks: Vec<&str> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::Contains { from, to, .. } if from.as_str() == phase_fqn => Some(to.as_str()),
-            _ => None,
-        })
-        .filter(|t| {
-            records
-                .iter()
-                .any(|r| matches!(r, Record::Task { fqn, .. } if fqn.as_str() == *t))
-        })
-        .collect();
-    tasks.sort_unstable();
-    tasks.dedup();
+    let tasks = phase_members(records, phase_fqn);
 
     let mut reasons: Vec<String> = Vec::new();
     if tasks.is_empty() {
@@ -268,18 +287,61 @@ pub fn plan_done_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::R
     Ok(())
 }
 
+/// Whether the `planned` → `started` move of `task_fqn` is its phase's first
+/// `started` transition — the input that gates the move on the phase's
+/// predecessors.
+///
+/// The predicate holds when no member of the phase other than the mover carries
+/// `started` or `done` through the store's status fold
+/// ([`task_status_or_planned`](crate::plan_cmd::store::task_status_or_planned)):
+/// a phase whose members are all `planned` is a first start, a `started` or
+/// `done` sibling is not, and a `cancelled`-only sibling set still is,
+/// `cancelled` being neither. Membership is [`phase_members`] — the same
+/// `Contains`-derived set [`phase_completion`] latches over — and the mover is
+/// excluded by FQN, reading `planned` at that point because the caller validates
+/// the transition first. A task restarted after `done` or `cancelled` never
+/// reaches this predicate: the status matrix admits only `planned` → `started`,
+/// and the caller refuses every other move before it. Pure — no filesystem,
+/// database, git or process.
+fn first_start(records: &[Record], phase_fqn: &str, task_fqn: &str) -> bool {
+    !phase_members(records, phase_fqn).into_iter().any(|member| {
+        member != task_fqn
+            && records.iter().any(|r| {
+                matches!(
+                    r,
+                    Record::Task { fqn, status, .. }
+                        if fqn == member
+                            && matches!(
+                                crate::plan_cmd::store::task_status_or_planned(status),
+                                "started" | "done"
+                            )
+                )
+            })
+    })
+}
+
 /// Flips a task's status to `started` in the transient plan JSONL, but only from
 /// `planned`, reached by the grouped `apg plan task status <project> <task-fqn>
 /// started` leaf. The move is admitted by [`task_status_transition_allowed`], so
 /// every other move is refused rather than silently overwritten. A task whose
 /// target phase carries its stored completion latch is refused before the
 /// transition is considered — see [`refuse_latched_task_phase`].
+///
+/// The move is then gated on the phase's first-start boundary: when
+/// [`first_start`] holds, phase 1 demands a current `review:plan-holistic`, and
+/// a later phase demands — before its stamp — that the plan declares phase
+/// `n-1` carrying its stored completion latch (`completion: true`), then a
+/// current `review:phase-pre-start-<n>`. A non-first start takes no predecessor
+/// at all. The gate runs after the read-only locate-and-validate pass, so the
+/// mover still reads `planned` at the boundary and the one status write is
+/// applied immediately before [`write_through`] — a refusal leaves
+/// `progress.jsonl` byte-identical.
 pub fn plan_start_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
     let _lock = artifacts::acquire_spec_lock(apg_root)?;
     let mut records = load_plan(apg_root, project)?;
     refuse_latched_task_phase(&records, task_fqn, "started")?;
     let mut found = false;
-    for r in &mut records {
+    for r in &records {
         match r {
             Record::Task { fqn, status, .. } if fqn == task_fqn => {
                 if !task_status_transition_allowed(status, "started") {
@@ -287,7 +349,6 @@ pub fn plan_start_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::
                         "task `{task_fqn}` is `{status}` — only a `planned` task may start"
                     );
                 }
-                *status = "started".to_string();
                 found = true;
             }
             _ => {}
@@ -295,6 +356,44 @@ pub fn plan_start_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::
     }
     if !found {
         anyhow::bail!("task `{task_fqn}` not found in plan `{project}`");
+    }
+
+    if let Some(phase) = crate::plan_cmd::store::task_phase(task_fqn) {
+        let declared = records.iter().find_map(|r| match r {
+            Record::PlanPhase { fqn, number, .. } if *number == phase => Some(fqn.as_str()),
+            _ => None,
+        });
+        // No phase FQN ⇒ no member set ⇒ a first start; a mover the plan does
+        // not file under a phase is in no member set for the latch either.
+        if declared.is_none_or(|phase_fqn| first_start(&records, phase_fqn, task_fqn)) {
+            if phase <= 1 {
+                gate::require_predecessor(apg_root, project, &[StampName::PlanHolistic])?;
+            } else {
+                let latched = records.iter().any(|r| {
+                    matches!(
+                        r,
+                        Record::PlanPhase { number, completion, .. }
+                            if *number == phase - 1 && *completion == Some(true)
+                    )
+                });
+                if !latched {
+                    anyhow::bail!(
+                        "task `{task_fqn}` is phase {phase}'s first start — the plan declares no completed phase {} carrying its stored completion latch (`completion: true`), the predecessor this start requires; complete phase {} first",
+                        phase - 1,
+                        phase - 1
+                    );
+                }
+                gate::require_predecessor(apg_root, project, &[StampName::PhasePreStart(phase)])?;
+            }
+        }
+    }
+
+    for r in &mut records {
+        if let Record::Task { fqn, status, .. } = r
+            && fqn == task_fqn
+        {
+            *status = "started".to_string();
+        }
     }
     write_through(apg_root, project, &records)?;
     println!("Task started: {task_fqn}");

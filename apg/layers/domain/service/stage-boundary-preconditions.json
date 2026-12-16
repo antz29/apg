@@ -1,0 +1,56 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "stage-boundary-preconditions",
+  "body": "The capability that refuses a stage's first mutating verb while its predecessor's review is absent or stale — the spec write path, the plan authoring verbs, the first task start and the stamp tool — leaving every read ungated.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-phase-review-requires-the-skeleton-and-its-tasks",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-write-requires-the-preceding-tiers-review",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-authoring-requires-the-spec-review",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stage-precondition-refusal-precedes-any-write",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-holistic-review-requires-every-phase-review",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.implementation-phase-review-requires-its-tasks-terminal",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.first-task-start-requires-the-plan-boundary-review",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "realises",
+      "source": "solution.component.stage-boundary-preconditions",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "domain.group.stage-boundary",
+      "properties": {}
+    }
+  ]
+}

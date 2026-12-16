@@ -59,6 +59,16 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-tools-read-the-projects-worktree-store",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-phase-review-requires-the-skeleton-and-its-tasks",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-holistic-review-requires-every-phase-review",
+      "properties": {}
     }
   ],
   "in": []

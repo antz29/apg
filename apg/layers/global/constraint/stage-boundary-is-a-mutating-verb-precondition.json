@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "stage-boundary-is-a-mutating-verb-precondition",
+  "body": "Every stage boundary is a precondition on the next stage's first mutating verb and on the stamp tool, so a mis-dispatched writer is refused before it writes and leaves the worktree unchanged, every read stays ungated, a `global` write takes no predecessor, and a `requirements` write takes none unless the delta touches `apg/layers/global/**`, where `review:global` precedes it.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

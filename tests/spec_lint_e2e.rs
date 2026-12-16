@@ -21,8 +21,23 @@ const SCAN_FILE: &str = "/abs/store.go";
 fn wt_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("speclint-{tag}"));
     let wt = repo.start_project("foo");
+    register_fixture_project(&repo, "foo");
     let wt_apg = wt.join(specs::LAYOUT);
     (wt_apg, repo, wt)
+}
+
+/// A file-local `foo` project row — the entry `apg project start` writes, which
+/// the raw git2 [`Repo::start_project`] fixture never writes and
+/// [`testutil::issue_plan_stamps`]'s `load_store` → `project_apg_root`
+/// resolution reads.
+fn register_fixture_project(repo: &Repo, project: &str) {
+    // Scoped so the handle releases the registry DB before the store read
+    // reopens it.
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    entry.branch = Some(project.to_string());
+    registry.put(&entry).unwrap();
 }
 
 /// Writes `content` to `<wt>/<rel>`, creating parent dirs.
@@ -101,6 +116,8 @@ mod e2e {
         let mut claim = testutil::node("solution", "component", "claim");
         claim.out = vec![testutil::out_edge("implemented-by", "go.fixture.mod.Store")];
         nodes.push(claim);
+        // The write gate demands the requirements/solution predecessors here.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &nodes, &[]).unwrap();
 
         // The read-only evidence: capture the delta-added requirement's bytes.
@@ -217,8 +234,11 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
-        testutil::seed_valid_model(&apg_root);
+        testutil::seed_valid_model(&apg_root, "foo");
         testutil::scan_checkout(&wt).unwrap();
+        // The seed's issuance is stale once its write lands; the CLI adds below
+        // need a current predecessor.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         let run = |args: &[&str]| -> std::process::Output {
             testutil::ApgCommand::new(args)
@@ -369,6 +389,7 @@ mod e2e {
         testutil::install_fixture_db_config();
         let repo = Repo::new("speclint-wording");
         let wt = repo.start_project("foo");
+        register_fixture_project(&repo, "foo");
         let apg_root = wt.join(specs::LAYOUT);
         // Ordering constraint: `seed_valid_model` validates code refs against
         // the worktree database, so seed the empty DB and record it at the
@@ -380,7 +401,7 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
-        testutil::seed_valid_model(&apg_root);
+        testutil::seed_valid_model(&apg_root, "foo");
 
         let lint = || testutil::spawn_apg(&["spec", "lint"], &wt);
 
@@ -420,6 +441,7 @@ mod e2e {
             .unwrap();
         requirement.body =
             "The retry flag is `now`; the service never retries without it.".to_string();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &[requirement], &[]).unwrap();
         let out = lint();
         assert!(
@@ -433,6 +455,7 @@ mod e2e {
         // (R2): the model stays sound.
         let mut law = testutil::node("domain", "constraint", "timeless-wording");
         law.body = "The service will retry the request.".to_string();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &[law], &[]).unwrap();
         let out = lint();
         assert!(
@@ -452,6 +475,7 @@ mod e2e {
             })
             .unwrap();
         requirement.body = "The service will retry the request.".to_string();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &[requirement], &[]).unwrap();
 
         let out = lint();
@@ -524,6 +548,7 @@ mod e2e {
         testutil::install_fixture_db_config();
         let repo = Repo::new("speclint-tier-domain");
         let wt = repo.start_project("foo");
+        register_fixture_project(&repo, "foo");
         let apg_root = wt.join(specs::LAYOUT);
         // Ordering constraint: `seed_valid_model` is the direct `write_project`
         // path, which validates code refs against the worktree database — so
@@ -537,7 +562,7 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
-        testutil::seed_valid_model(&apg_root);
+        testutil::seed_valid_model(&apg_root, "foo");
 
         // The complete model passes every cumulative scope and the all-tier run
         // (a missing Component implemented-by is the sole deferred obligation,
@@ -575,6 +600,9 @@ mod e2e {
                     || (n.layer == "domain" && n.node_type == "service" && n.name == "place-order")
             })
             .collect();
+        // The solution half needs a current `review:domain`; the seed's
+        // issuance is stale once its write lands.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &changed, &[]).unwrap();
 
         for args in [
@@ -608,7 +636,7 @@ mod e2e {
         // The mirror case: restore the model, then drop the Service's
         // `driven-by` to the Requirement. Requirement coverage is supplied by
         // Domain, so the Requirements scope cannot see it.
-        testutil::seed_valid_model(&apg_root);
+        testutil::seed_valid_model(&apg_root, "foo");
         let mut nodes = testutil::valid_model();
         drop_edge(
             &mut nodes,
@@ -627,6 +655,9 @@ mod e2e {
                         && n.name == "place-order")
             })
             .collect();
+        // The seed's issuance is stale once its write lands; this write's
+        // domain half needs `review:requirements`.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &changed, &[]).unwrap();
 
         let requirements = testutil::spawn_apg(&["spec", "lint", "--tier", "requirements"], &wt);
@@ -668,6 +699,7 @@ mod e2e {
         testutil::install_fixture_db_config();
         let repo = Repo::new("speclint-tier-req");
         let wt = repo.start_project("foo");
+        register_fixture_project(&repo, "foo");
         let apg_root = wt.join(specs::LAYOUT);
         // Ordering constraint: `seed_valid_model` is the direct `write_project`
         // path, which validates code refs against the worktree database — so
@@ -681,7 +713,7 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
-        testutil::seed_valid_model(&apg_root);
+        testutil::seed_valid_model(&apg_root, "foo");
 
         // The complete model passes every cumulative scope and the all-tier run.
         for args in [
@@ -717,6 +749,9 @@ mod e2e {
                         && n.name == "place-order")
             })
             .collect();
+        // The seed's issuance is stale once its write lands; this requirements
+        // write needs a current `review:global`.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &changed, &[]).unwrap();
 
         // Every cumulative window includes Requirements, so each scope reports
@@ -813,6 +848,9 @@ mod e2e {
         )
         .unwrap();
         testutil::scan_checkout(&wt).unwrap();
+        // The global-only seed takes no predecessor, but the CLI domain write
+        // below needs a current `review:requirements`.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         let before_commits = testutil::commit_count(&wt);
         let run = |args: &[&str]| -> std::process::Output {

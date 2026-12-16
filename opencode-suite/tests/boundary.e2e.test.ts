@@ -154,6 +154,30 @@ function writeSpecNode(apgRoot: string, node: SpecNode): void {
   fs.writeFileSync(path.join(dir, `${name}.json`), `${text}\n`)
 }
 
+/// Issues one `apg plan stamp <project> <name>` through the CLI against the SAME
+/// project worktree its caller drives. The suite is TypeScript, so it cannot
+/// call the Rust fixture seam `testutil::issue_plan_stamps`: the plan boundary's
+/// predecessor reviews are issued by the binary under test instead.
+function issueStamp(
+  bin: string,
+  worktree: string,
+  env: typeof process.env,
+  project: string,
+  name: string,
+  signer: string,
+): void {
+  const stamp = Bun.spawnSync({
+    cmd: [bin, "plan", "stamp", project, name],
+    cwd: worktree,
+    env: { ...env, APG_CALLER_AGENT: signer },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  if (stamp.exitCode !== 0) {
+    throw new Error(`stamp ${name} failed: ${stamp.stderr.toString()}`)
+  }
+}
+
 test.skipIf(!enabled || !binary)(
   "e2e: a required project resolves through the registry and rebases stored identities against its worktree",
   async () => {
@@ -520,6 +544,14 @@ test.skipIf(!enabled || !binary)(
       const headSha = (cwd: string) => git(["rev-parse", "HEAD"], cwd)
 
       expect(run(["init", "."]).exitCode).toBe(0)
+      // `plan task add` resolves `--assigned-to` against the branch graph's Agent
+      // roster, which `project start` copies from MAIN's scan — so the agent must
+      // be in the scaffold commit the initial scan (and branch) carries.
+      fs.mkdirSync(path.join(repo, ".opencode", "agents"), { recursive: true })
+      fs.writeFileSync(
+        path.join(repo, ".opencode", "agents", "sync-implementer.md"),
+        "---\ndescription: the sync e2e implementer\n---\n\n# Sync implementer\n",
+      )
       seedBacklogType(repo)
       // Commit the scaffold so the recorded scan matches the checkout state and
       // `project start`'s clean-default gate passes.
@@ -649,7 +681,11 @@ test.skipIf(!enabled || !binary)(
 
       // The coherence gate `sync` re-runs after a rebase needs a plan; author a
       // minimal single-phase one inside the worktree (transient `.trans`, never
-      // committed).
+      // committed). The phase-add boundary demands a current `review:solution`,
+      // plus `review:global` here because this fixture's merge-base carries no
+      // parseable `apg/layers/**`, so `global_delta_touched` is fail-safe true.
+      issueStamp(bin, worktree, env, project, "review:solution", "solution-reviewer")
+      issueStamp(bin, worktree, env, project, "review:global", "constraints-reviewer")
       const phase = run(
         [
           "plan",
@@ -666,13 +702,42 @@ test.skipIf(!enabled || !binary)(
       )
       if (phase.exitCode !== 0) throw new Error(`plan phase add failed: ${phase.stderr.toString()}`)
 
+      // The add landed `phase-1.jsonl`, so `review:plan-skeleton` now covers it;
+      // the first task into the still-empty phase is gated on that name. The
+      // task is a target-less activity, and it gives phase 1 the task phase 5's
+      // `review:plan-phase-1` arm requires.
+      issueStamp(bin, worktree, env, project, "review:plan-skeleton", "plan-review")
+      const firstTask = run(
+        [
+          "plan",
+          "task",
+          "add",
+          project,
+          "1",
+          "1",
+          "--title",
+          "the sync fixture task",
+          "--assigned-to",
+          "agent.sync-implementer",
+          "--implements",
+          "solution.component.sync-cmp",
+        ],
+        worktree,
+      )
+      if (firstTask.exitCode !== 0) {
+        throw new Error(`plan task add failed: ${firstTask.stderr.toString()}`)
+      }
+
       // `project sync`'s post-rebase re-verify (`src/project_cmd/sync.rs` calls
       // `plan_verify_at` once the rebase moves the branch) runs the same stamp
       // gate as `apg plan verify`, so every aggregate required name for this
       // phase state must be issued in the worktree before the sync. The signer
       // per name is fixed by the grant table (`src/artifacts/stamp/grant.rs`):
       // each tier reviewer signs its own `lint:`/`review:` pair, the constraints
-      // reviewer signs `review:global`, and `plan-review` signs the plan bounds.
+      // reviewer signs `review:global`, and `plan-review` signs the plan bounds
+      // in the order their arms demand: `review:plan-holistic` refuses while
+      // phase 1 is unlatched without a current `review:plan-phase-1`, so the
+      // per-phase review is issued first.
       const requiredStamps: [string, string][] = [
         ["lint:requirements", "requirements-reviewer"],
         ["review:requirements", "requirements-reviewer"],
@@ -682,8 +747,8 @@ test.skipIf(!enabled || !binary)(
         ["review:solution", "solution-reviewer"],
         ["review:global", "constraints-reviewer"],
         ["review:plan-skeleton", "plan-review"],
-        ["review:plan-holistic", "plan-review"],
         ["review:plan-phase-1", "plan-review"],
+        ["review:plan-holistic", "plan-review"],
       ]
       for (const [name, signer] of requiredStamps) {
         const stamp = Bun.spawnSync({
@@ -2329,8 +2394,13 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
 
     // One phase, one task, and the task CANCELLED out — a legal terminal status
-    // — with the phase's `review:implementation-phase-1` stamp issued before the
-    // final `plan cancel` write, so that save latches the phase complete.
+    // the implementation-phase stamp's arm demands before it issues — then the
+    // `review:implementation-phase-1` stamp, then one more plan write, whose
+    // save latches the phase complete. The phase-add boundary demands a current
+    // `review:solution`; this fixture's base already carries the parseable
+    // solution component (`boundary-cmp`) and its delta touches no global node,
+    // so `global_delta_touched` is false and no `review:global` is issued here.
+    issueStamp(bin, worktree, env, project, "review:solution", "solution-reviewer")
     ok(
       run(
         [
@@ -2348,6 +2418,9 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
       ),
       "plan add phase",
     )
+    // The add landed `phase-1.jsonl`, so the skeleton name covers it and the
+    // first task into the still-empty phase is admitted.
+    issueStamp(bin, worktree, env, project, "review:plan-skeleton", "plan-review")
     ok(
       run(
         [
@@ -2368,6 +2441,13 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
       ),
       "plan add task",
     )
+    // The stamp's arm needs every member terminal, so the cancel lands first;
+    // `planned → cancelled` is admitted with no predecessor (only
+    // `planned → started` sits behind phase 4's first-start arm).
+    ok(
+      run(["plan", "task", "status", project, `${project}/plan.phase-01.task-1`, "cancelled"], worktree),
+      "plan cancel",
+    )
     const stamp = Bun.spawnSync({
       cmd: [bin, "plan", "stamp", project, "review:implementation-phase-1"],
       cwd: worktree,
@@ -2378,9 +2458,12 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     if (stamp.exitCode !== 0) {
       throw new Error(`stamp review:implementation-phase-1 failed: ${stamp.stderr.toString()}`)
     }
+    // One further plan write after the stamp: the stamp re-projects the derived
+    // verdict, but only a store save folds the stamp evidence into the phase's
+    // one-way `completion` latch the post-rescan projection reads.
     ok(
-      run(["plan", "task", "status", project, `${project}/plan.phase-01.task-1`, "cancelled"], worktree),
-      "plan cancel",
+      run(["plan", "phase", "update", project, "1", "--title", "Boundary"], worktree),
+      "plan phase update",
     )
 
     // The `apg_plan_phases` tool, captured through its plugin `setup`.

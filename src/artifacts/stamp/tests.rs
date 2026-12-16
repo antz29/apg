@@ -9,6 +9,8 @@ use crate::git::state::{IndexEntry, StatusCollection};
 use crate::schema::Record;
 
 use super::event::StampEvent;
+use super::gate::{Stage, predecessor_requirements};
+use super::relevant_set::StampName;
 use super::sha::ResolvedEntry;
 
 /// Every event variant, in the order [`WIRE_KINDS`] names them.
@@ -142,6 +144,49 @@ fn planned(fqn: &str, kind: &str, parent: &str) -> Record {
         name: String::new(),
         parent: parent.into(),
     }
+}
+
+/// The rendered `review:` spelling a predecessor name carries — the vocabulary
+/// [`predecessor_requirements`] may return, restated here so the order
+/// assertion checks a spelling rather than trusting the production renderer.
+fn rendered_review(name: StampName) -> &'static str {
+    match name {
+        StampName::Requirements => "review:requirements",
+        StampName::Domain => "review:domain",
+        StampName::Solution => "review:solution",
+        StampName::Global => "review:global",
+        StampName::PlanSkeleton => "review:plan-skeleton",
+        other => panic!("a predecessor name is a tier or plan name, never {other:?}"),
+    }
+}
+
+/// Asserts one row of the pinned predecessor table: `stage` returns exactly
+/// `expected`, in ascending rendered-name order (`review:global` before
+/// `review:solution`), one entry per name, and never a plan-boundary name.
+fn assert_predecessors(stage: Stage, global_touched: bool, expected: &[StampName]) {
+    let names = predecessor_requirements(stage, global_touched);
+    assert_eq!(
+        names, expected,
+        "{stage:?} under global_touched={global_touched}"
+    );
+
+    let rendered: Vec<&str> = names.iter().copied().map(rendered_review).collect();
+    let mut sorted = rendered.clone();
+    sorted.sort_unstable();
+    assert_eq!(
+        rendered, sorted,
+        "{stage:?} returned names out of rendered order"
+    );
+    sorted.dedup();
+    assert_eq!(sorted.len(), names.len(), "{stage:?} repeated a name");
+
+    assert!(
+        !names.iter().any(|name| matches!(
+            name,
+            StampName::PhasePreStart(_) | StampName::ImplementationPhase(_)
+        )),
+        "{stage:?} returned a phase-boundary name"
+    );
 }
 
 mod unit {
@@ -570,6 +615,38 @@ mod unit {
         assert_eq!(touched, expected);
     }
 
+    /// A `file` target that is not repository-relative contributes no path: an
+    /// absolute FQN, an empty one and a path carrying a `.` or `..` segment are
+    /// all dropped, while a repository-relative path still lands — and the
+    /// backlog filter keeps dropping `apg/backlog/**` and `apg/logs/**`.
+    #[test]
+    fn touched_files_drop_non_repository_relative_paths() {
+        const TASK: &str = "demo/plan.phase-01.task-1";
+        let file_modify = |to: &str| Record::FileModify {
+            from: TASK.into(),
+            to: to.into(),
+        };
+        let records = [
+            phase("demo", 1, "done"),
+            task("demo", 1, 1, "done"),
+            Record::FileCreate {
+                from: TASK.into(),
+                to: "/todo/new.ts".into(),
+            },
+            file_modify(""),
+            file_modify("./todo/dot.ts"),
+            file_modify("todo/../up.ts"),
+            file_modify("todo/new.ts"),
+            file_modify("apg/backlog/item.md"),
+            file_modify("apg/logs/log.txt"),
+        ];
+        let code_paths = BTreeMap::new();
+
+        let touched = plan_touched_files(StampName::PlanPhase(1), &records, &code_paths);
+
+        assert_eq!(touched, vec!["todo/new.ts".to_string()]);
+    }
+
     /// The union keeps both halves — an index-only staged addition and a
     /// HEAD-only staged deletion — admits a path carried by both once, and
     /// returns the set sorted, so input order and duplication both vanish.
@@ -846,6 +923,70 @@ mod unit {
                 !required_stamp_names(records, false).contains_key("review:global"),
                 "untouched plan required review:global"
             );
+        }
+    }
+
+    /// A requirements-layer write demands `review:global` exactly when the
+    /// branch's delta touches `apg/layers/global/**` — the one layer-write row
+    /// that sources [`StampName::Global`], so both calls of the arm are pinned.
+    #[test]
+    fn requirements_layer_write_needs_global_only_when_the_delta_touches_the_global_layer() {
+        assert_predecessors(Stage::LayerWrite(Layer::Requirements), false, &[]);
+        assert_predecessors(
+            Stage::LayerWrite(Layer::Requirements),
+            true,
+            &[StampName::Global],
+        );
+    }
+
+    /// A domain write needs the requirements review and a solution write the
+    /// domain one — the tier below, whatever the global delta did.
+    #[test]
+    fn domain_and_solution_layer_writes_need_the_tier_below_them() {
+        for touched in [false, true] {
+            assert_predecessors(
+                Stage::LayerWrite(Layer::Domain),
+                touched,
+                &[StampName::Requirements],
+            );
+            assert_predecessors(
+                Stage::LayerWrite(Layer::Solution),
+                touched,
+                &[StampName::Domain],
+            );
+        }
+    }
+
+    /// A plans-layer write and the plan's first record share one set: the
+    /// solution review, plus the global review iff the delta touches the laws.
+    #[test]
+    fn plans_layer_write_and_phase_add_share_the_same_pair() {
+        for stage in [Stage::LayerWrite(Layer::Plans), Stage::PhaseAdd] {
+            assert_predecessors(stage, false, &[StampName::Solution]);
+            assert_predecessors(stage, true, &[StampName::Global, StampName::Solution]);
+        }
+    }
+
+    /// The two exempt layer writes demand nothing in either flag state — the
+    /// exemptions come from the map rather than from a second table.
+    #[test]
+    fn implementation_and_global_layer_writes_need_no_predecessor() {
+        for stage in [
+            Stage::LayerWrite(Layer::Implementation),
+            Stage::LayerWrite(Layer::Global),
+        ] {
+            for touched in [false, true] {
+                assert_predecessors(stage, touched, &[]);
+            }
+        }
+    }
+
+    /// The first task add into an empty phase needs the plan skeleton alone;
+    /// the global flag is inert on that row.
+    #[test]
+    fn first_task_add_needs_the_plan_skeleton_alone() {
+        for touched in [false, true] {
+            assert_predecessors(Stage::FirstTaskAdd, touched, &[StampName::PlanSkeleton]);
         }
     }
 

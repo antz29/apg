@@ -10,6 +10,19 @@ fn fixture_repo(tag: &str) -> Repo {
     Repo::new(tag)
 }
 
+/// Registers `project`'s row in the main checkout's registry — the
+/// `RegistryEntry` `apg project start` writes, which a raw git2
+/// [`Repo::start_project`] fixture never writes and
+/// [`testutil::issue_plan_stamps`]'s `load_store` → `project_apg_root`
+/// resolution reads.
+fn register_fixture_project(repo: &Repo, project: &str) {
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    entry.branch = Some(project.to_string());
+    registry.put(&entry).unwrap();
+}
+
 fn open_worktree_sha(wt: &Path) -> String {
     git2::Repository::open(wt)
         .unwrap()
@@ -858,10 +871,13 @@ mod e2e {
         repo.commit_all("scan fixture");
         // The scanned worktree is a real linked worktree on its own branch:
         // `seed_valid_model` writes through the project-context path, which
-        // hard-requires the worktree's database. Seed the minimal recorded
-        // state first (the phase-8 task-17/20 convention); the scan below
-        // rebuilds the database from the tree.
+        // hard-requires the worktree's database, and its issuance resolves the
+        // project through the main checkout's registry — the row `project
+        // start` writes, which the raw git2 fixture never does. Seed the
+        // minimal recorded state first (the phase-8 task-17/20 convention); the
+        // scan below rebuilds the database from the tree.
         let wt = repo.start_project("fresh-dirty-row");
+        register_fixture_project(&repo, "fresh-dirty-row");
         let apg = wt.join(apg::specs::LAYOUT);
         testutil::touch_db(&apg);
         testutil::write_scan_meta(
@@ -870,7 +886,7 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
-        testutil::seed_valid_model(&apg);
+        testutil::seed_valid_model(&apg, "fresh-dirty-row");
         testutil::scan_checkout(&wt).unwrap();
         assert!(is_fresh(&apg), "the scanned worktree starts fresh");
         let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
@@ -2145,6 +2161,10 @@ mod e2e {
         use apg::specs;
 
         let (repo, wt, wt_apg) = testutil::project_with_db("accept-one-commit");
+        // The phase-2 write gate's predecessor issuance resolves the project
+        // through the main checkout's registry — the `foo` row `apg project
+        // start` writes, which the raw git2 fixture never does.
+        register_fixture_project(&repo, "foo");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let run = |args: &[&str]| {
@@ -2182,6 +2202,11 @@ mod e2e {
         // buffered set.
         let mut expected = testutil::commit_count(&wt);
         let mut mutate = |args: &[&str]| -> Vec<String> {
+            // Each earlier write stales the tier name the next gated write
+            // needs, so the predecessor issuance runs immediately ahead of every
+            // mutating invocation. It appends to the transient
+            // `apg/.trans/stamp.redb` alone, never to the durable commit.
+            testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
             run(args);
             expected += 1;
             assert_eq!(

@@ -1,0 +1,17 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "stage-boundary",
+  "body": "The stage-boundary subdomain: the predecessor review each stage's first mutating verb and each plan stamp requires, the writes that take no predecessor or only a delta-triggered one, and the read paths no precondition gates.",
+  "properties": {
+    "attribute": "core"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

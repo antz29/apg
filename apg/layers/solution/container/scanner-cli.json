@@ -371,6 +371,11 @@
       "kind": "contains",
       "target": "solution.component.stamp-gate",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.stage-boundary-preconditions",
+      "properties": {}
     }
   ],
   "in": [

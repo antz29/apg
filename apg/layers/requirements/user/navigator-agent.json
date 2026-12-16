@@ -694,6 +694,16 @@
       "kind": "requires",
       "target": "requirements.requirement.phase-completion-latches",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stage-precondition-refusal-precedes-any-write",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.first-task-start-requires-the-plan-boundary-review",
+      "properties": {}
     }
   ],
   "in": []

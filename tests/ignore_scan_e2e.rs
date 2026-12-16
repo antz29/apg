@@ -551,12 +551,86 @@ mod e2e {
 
         // The branch graph must be fresh for verify.
         assert_ok(&scan(&wt, &[]), "branch scan");
-        // The plan is implicit: one phase is the store's first write (it
-        // creates the store). Its `review:implementation-phase-1` stamp is the
-        // phase-review evidence the retired `apg plan review` recorded, issued
-        // here as the implementation-phase reviewer the gate's derived phase
-        // verdict folds. The plan content stays incidental to this scenario's
-        // subject — the merge rebuild honouring the ignore list.
+
+        // The plan is incidental to this scenario's subject — the merge rebuild
+        // honouring the ignore list — but phase 1's first task must `--implements`
+        // a solution Component, and merge strength then demands the whole spine:
+        // a Requirement rooted in a Stakeholder and driven by a Service, that
+        // Service owned by a leaf Group, realised by the Component, which carries
+        // exactly one Role and claims real scanned code. The base carries no
+        // `apg/layers/**`, so `global_delta_touched` is fail-safe true and each
+        // spine write is gated on a predecessor the previous write staled; the
+        // shared fixture seam is re-issued immediately ahead of every gated write.
+        let wt_apg = wt.join("apg");
+        let gated = |args: &[&str]| {
+            issue_plan_stamps(&wt_apg, "demo").unwrap();
+            assert_ok(
+                &ApgCommand::new(args).cwd(&wt).output(),
+                &format!("{args:?}"),
+            );
+        };
+        gated(&["node", "add", "requirements", "stakeholder", "holder"]);
+        gated(&["node", "add", "requirements", "requirement", "req"]);
+        gated(&["node", "add", "domain", "group", "leaf"]);
+        gated(&["node", "add", "domain", "service", "svc"]);
+        gated(&[
+            "node",
+            "add",
+            "solution",
+            "role",
+            "rl",
+            "--property",
+            "applies-to=component",
+        ]);
+        gated(&["node", "add", "solution", "component", "cmp"]);
+        gated(&[
+            "edge",
+            "add",
+            "requires",
+            "requirements.stakeholder.holder",
+            "requirements.requirement.req",
+        ]);
+        gated(&[
+            "edge",
+            "add",
+            "contains",
+            "domain.group.leaf",
+            "domain.service.svc",
+        ]);
+        gated(&[
+            "edge",
+            "add",
+            "driven-by",
+            "domain.service.svc",
+            "requirements.requirement.req",
+        ]);
+        gated(&[
+            "edge",
+            "add",
+            "realises",
+            "solution.component.cmp",
+            "domain.service.svc",
+        ]);
+        gated(&[
+            "edge",
+            "add",
+            "is-role",
+            "solution.component.cmp",
+            "solution.role.rl",
+        ]);
+        gated(&[
+            "edge",
+            "add",
+            "implemented-by",
+            "solution.component.cmp",
+            "go.scratch.Kept",
+        ]);
+
+        // The plan is implicit: one phase is the store's first write (it creates
+        // the store). The phase-add boundary demands a current `review:solution`
+        // plus `review:global` (the fail-safe-true delta), so the seam is issued
+        // immediately ahead of it.
+        issue_plan_stamps(&wt_apg, "demo").unwrap();
         let plan = ApgCommand::new(&[
             "plan",
             "phase",
@@ -571,17 +645,71 @@ mod e2e {
         .cwd(&wt)
         .output();
         assert_ok(&plan, "plan add phase");
+
+        // `review:plan-skeleton` exists only once `phase-1.jsonl` is on disk, so
+        // the seam is issued again before the first task add. The task's
+        // `modifies` touches the code the Component claims, so the merge-base
+        // delta's added `implemented-by` claim is covered by a plan task.
+        issue_plan_stamps(&wt_apg, "demo").unwrap();
+        let task = ApgCommand::new(&[
+            "plan",
+            "task",
+            "add",
+            "demo",
+            "1",
+            "1",
+            "--title",
+            "T",
+            "--assigned-to",
+            "agent.keep-agent",
+            "--implements",
+            "solution.component.cmp",
+            "--function-modify",
+            "go.scratch.Kept",
+        ])
+        .cwd(&wt)
+        .output();
+        assert_ok(&task, "plan add task");
+
+        // The implementation-phase arm refuses a phase that declares no task and
+        // one holding a `planned` member, so the task above is cancelled before
+        // the stamp. `planned → started` would cross phase 4's first-start gate,
+        // which demands a current `review:plan-holistic`; `planned → cancelled`
+        // takes no predecessor and writes `progress.jsonl` alone, which the plan
+        // names' composed read excludes.
+        let cancel = ApgCommand::new(&[
+            "plan",
+            "task",
+            "status",
+            "demo",
+            "demo/plan.phase-01.task-1",
+            "cancelled",
+        ])
+        .cwd(&wt)
+        .output();
+        assert_ok(&cancel, "plan cancel task");
+
+        // Phase 1's `review:implementation-phase-1` stamp is the phase-review
+        // evidence the retired `apg plan review` recorded, issued here as the
+        // implementation-phase reviewer the gate's derived phase verdict folds.
         let stamp = ApgCommand::new(&["plan", "stamp", "demo", "review:implementation-phase-1"])
             .cwd(&wt)
             .env("APG_CALLER_AGENT", "agent.implementation-phase-reviewer")
             .output();
         assert_ok(&stamp, "implementation-phase stamp");
+
+        // The stamp is plan evidence the branch graph's authored identity folds
+        // (`PlanPhase.completion` derives over it), and no plan write follows
+        // here to re-project that cell, so the branch graph is rescanned once
+        // before verify reads it.
+        assert_ok(&scan(&wt, &[]), "branch rescan after the stamp");
+
         // The verify half of `project merge` requires the aggregate stamp set
         // the gate derives from this plan; the shared fixture helper issues
-        // every required name in the worktree's own apg root. No tier node and
-        // no `--satisfies`: a stamp needs none, and a seeded requirement would
-        // make the delta-coverage gate refuse this phase.
-        issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
+        // every required name in the worktree's own apg root. It runs again here
+        // because the task add's `tasks-1.jsonl` bytes are part of what the plan
+        // names fold.
+        issue_plan_stamps(&wt_apg, "demo").unwrap();
 
         // Capture the default branch's pre-merge tip and the branch's tree
         // before the merge removes the worktree.

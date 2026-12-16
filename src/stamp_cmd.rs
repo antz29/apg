@@ -6,15 +6,40 @@
 //! envelope's one project seam. From there [`cmd_stamp`] carries the whole
 //! issuance refusal surface — a malformed `<kind>:<scope>` name, an
 //! undeterminable signer, a name outside the signer's granted role, and a name
-//! whose reviewed artifact does not exist — delegating the name parse, the
-//! signer and the grant table to [`relevant_set`] and [`grant`], and the append
-//! itself to [`issue`]. On success the content sha the event recorded is
-//! printed.
+//! whose reviewed artifact does not exist — and, for a `review:plan-phase-<n>`,
+//! the plan boundary the phase sits behind — delegating the name parse, the
+//! signer and the grant table to [`relevant_set`] and [`grant`], the predecessor
+//! evidence to [`gate`], and the append itself to [`issue`]. On success the
+//! content sha the event recorded is printed.
 
-use crate::artifacts::stamp::{grant, issue, relevant_set};
+use crate::artifacts::stamp::relevant_set::StampName;
+use crate::artifacts::stamp::{gate, grant, issue, relevant_set};
+use crate::schema::Record;
 
 /// Issues a stamp of `name`'s reviewed set in `project` as the signing agent
 /// `APG_CALLER_AGENT` names, printing the content sha it recorded.
+///
+/// A `review:plan-phase-<n>` additionally needs a current `review:plan-skeleton`
+/// and a phase `n` declaring at least one task — its member set,
+/// [`phase_members`](crate::plan_cmd::status::phase_members) — checked after the
+/// name/grant/artifact refusals and before the event is appended, so a refusal
+/// appends no event.
+///
+/// A `review:plan-holistic` needs a current `review:plan-phase-<n>` for every
+/// phase not yet latched complete (`completion: Some(true)`, the plan-write
+/// latch — never a re-derived completion verdict). The phases are walked in
+/// ascending number and the walk stops at the first offender, so the refusal
+/// names the earliest unlatched phase without a current review.
+///
+/// A `review:implementation-phase-<n>` needs every member of phase `n`'s task
+/// set — [`phase_members`](crate::plan_cmd::status::phase_members), the same
+/// `Contains`-derived set the completion latch and the start gate use — to read
+/// `done` or `cancelled` through
+/// [`task_status_or_planned`](crate::plan_cmd::store::task_status_or_planned).
+/// The members are walked in ascending FQN order and the first non-terminal one
+/// is named, so the order is lexicographic on the task FQN, never numeric task
+/// number. A phase with no members refuses outright: it can never latch and has
+/// nothing terminal to review.
 pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     let (Some(project), Some(name)) = (
         args.first().map(String::as_str),
@@ -48,7 +73,111 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
         );
     }
 
+    // The plan boundary a phase review sits behind: a current plan skeleton and
+    // a phase that declares a task. The skeleton is a plan name, so
+    // `require_predecessor` opens the branch database and hashes the plan store
+    // exactly as the issuer does; the phase's task set is the shared
+    // `Contains`-derived member set the completion latch and the start gate use,
+    // never the `tasks-<n>.jsonl` bucket and never an FQN prefix.
+    if let StampName::PlanPhase(number) = stamp {
+        gate::require_predecessor(&apg_root, project, &[StampName::PlanSkeleton])?;
+        let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+        let holds_a_task = records
+            .iter()
+            .find_map(|record| match record {
+                Record::PlanPhase { fqn, number: n, .. } if *n == number => Some(fqn.as_str()),
+                _ => None,
+            })
+            .is_some_and(|phase_fqn| {
+                !crate::plan_cmd::status::phase_members(&records, phase_fqn).is_empty()
+            });
+        if !holds_a_task {
+            anyhow::bail!(
+                "refused: stamp name `{name}` reviews plan phase {number}, which declares no task — `review:plan-phase-{number}` requires a current `review:plan-skeleton` and at least one task in phase {number}. Fix: add a task to phase {number} (`apg plan task add {project} {number} …`), re-issue `review:plan-skeleton`, then re-run `apg plan stamp {project} {name}`."
+            );
+        }
+    }
+
+    // The holistic arm: every phase not yet latched complete must show a current
+    // `review:plan-phase-<n>`. The walk runs in ascending phase number and stops
+    // at the first refusal, so the earliest unlatched phase without a current
+    // review is the one named. A latched phase (`completion: Some(true)`) is
+    // passed over: the stored latch is the evidence, never a re-derived verdict,
+    // so a phase whose tasks happen to look terminal is still gated while
+    // unlatched. Phases come from the store's own `PlanPhase` records; no
+    // `tasks-<n>.jsonl` bucket and no FQN prefix is consulted.
+    if let StampName::PlanHolistic = stamp {
+        let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+        let mut phases: Vec<(u32, Option<bool>)> = records
+            .iter()
+            .filter_map(|record| match record {
+                Record::PlanPhase {
+                    number, completion, ..
+                } => Some((*number, *completion)),
+                _ => None,
+            })
+            .collect();
+        phases.sort_unstable_by_key(|(number, _)| *number);
+        for (number, completion) in phases {
+            if completion == Some(true) {
+                continue;
+            }
+            gate::require_predecessor(&apg_root, project, &[StampName::PlanPhase(number)])?;
+        }
+    }
+
+    // The implementation-phase arm: every member of the phase's member set must
+    // be terminal (`done` or `cancelled`). The set is the shared
+    // `Contains`-derived one the completion latch and the start gate use — never
+    // the `tasks-<n>.jsonl` bucket and never an FQN prefix — with the records'
+    // statuses already folded through `progress.jsonl`. The walk runs in the
+    // set's ascending FQN order, so the offender named is lexicographically
+    // first on the task FQN rather than numerically first. A phase with no
+    // members refuses outright: it can never latch and has nothing terminal to
+    // review.
+    if let StampName::ImplementationPhase(number) = stamp {
+        let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+        let phase_fqn = records.iter().find_map(|record| match record {
+            Record::PlanPhase { fqn, number: n, .. } if *n == number => Some(fqn.as_str()),
+            _ => None,
+        });
+        let members = phase_fqn
+            .map(|phase_fqn| crate::plan_cmd::status::phase_members(&records, phase_fqn))
+            .unwrap_or_default();
+        if members.is_empty() {
+            anyhow::bail!(
+                "refused: stamp name `{name}` reviews implementation phase {number}, which declares no task — a phase with no members can never complete and has nothing terminal to review. Fix: add a task to phase {number} (`apg plan task add {project} {number} …`), then re-run `apg plan stamp {project} {name}`."
+            );
+        }
+        for task in members {
+            let status = records
+                .iter()
+                .find_map(|record| match record {
+                    Record::Task { fqn, status, .. } if fqn.as_str() == task => {
+                        Some(status.as_str())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let status = crate::plan_cmd::store::task_status_or_planned(status);
+            if !matches!(status, "done" | "cancelled") {
+                anyhow::bail!(
+                    "refused: stamp name `{name}` reviews implementation phase {number}, but task `{task}` is `{status}` — `review:implementation-phase-{number}` requires every task of phase {number} to be `done` or `cancelled`. Fix: finish or cancel `{task}` (`apg plan task status {project} {task} done`), then re-run `apg plan stamp {project} {name}`."
+                );
+            }
+        }
+    }
+
     let sha = issue::issue_stamp(stamp, name, &apg_root, project, &signer)?;
+    // A completing `review:implementation-phase-<n>` moves the tree's derived
+    // authored identity, so publish the new `PlanPhase.completion` verdict in
+    // the branch graph — exactly the funnel's write-less half — or the next
+    // plan-store write reads the graph stale. A missing database stays a no-op
+    // (the funnel's own rule); a present one's failure is surfaced.
+    if apg_root.join(crate::specs::TRANS).join("db.lbug").exists() {
+        let records = crate::artifacts::project::assembled_records(&apg_root, project, None)?;
+        crate::artifacts::db::reproject_plan_completion(&apg_root, &records)?;
+    }
     println!("{sha}");
     Ok(())
 }

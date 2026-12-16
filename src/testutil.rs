@@ -734,7 +734,16 @@ pub fn valid_model() -> Vec<NodeFile> {
 /// fixture (a test then adds its specific nodes/edges on top). A pure I/O
 /// helper shared by the e2e crates; it panics on any write failure so
 /// a broken fixture is loud.
-pub fn seed_valid_model(apg_root: &Path) {
+///
+/// `project` is the fixture's registry name, threaded by the caller (the store
+/// dir is name-free and `load_store` resolves a name through the main
+/// checkout's registry). The phase-2 write gate refuses this write without a
+/// current predecessor, so [`issue_plan_stamps`] runs immediately ahead of it —
+/// singular and per-write, because a tier stamp's sha covers the content it
+/// reviews and would be stale before the fixture's next spec write. `project`
+/// is never derived or guessed.
+pub fn seed_valid_model(apg_root: &Path, project: &str) {
+    issue_plan_stamps(apg_root, project).unwrap();
     crate::layers::write_project(apg_root, &valid_model(), &[]).unwrap();
 }
 
@@ -970,9 +979,11 @@ pub fn project_with_db(tag: &str) -> (Repo, PathBuf, PathBuf) {
     (repo, wt, wt_apg)
 }
 
-/// Issues every stamp name the verify gate currently requires for `project` —
-/// the shared e2e fixture helper that lets a green `plan verify` (and every
-/// merge/sync that re-verifies internally) reach its stamp stage.
+/// Issues every stamp name the verify gate currently requires for `project`,
+/// plus each declared phase's phase-n start predecessor — the shared e2e
+/// fixture helper that lets a green `plan verify` (and every merge/sync that
+/// re-verifies internally) reach its stamp stage, and a phase-n first task
+/// start reach its `review:phase-pre-start-<n>` arm.
 ///
 /// The required set is the gate's own, over the record set the gate itself
 /// derives: the plan is read through
@@ -981,9 +992,12 @@ pub fn project_with_db(tag: &str) -> (Repo, PathBuf, PathBuf) {
 /// plans-tier companion's `Feedback`/`Reviews` are appended. `global_touched`
 /// comes from [`gate::global_delta_touched`] — the exact function the gate
 /// calls, never a hardcoded or separately re-derived flag — and
-/// [`gate::required_stamp_names`] renders the aggregate set. Each rendered name
-/// is signed by the reviewer [`grant::GRANTS`] grants it and issued through
-/// [`relevant_set::parse_name`] + [`issue::issue_stamp`].
+/// [`gate::required_stamp_names`] renders the aggregate set. The widened set
+/// then adds `review:phase-pre-start-<n>` for every declared phase whose
+/// number is above 1 — the gate's required names plus the pre-start review of
+/// every later phase. Each rendered name is signed by the reviewer
+/// [`grant::GRANTS`] grants it — `agent.plan-review` for the pre-start family —
+/// and issued through [`relevant_set::parse_name`] + [`issue::issue_stamp`].
 ///
 /// It never consults [`relevant_set::artifact_exists`]: the library issuer
 /// does not guard on it (that refusal is CLI-only in `stamp_cmd`), so a fixture
@@ -991,7 +1005,20 @@ pub fn project_with_db(tag: &str) -> (Repo, PathBuf, PathBuf) {
 pub fn issue_plan_stamps(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     let records = crate::plan_cmd::store::load_store(apg_root, project)?;
     let global_touched = gate::global_delta_touched(apg_root)?;
-    for (rendered, _) in gate::required_stamp_names(&records, global_touched) {
+    let mut names: Vec<String> = gate::required_stamp_names(&records, global_touched)
+        .into_keys()
+        .collect();
+    // Phase n's first start revalidates the boundary it crossed: every declared
+    // phase above 1 owns a pre-start review name, issued here beside the gate's
+    // required set so one seam reaches both boundaries.
+    for record in &records {
+        if let crate::schema::Record::PlanPhase { number, .. } = record
+            && *number > 1
+        {
+            names.push(format!("review:phase-pre-start-{number}"));
+        }
+    }
+    for rendered in names {
         // The rendered spelling is authoritative: reparse it so the event records
         // exactly the name the gate re-parses.
         let (name, _kind) = relevant_set::parse_name(&rendered)?;

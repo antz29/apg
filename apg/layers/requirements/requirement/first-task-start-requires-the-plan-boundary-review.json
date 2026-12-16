@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "first-task-start-requires-the-plan-boundary-review",
+  "body": "The first `task status started` in phase 1 requires a current `review:plan-holistic`, and in phase n above 1 a current `review:phase-pre-start-<n>` atop phase n-1's completion latch.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    }
+  ]
+}

@@ -211,7 +211,7 @@ fn phase_number(fqn: &str) -> Option<u32> {
 }
 
 /// The phase number a task FQN (`<project>/plan.phase-<n>.task-<k>`) belongs to.
-fn task_phase(fqn: &str) -> Option<u32> {
+pub(crate) fn task_phase(fqn: &str) -> Option<u32> {
     phase_number(fqn.rsplit_once(".task-")?.0)
 }
 

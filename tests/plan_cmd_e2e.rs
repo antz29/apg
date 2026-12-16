@@ -4,6 +4,7 @@
 mod common;
 
 use apg::artifacts;
+use apg::artifacts::stamp::{grant, issue, relevant_set};
 use apg::graph::{Graph, Location, Node, NodeKind};
 use apg::layers;
 use apg::load;
@@ -59,6 +60,40 @@ fn register_project(repo: &Repo, project: &str) {
     let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
     entry.branch = Some(project.to_string());
     registry.put(&entry).unwrap();
+}
+
+/// A [`plan_store_fixture`] whose **base tree carries a parseable durable
+/// spec**: one committed `solution.component.implementer` node file on the
+/// default branch, before the project branch is cut. `gate::global_delta_touched`
+/// reads that base spec, so a branch cut from it computes a real merge-base
+/// delta rather than the fail-safe whole-branch answer an `apg/layers/**`-less
+/// base gives. Returns `(wt_apg_root, repo, wt_root)`.
+fn specced_plan_store_fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
+    let repo = Repo::new(&format!("plan-{name}"));
+    layers::write_node(
+        &repo.apg_root(),
+        &testutil::node("solution", "component", "implementer"),
+    )
+    .unwrap();
+    repo.commit_all("author the base spec");
+    let wt = repo.start_project("foo");
+    register_project(&repo, "foo");
+    (wt.join(specs::LAYOUT), repo, wt)
+}
+
+/// Issues exactly one rendered stamp name for `project` through the library
+/// issuer [`testutil::issue_plan_stamps`] wraps — [`issue::issue_stamp`], as the
+/// signer the grant table covers that name for, resolved the way that seam
+/// resolves it. A scenario issues `review:solution` alone so the name a later
+/// refusal reports is provably the only one missing.
+fn issue_review_stamp(apg_root: &Path, project: &str, rendered: &str) {
+    let (name, _kind) = relevant_set::parse_name(rendered).unwrap();
+    let signer = grant::GRANTS
+        .iter()
+        .find(|(agent, _)| grant::check_grant(agent, rendered))
+        .map(|(agent, _)| *agent)
+        .unwrap();
+    issue::issue_stamp(name, rendered, apg_root, project, signer).unwrap();
 }
 
 /// Byte snapshot of every file in the worktree's plan store, keyed by path —
@@ -992,6 +1027,9 @@ mod e2e {
 
         // The guard is per phase, not plan-wide: a task still lands on the
         // unlatched phase 2, and its definition still updates.
+        // The skeleton boundary reads the phase on disk: issue the seam after
+        // the phase definitions landed and before the first task add.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let mut recs = load_plan(&apg_root, "foo").unwrap();
         plan_add_task_at(
             &apg_root,
@@ -1204,7 +1242,7 @@ mod e2e {
         const T1: &str = "foo/plan.phase-01.task-1";
         const T2: &str = "foo/plan.phase-01.task-2";
         const T3: &str = "foo/plan.phase-01.task-3";
-        let (apg_root, repo, wt) = plan_store_fixture("status-matrix");
+        let (apg_root, repo, wt) = fixture("status-matrix");
         let mut records = vec![Record::PlanPhase {
             fqn: "foo/plan.phase-01".to_string(),
             number: 1,
@@ -1230,6 +1268,9 @@ mod e2e {
             });
         }
         store::save_store(&apg_root, "foo", &records).unwrap();
+        // The first `started` in phase 1 is the first-start boundary: issue the
+        // plan-boundary reviews the gate recomputes over this on-disk store.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let progress_path = specs::plan_store_dir(&apg_root).join("progress.jsonl");
 
         // A refused move exits non-zero, names the source status, and leaves the
@@ -2579,6 +2620,11 @@ mod e2e {
             completion: None,
         }];
 
+        // The skeleton boundary reads the phase from the on-disk store: land it
+        // and issue the seam before the first task add.
+        write_through(&apg_root, "foo", &phase_definitions(&records)).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+
         // A `struct creates` edge against an FQN absent from the scanned graph —
         // and not yet declared anywhere — is accepted, and the task lands the
         // `struct_create` operation edge to that planned destination (the rule
@@ -3031,6 +3077,10 @@ mod e2e {
         // A still-planned FQN: `modifies` is accepted — the planned node is
         // licensed at verify by another task's earlier `creates` of the same
         // FQN — while `deletes` targets real scanned code only and is refused.
+        // The skeleton boundary reads the phase from the on-disk store: land it
+        // and issue the seam before the first task add.
+        write_through(&apg_root, "foo", &phase_definitions(&records)).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let mut with_planned = records.clone();
         with_planned.push(Record::PlannedNode {
             fqn: "github.com/x/y.Gateway".to_string(),
@@ -3206,6 +3256,10 @@ mod e2e {
         // A renames/moves whose source is real and whose destination is absent
         // from the scanned graph is accepted: the per-kind operation edge points
         // at the source, and a `target` destination edge carries the new FQN.
+        // The skeleton boundary reads the phase from the on-disk store: land it
+        // and issue the seam before the first task add.
+        write_through(&apg_root, "foo", &phase_definitions(&records)).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         plan_add_task_at(
             &apg_root,
             "foo",
@@ -3398,6 +3452,10 @@ mod e2e {
         );
 
         // A target-less activity (no operation edge) still authors.
+        // The skeleton boundary reads the phase from the on-disk store: land it
+        // and issue the seam before the first task add.
+        write_through(&apg_root, "foo", &phase_definitions(&records)).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         plan_add_task_at(
             &apg_root,
             "foo",
@@ -3487,6 +3545,10 @@ mod e2e {
         let (apg_root, repo, wt) = fixture("task-implements");
         author_component(&apg_root, "implementer");
         author_component(&apg_root, "reviewer");
+        // The phase-add boundary reads the tier chain: issue the seam before
+        // the phase add, then again once the phase is on disk for the first
+        // task add.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         let out = testutil::spawn_apg(
             &[
@@ -3567,6 +3629,7 @@ mod e2e {
         );
 
         // Exactly one real Component: accepted, and the claim lands.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let out = add_task(&[IMPLEMENTS]);
         assert!(
             out.status.success(),
@@ -3656,6 +3719,9 @@ mod e2e {
         // A second, DB-less project worktree — the cwd the authoring runs from.
         let bar_wt = repo.start_project("bar");
         register_project(&repo, "bar");
+        // The phase-add boundary reads foo's tier chain: issue the seam before
+        // the add, then again once foo's phase is on disk for the first task.
+        testutil::issue_plan_stamps(&foo_apg, "foo").unwrap();
 
         let phase = testutil::spawn_apg(
             &[
@@ -3679,6 +3745,7 @@ mod e2e {
 
         // The Agent roster and the operation target live in foo's DB only: from
         // bar they must still resolve against the named project's graph.
+        testutil::issue_plan_stamps(&foo_apg, "foo").unwrap();
         let task = testutil::spawn_apg(
             &[
                 "plan",
@@ -3786,8 +3853,17 @@ mod e2e {
         let before = store_snapshot(&apg_root);
 
         // Re-adding the existing phase is refused, naming update/rm.
-        let err =
-            plan_add_phase_at("foo", &mut records, "foo/plan", 1, "P1b", "D", &[]).unwrap_err();
+        let err = plan_add_phase_at(
+            &apg_root,
+            "foo",
+            &mut records,
+            "foo/plan",
+            1,
+            "P1b",
+            "D",
+            &[],
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
         assert!(
             err.to_string().contains("apg plan phase update foo 1"),
@@ -6182,6 +6258,10 @@ mod e2e {
         );
         assert!(!specs::plan_store_dir(&apg_root).exists());
 
+        // The phase-add boundary reads the tier chain; the seam writes only the
+        // stamp log, never the plan store the assertions above police.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+
         // No requirements yet: the phase arm creates the store on first use and
         // surfaces the empty-spec warning (a warning, never a blocker).
         with_cwd(&wt, || {
@@ -6228,6 +6308,7 @@ mod e2e {
             },
         )
         .unwrap();
+        testutil::issue_plan_stamps(&bar_apg, "bar").unwrap();
         with_cwd(&wt2, || {
             cmd_plan(&av(&[
                 "phase",
@@ -6301,6 +6382,7 @@ mod e2e {
 
         // A sub-entity arm creates the plan in the split store on first use and
         // keeps the companion's feedback.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let added =
             testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt);
         assert!(
@@ -6334,6 +6416,777 @@ mod e2e {
                     if from == "foo/feedback-1" && to == "foo/plan.phase-01.task-1"
             )),
             "the seeded Reviews edge must survive the store write: {records:?}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2e (real plan store/git/process/stamp log): the phase-add boundary —
+    /// a branch whose stamp log holds no current `review:solution` refuses the
+    /// phase add, the refusal names that review, and the split store afterwards
+    /// holds neither `phase-1.jsonl` under `apg/.trans/plan/` nor its
+    /// `tasks-1.jsonl` sibling — while the record the add would have written
+    /// carries the zero-padded FQN `foo/plan.phase-01`. The same add lands once
+    /// the shared fixture seam records the tier chain.
+    ///
+    /// The DB-less `plan_store_fixture` is the chosen shape: the phase-add arm
+    /// returns tier names alone, so `require_predecessor` opens no
+    /// `ArtifactDb`, and `global_delta_touched` needs only the fixture's real
+    /// git repo — its base tree carries no `apg/layers/**`, so the delta is
+    /// fail-safe true and the seam's rendering also includes `review:global`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/git/process/stamp log); run via cargo test-e2e"]
+    fn plan_phase_add_refuses_without_a_current_solution_review_and_lands_once_stamped() {
+        let (apg_root, repo, wt) = plan_store_fixture("phase-add-boundary");
+        let store_dir = specs::plan_store_dir(&apg_root);
+
+        // No stamp log yet: the add refuses, naming the solution review…
+        let refused =
+            testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt);
+        assert!(
+            !refused.status.success(),
+            "an unstamped phase add must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("review:solution"), "{stderr}");
+        // …and the split store holds neither the phase file nor its task sibling.
+        assert!(
+            !store_dir.join("phase-1.jsonl").exists(),
+            "a refused phase add must write no phase-1.jsonl"
+        );
+        assert!(
+            !store_dir.join("tasks-1.jsonl").exists(),
+            "a refused phase add must write no tasks-1.jsonl"
+        );
+        assert!(
+            store::load_store(&apg_root, "foo").unwrap().is_empty(),
+            "a refused phase add must leave the store empty"
+        );
+
+        // The shared fixture seam records the tier chain (plus `review:global`,
+        // the fail-safe-true delta's name); the same add then lands.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let added =
+            testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt);
+        assert!(
+            added.status.success(),
+            "a stamped phase add must land: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        assert!(
+            store_dir.join("phase-1.jsonl").exists(),
+            "the landed phase add must write phase-1.jsonl"
+        );
+        let records = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
+            )),
+            "the phase record must carry the zero-padded FQN: {records:?}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2e (real plan store/git/process/stamp log): the phase-add boundary's
+    /// `review:global` arm. With `review:solution` current, a phase add on a
+    /// branch whose merge-base delta touches `apg/layers/global/**` refuses
+    /// naming `review:global` alone and lands once that name is issued — while a
+    /// branch over a base that carries a parseable `apg/layers/**` and whose
+    /// delta spares the global layer lands with `review:solution` alone, no
+    /// `review:global` issued at all.
+    ///
+    /// The arm reads [`artifacts::stamp::gate::global_delta_touched`], never a
+    /// fixture-set flag, so the scenario asserts that answer on both branches.
+    /// The negative branch's base MUST carry a parseable spec: the helper is
+    /// fail-safe toward `true`, so an `apg/layers/**`-less base would answer
+    /// `true` and demand the very name that arm must not require. `review:solution`
+    /// alone is issued through the library issuer the shared fixture seam wraps,
+    /// because `review:solution`'s relevant set folds the global layer: it is
+    /// issued AFTER the branch's law lands, and it is the only name current when
+    /// the refusal is read.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/git/process/stamp log); run via cargo test-e2e"]
+    fn plan_phase_add_demands_the_global_review_only_when_the_delta_touches_the_global_layer() {
+        // (1) The delta touches `apg/layers/global/**`: refuse naming
+        // `review:global`, land once that name is issued.
+        let (apg_root, repo, wt) = specced_plan_store_fixture("phase-add-global");
+        layers::write_node(&apg_root, &testutil::node("global", "constraint", "laws")).unwrap();
+        wt_commit_paths(&wt, &["apg/layers/global"], "author the law");
+        assert!(
+            artifacts::stamp::gate::global_delta_touched(&apg_root).unwrap(),
+            "a branch adding a global-layer node moves the merge-base delta"
+        );
+        issue_review_stamp(&apg_root, "foo", "review:solution");
+
+        let refused =
+            testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt);
+        assert!(
+            !refused.status.success(),
+            "a phase add without the global review must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("review:global"),
+            "the refusal must name the missing global review: {stderr}"
+        );
+        assert!(
+            !stderr.contains("review:solution"),
+            "the current solution review must not be demanded: {stderr}"
+        );
+
+        // The shared fixture seam renders `review:global` too (the delta answers
+        // true); the same add then lands.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let added =
+            testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt);
+        assert!(
+            added.status.success(),
+            "the add must land once review:global is issued: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        assert!(
+            store::load_store(&apg_root, "foo")
+                .unwrap()
+                .iter()
+                .any(|r| matches!(
+                    r,
+                    Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
+                )),
+            "the landed phase must sit in the split store"
+        );
+        testutil::remove(&repo);
+
+        // (2) A base that carries a parseable spec and a branch touching no
+        // global node: the delta is false, so `review:solution` alone lands the
+        // add without `review:global`.
+        let (apg_root, repo, wt) = specced_plan_store_fixture("phase-add-no-global");
+        assert!(
+            !artifacts::stamp::gate::global_delta_touched(&apg_root).unwrap(),
+            "a parseable base spec and no global change must answer false"
+        );
+        issue_review_stamp(&apg_root, "foo", "review:solution");
+        let added =
+            testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt);
+        assert!(
+            added.status.success(),
+            "a delta sparing the global layer must land without review:global: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        assert!(
+            store::load_store(&apg_root, "foo")
+                .unwrap()
+                .iter()
+                .any(|r| matches!(
+                    r,
+                    Record::PlanPhase { fqn, .. } if fqn == "foo/plan.phase-01"
+                )),
+            "the landed phase must sit in the split store"
+        );
+        testutil::remove(&repo);
+    }
+
+    /// E2e (real plan store/git/process/DB/stamp log): the plan-skeleton
+    /// boundary. The FIRST `apg plan task add` into an empty phase refuses while
+    /// the stamp log holds no current `review:plan-skeleton`, the refusal names
+    /// that review, and the split store afterwards holds no `tasks-1.jsonl`
+    /// under `apg/.trans/plan/`; the same add lands once the shared fixture seam
+    /// records that name. A SECOND task into that now non-empty phase lands with
+    /// the skeleton stamp stale — a task into a non-empty phase is not the
+    /// skeleton boundary and stays ungated.
+    ///
+    /// The DB-backed [`fixture`] is the chosen shape: the skeleton arm is a plan
+    /// name, so `require_predecessor` opens the branch `ArtifactDb` read-only
+    /// and folds [`relevant_set::branch_code_paths`] over it, and a missing
+    /// `db.lbug` refuses rather than degrading.
+    ///
+    /// Two seam steps, in this order. The FIRST issues the phase-add boundary's
+    /// own predecessors — the tier chain, plus `review:global` because the
+    /// fixture's base tree carries no `apg/layers/**` so the delta is fail-safe
+    /// true — BEFORE the phase add. The SECOND follows that add's
+    /// `write_through`, which has landed `phase-1.jsonl` on disk: only then does
+    /// `required_stamp_names` carry `review:plan-skeleton` (it is added once a
+    /// `PlanPhase` record exists), and a plan name's sha is recomputed from the
+    /// store bytes on disk, never from in-memory records.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/git/process/DB/stamp log); run via cargo test-e2e"]
+    fn plan_first_task_add_refuses_without_a_current_skeleton_review_and_lands_once_stamped() {
+        /// The `plan task add` argv for task `k` of `foo`'s phase 1.
+        fn task_add<'a>(k: &'a str, title: &'a str) -> [&'a str; 12] {
+            [
+                "plan",
+                "task",
+                "add",
+                "foo",
+                "1",
+                k,
+                "--title",
+                title,
+                "--assigned-to",
+                "agent.implementer",
+                "--implements",
+                IMPLEMENTS,
+            ]
+        }
+
+        let (apg_root, repo, wt) = fixture("task-add-boundary");
+        author_component(&apg_root, "implementer");
+        let store_dir = specs::plan_store_dir(&apg_root);
+
+        // Step 1 — the phase-add boundary's predecessors, issued BEFORE the add.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let phase = testutil::spawn_apg(
+            &[
+                "plan",
+                "phase",
+                "add",
+                "foo",
+                "1",
+                "--title",
+                "P1",
+                "--deliverable",
+                "D",
+            ],
+            &wt,
+        );
+        assert!(
+            phase.status.success(),
+            "the stamped phase add must land: {}",
+            String::from_utf8_lossy(&phase.stderr)
+        );
+        assert!(
+            store_dir.join("phase-1.jsonl").exists(),
+            "the landed phase add must write phase-1.jsonl"
+        );
+        assert!(
+            !store_dir.join("tasks-1.jsonl").exists(),
+            "the empty phase starts with no task sibling"
+        );
+
+        // The first task into the still-empty phase: no current skeleton stamp.
+        let refused = testutil::spawn_apg(&task_add("1", "T1"), &wt);
+        assert!(
+            !refused.status.success(),
+            "an unstamped first task add must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("review:plan-skeleton"),
+            "the refusal must name the skeleton review: {stderr}"
+        );
+        assert!(
+            !store_dir.join("tasks-1.jsonl").exists(),
+            "a refused first task add must write no tasks-1.jsonl"
+        );
+        assert!(
+            !store::load_store(&apg_root, "foo")
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r, Record::Task { .. })),
+            "a refused first task add must leave the store taskless"
+        );
+
+        // Step 2 — the phase record is on disk, so the seam now renders the
+        // skeleton name; the same add then lands.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let added = testutil::spawn_apg(&task_add("1", "T1"), &wt);
+        assert!(
+            added.status.success(),
+            "the first task add must land once the skeleton is stamped: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        assert!(
+            store_dir.join("tasks-1.jsonl").exists(),
+            "the landed first task add must write tasks-1.jsonl"
+        );
+
+        // The third arm: moving the phase record the skeleton covers stales the
+        // stamp. Prove that staleness through the very check the boundary takes…
+        let updated = testutil::spawn_apg(
+            &[
+                "plan",
+                "phase",
+                "update",
+                "foo",
+                "1",
+                "--title",
+                "P1 revised",
+            ],
+            &wt,
+        );
+        assert!(
+            updated.status.success(),
+            "the phase update must land: {}",
+            String::from_utf8_lossy(&updated.stderr)
+        );
+        let stale = artifacts::stamp::gate::require_predecessor(
+            &apg_root,
+            "foo",
+            &artifacts::stamp::gate::predecessor_requirements(
+                artifacts::stamp::gate::Stage::FirstTaskAdd,
+                false,
+            ),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            stale.contains("stale") && stale.contains("review:plan-skeleton"),
+            "the phase update must leave the skeleton stamp stale: {stale}"
+        );
+
+        // …then land a second task into the now non-empty phase, which is not
+        // the skeleton boundary and so takes no predecessor at all.
+        let second = testutil::spawn_apg(&task_add("2", "T2"), &wt);
+        assert!(
+            second.status.success(),
+            "a task into a non-empty phase must land with the skeleton stale: {}",
+            String::from_utf8_lossy(&second.stderr)
+        );
+        let landed = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            landed.iter().any(
+                |r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-01.task-2")
+            ),
+            "the second task must sit in the non-empty phase: {landed:?}"
+        );
+        assert_eq!(
+            landed
+                .iter()
+                .filter(|r| matches!(r, Record::Task { .. }))
+                .count(),
+            2,
+            "exactly the two landed tasks: {landed:?}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// E2e (real plan store/git/process/DB/stamp log): the phase-1 first-start
+    /// boundary, all four arms.
+    ///
+    /// (1) A plan declaring phase 1 and one `planned` task refuses the CLI
+    /// `apg plan task status foo foo/plan.phase-01.task-1 started` while the
+    /// stamp log holds no `review:plan-holistic`: the stderr names that review
+    /// and `progress.jsonl` is byte-identical afterwards, so no transition
+    /// record landed.
+    /// (2) Once [`testutil::issue_plan_stamps`] records that name the same start
+    /// lands, and the task then reaches `done`.
+    /// (3) A recorded-but-*stale* `review:plan-holistic` — issued, then a
+    /// solution-layer node written through the library afterwards, so the
+    /// recomputed content sha differs — is refused and named `stale`, never
+    /// silently accepted.
+    /// (4) A phase whose task 1 is seeded `started` in `progress.jsonl` starts
+    /// task 2 through the CLI with an empty stamp log: the boundary gates the
+    /// phase's **first** `started` transition alone, and membership is the
+    /// `Contains`-derived set, so a `started` sibling makes the move a non-first
+    /// start.
+    ///
+    /// The DB-backed [`fixture`] is required: a plan name's sha is recomputed
+    /// from the on-disk plan store and the branch DB's code-path map, so the
+    /// fixture needs a real `db.lbug`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/git/process/DB/stamp log); run via cargo test-e2e"]
+    fn plan_first_start_requires_the_holistic_review_while_a_non_first_start_takes_none() {
+        const PHASE: &str = "foo/plan.phase-01";
+        const TASK: &str = "foo/plan.phase-01.task-1";
+        let start = ["plan", "task", "status", "foo", TASK, "started"];
+
+        let (apg_root, repo, wt) = fixture("first-start-boundary");
+        let records = vec![
+            Record::PlanPhase {
+                fqn: PHASE.to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D".to_string(),
+                status: "pending".to_string(),
+                completion: None,
+            },
+            Record::Task {
+                fqn: TASK.to_string(),
+                title: "T1".to_string(),
+                status: "planned".to_string(),
+            },
+            Record::Contains {
+                from: PHASE.to_string(),
+                to: TASK.to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        store::save_store(&apg_root, "foo", &records).unwrap();
+        let progress_path = specs::plan_store_dir(&apg_root).join("progress.jsonl");
+        let before = std::fs::read(&progress_path).unwrap();
+        assert!(
+            progress_has(&before, TASK, "planned"),
+            "the seed's progress line reads planned: {}",
+            String::from_utf8_lossy(&before)
+        );
+
+        // (1) No stamp log: the phase-1 first start refuses, names the holistic
+        // review, and lands no transition record.
+        let refused = testutil::spawn_apg(&start, &wt);
+        assert!(
+            !refused.status.success(),
+            "an unstamped first start must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("review:plan-holistic"),
+            "the refusal must name the holistic review: {stderr}"
+        );
+        let after = std::fs::read(&progress_path).unwrap();
+        assert_eq!(
+            after, before,
+            "a refused first start must leave progress.jsonl byte-identical"
+        );
+        assert!(
+            !progress_has(&after, TASK, "started"),
+            "a refused first start must land no transition record"
+        );
+
+        // (3) A current issuance, then a solution-layer write through the
+        // library: the recomputed content sha moves, so the same start is
+        // refused and the recorded name is named stale, never accepted.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        layers::write_project(
+            &apg_root,
+            &[testutil::node("solution", "component", "reviewer")],
+            &[],
+        )
+        .unwrap();
+        let stale = testutil::spawn_apg(&start, &wt);
+        assert!(
+            !stale.status.success(),
+            "a stale holistic review must refuse the first start: {}",
+            String::from_utf8_lossy(&stale.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&stale.stderr);
+        assert!(
+            stderr.contains("review:plan-holistic") && stderr.contains("stale"),
+            "the refusal must name the recorded name as stale: {stderr}"
+        );
+        assert!(
+            !stderr.contains("missing:"),
+            "a recorded-but-stale name is not reported missing: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&progress_path).unwrap(),
+            before,
+            "a stale-stamp refusal must also land no transition record"
+        );
+
+        // (2) Once the seam re-records the name over the moved solution layer,
+        // the same start lands and the task reaches done.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let started = testutil::spawn_apg(&start, &wt);
+        assert!(
+            started.status.success(),
+            "the stamped first start must land: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        assert!(
+            progress_has(&std::fs::read(&progress_path).unwrap(), TASK, "started"),
+            "the landed start must write the started progress line"
+        );
+        let done = testutil::spawn_apg(&["plan", "task", "status", "foo", TASK, "done"], &wt);
+        assert!(
+            done.status.success(),
+            "a started task must reach done: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        assert!(
+            store::load_store(&apg_root, "foo")
+                .unwrap()
+                .iter()
+                .any(|r| matches!(
+                    r,
+                    Record::Task { fqn, status, .. } if fqn == TASK && status == "done"
+                )),
+            "the stored task must read done"
+        );
+        assert!(
+            progress_has(&std::fs::read(&progress_path).unwrap(), TASK, "done"),
+            "progress.jsonl must carry the done line"
+        );
+        testutil::remove(&repo);
+
+        // (4) A non-first start takes no predecessor: task 1 is seeded
+        // `started` and this fixture issues no stamp at all, yet task 2 starts.
+        let t1 = "foo/plan.phase-01.task-1";
+        let t2 = "foo/plan.phase-01.task-2";
+        let (apg_root, repo, wt) = fixture("first-start-sibling");
+        let records = vec![
+            Record::PlanPhase {
+                fqn: PHASE.to_string(),
+                number: 1,
+                title: "P1".to_string(),
+                deliverable: "D".to_string(),
+                status: "pending".to_string(),
+                completion: None,
+            },
+            Record::Task {
+                fqn: t1.to_string(),
+                title: "T1".to_string(),
+                status: "started".to_string(),
+            },
+            Record::Task {
+                fqn: t2.to_string(),
+                title: "T2".to_string(),
+                status: "planned".to_string(),
+            },
+            Record::Contains {
+                from: PHASE.to_string(),
+                to: t1.to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            Record::Contains {
+                from: PHASE.to_string(),
+                to: t2.to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        store::save_store(&apg_root, "foo", &records).unwrap();
+        assert!(
+            !apg_root.join(specs::TRANS).join("stamp.redb").exists(),
+            "this fixture must hold an empty stamp log"
+        );
+        let started = testutil::spawn_apg(&["plan", "task", "status", "foo", t2, "started"], &wt);
+        assert!(
+            started.status.success(),
+            "a non-first start takes no predecessor and must land: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let progress =
+            std::fs::read(specs::plan_store_dir(&apg_root).join("progress.jsonl")).unwrap();
+        assert!(
+            progress_has(&progress, t1, "started") && progress_has(&progress, t2, "started"),
+            "both tasks read started: {}",
+            String::from_utf8_lossy(&progress)
+        );
+        testutil::remove(&repo);
+    }
+
+    /// E2E: the phase-n first-start ladder through the real CLI, all four arms.
+    ///
+    /// With phases 1 and 2 declared and phase 2's first task `planned`:
+    ///
+    /// (1) `review:phase-pre-start-2` is current — the widened
+    /// [`testutil::issue_plan_stamps`] records it — while phase 1 carries no
+    /// stored completion latch, and the start refuses naming that latch, never
+    /// the pre-start review it already holds, leaving `progress.jsonl`
+    /// byte-identical: the latch arm wins when only the pre-start arm is
+    /// satisfied.
+    /// (2) Once phase 1 carries `completion: Some(true)` and the stamp log holds
+    /// no `review:phase-pre-start-2`, the identical start refuses naming that
+    /// review and lands no transition record.
+    /// (3) Once the widened seam records it, the same start lands.
+    /// (4) A third arm removes phase 1 from the store and shows the identical
+    /// start still refusing, naming phase 1 as the absent predecessor — an
+    /// undeclared phase carries no latch, so that arm refuses before the now
+    /// stale pre-start review is consulted.
+    ///
+    /// The DB-backed [`fixture`] is required: a plan name's sha is recomputed
+    /// from the on-disk plan store and the branch DB's code-path map.
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/git/process/DB/stamp log); run via cargo test-e2e"]
+    fn phase_n_first_start_requires_the_latch_before_the_pre_start_review() {
+        const P1: &str = "foo/plan.phase-01";
+        const P2: &str = "foo/plan.phase-02";
+        const P1_T1: &str = "foo/plan.phase-01.task-1";
+        const TASK: &str = "foo/plan.phase-02.task-1";
+        let start = ["plan", "task", "status", "foo", TASK, "started"];
+
+        let (apg_root, repo, wt) = fixture("phase-n-ladder");
+        let progress_path = specs::plan_store_dir(&apg_root).join("progress.jsonl");
+        let phase = |fqn: &str, number: u32, completion: Option<bool>| Record::PlanPhase {
+            fqn: fqn.to_string(),
+            number,
+            title: format!("P{number}"),
+            deliverable: format!("D{number}"),
+            status: "pending".to_string(),
+            completion,
+        };
+        let records = vec![
+            phase(P1, 1, None),
+            Record::Task {
+                fqn: P1_T1.to_string(),
+                title: "T1".to_string(),
+                status: "done".to_string(),
+            },
+            Record::Contains {
+                from: P1.to_string(),
+                to: P1_T1.to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+            phase(P2, 2, None),
+            Record::Task {
+                fqn: TASK.to_string(),
+                title: "T2".to_string(),
+                status: "planned".to_string(),
+            },
+            Record::Contains {
+                from: P2.to_string(),
+                to: TASK.to_string(),
+                properties: layers::NodeProperties::default(),
+            },
+        ];
+        store::save_store(&apg_root, "foo", &records).unwrap();
+
+        // (1) The widened seam records `review:phase-pre-start-2` for phase 2
+        // while phase 1 — its one task done, but no implementation-phase review
+        // ever issued — derives no completion latch.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let stored = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            stored.iter().all(|r| !matches!(
+                r,
+                Record::PlanPhase {
+                    completion: Some(true),
+                    ..
+                }
+            )),
+            "no phase may hold the latch yet: {stored:?}"
+        );
+        let before = std::fs::read(&progress_path).unwrap();
+        let refused = testutil::spawn_apg(&start, &wt);
+        assert!(
+            !refused.status.success(),
+            "a phase-2 first start without phase 1's latch must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("no completed phase 1") && stderr.contains("completion"),
+            "the refusal must name phase 1's missing completion latch: {stderr}"
+        );
+        assert!(
+            !stderr.contains("review:phase-pre-start-2"),
+            "the pre-start review is current, so the latch arm must be what refused: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&progress_path).unwrap(),
+            before,
+            "a refused first start must leave progress.jsonl byte-identical"
+        );
+
+        // (2) The latch is stored and the log holds no pre-start review: the
+        // same start refuses naming that review. The transient log is discarded
+        // so the name is absent rather than stale, and the latch is seeded
+        // directly — `save_store` only ever adds a latch, never clears one.
+        let stamp_log = apg_root.join(specs::TRANS).join("stamp.redb");
+        std::fs::remove_file(&stamp_log).unwrap();
+        let mut latched = store::load_store(&apg_root, "foo").unwrap();
+        for record in &mut latched {
+            if let Record::PlanPhase {
+                number, completion, ..
+            } = record
+                && *number == 1
+            {
+                *completion = Some(true);
+            }
+        }
+        store::save_store(&apg_root, "foo", &latched).unwrap();
+        assert!(!stamp_log.exists(), "the arm needs an empty stamp log");
+        let stored = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            stored.iter().any(|r| matches!(
+                r,
+                Record::PlanPhase {
+                    number: 1,
+                    completion: Some(true),
+                    ..
+                }
+            )),
+            "phase 1 must carry the stored latch: {stored:?}"
+        );
+        let before = std::fs::read(&progress_path).unwrap();
+        let refused = testutil::spawn_apg(&start, &wt);
+        assert!(
+            !refused.status.success(),
+            "a start without the pre-start review must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("missing:") && stderr.contains("review:phase-pre-start-2"),
+            "with the latch satisfied the pre-start review is what refuses: {stderr}"
+        );
+        assert!(
+            !stderr.contains("completion"),
+            "the latch arm must not fire once phase 1 carries it: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&progress_path).unwrap(),
+            before,
+            "a refused first start must leave progress.jsonl byte-identical"
+        );
+
+        // (3) Once the widened seam records the pre-start review, the start
+        // lands.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let started = testutil::spawn_apg(&start, &wt);
+        assert!(
+            started.status.success(),
+            "the stamped phase-2 first start must land: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        assert!(
+            progress_has(&std::fs::read(&progress_path).unwrap(), TASK, "started"),
+            "the landed start must write the started progress line"
+        );
+
+        // (4) Phase 1 removed from the store: an undeclared predecessor carries
+        // no latch, so the identical start refuses again — the latch arm fires
+        // although `review:phase-pre-start-2` is now recorded (and stale).
+        let mut pruned: Vec<Record> = store::load_store(&apg_root, "foo")
+            .unwrap()
+            .into_iter()
+            .filter(|record| match record {
+                Record::PlanPhase { number, .. } => *number != 1,
+                Record::Task { fqn, .. } => fqn != P1_T1,
+                Record::Contains { from, to, .. } => from != P1 && to != P1_T1,
+                _ => true,
+            })
+            .collect();
+        for record in &mut pruned {
+            if let Record::Task { fqn, status, .. } = record
+                && fqn == TASK
+            {
+                *status = "planned".to_string();
+            }
+        }
+        store::save_store(&apg_root, "foo", &pruned).unwrap();
+        let stored = store::load_store(&apg_root, "foo").unwrap();
+        assert!(
+            stored
+                .iter()
+                .all(|r| !matches!(r, Record::PlanPhase { number: 1, .. })),
+            "phase 1 must be gone from the store: {stored:?}"
+        );
+        let before = std::fs::read(&progress_path).unwrap();
+        let refused = testutil::spawn_apg(&start, &wt);
+        assert!(
+            !refused.status.success(),
+            "a start under an undeclared phase 1 must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("no completed phase 1") && stderr.contains("completion"),
+            "an absent phase 1 carries no latch, so the refusal must name it: {stderr}"
+        );
+        assert!(
+            !stderr.contains("review:phase-pre-start-2"),
+            "the latch arm must refuse before the stale pre-start review is consulted: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read(&progress_path).unwrap(),
+            before,
+            "a refused first start must leave progress.jsonl byte-identical"
         );
 
         testutil::remove(&repo);
@@ -6474,8 +7327,21 @@ mod e2e {
         // plan phase add (a phase), plan done (assertion), plan note (a refusal)
         // — three mutations through the central funnel.
         let mut records = load_plan(&apg_root, "foo").unwrap();
+        // The phase-add boundary reads the tier chain from the store on disk:
+        // issue the seam before the phase add (no task lands in it).
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let plan_fqn = "foo/plan".to_string();
-        plan_add_phase_at("foo", &mut records, &plan_fqn, 2, "P2", "D2", &[]).unwrap();
+        plan_add_phase_at(
+            &apg_root,
+            "foo",
+            &mut records,
+            &plan_fqn,
+            2,
+            "P2",
+            "D2",
+            &[],
+        )
+        .unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
         let err = plan_note_at(
@@ -6547,8 +7413,21 @@ mod e2e {
 
         // The plan is implicit: the first phase creates the store on an empty
         // store (no plan-record create step).
+        // The phase-add boundary reads the tier chain: issue the seam before
+        // the add, then again once the phase is on disk for the first task.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let mut records = Vec::new();
-        plan_add_phase_at("foo", &mut records, "foo/plan", 1, "P1", "D1", &[]).unwrap();
+        plan_add_phase_at(
+            &apg_root,
+            "foo",
+            &mut records,
+            "foo/plan",
+            1,
+            "P1",
+            "D1",
+            &[],
+        )
+        .unwrap();
         write_through(&apg_root, "foo", &records).unwrap();
 
         // A refused modifies (unresolvable FQN) leaves the on-disk store
@@ -6576,6 +7455,10 @@ mod e2e {
             before_store,
             "a refused task add must not touch the plan store"
         );
+
+        // The skeleton boundary reads the phase the write-through above landed
+        // on disk: re-issue the seam before the first task add.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         // An accepted creates against an unplanned FQN lands through the
         // funnel, verb + target on the task record. The planned-node
@@ -6778,6 +7661,7 @@ mod e2e {
         }
 
         // The sub-entity form still creates the plan in the split store...
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         assert!(
             testutil::spawn_apg(&["plan", "phase", "add", "foo", "1", "--title", "P1"], &wt)
                 .status
@@ -7269,12 +8153,17 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn plan_rm_cli_refusal_force_and_rm_add_roundtrip() {
         let (apg_root, repo, wt) = plan_store_fixture("rm-cli");
+        // The phase-add boundary is read over the still-planless store: the
+        // DB-less fixture issues the tier chain (and `review:global`) alone,
+        // with no `ArtifactDb` open and no plan-store bytes folded. One
+        // issuance suffices — no first task add follows the phase add below.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         write_plan(&apg_root);
         let store = specs::plan_store_dir(&apg_root);
         // A second, task-less phase keeps the plan alive once phase 1 is
         // removed, so the surviving-store assertions exercise a non-empty store.
         let mut recs = load_plan(&apg_root, "foo").unwrap();
-        plan_add_phase_at("foo", &mut recs, "foo/plan", 2, "P2", "D2", &[]).unwrap();
+        plan_add_phase_at(&apg_root, "foo", &mut recs, "foo/plan", 2, "P2", "D2", &[]).unwrap();
         // A second, permanently non-terminal task under phase 1 keeps it
         // unlatched: the done assertion below must reach the `done` refusal, not
         // the terminal-latch one.
@@ -8030,6 +8919,10 @@ mod e2e {
         let wt = repo.start_project("foo");
         register_project(&repo, "foo");
         let wt_apg = wt.join(specs::LAYOUT);
+        // The phase-add boundary reads the tier chain: issue the seam over the
+        // still-planless (and DB-less) store, so no plan-name arm opens an
+        // absent `db.lbug`; the write_plan seed below moves no tier name.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         write_plan(&wt_apg);
         let rendered = testutil::spawn_apg(&["plan", "render", "foo", "--out", "-"], &repo.root);
         assert!(
@@ -8752,7 +9645,9 @@ mod e2e {
         };
 
         // Author the plan (implicit — the first phase creates the store) and
-        // the planned nodes BEFORE any code exists.
+        // the planned nodes BEFORE any code exists. The phase-add boundary
+        // reads the tier chain: issue the seam before the phase add.
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
         run(
             &wt,
             &[
@@ -9071,7 +9966,10 @@ mod e2e {
         };
 
         // Author the plan (implicit — the first phase creates the store) and
-        // the planned File BEFORE any code exists.
+        // the planned File BEFORE any code exists. The phase-add boundary reads
+        // the tier chain: issue the seam before the phase adds, then again once
+        // the store is on disk (and scanned) for the first task add.
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
         run(
             &wt,
             &[
@@ -9124,6 +10022,11 @@ mod e2e {
         // is flagless (whole base, no language selector); `run` asserts it
         // succeeded.
         run(&wt, &["scan", "."]);
+
+        // The skeleton boundary reads the phase definitions from the on-disk
+        // store and the branch DB's code paths: re-issue the seam before the
+        // first task add (task writes never move the skeleton).
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
 
         // LEG 1 — authoring accepts BOTH a phase-1 `creates` of the planned FQN
         // and a phase-2 `modifies` of it.
@@ -9718,6 +10621,9 @@ mod e2e {
             },
         ];
         store::save_store(&apg_root, "foo", &records).unwrap();
+        // The first `started` in phase 1 is the first-start boundary: issue the
+        // plan-boundary reviews the gate recomputes over this on-disk store.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         let progress_path = specs::plan_store_dir(&apg_root).join("progress.jsonl");
         let tasks_path = specs::plan_store_dir(&apg_root).join("tasks-1.jsonl");

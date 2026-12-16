@@ -289,7 +289,7 @@ pub fn write_jsonl_and_reingest(
 /// column existed carries no `completion` property and must still take the
 /// write, so a `table_info('PlanPhase')` probe skips the projection only when
 /// the column is genuinely absent.
-fn reproject_plan_completion(apg_root: &Path, records: &[Record]) -> anyhow::Result<()> {
+pub(crate) fn reproject_plan_completion(apg_root: &Path, records: &[Record]) -> anyhow::Result<()> {
     let statuses = crate::plan_cmd::store::fold_progress(
         records
             .iter()

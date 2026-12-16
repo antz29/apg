@@ -7,8 +7,14 @@
 //! the `e2e` tier, as the layout requires.
 
 use apg::artifacts::stamp::event::StampEvent;
+use apg::artifacts::stamp::gate::{Stage, predecessor_requirements, require_predecessor};
+use apg::artifacts::stamp::issue::issue_stamp;
+use apg::artifacts::stamp::relevant_set::StampName;
 use apg::artifacts::stamp::serialise::serialise_log;
 use apg::artifacts::stamp::store::{StampStore, store_path};
+use apg::layers::{LAYERS_DIR, Layer};
+use apg::specs;
+use apg::testutil::Repo;
 use std::path::PathBuf;
 
 /// A scratch directory under the system temp dir, removed when dropped so a
@@ -230,6 +236,182 @@ mod e2e {
             serialise_log(&stored),
             rendered,
             "a real store's events render as the same JSONL"
+        );
+    }
+
+    /// `require_predecessor` refuses a stage whose predecessor review the real
+    /// stamp log never recorded: the error names that review as missing, and the
+    /// call appends no event — the log carries the same event count afterwards.
+    /// A solution-layer write's one predecessor is `review:domain`, a tier name,
+    /// so the check opens no `db.lbug`; the scratch temp-dir repo is there for
+    /// the worktree capture the read still takes.
+    #[test]
+    #[ignore = "e2e tier: real fs/redb/git; run via cargo test-e2e"]
+    fn require_predecessor_refuses_a_predecessor_the_log_never_recorded() {
+        let repo = Repo::new("gate-missing-predecessor");
+        let apg_root = repo.apg_root();
+
+        // A real log holding real reviews — everything but `review:domain`.
+        let store = StampStore::create(&apg_root).unwrap();
+        store
+            .append(&stamp("review:requirements", "sha-requirements"))
+            .unwrap();
+        store
+            .append(&stamp("review:solution", "sha-solution"))
+            .unwrap();
+        let before: Vec<(u64, StampEvent)> = store.events().unwrap();
+        assert!(
+            before.iter().all(|(_, event)| !matches!(
+                event,
+                StampEvent::StampIssued { name, .. } if *name == "review:domain"
+            )),
+            "the fixture must have recorded every review but the required predecessor: {before:?}"
+        );
+        drop(store);
+
+        let required = predecessor_requirements(Stage::LayerWrite(Layer::Solution), false);
+        assert_eq!(required, vec![StampName::Domain]);
+
+        let refusal = require_predecessor(&apg_root, "demo", &required)
+            .expect_err("the log recorded no `review:domain`, so the stage is refused");
+        assert!(
+            refusal.to_string().contains("missing: review:domain"),
+            "the refusal must name the missing predecessor, got: {refusal}"
+        );
+
+        let after: Vec<(u64, StampEvent)> = StampStore::open(&apg_root)
+            .unwrap()
+            .expect("the log exists after the fixture appends")
+            .events()
+            .unwrap();
+        assert_eq!(
+            after.len(),
+            before.len(),
+            "the refusal appends no event: {before:?} -> {after:?}"
+        );
+    }
+
+    /// `require_predecessor` refuses a predecessor whose recorded sha no longer
+    /// matches the recomputed worktree content: the domain review is issued over
+    /// the current content, a domain node file then lands, and the gate names
+    /// `review:domain` as **stale** — never as missing — while a name the log
+    /// never recorded (`review:requirements`) is named only as missing, never as
+    /// stale. Both names are the shared map's: a write whose halves sit in the
+    /// domain and solution layers demands each half's predecessor, unioned. Tier
+    /// names need no `db.lbug`; the scratch temp-dir repo is there for the
+    /// worktree capture both the issuer and the recomputation take.
+    #[test]
+    #[ignore = "e2e tier: real fs/redb/git; run via cargo test-e2e"]
+    fn require_predecessor_names_a_superseded_predecessor_stale_not_missing() {
+        let repo = Repo::new("gate-stale-predecessor");
+        let apg_root = repo.apg_root();
+
+        // A real review of the domain tier as it stands: the issuer derives the
+        // sha from the content it reviews, so the recorded sha is current here.
+        issue_stamp(
+            StampName::Domain,
+            "review:domain",
+            &apg_root,
+            "demo",
+            "alice",
+        )
+        .expect("issuing the domain review over the unchanged fixture");
+
+        // The reviewed content moves after the review: one new domain node file
+        // lands untracked, so the domain relevant set grows by that path and the
+        // recorded sha no longer recomputes.
+        repo.write(
+            &format!(
+                "{}/{LAYERS_DIR}/{}/service/place-order.json",
+                specs::LAYOUT,
+                Layer::Domain.layer_dir()
+            ),
+            "{\"layer\": \"domain\"}\n",
+        );
+
+        // The union an `apg edge` write whose halves sit in the domain and
+        // solution layers demands: the domain half needs `review:requirements`,
+        // the solution half `review:domain`.
+        let mut required = predecessor_requirements(Stage::LayerWrite(Layer::Domain), false);
+        required.extend(predecessor_requirements(
+            Stage::LayerWrite(Layer::Solution),
+            false,
+        ));
+        assert_eq!(
+            required,
+            vec![StampName::Requirements, StampName::Domain],
+            "the two halves' predecessor sets, unioned in the map's order"
+        );
+
+        let refusal = require_predecessor(&apg_root, "demo", &required)
+            .expect_err("the domain content moved after its review, so it is stale");
+        let message = refusal.to_string();
+        assert!(
+            message.contains("missing: review:requirements; "),
+            "the never-recorded name is listed as missing and nothing else is: {message}"
+        );
+        assert!(
+            message.contains(
+                "stale (the content changed since the stamp was issued): review:domain — issue each predecessor"
+            ),
+            "the superseded name is listed as stale and nothing else is: {message}"
+        );
+    }
+
+    /// `require_predecessor` passes a predecessor whose recorded sha still equals
+    /// a fresh recomputation of the reviewed content — the solution-layer stage
+    /// sits above a current `review:domain` — and the passing check appends
+    /// nothing: the real log keeps the same event count and the same stored
+    /// bytes. `review:domain` is a tier name, so the check opens no `db.lbug`;
+    /// the scratch temp-dir repo is there for the worktree capture both the
+    /// issuer and the recomputation take.
+    #[test]
+    #[ignore = "e2e tier: real fs/redb/git; run via cargo test-e2e"]
+    fn require_predecessor_passes_a_current_predecessor_and_appends_nothing() {
+        let repo = Repo::new("gate-current-predecessor");
+        let apg_root = repo.apg_root();
+
+        // A real review over the unchanged worktree: the issuer derives the sha
+        // from the content it reviews, so the recorded sha is current here.
+        issue_stamp(
+            StampName::Domain,
+            "review:domain",
+            &apg_root,
+            "demo",
+            "alice",
+        )
+        .expect("issuing the domain review over the unchanged fixture");
+
+        // Snapshot the real log's stored bytes and its events before the check;
+        // `issue_stamp` dropped its write handle, so the file is settled.
+        let before_bytes = std::fs::read(store_path(&apg_root)).expect("reading the real log file");
+        let before: Vec<(u64, StampEvent)> = StampStore::open(&apg_root)
+            .unwrap()
+            .expect("the log exists after the issuance")
+            .events()
+            .unwrap();
+        assert_eq!(
+            before.len(),
+            1,
+            "the fixture recorded exactly one review: {before:?}"
+        );
+
+        let required = predecessor_requirements(Stage::LayerWrite(Layer::Solution), false);
+        assert_eq!(required, vec![StampName::Domain]);
+
+        require_predecessor(&apg_root, "demo", &required)
+            .expect("a current `review:domain` satisfies the solution-layer stage");
+
+        let after: Vec<(u64, StampEvent)> = StampStore::open(&apg_root)
+            .unwrap()
+            .expect("the log still exists after the passing check")
+            .events()
+            .unwrap();
+        assert_eq!(after, before, "the passing check appends no event");
+        assert_eq!(
+            std::fs::read(store_path(&apg_root)).unwrap(),
+            before_bytes,
+            "the passing check leaves the log's stored bytes unchanged"
         );
     }
 }

@@ -1981,6 +1981,22 @@ mod e2e {
         let repo = Repo::new("splice-diverged-authored");
         let wt = repo.start_project("foo");
         let apg_root = wt.join(apg::specs::LAYOUT);
+        // The raw git2 worktree fixture skips `apg project start`, whose
+        // registry rows every named-project store resolution
+        // (`project_apg_root`) reads. The handle is scoped so it releases the
+        // registry DB before the first store write reopens it.
+        {
+            let registry =
+                apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+            let mut main =
+                apg::registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
+            main.branch = Some("main".to_string());
+            registry.put(&main).unwrap();
+            let mut entry =
+                apg::registry::RegistryEntry::new("foo", repo.project_worktree_dir("foo"));
+            entry.branch = Some("foo".to_string());
+            registry.put(&entry).unwrap();
+        }
 
         // 1. The checkout carries an authored Requirement threaded through the
         //    minimal whole-model-valid spine (SPEC §8.1): a Stakeholder
@@ -2065,6 +2081,11 @@ mod e2e {
         //    commit and projects into `db.lbug`, then exits — re-anchoring the
         //    DB's own `Scan` row to the current (post-commit) state. There is no
         //    session to start, save or end.
+        //
+        //    The branch's base carries no parseable `apg/layers/**`, so
+        //    `global_delta_touched` is fail-safe true and this requirements write
+        //    needs a current `review:global`.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         let add =
             testutil::ApgCommand::new(&["node", "add", "requirements", "requirement", "req2"])
                 .cwd(&wt)
@@ -2077,29 +2098,37 @@ mod e2e {
         // Root `req2` under `req` (via `contains` decomposition) and drive it
         // from the seeded Service, keeping the committed model whole-model-valid
         // at every write (SPEC §8.1/§3.4).
-        for edge in [
-            &[
-                "edge",
-                "add",
-                "contains",
-                "requirements.requirement.req",
-                "requirements.requirement.req2",
-            ][..],
-            &[
-                "edge",
-                "add",
-                "driven-by",
-                "domain.service.svc",
-                "requirements.requirement.req2",
-            ][..],
-        ] {
-            let out = testutil::ApgCommand::new(edge).cwd(&wt).output();
-            assert!(
-                out.status.success(),
-                "edge add {edge:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
+        let contains = testutil::ApgCommand::new(&[
+            "edge",
+            "add",
+            "contains",
+            "requirements.requirement.req",
+            "requirements.requirement.req2",
+        ])
+        .cwd(&wt)
+        .output();
+        assert!(
+            contains.status.success(),
+            "edge add contains: {}",
+            String::from_utf8_lossy(&contains.stderr)
+        );
+        // The `req2` add and this `contains` edge stale `review:requirements`,
+        // which the domain-touching `driven-by` edge needs.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let driven_by = testutil::ApgCommand::new(&[
+            "edge",
+            "add",
+            "driven-by",
+            "domain.service.svc",
+            "requirements.requirement.req2",
+        ])
+        .cwd(&wt)
+        .output();
+        assert!(
+            driven_by.status.success(),
+            "edge add driven-by: {}",
+            String::from_utf8_lossy(&driven_by.stderr)
+        );
 
         // The re-anchor landed: the DB's own Scan row names the post-commit
         // state — the pre-fix trap's fresh-looking recorded state.
@@ -3902,7 +3931,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/rust+agent frontends/db.lbug); run via cargo test-e2e"]
     fn realization_keeps_every_incident_edge_on_the_real_node() {
         use apg::artifacts;
-        use apg::testutil::{ApgCommand, Repo, wt_commit};
+        use apg::testutil::{ApgCommand, Repo, issue_plan_stamps, wt_commit};
         use std::collections::BTreeSet;
 
         const MODULE_FQN: &str = "rust.planned-splice.widget";
@@ -4027,6 +4056,11 @@ mod e2e {
         // operation whose `--target` destination is that same FQN. Authoring
         // projects the transient rows into the branch DB (read-your-writes), so
         // the placeholder + family edges are the seed state the splice sees.
+        //
+        // The phase-add boundary reads the branch's tier chain, and the skeleton
+        // name only exists once the phase definition is on disk, so the seam is
+        // issued before the phase add and again before the first task add.
+        issue_plan_stamps(&apg_root, "demo").unwrap();
         run(
             &wt,
             &[
@@ -4054,6 +4088,7 @@ mod e2e {
                 ],
             );
         }
+        issue_plan_stamps(&apg_root, "demo").unwrap();
         for (i, (kind, fqn, live)) in [
             ("module", MODULE_FQN, LIVE_MODULE),
             ("file", FILE_FQN, LIVE_FILE),
@@ -4393,7 +4428,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/rust+agent frontends/db.lbug); run via cargo test-e2e"]
     fn still_planned_node_keeps_its_node_and_edges_across_a_scan() {
         use apg::artifacts;
-        use apg::testutil::{ApgCommand, Repo, wt_commit};
+        use apg::testutil::{ApgCommand, Repo, issue_plan_stamps, wt_commit};
         use std::collections::BTreeSet;
 
         const GHOST_MODULE: &str = "rust.never-landed.ghost";
@@ -4548,6 +4583,11 @@ mod e2e {
         // is the still-planned node both build paths must leave verbatim. Its
         // two planned child Files are the Module's OUTGOING Contains. The
         // second FQN is a LOCATED kind whose declaration lands in the splice.
+        //
+        // The phase-add boundary reads the branch's tier chain, and the skeleton
+        // name only exists once the phase definition is on disk, so the seam is
+        // issued before the phase add and again before the first task add.
+        issue_plan_stamps(&apg_root, "demo").unwrap();
         run(
             &wt,
             &[
@@ -4587,6 +4627,7 @@ mod e2e {
         // The task operation family: one `module_create` on the still-planned
         // Module, assigned to the scratch roster's sole Agent and implementing
         // the Component authored above.
+        issue_plan_stamps(&apg_root, "demo").unwrap();
         run(
             &wt,
             &[
@@ -8278,7 +8319,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/go frontend/db.lbug/git); run via cargo test-e2e"]
     fn full_load_fallback_publishes_the_tree_authored_digest() {
         use apg::schema::Record;
-        use apg::testutil::{ApgCommand, Repo, wt_commit_paths};
+        use apg::testutil::{ApgCommand, Repo, issue_plan_stamps, wt_commit_paths};
 
         const PROJECT: &str = "adf";
         /// The real Function the authored edges and the task's `modify` name
@@ -8447,6 +8488,12 @@ mod e2e {
             !cold_log.contains("full load skipped"),
             "the cold scan has no seed to splice: {cold_log}"
         );
+
+        // Phase 1's first task start revalidates the holistic plan review, whose
+        // sha folds the plan definition and the branch DB's code paths, so the
+        // seam is issued once the seed is on disk and the cold scan has published
+        // `db.lbug`; the later done and non-first start take no predecessor.
+        issue_plan_stamps(&apg_root, PROJECT).unwrap();
 
         // (2) The plan mutation the last scan never saw (the bug's step 1): a
         // task moves `planned` → `started` → `done`.

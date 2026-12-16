@@ -792,8 +792,11 @@ pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
 /// with no `kind == "file"` planned ancestor and an FQN absent from `code_paths`
 /// are both skipped, never a panic. Every path
 /// [`crate::git::state::is_backlog_path`] rejects is dropped, so `apg/backlog/**`
-/// and `apg/logs/**` never enter a plan name. The result is sorted and
-/// deduplicated.
+/// and `apg/logs/**` never enter a plan name, as is every path that is not
+/// repository-relative — empty, absolute, or carrying a `.` or `..` segment —
+/// so a malformed `file` target (a planned File node at an absolute FQN, say)
+/// contributes no path instead of reaching a HEAD-tree lookup that treats the
+/// malformed path as a loud failure. The result is sorted and deduplicated.
 pub fn plan_touched_files(
     name: StampName,
     records: &[Record],
@@ -855,10 +858,24 @@ pub fn plan_touched_files(
         }
     }
 
-    paths.retain(|path| !crate::git::state::is_backlog_path(path));
+    paths.retain(|path| !crate::git::state::is_backlog_path(path) && is_repo_relative_path(path));
     paths.sort();
     paths.dedup();
     paths
+}
+
+/// True when `path` is a repository-relative path a HEAD tree lookup can name:
+/// non-empty, not absolute (a repo-relative path never starts with `/`), and
+/// carrying no `.` or `..` segment. Anything else cannot be a tracked path, so
+/// [`plan_touched_files`] drops it beside the excluded trees rather than
+/// letting a malformed `file` target reach a HEAD-tree lookup.
+fn is_repo_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !Path::new(path).is_absolute()
+        && !path
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
 }
 
 /// One per-kind operation edge as `(kind, from, to)` — the task it belongs to

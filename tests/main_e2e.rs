@@ -6464,6 +6464,9 @@ mod e2e {
         rl.properties
             .insert("applies-to".to_string(), "component".to_string());
         rl.in_edges = vec![testutil::in_edge("is-role", "solution.component.cmp")];
+        // The phase-2 write gate: this whole-model base touches every tier, so
+        // its predecessor reviews must be current before it lands.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &[owner, anchor, svc, grp, cmp, rl], &[]).unwrap();
 
         let before_commits = testutil::commit_count(&wt);
@@ -6556,6 +6559,9 @@ mod e2e {
         })
         .unwrap();
         // Cover r2 with the seeded Service (the §3.4 requirement-coverage rule).
+        // The requirement writes above staled `review:requirements`, which this
+        // domain+requirements edge needs.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         with_cwd(&wt, || {
             node_cmd::cmd_edge(&argv(&[
                 "add",
@@ -6699,6 +6705,11 @@ mod e2e {
             "a refused plan-level add must leave the plan store untouched"
         );
 
+        // The phase-add boundary reads the branch's tier chain: issue the
+        // shared fixture seam immediately before it. The seam only reads the
+        // plan store, so the `!store_dir.exists()` assertion above still holds.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+
         // --- plan phase add refuses an existing phase, naming update/rm ---
         with_cwd(&wt, || {
             plan_cmd::cmd_plan(&argv(&[
@@ -6736,6 +6747,10 @@ mod e2e {
             phase_before,
             "a refused phase re-add must leave the store untouched"
         );
+
+        // The phase definition is on disk, so the skeleton name exists and its
+        // sha covers that record: issue the seam again before the first task.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
 
         // --- plan task add refuses an existing task, naming update/rm ---
         with_cwd(&wt, || {
@@ -7157,6 +7172,9 @@ mod e2e {
         rl.properties
             .insert("applies-to".to_string(), "component".to_string());
         rl.in_edges = vec![testutil::in_edge("is-role", "solution.component.cmp")];
+        // The phase-2 write gate: this whole-model base touches every tier, so
+        // its predecessor reviews must be current before it lands.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &[owner, anchor, svc, grp, cmp, rl], &[]).unwrap();
 
         let db_path = wt_apg.join(specs::TRANS).join("db.lbug");
@@ -7231,6 +7249,9 @@ mod e2e {
             "requirements.stakeholder.owner",
             "requirements.requirement.r2",
         ]);
+        // The requirement adds above staled `review:requirements`, which this
+        // domain+requirements edge needs.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         mutate(&[
             "edge",
             "add",
@@ -7272,6 +7293,9 @@ mod e2e {
         // A durable target for the review section below (committed by its own
         // invocation).
         mutate(&["node", "add", "requirements", "requirement", "reviewed"]);
+        // The intervening requirement writes (the `contains` edge, the `r1` rm
+        // and `reviewed`'s add) staled `review:requirements` again.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         mutate(&[
             "edge",
             "add",
@@ -7337,6 +7361,11 @@ mod e2e {
             "the read-only invocation sees the committed durable state"
         );
 
+        // The phase-add boundary needs the tier chain current over the ten
+        // requirements writes above: issue the shared fixture seam here, and
+        // again once the phase definition is on disk for the first task add.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+
         // --- transient plan: phase/task/planned add + rm (each its own
         // per-invocation write; still immediately queryable without a scan).
         // The plan is implicit: the phase add below creates the split store on
@@ -7377,6 +7406,9 @@ mod e2e {
             query("MATCH (n:Struct {fqn: 'fixture.mod.Widget'}) RETURN count(n)"),
             "0"
         );
+        // The phase definition is on disk: the skeleton name exists and its sha
+        // covers that record, so issue the seam again before the first task.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         mutate(&[
             "plan",
             "task",
@@ -7465,6 +7497,9 @@ mod e2e {
         use std::os::unix::fs::MetadataExt;
 
         let (repo, wt, wt_apg) = testutil::project_with_db("accept-ryw");
+        // The predecessor seam resolves the project through the registry; the
+        // raw git2 fixture wrote the worktree but not the row.
+        register_fixture_projects(&repo, "foo");
 
         let db_path = wt_apg.join(specs::TRANS).join("db.lbug");
         let log_path = wt_apg.join(specs::TRANS).join("apg-frontend.log");
@@ -7549,6 +7584,10 @@ mod e2e {
             ],
         ];
         for args in mutations {
+            // Each write's predecessor reviews must be current over the node
+            // files the preceding writes committed (every tier fold includes
+            // the layers below it, so a prior write stales the next name).
+            testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
             let out = testutil::spawn_apg(args, &wt);
             assert!(
                 out.status.success(),
@@ -7787,98 +7826,80 @@ mod e2e {
         // A Stakeholder requiring `hub` roots the hub and (via the burst's
         // `contains hub -> leaf-i`) every leaf, keeping the model
         // whole-model-valid at save (SPEC §8.1).
-        run_in(
-            &wt,
-            &["node", "add", "requirements", "stakeholder", "owner"],
-        );
-        run_in(&wt, &["node", "add", "requirements", "requirement", "hub"]);
-        run_in(
-            &wt,
-            &[
-                "edge",
-                "add",
-                "requires",
-                "requirements.stakeholder.owner",
-                "requirements.requirement.hub",
-            ],
-        );
+        // The phase-2 write gate: each write re-issues the predecessor reviews
+        // its predecessors staled (a requirements write stales
+        // `review:requirements` and `review:domain`, a domain write
+        // `review:domain`; `review:global` folds only the never-written global
+        // layer and stays current).
+        let gated = |args: &[&str]| {
+            testutil::issue_plan_stamps(&wt_apg, "accept").unwrap();
+            run_in(&wt, args)
+        };
+        gated(&["node", "add", "requirements", "stakeholder", "owner"]);
+        gated(&["node", "add", "requirements", "requirement", "hub"]);
+        gated(&[
+            "edge",
+            "add",
+            "requires",
+            "requirements.stakeholder.owner",
+            "requirements.requirement.hub",
+        ]);
         for i in 0..N {
             let name = format!("leaf-{i}");
-            run_in(
-                &wt,
-                &["node", "add", "requirements", "requirement", name.as_str()],
-            );
+            gated(&["node", "add", "requirements", "requirement", name.as_str()]);
         }
         // Complete the §3.4 requirement-coverage minimum: one Service drives the
         // hub and every leaf, with its leaf Group, realising Component, and Role.
-        run_in(&wt, &["node", "add", "domain", "service", "svc"]);
-        run_in(&wt, &["node", "add", "domain", "group", "grp"]);
-        run_in(&wt, &["node", "add", "solution", "component", "cmp"]);
-        run_in(
-            &wt,
-            &[
-                "node",
-                "add",
-                "solution",
-                "role",
-                "rl",
-                "--property",
-                "applies-to=component",
-            ],
-        );
-        run_in(
-            &wt,
-            &[
+        gated(&["node", "add", "domain", "service", "svc"]);
+        gated(&["node", "add", "domain", "group", "grp"]);
+        gated(&["node", "add", "solution", "component", "cmp"]);
+        gated(&[
+            "node",
+            "add",
+            "solution",
+            "role",
+            "rl",
+            "--property",
+            "applies-to=component",
+        ]);
+        gated(&[
+            "edge",
+            "add",
+            "driven-by",
+            "domain.service.svc",
+            "requirements.requirement.hub",
+        ]);
+        for i in 0..N {
+            let to = format!("requirements.requirement.leaf-{i}");
+            gated(&[
                 "edge",
                 "add",
                 "driven-by",
                 "domain.service.svc",
-                "requirements.requirement.hub",
-            ],
-        );
-        for i in 0..N {
-            let to = format!("requirements.requirement.leaf-{i}");
-            run_in(
-                &wt,
-                &[
-                    "edge",
-                    "add",
-                    "driven-by",
-                    "domain.service.svc",
-                    to.as_str(),
-                ],
-            );
+                to.as_str(),
+            ]);
         }
-        run_in(
-            &wt,
-            &[
-                "edge",
-                "add",
-                "contains",
-                "domain.group.grp",
-                "domain.service.svc",
-            ],
-        );
-        run_in(
-            &wt,
-            &[
-                "edge",
-                "add",
-                "realises",
-                "solution.component.cmp",
-                "domain.service.svc",
-            ],
-        );
-        run_in(
-            &wt,
-            &[
-                "edge",
-                "add",
-                "is-role",
-                "solution.component.cmp",
-                "solution.role.rl",
-            ],
-        );
+        gated(&[
+            "edge",
+            "add",
+            "contains",
+            "domain.group.grp",
+            "domain.service.svc",
+        ]);
+        gated(&[
+            "edge",
+            "add",
+            "realises",
+            "solution.component.cmp",
+            "domain.service.svc",
+        ]);
+        gated(&[
+            "edge",
+            "add",
+            "is-role",
+            "solution.component.cmp",
+            "solution.role.rl",
+        ]);
         let home_burst = home_s.clone();
         let before_burst = testutil::commit_count(&wt);
         let mut kids = Vec::with_capacity(N);
@@ -12269,6 +12290,12 @@ mod e2e {
         // The task's `--assigned-to` resolves against the branch graph's Agent
         // roster and lands in the transient plan store the scan projects; the
         // phase add below creates the implicit store on first use.
+        //
+        // The phase-add boundary reads the branch's tier chain — this scenario
+        // has no gated spec write for the seam to ride on — and the skeleton
+        // name only exists once the phase definition is on disk, so the seam is
+        // issued before the phase add and again before the first task add.
+        testutil::issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
         run(
             &wt,
             &[
@@ -12283,6 +12310,7 @@ mod e2e {
                 "D",
             ],
         );
+        testutil::issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
         run(
             &wt,
             &[
@@ -13161,6 +13189,12 @@ mod e2e {
 
         // A green plan in the worktree: the plan store is branch-local, and the
         // phase add below creates the implicit store on first use.
+        //
+        // The phase-add boundary reads the branch's tier chain, and the skeleton
+        // name only exists once the phase definition is on disk: issue the
+        // shared fixture seam before the phase add and again before the first
+        // task add. The aggregate issuance below stays the verify-stage one.
+        testutil::issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
         run(
             &wt,
             &[
@@ -13175,6 +13209,7 @@ mod e2e {
                 "D",
             ],
         );
+        testutil::issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
         run(
             &wt,
             &[
@@ -13190,6 +13225,22 @@ mod e2e {
                 "agent.implementer",
                 "--implements",
                 "solution.component.implementer",
+            ],
+        );
+        // The stamp's implementation-phase arm admits a phase whose member set is
+        // entirely terminal (`done` or `cancelled`) and refuses a `planned` one,
+        // so move the phase-1 task terminal first: `cancelled` is the move that
+        // takes no predecessor, where `planned → started` would cross phase 4's
+        // first-start boundary.
+        run(
+            &wt,
+            &[
+                "plan",
+                "task",
+                "status",
+                "demo",
+                "demo/plan.phase-01.task-1",
+                "cancelled",
             ],
         );
         // Issue the phase-1 `review:implementation-phase-1` stamp as the
@@ -13511,6 +13562,12 @@ mod e2e {
 
         // The plan and its target exist before the mutation under test; the
         // phase add below creates the implicit store on first use.
+        //
+        // The phase-add boundary reads the branch's tier chain, and the skeleton
+        // name only exists once the phase definition is on disk: issue the
+        // shared fixture seam before the phase add and again before the first
+        // task add.
+        testutil::issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
         run(
             &wt,
             &[
@@ -13525,6 +13582,7 @@ mod e2e {
                 "D",
             ],
         );
+        testutil::issue_plan_stamps(&wt.join("apg"), "demo").unwrap();
         run(
             &wt,
             &[
@@ -14620,6 +14678,9 @@ mod e2e {
         let repo = testutil::Repo::new("scan-query-recovery");
         let wt = repo.start_project("foo");
         let wt_apg = wt.join(specs::LAYOUT);
+        // `seed_valid_model` issues its predecessor reviews through the
+        // registry, which the raw git2 fixture never writes.
+        register_fixture_projects(&repo, "foo");
 
         // Ordering constraint: `seed_valid_model` is the direct `write_project`
         // path, and `write_project` validates its code refs against the
@@ -14636,7 +14697,7 @@ mod e2e {
 
         // The durable system of record: a committed, whole-model-valid
         // `apg/layers/**` tree (the node files ARE the rebuild source).
-        testutil::seed_valid_model(&wt_apg);
+        testutil::seed_valid_model(&wt_apg, "foo");
 
         // `scan_checkout` runs the ingest pipeline in-process and records the
         // checkout's live git state, so the resulting DB is genuinely fresh —
@@ -17051,6 +17112,8 @@ mod e2e {
 
         // The spec entity the task's Implements edge names: a component,
         // written through the layer store while the branch DB is still fresh.
+        // The phase-2 write gate: a solution-layer write needs `review:domain`.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let component = testutil::node("solution", "component", "reingest-cmp");
         layers::write_project(&wt_apg, &[component], &[]).unwrap();
 
@@ -17080,6 +17143,11 @@ mod e2e {
                 String::from_utf8_lossy(&out.stderr)
             );
         };
+        // The phase-add boundary reads the branch's tier chain: issue the
+        // shared fixture seam immediately before the phase adds below (this one
+        // issuance covers both), then again once the phase definitions are on
+        // disk for the first task add.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         ok(
             &run(&[
                 "plan",
@@ -17110,6 +17178,9 @@ mod e2e {
             ]),
             "add phase 1",
         );
+        // Both phase definitions are on disk: the skeleton name exists and its
+        // sha covers those records, so the first task add can pass.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         ok(
             &run(&[
                 "plan",
@@ -17161,6 +17232,12 @@ mod e2e {
             ]),
             "add task 2",
         );
+        // The first-start boundary reads the holistic definition, and the two
+        // task adds above are its last plan-store writers, so re-issue the
+        // shared fixture seam before task 1's first `started`. The later
+        // start stays ungated: task 1 is `done` by then, so it is not a first
+        // start.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         ok(
             &run(&[
                 "plan",

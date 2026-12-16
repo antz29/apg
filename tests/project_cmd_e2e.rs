@@ -103,7 +103,14 @@ fn newer_minor_version() -> String {
 /// mutation funnel (guard → validate → atomic write → commit → re-merge).
 /// `implemented_by` is the Component's single `implemented-by` target — a real
 /// scanned-code FQN in the calling fixture's code universe.
-fn write_spec_node(wt_apg: &Path, implemented_by: &str) {
+///
+/// `project` is the fixture's registry name: the phase-2 write gate refuses this
+/// requirements/domain/solution write without a current predecessor, so
+/// [`testutil::issue_plan_stamps`] runs over it immediately ahead of the write —
+/// singular and per-write, because a tier stamp's sha covers the content it
+/// reviews and the write stales it.
+fn write_spec_node(wt_apg: &Path, project: &str, implemented_by: &str) {
+    testutil::issue_plan_stamps(wt_apg, project).unwrap();
     let mut requirement = nf(
         "requirements",
         "requirement",
@@ -2594,6 +2601,9 @@ mod e2e {
 
         // 2c. author the re-materialized dogfood tiers (task-1 builder reused)
         // + the transient plan (task-1 builder, project name parametrized).
+        // The phase-2 write gate: the tier union needs its predecessors current
+        // over the node files the 2b implementation note committed.
+        testutil::issue_plan_stamps(&resolved, "round-trip").unwrap();
         layers::write_project(&resolved, &apg_projects_tier_nodes(), &[]).unwrap();
         let tip_before_plan = wt_repo.head().unwrap().peel_to_commit().unwrap().id();
         write_plan(
@@ -2824,8 +2834,9 @@ mod e2e {
         let wt_apg = wt.join(specs::LAYOUT);
 
         // The cardinality-valid base model, committed and projected through the
-        // real durable-write funnel.
-        testutil::seed_valid_model(&wt_apg);
+        // real durable-write funnel (its own seam issues the tier predecessors
+        // over this fixture's `spec-lint` row).
+        testutil::seed_valid_model(&wt_apg, "spec-lint");
 
         // The one seeded whole-model violation: drop `refund`'s only Service
         // `driven-by` half-pair (out half on the Service, matching in half on
@@ -2858,6 +2869,10 @@ mod e2e {
             2,
             "the seeded violation must touch exactly the driven-by half-pair"
         );
+        // The seed's seam issued its tier predecessors over the base model, so
+        // the seeded write re-issues them over the content on disk (a tier sha
+        // covers the content it reviews).
+        testutil::issue_plan_stamps(&wt_apg, "spec-lint").unwrap();
         layers::write_project(&wt_apg, &changed, &[]).unwrap();
 
         // A minimal plan whose single phase carries an issued
@@ -2894,9 +2909,13 @@ mod e2e {
             "project start claims the linked item into `doing`"
         );
 
-        // (1) No stamp was issued: the merge refuses at the verify gate's stamp
-        // arm, naming the missing required `lint:domain` evidence. The seeded
-        // whole-model gap is never reported — there is no live spec-lint run.
+        // (1) No CURRENT stamp covers the seeded model: the fixture's seam
+        // issued the tier set over the base model and the seeded-violation write
+        // staled it, while the plan-boundary names (required once the phase
+        // exists) were never recorded — so the merge refuses at the verify
+        // gate's stamp arm, naming `lint:domain` among the missing-or-stale
+        // evidence. The seeded whole-model gap is never reported — there is no
+        // live spec-lint run.
         let err =
             project_merge_at(&repo.apg_root(), "spec-lint", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
@@ -2908,7 +2927,7 @@ mod e2e {
         assert!(msg.contains("missing: "), "{msg}");
         assert!(
             msg.contains("lint:domain"),
-            "the refusal names the missing domain-tier evidence: {msg}"
+            "the refusal names the domain-tier evidence: {msg}"
         );
         assert!(
             !msg.contains("apg spec lint") && !msg.contains("is `driven-by` no Service"),
@@ -3014,8 +3033,9 @@ mod e2e {
         let wt_apg = wt.join(specs::LAYOUT);
 
         // The cardinality-valid base model, committed and projected through the
-        // real durable-write funnel.
-        testutil::seed_valid_model(&wt_apg);
+        // real durable-write funnel (its own seam issues the tier predecessors
+        // over this fixture's `lint-once` row).
+        testutil::seed_valid_model(&wt_apg, "lint-once");
 
         // Four seeded whole-model gaps, each written through the same funnel so
         // the branch commits and its graph is projected fresh — the rest of the
@@ -3069,7 +3089,17 @@ mod e2e {
             6,
             "the seeds must touch exactly the six endpoint files of the four gaps"
         );
+        // The seed's seam issued the tier predecessors over the base model, so
+        // the seeded write re-issues them over the content on disk.
+        testutil::issue_plan_stamps(&wt_apg, "lint-once").unwrap();
         layers::write_project(&wt_apg, &changed, &[]).unwrap();
+
+        // The phase-2 write gate forced that seam, but this scenario's subject
+        // is the gate's required-name list over a log that recorded NONE of it:
+        // discard the tier stamps the fixture's writes left, so the plan below
+        // records only its phase's implementation-phase review and the whole
+        // required set reads missing.
+        std::fs::remove_file(artifacts::stamp::store::store_path(&wt_apg)).unwrap();
 
         // A minimal plan whose single phase carries an issued
         // implementation-phase review stamp, so the stamp stage is the first
@@ -3319,6 +3349,9 @@ mod e2e {
         ] {
             tier_edge(&mut nodes, &idx, kind, from, to);
         }
+        // The phase-2 write gate: the requirements/domain/solution union needs
+        // its tier predecessors current (`review:global` fail-safe true here).
+        testutil::issue_plan_stamps(&wt_apg, "strength").unwrap();
         layers::write_project(&wt_apg, &nodes, &[]).unwrap();
 
         // The planned-only FQN: the same code identity as the scanned
@@ -3599,7 +3632,7 @@ mod e2e {
         start_scan_locked(&repo.root).unwrap();
         let wt = project_start_at(&repo.apg_root(), "test").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "test", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "test",
@@ -3757,7 +3790,7 @@ mod e2e {
 
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -3949,7 +3982,7 @@ mod e2e {
 
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -4159,7 +4192,7 @@ mod e2e {
 
         // A merge-strength-valid durable spec + a verify-passing plan (no
         // planned node, no feedback) so the merge reaches the rebuild.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -4370,7 +4403,7 @@ mod e2e {
         // A merge-strength-valid durable spec claiming the fixture's scanned
         // code + a verify-passing plan (no planned node, no feedback) so the
         // merge reaches the rebuild.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -4589,7 +4622,7 @@ mod e2e {
         // A merge-strength-valid durable spec claiming the fixture's scanned
         // code + a verify-passing plan (no planned node, no feedback) so the
         // merge reaches the rebuild.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -4838,7 +4871,7 @@ mod e2e {
         // A merge-strength-valid durable spec claiming the fixture's scanned
         // code + a verify-passing plan (no planned node, no feedback) so the
         // merge reaches the rebuild.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -5073,7 +5106,7 @@ mod e2e {
         // A merge-strength-valid durable spec claiming the fixture's scanned
         // code + a verify-passing plan (no planned node, no feedback) so the
         // merge reaches the rebuild.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -5989,6 +6022,16 @@ mod e2e {
         // SPEC-ONLY: no code edit and NO worktree scan follows, so the branch
         // DB stays at main's seed content identity (the eligibility the pre-fix
         // splice needs).
+        //
+        // The phase-2 write gate: every invocation needs the predecessor the
+        // preceding write staled (a requirements write stales the
+        // `review:requirements` the next domain write needs, a domain write the
+        // `review:domain` a solution write needs), so the seam runs over the
+        // branch's own `spec-only` row immediately before each one. It appends
+        // to the transient `.trans/stamp.redb` alone — no commit and no scan —
+        // so the seed content identity and the commit count below are untouched.
+        let stamp = || testutil::issue_plan_stamps(&wt_apg, "spec-only").unwrap();
+        stamp();
         let add_req = warm_run(
             &wt,
             &home,
@@ -6009,6 +6052,7 @@ mod e2e {
             "node add requirement: {}",
             String::from_utf8_lossy(&add_req.stderr)
         );
+        stamp();
         let add_svc = warm_run(
             &wt,
             &home,
@@ -6021,6 +6065,7 @@ mod e2e {
             "node add service: {}",
             String::from_utf8_lossy(&add_svc.stderr)
         );
+        stamp();
         let add_edge = warm_run(&wt, &home, &["edge", "add", "driven-by", svc_fqn, req_fqn]);
         assert!(
             add_edge.status.success(),
@@ -6096,6 +6141,7 @@ mod e2e {
                 "go.scratch/a.A",
             ],
         ] {
+            stamp();
             let argv: Vec<&str> = args.clone();
             let out = warm_run(&wt, &home, &argv);
             assert!(
@@ -6351,7 +6397,7 @@ mod e2e {
         // One branch commit: a whole-model-valid spec whose Component claims a
         // real scanned-code `implemented-by` target (`go.scratch/a.A`, the warm
         // fixture's `type A struct`), written through the node-file funnel.
-        write_spec_node(&wt_apg, "go.scratch/a.A");
+        write_spec_node(&wt_apg, "mini", "go.scratch/a.A");
 
         // The verify-passing plan: one phase with one `modifies` task touching
         // the implemented-by target. The transient store never commits.
@@ -6524,7 +6570,7 @@ mod e2e {
         // target (`go.scratch/a.A`, the warm fixture's `type A struct`), written
         // through the node-file funnel. The sync's post-rebase re-verify then
         // exercises the real change-set coverage path against this branch delta.
-        write_spec_node(&wt_apg, "go.scratch/a.A");
+        write_spec_node(&wt_apg, "mini", "go.scratch/a.A");
 
         // A minimal verify-passing plan, authored in the branch's transient
         // store (`.trans` never commits) — the same plan shape the merge e2e
@@ -7498,7 +7544,7 @@ mod e2e {
         // A whole-model spec whose Component claims the now-real agent File FQN
         // as its `implemented-by` target (`write_project` validates it against
         // the branch DB's scanned universe).
-        write_spec_node(&wt_apg, ".opencode/agents/rebuild-extra.md");
+        write_spec_node(&wt_apg, "agents", ".opencode/agents/rebuild-extra.md");
 
         // The verify-passing plan: one phase with one `modifies` task covering
         // that claim with a File modify edge — never a create (the File is
@@ -8291,6 +8337,8 @@ mod e2e {
 
         let wt = project_start_at(&repo.apg_root(), "reg-merge").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
+        // The phase-2 write gate: the tier union needs its predecessors current.
+        testutil::issue_plan_stamps(&wt_apg, "reg-merge").unwrap();
         layers::write_project(&wt_apg, &apg_projects_tier_nodes(), &[]).unwrap();
         write_plan(
             &wt_apg,
@@ -9554,7 +9602,7 @@ mod e2e {
         // One branch commit: the whole-model-valid spec plus a verify-passing
         // plan (one phase with one task over the implemented-by target) —
         // exactly the merge fixture the CLI round trip uses.
-        write_spec_node(&wt_apg, "go.scratch/a.A");
+        write_spec_node(&wt_apg, "blife", "go.scratch/a.A");
         write_plan(
             &wt_apg,
             "blife",
@@ -9668,7 +9716,7 @@ mod e2e {
         // change: local start claims with no commit and cuts the branch at
         // main's HEAD, and the plan store is gitignored, so the layers write is
         // what keeps the landing off "nothing to merge".
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         // A task `modifies` the claimed real code (derived coverage); `gap`
         // adds an unrealized planned node so verify fails while every other
         // check is clean.
@@ -9861,7 +9909,7 @@ mod e2e {
         // review, realization, open feedback, planned-node licensing and
         // change-set coverage — holds, so the missing stamp evidence is the
         // sole blocker.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "stamp-gate", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "stamp-gate",
@@ -9892,10 +9940,11 @@ mod e2e {
         )
         .unwrap();
 
-        // No plan or tier stamp is issued — the seed records only the phase's
-        // implementation-phase review stamp: the open phase makes the
-        // plan-boundary names required and the tier names are always required,
-        // so no required name is recorded.
+        // No plan or current tier stamp is recorded — the phase-2 write gate
+        // forced the seed's seam over the pre-write model, which the spec write
+        // staled, and the open phase makes the plan-boundary names required
+        // while the log never recorded them: so the refusal names the tier
+        // evidence as stale and the plan-boundary names as missing.
         let main_tip = repo.head_sha();
         let item_path = repo.apg_root().join("backlog").join("stamp-gate.md");
         let item_before = std::fs::read_to_string(&item_path).unwrap();
@@ -9983,7 +10032,7 @@ mod e2e {
 
         // A real branch commit (the plan store is gitignored): the layers write
         // plus a verify-passing plan over the claimed scanned code.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -10125,7 +10174,7 @@ mod e2e {
 
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -10247,7 +10296,7 @@ mod e2e {
         // A merge-strength-valid spec plus a verify-passing plan (no planned
         // node, no feedback): verify and merge-strength pass, so the kind gate
         // is the refusal each case below actually reaches.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -10353,7 +10402,7 @@ mod e2e {
         // Verify and merge-strength pass, so the merge is refused by the kind
         // gate (step 1) and then by the no-longer-`doing` item (step 4) — never
         // by those earlier gates.
-        write_spec_node(&wt_apg, "go.fixture.mod.Store");
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
         write_plan(
             &wt_apg,
             "foo",
@@ -10511,6 +10560,10 @@ mod e2e {
         );
         assert!(stderr.contains("apg plan phase add life"), "{stderr}");
 
+        // The phase-add boundary: the branch's first phase needs the predecessor
+        // review the gate demands, issued here in the worktree.
+        testutil::issue_plan_stamps(&wt_apg, "life").unwrap();
+
         // Authoring from inside the worktree writes the split store there and
         // nowhere else: a phase and a planned node.
         for argv in [
@@ -10655,7 +10708,7 @@ mod e2e {
         start_scan_locked(&repo.root).unwrap();
         let landed = project_start_at(&repo.apg_root(), "landed").unwrap();
         let landed_apg = landed.join(specs::LAYOUT);
-        write_spec_node(&landed_apg, "go.fixture.mod.Store");
+        write_spec_node(&landed_apg, "landed", "go.fixture.mod.Store");
         write_plan(
             &landed_apg,
             "landed",

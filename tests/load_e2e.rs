@@ -100,6 +100,19 @@ fn fixture_graph_with_scan() -> Graph {
     g
 }
 
+/// Registers `project`'s row in the main checkout's registry — the
+/// `RegistryEntry` `apg project start` writes, which a raw git2
+/// [`Repo::start_project`] fixture never writes and
+/// [`apg::testutil::seed_valid_model`]'s `issue_plan_stamps` → `load_store` →
+/// `project_apg_root` resolution reads.
+fn register_fixture_project(repo: &apg::testutil::Repo, project: &str) {
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    entry.branch = Some(project.to_string());
+    registry.put(&entry).unwrap();
+}
+
 /// e2e tier -- real I/O: every test here builds parquet load files or opens
 /// `db.lbug` on disk. Each is `#[ignore]`d, so a plain `cargo test` never runs
 /// one; the only entry point is the named guard `cargo test-e2e`
@@ -422,6 +435,7 @@ mod e2e {
         repo.write("code/seed.scan.jsonl", &code);
         repo.commit_all("seed code");
         let wt = repo.start_project("task-edge-db");
+        register_fixture_project(&repo, "task-edge-db");
         let apg_root = wt.join(apg::specs::LAYOUT);
         // A durable Component (with the Requirement/Service spine) gives the
         // `implements` edge a real Solution node to join. The direct write path
@@ -435,7 +449,7 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
-        testutil::seed_valid_model(&apg_root);
+        testutil::seed_valid_model(&apg_root, "task-edge-db");
 
         // The transient plan store: a task carries title+status alone; its
         // assignment, implemented Component, operation kinds and renames

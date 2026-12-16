@@ -436,7 +436,10 @@ fn edge_in(kind: &str, source: &str) -> InEdge {
 /// The minimum whole-model spec `apg project merge`'s verify/merge-strength
 /// gate accepts, with the one Component claiming the scanned `implemented_by`
 /// code FQN. Written through the durable node-file funnel (one branch commit).
-fn write_merge_spec(apg_root: &Path, implemented_by: &str) {
+/// `project` is the fixture's registry name, threaded by the caller: the
+/// phase-2 write gate refuses this write without a current predecessor, so
+/// [`testutil::issue_plan_stamps`] runs immediately ahead of it.
+fn write_merge_spec(apg_root: &Path, project: &str, implemented_by: &str) {
     let mut requirement = node_file(
         "requirements",
         "requirement",
@@ -483,6 +486,7 @@ fn write_merge_spec(apg_root: &Path, implemented_by: &str) {
     );
     role.in_edges
         .push(edge_in("is-role", "solution.component.tick-cmp"));
+    testutil::issue_plan_stamps(apg_root, project).unwrap();
     layers::write_project(apg_root, &[requirement, user, svc, grp, cmp, role], &[]).unwrap();
 }
 
@@ -3310,7 +3314,7 @@ mod e2e {
         // Author the durable spec and the transient plan on the project branch
         // (one spec commit; `.trans` never commits), then merge from main.
         let wt_apg = repo.project_worktree_dir("life").join(specs::LAYOUT);
-        write_merge_spec(&wt_apg, "go.scratch/a.A");
+        write_merge_spec(&wt_apg, "life", "go.scratch/a.A");
         merge_plan(&wt_apg, "life");
         assert_eq!(
             item_at(&git, &branch_tip, "life").state,

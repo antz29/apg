@@ -58,6 +58,21 @@ fn kill_write_blocked_on_the_worktree_lock(
     drop(held);
 }
 
+/// Registers the fixture checkout's built-in `main` row and its `foo` worktree
+/// row — the entries `apg project start` writes, which the raw git2
+/// [`Repo::start_project`] never writes and [`issue_plan_stamps`]'s `load_store`
+/// → `project_apg_root` resolution refuses without.
+fn register_fixture_projects(repo: &Repo, project: &str) {
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut main = apg::registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
+    main.branch = Some("main".to_string());
+    registry.put(&main).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    entry.branch = Some(project.to_string());
+    registry.put(&entry).unwrap();
+}
+
 mod e2e {
     use super::*;
 
@@ -365,6 +380,9 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (spawned apg/scratch repo/db.lbug); run via cargo test-e2e"]
     fn acceptance_crash_durability_no_partial_files_no_db_holder_and_last_committed_state() {
         let (repo, wt, wt_apg) = project_with_db("accept-crash");
+        // The predecessor issuance resolves its project through the main
+        // checkout's registry, which this raw git2 fixture never writes.
+        register_fixture_projects(&repo, "foo");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let head_sha = |dir: &std::path::Path| {
@@ -407,6 +425,12 @@ mod e2e {
                 "applies-to=component",
             ][..],
         ] {
+            // The write gate needs the touched layer's predecessor review
+            // current; every earlier write in this burst stales the name the
+            // next one needs, so the issuance runs immediately ahead of each
+            // gated write. It appends to the transient `apg/.trans/stamp.redb`
+            // alone, so the write still lands exactly one commit.
+            issue_plan_stamps(&wt_apg, "foo").unwrap();
             let out = run(node);
             assert!(
                 out.status.success(),
@@ -457,6 +481,10 @@ mod e2e {
                 "solution.role.r",
             ][..],
         ] {
+            // Each edge add writes both endpoint files, so its touched layers'
+            // predecessors must be current too — re-issued immediately ahead of
+            // every add, since the previous one staled a name.
+            issue_plan_stamps(&wt_apg, "foo").unwrap();
             let out = run(edge);
             assert!(
                 out.status.success(),

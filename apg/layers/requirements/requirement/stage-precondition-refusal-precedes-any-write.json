@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stage-precondition-refusal-precedes-any-write",
+  "body": "A stage precondition is refused at the stage's first mutating verb, before any node file, commit or plan record is written, so a mis-dispatched writer leaves the worktree unchanged.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    }
+  ]
+}

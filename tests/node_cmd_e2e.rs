@@ -32,6 +32,7 @@ fn node_store_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("nodecmd-{tag}"));
     let wt = repo.start_project("foo");
     let wt_apg = wt.join(specs::LAYOUT);
+    register_fixture_project(&repo);
     (wt_apg, repo, wt)
 }
 
@@ -49,6 +50,21 @@ fn mutation_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
     wt_commit(&wt, &["code/seed.scan.jsonl"], "seed code");
     testutil::scan_checkout(&wt).unwrap();
     (wt_apg, repo, wt)
+}
+
+/// Registers the fixture checkout's built-in `main` row and its `foo` worktree
+/// row — the entries `apg project start` writes, which the raw git2
+/// [`Repo::start_project`] never writes and [`testutil::issue_plan_stamps`]'s
+/// `load_store` → `project_apg_root` resolution refuses without.
+fn register_fixture_project(repo: &Repo) {
+    let registry =
+        apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
+    let mut main = apg::registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
+    main.branch = Some("main".to_string());
+    registry.put(&main).unwrap();
+    let mut entry = apg::registry::RegistryEntry::new("foo", repo.project_worktree_dir("foo"));
+    entry.branch = Some("foo".to_string());
+    registry.put(&entry).unwrap();
 }
 
 /// A bare node file with no edges — the exact shape `apg node add`
@@ -126,6 +142,10 @@ fn setup_hub_and_leaves(wt: &Path, n: usize) {
         nodes.push(leaf);
     }
     nodes.push(svc);
+    // The fixture's base tree carries no parseable durable spec, so the delta is
+    // fail-safe true and this requirements+domain+solution write needs all three
+    // predecessors current.
+    testutil::issue_plan_stamps(&wt.join(specs::LAYOUT), "foo").unwrap();
     layers::write_project(&wt.join(specs::LAYOUT), &nodes, &[]).unwrap();
 }
 
@@ -263,6 +283,7 @@ mod e2e {
         let repo = Repo::new("nodecmd-vi-unwritten");
         let wt = repo.start_project("foo");
         let wt_apg = wt.join(specs::LAYOUT);
+        register_fixture_project(&repo);
         // Committed legacy durable files with sentinel content.
         std::fs::create_dir_all(wt_apg.join("specs")).unwrap();
         std::fs::create_dir_all(wt_apg.join("notes")).unwrap();
@@ -289,6 +310,9 @@ mod e2e {
         testutil::scan_checkout(&wt).unwrap();
 
         // `apg node add` twice, then `apg edge add` once (the command shapes).
+        // The requirements-only sequence needs one issuance: `review:global`
+        // folds the untouched global layer and stays current.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &[node("requirements", "requirement", "r1")], &[]).unwrap();
         layers::write_project(&wt_apg, &[node("requirements", "requirement", "r2")], &[]).unwrap();
         let mut src =
@@ -340,6 +364,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn durable_mutations_need_no_started_session_and_land_atomically() {
         let (wt_apg, repo, wt) = mutation_fixture("no-started-session");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let before_commits = testutil::commit_count(&wt);
@@ -601,6 +626,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn edge_add_writes_both_endpoint_files() {
         let (wt_apg, repo, wt) = mutation_fixture("edge-add");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let before_commits = testutil::commit_count(&wt);
@@ -699,6 +725,7 @@ mod e2e {
         let (wt_apg, repo, _wt) = mutation_fixture("authored-edges");
         // `apg node add` × 4: a Person + Component (the `uses` pair) and two
         // Services (the `calls` pair).
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(
             &wt_apg,
             &[
@@ -740,6 +767,9 @@ mod e2e {
             source: "domain.service.svc-a".to_string(),
             properties: BTreeMap::new(),
         });
+        // The first write staled the domain and requirements names the second
+        // solution+domain write needs.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &[person, component, svc_a, svc_b], &[]).unwrap();
 
         // Both authored edges are in the branch DB after the write-through
@@ -783,6 +813,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn edge_add_to_an_absent_authored_target_refuses_and_the_next_write_needs_no_scan() {
         let (wt_apg, repo, wt) = mutation_fixture("edge-add-dangling");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         // The store both refusals resolve against: a User requiring a
@@ -840,6 +871,10 @@ mod e2e {
             );
             assert!(err.contains(target), "{err}");
         };
+
+        // The base write staled the names the refusals and the valid edge need;
+        // re-issue so each reach its own cause and the final add lands.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
 
         // The dangling `calls` half: `svc-a` exists, `ghost` does not.
         assert_pairing_refusal(
@@ -992,6 +1027,7 @@ mod e2e {
         let mut ent = node("domain", "entity", "customer");
         ent.properties
             .insert("kind".to_string(), "entity".to_string());
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(
             &wt_apg,
             &[node("requirements", "requirement", "r1"), ent],
@@ -1024,6 +1060,7 @@ mod e2e {
     fn failed_multi_file_mutation_leaves_no_partial_state() {
         let (wt_apg, repo, _wt) = mutation_fixture("atomicity");
         // Pre-existing state: one committed node file.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(
             &wt_apg,
             &[node("requirements", "requirement", "existing")],
@@ -1072,7 +1109,9 @@ mod e2e {
 
         // (c) A tier-scoped constraint is prose-only and well-formed: a NEW
         // domain-tier constraint writes and re-merges (its layer declares its
-        // scope; there is no attachment property).
+        // scope; there is no attachment property). The requirements seed above
+        // staled the `review:requirements` this domain write needs.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let c = node("domain", "constraint", "law");
         layers::write_project(&wt_apg, &[c], &[]).unwrap();
         let db = ArtifactDb::open(&wt_apg).unwrap();
@@ -1102,6 +1141,7 @@ mod e2e {
             "2026-09-07T00:00:00Z",
         );
         // Author r1 --contains--> r2 through the real CLI arms.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         node_add(&wt_apg, &av(&["requirements", "requirement", "r1"])).unwrap();
         node_add(&wt_apg, &av(&["requirements", "requirement", "r2"])).unwrap();
         edge_add(
@@ -1182,6 +1222,7 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         node_add(&wt_apg, &av(&["requirements", "requirement", "r1"])).unwrap();
         node_add(&wt_apg, &av(&["requirements", "requirement", "r2"])).unwrap();
         edge_add(
@@ -1515,6 +1556,7 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &[owner, r0, r1, r2, svc, grp, cmp, rl], &[]).unwrap();
         testutil::scan_checkout(&wt).unwrap();
 
@@ -2363,6 +2405,7 @@ mod e2e {
         // (c) A scan creates the DB the write needs.
         testutil::scan_checkout(&wt).unwrap();
         assert!(db.exists(), "the scan must create db.lbug");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
 
         // (d) The same write then succeeds — re-acquiring the flock proves the
         // refused invocation released it — and lands its one commit.
@@ -2850,6 +2893,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn rm_of_a_node_created_in_the_same_run_leaves_no_file() {
         let (wt_apg, repo, wt) = mutation_fixture("rm-created");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let commits_before = testutil::commit_count(&wt);
@@ -3012,6 +3056,7 @@ mod e2e {
              RETURN f.fqn, f.body, f.status, f.disposition";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("mutation-isolation");
+        register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3130,6 +3175,7 @@ mod e2e {
         );
 
         // One mutation that changes ONLY `move`.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let update = testutil::ApgCommand::new(&[
             "node",
             "update",
@@ -3217,6 +3263,7 @@ mod e2e {
              RETURN n.body";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("write-projection-reviews");
+        register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3261,6 +3308,7 @@ mod e2e {
 
         // (1) An update of the reviewed node succeeds and its projection
         // re-merges the `.trans` pairing.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let update = testutil::ApgCommand::new(&[
             "node",
             "update",
@@ -3358,6 +3406,7 @@ mod e2e {
         const FEEDBACK_COUNT: &str = "MATCH (f:Feedback) RETURN count(*)";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("rm-warning-trans");
+        register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3479,6 +3528,7 @@ mod e2e {
             ],
         )
         .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let rm_a =
             testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "reviewed-a"])
                 .cwd(&wt)
@@ -3580,6 +3630,7 @@ mod e2e {
         const REVIEWED: &str = "requirements.requirement.reviewed";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("rm-feedback-scope");
+        register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3647,6 +3698,7 @@ mod e2e {
         );
 
         // The CLI rm succeeds, reports the deleted count, and never warns.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let out =
             testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "reviewed"])
                 .cwd(&wt)
@@ -3718,6 +3770,7 @@ mod e2e {
              RETURN count(n)";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("corrupt-trans-rm");
+        register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3798,6 +3851,7 @@ mod e2e {
         // Removing the corrupt file lets the same rm succeed: the refusal
         // released the flock and wrote nothing.
         std::fs::remove_file(&mirror).unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let removed =
             testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "seeded"])
                 .cwd(&wt)
@@ -3919,6 +3973,7 @@ mod e2e {
 
         // A whole-model-valid durable base; a lone `global.constraint` has no
         // cardinality minimums.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &testutil::valid_model(), &[]).unwrap();
         let before_commits = testutil::commit_count(&wt);
 
@@ -4000,6 +4055,7 @@ mod e2e {
         // for `node rm` (a lone constraint has no cardinality minimums).
         let mut base = testutil::valid_model();
         base.push(node("global", "constraint", "retire"));
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &base, &[]).unwrap();
         let before_commits = testutil::commit_count(&wt);
 
@@ -4029,6 +4085,7 @@ mod e2e {
         // The new requirement's two structural edges make it whole-model-valid
         // (rooted through `place-order`'s contains decomposition, driven-by the
         // Service).
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         run(
             &["node", "add", "requirements", "requirement", "fresh"],
             "Added node requirements.requirement.fresh",
@@ -4043,6 +4100,9 @@ mod e2e {
             ],
             "Added edge contains requirements.requirement.place-order -> requirements.requirement.fresh",
         );
+        // The added requirements write staled the `review:requirements` this
+        // domain-side edge needs.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         run(
             &[
                 "edge",
@@ -4079,6 +4139,7 @@ mod e2e {
         );
         // `reads` is optional (unlike `writes`), so its removal keeps the model
         // valid.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         run(
             &[
                 "edge",
@@ -4186,6 +4247,7 @@ mod e2e {
 
         // The durable system of record: two committed node files, projected
         // into a genuinely fresh `db.lbug` — the rebuild's only source.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(
             &wt_apg,
             &[
@@ -4407,6 +4469,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn node_rm_deletes_the_target_s_feedback_and_reports_the_count() {
         let (wt_apg, repo, wt) = mutation_fixture("node-rm-delete");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -4598,6 +4661,9 @@ mod e2e {
             ],
             "Added node global.constraint.saved",
         );
+        // The first gated write of the sequence; `review:global` stays current
+        // across the requirements writes that follow.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         run(
             &[
                 "node",
@@ -4744,6 +4810,7 @@ mod e2e {
                 "apg {args:?}"
             );
         };
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         run(
             &[
                 "node",
@@ -4892,8 +4959,14 @@ mod e2e {
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
-        // A complete, cardinality-consistent durable base (SPEC §4).
-        testutil::seed_valid_model(&wt_apg);
+        // A complete, cardinality-consistent durable base (SPEC §4). The seed
+        // issues its predecessor stamps over the PRE-write content, so that
+        // issuance is stale the moment its write lands; re-issue the seam for
+        // the post-seed content before the first gated mutation, whose
+        // solution and solution+domain layers need a current `review:domain` /
+        // `review:requirements`.
+        testutil::seed_valid_model(&wt_apg, "foo");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let before_commits = testutil::commit_count(&wt);
 
         let run = |args: &[&str], expected: &str| {
@@ -4991,6 +5064,7 @@ mod e2e {
             true,
             "2026-09-07T00:00:00Z",
         );
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(
             &wt_apg,
             &[
@@ -5219,6 +5293,7 @@ mod e2e {
         let repo = Repo::new("nodecmd-authored-digest-multipair");
         let wt = repo.start_project("foo");
         let wt_apg = wt.join(specs::LAYOUT);
+        register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -5363,6 +5438,7 @@ mod e2e {
             cmp.out
                 .push(testutil::out_edge("implemented-by", &function_fqn));
         }
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &components, &[]).unwrap();
 
         // Fixture sanity: every pair sub-table carries every component's claim
@@ -5667,6 +5743,195 @@ mod e2e {
         assert_eq!(
             seed_after, tree_after,
             "a Details MERGE projection must leave seed_authored_identity == tree_authored_identity"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    // --- The durable-write funnel's layer precondition, through the CLI ---
+
+    /// `apg node add` refuses at the one durable-write funnel every `node` and
+    /// `edge` mutation passes through (`node_cmd::apply_change` →
+    /// `write_project` → `Session::write_through` → `write_project_with`): the
+    /// branch's base carries no parseable durable spec, so the delta is
+    /// fail-safe true and the requirements layer demands `review:global`; with
+    /// no event in the log it names that predecessor as missing beside the `apg
+    /// plan stamp` fix, and the refusal precedes any node file, commit or
+    /// working-tree change. Once the fixture's stamp seam issues it, the same
+    /// invocation lands its node file in exactly one commit.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn node_add_refuses_at_the_write_funnel_until_its_predecessor_is_current() {
+        let (wt_apg, repo, wt) = mutation_fixture("gate-node-add");
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let args = ["node", "add", "requirements", "requirement", "gated"];
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+
+        let path = layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "gated");
+        let commits = testutil::commit_count(&wt);
+        assert!(repo.is_clean(), "the fixture must start clean");
+
+        let refused = run(&args);
+        assert!(
+            !refused.status.success(),
+            "an unstamped requirements write must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("the predecessor stamp evidence is incomplete"),
+            "the refusal must be the predecessor gate: {stderr}"
+        );
+        assert!(stderr.contains("missing: review:global"), "{stderr}");
+        assert!(stderr.contains("`apg plan stamp"), "{stderr}");
+
+        // The refusal preceded every durable effect.
+        assert!(
+            !path.exists(),
+            "a refused write must not land its node file"
+        );
+        assert_no_durable_trace(&wt_apg, &wt, commits);
+        assert!(
+            repo.is_clean(),
+            "a refused write must leave the worktree clean"
+        );
+
+        // With the predecessor current the same invocation lands.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        let landed = run(&args);
+        assert!(
+            landed.status.success(),
+            "apg {args:?} failed: {}",
+            String::from_utf8_lossy(&landed.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&landed.stdout).trim(),
+            "Added node requirements.requirement.gated"
+        );
+        assert!(path.exists(), "the landed write must write its node file");
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "the landed write must commit exactly once"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// The same funnel through `apg edge add`: a cross-layer `driven-by` edge
+    /// (domain → requirements) needs the union of both endpoints' predecessors,
+    /// so after the base write staled `review:requirements` it refuses as stale
+    /// and leaves both endpoint files byte-identical with no commit; re-issuing
+    /// the seam makes it current and the same invocation lands, carrying both
+    /// halves in one commit.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn edge_add_refuses_at_the_write_funnel_until_its_predecessor_is_current() {
+        let (wt_apg, repo, wt) = mutation_fixture("gate-edge-add");
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        // The base pair the edge joins, written while the first issuance is
+        // current.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        let mut req = node("requirements", "requirement", "place-order");
+        req.body = "A customer can place an order.".to_string();
+        let mut svc = node("domain", "service", "checkout");
+        svc.body = "Checkout accepts the order.".to_string();
+        layers::write_project(&wt_apg, &[req, svc], &[]).unwrap();
+
+        let commits = testutil::commit_count(&wt);
+        let req_path =
+            layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "place-order");
+        let svc_path = layers::node_file_path(&wt_apg, Layer::Domain, "service", "checkout");
+        let req_bytes = std::fs::read(&req_path).unwrap();
+        let svc_bytes = std::fs::read(&svc_path).unwrap();
+
+        let args = [
+            "edge",
+            "add",
+            "driven-by",
+            "domain.service.checkout",
+            "requirements.requirement.place-order",
+        ];
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+
+        // The base write staled review:requirements, one of the two names the
+        // endpoints' union demands.
+        let refused = run(&args);
+        assert!(
+            !refused.status.success(),
+            "an edge whose predecessor went stale must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(
+                "stale (the content changed since the stamp was issued): review:requirements"
+            ),
+            "the refusal must name the staled predecessor: {stderr}"
+        );
+        assert!(stderr.contains("`apg plan stamp"), "{stderr}");
+        assert_eq!(
+            std::fs::read(&req_path).unwrap(),
+            req_bytes,
+            "a refused edge must leave the requirements endpoint byte-identical"
+        );
+        assert_eq!(
+            std::fs::read(&svc_path).unwrap(),
+            svc_bytes,
+            "a refused edge must leave the domain endpoint byte-identical"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits,
+            "a refused edge must not commit"
+        );
+
+        // A current predecessor lets the same edge land on both endpoints.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        let landed = run(&args);
+        assert!(
+            landed.status.success(),
+            "apg {args:?} failed: {}",
+            String::from_utf8_lossy(&landed.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&landed.stdout).trim(),
+            "Added edge driven-by domain.service.checkout -> requirements.requirement.place-order"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "the landed edge must commit exactly once"
+        );
+        let svc = layers::read_node_file(&wt_apg, Layer::Domain, "service", "checkout").unwrap();
+        assert!(
+            svc.out
+                .iter()
+                .any(|oe| oe.kind == "driven-by"
+                    && oe.target == "requirements.requirement.place-order"),
+            "the landed edge must carry the service's out half"
+        );
+        let req =
+            layers::read_node_file(&wt_apg, Layer::Requirements, "requirement", "place-order")
+                .unwrap();
+        assert!(
+            req.in_edges
+                .iter()
+                .any(|ie| ie.kind == "driven-by" && ie.source == "domain.service.checkout"),
+            "the landed edge must carry the requirement's in half"
         );
 
         testutil::remove(&repo);

@@ -12,15 +12,26 @@
 
 mod common;
 
+use apg::artifacts::ArtifactDb;
 use apg::artifacts::stamp::event::StampEvent;
-use apg::artifacts::stamp::store::StampStore;
+use apg::artifacts::stamp::store::{StampStore, store_path};
+use apg::artifacts::stamp::{gate, grant, issue, relevant_set};
 use apg::registry::{Registry, RegistryEntry, registry_path};
+use apg::schema::Record;
 use apg::specs;
 use common::{ApgCommand, Repo, scan_checkout, wt_commit};
 use std::path::{Path, PathBuf};
 
 const PROJECT: &str = "foo";
 const SESSION: &str = "session-stamp";
+
+/// The signer `agent.plan-review`, who holds the plan-boundary names: the
+/// skeleton, every phase and the holistic pass.
+const PLAN_REVIEW: &str = "plan-review";
+
+/// The signer `agent.implementation-phase-reviewer`, who holds the numbered
+/// implementation-phase family alone.
+const IMPLEMENTATION_REVIEWER: &str = "implementation-phase-reviewer";
 
 /// Registers `project` at its linked worktree on branch `project`, owned by
 /// `owner` — the row `apg project start` writes, which `apg plan stamp`'s
@@ -76,7 +87,6 @@ fn stamp_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
     )
     .unwrap();
     wt_commit(&wt, &["code/seed.scan.jsonl"], "seed code");
-    scan_checkout(&wt).unwrap();
 
     let wt_apg = wt.join(specs::LAYOUT);
     for (layer, node_type, name) in [
@@ -87,6 +97,10 @@ fn stamp_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
     ] {
         write_requirement(&wt_apg, &wt, layer, node_type, name);
     }
+    // Scan AFTER the layer commits: the authored digest the database records
+    // must fold the durable tree it is built from, or every later plan-store
+    // write through `save_store` refuses the graph as stale.
+    scan_checkout(&wt).unwrap();
     (wt_apg, repo, wt)
 }
 
@@ -101,6 +115,166 @@ fn assert_refused(out: &std::process::Output, needle: &str) {
     assert!(
         stderr.contains(needle),
         "refusal should mention {needle:?}; stderr:\n{stderr}"
+    );
+}
+
+/// The phase FQN `n` — the zero-padded plan-store identity.
+fn phase_fqn(n: u32) -> String {
+    format!("{PROJECT}/plan.phase-{n:02}")
+}
+
+/// The task FQN `task` inside phase `phase`.
+fn task_fqn(phase: u32, task: u32) -> String {
+    format!("{PROJECT}/plan.phase-{phase:02}.task-{task}")
+}
+
+/// One `plan_phase` record, unlatched unless `completion` carries the latch.
+fn phase_record(n: u32, completion: Option<bool>) -> Record {
+    Record::PlanPhase {
+        fqn: phase_fqn(n),
+        number: n,
+        title: format!("Phase {n}"),
+        deliverable: String::new(),
+        status: "pending".to_string(),
+        completion,
+    }
+}
+
+/// A task definition plus the phase `Contains` that makes it a phase member —
+/// membership is the `Contains`-derived set `phase_members` derives, never an
+/// FQN prefix, so the pair is what a task needs to be a member.
+fn task_records(phase: u32, task: u32, status: &str) -> [Record; 2] {
+    [
+        Record::Task {
+            fqn: task_fqn(phase, task),
+            title: format!("Task {task}"),
+            status: status.to_string(),
+        },
+        Record::Contains {
+            from: phase_fqn(phase),
+            to: task_fqn(phase, task),
+            properties: Default::default(),
+        },
+    ]
+}
+
+/// Seeds the plan store directly through its one writer — `save_store`, the
+/// same writer the plan verbs use — so the fixture's buckets are the real
+/// `phase-<n>.jsonl` / `tasks-<n>.jsonl` / `progress.jsonl` split, never a
+/// hand-built layout and never a CLI authoring verb.
+fn seed_plan(wt_apg: &Path, records: &[Record]) {
+    apg::plan_cmd::store::save_store(wt_apg, PROJECT, records).unwrap();
+}
+
+/// The arm matrix's fixture family: the stamp project context plus a directly
+/// seeded plan store. Every test below builds its own scratch repo from it.
+fn plan_fixture(tag: &str, records: &[Record]) -> (PathBuf, Repo, PathBuf) {
+    let (wt_apg, repo, wt) = stamp_fixture(tag);
+    seed_plan(&wt_apg, records);
+    (wt_apg, repo, wt)
+}
+
+/// Issues one rendered predecessor name through the library issuer — never
+/// through `cmd_stamp`, the arm under test — as the signer the grant table
+/// covers that name for.
+fn issue_predecessor(apg_root: &Path, rendered: &str) {
+    let (name, _kind) = relevant_set::parse_name(rendered).unwrap();
+    let signer = grant::GRANTS
+        .iter()
+        .find(|(agent, _)| grant::check_grant(agent, rendered))
+        .map(|(agent, _)| *agent)
+        .unwrap();
+    issue::issue_stamp(name, rendered, apg_root, PROJECT, signer).unwrap();
+}
+
+/// Drives the arm under test through the CLI `apg plan stamp` — the one
+/// `cmd_stamp` entry point — as `agent`.
+fn stamp(wt: &Path, name: &str, agent: &str) -> std::process::Output {
+    ApgCommand::new(&["plan", "stamp", PROJECT, name])
+        .cwd(wt)
+        .env("APG_PROJECT", PROJECT)
+        .env("APG_CALLER_SESSION", SESSION)
+        .env("APG_CALLER_AGENT", agent)
+        .output()
+}
+
+/// Issues the arm through the CLI, asserting success, and returns the printed
+/// content sha.
+fn stamp_issued(wt: &Path, name: &str, agent: &str) -> String {
+    let out = stamp(wt, name, agent);
+    assert!(
+        out.status.success(),
+        "`{name}` should be issued; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    assert_eq!(sha.len(), 64, "stdout should be a content sha, got {sha:?}");
+    sha
+}
+
+/// Every event the worktree's stamp log holds, in `seq` order.
+fn events(apg_root: &Path) -> Vec<StampEvent> {
+    StampStore::open(apg_root)
+        .unwrap()
+        .map(|store| {
+            store
+                .events::<StampEvent>()
+                .unwrap()
+                .into_iter()
+                .map(|(_, event)| event)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Runs a refusing arm and proves its refusal left the stamp log untouched:
+/// the same bytes, the same event count and no appended `stamp-issued` event.
+/// Returns the stderr so a caller can assert which names the arm did not name.
+fn refusal_leaves_the_log_intact(
+    apg_root: &Path,
+    wt: &Path,
+    name: &str,
+    agent: &str,
+    needle: &str,
+) -> String {
+    let path = store_path(apg_root);
+    let before_bytes = std::fs::read(&path).ok();
+    let before_events = events(apg_root);
+
+    let out = stamp(wt, name, agent);
+    assert_refused(&out, needle);
+
+    assert_eq!(
+        std::fs::read(&path).ok(),
+        before_bytes,
+        "a refusal must leave the stamp log byte-identical"
+    );
+    assert_eq!(
+        events(apg_root),
+        before_events,
+        "a refusal appends no stamp-issued event"
+    );
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// The gate's read of the log — [`gate::gate_refusal`], the public seam that
+/// matches events through `effective_stamp` against a fresh recomputation —
+/// over the branch's current records and database.
+fn gate_read(wt_apg: &Path) -> gate::GateRefusal {
+    let records = apg::plan_cmd::store::load_store(wt_apg, PROJECT).unwrap();
+    let db = ArtifactDb::open_read_only(wt_apg).unwrap();
+    gate::gate_refusal(wt_apg, PROJECT, &records, &db).unwrap()
+}
+
+/// Asserts `name` reads neither missing nor stale through the gate's own seam.
+fn assert_current_through_the_gate(gate: &gate::GateRefusal, name: &str) {
+    assert!(
+        !gate.missing.iter().any(|n| n == name),
+        "`{name}` should not be missing; refusal: {gate:?}"
+    );
+    assert!(
+        !gate.stale.iter().any(|n| n == name),
+        "`{name}` should be current, not stale; refusal: {gate:?}"
     );
 }
 
@@ -373,5 +547,341 @@ mod e2e {
             stderr.contains("apg plan stamp"),
             "the retired top-level verb names its replacement: {stderr}"
         );
+    }
+
+    // --- The three `cmd_stamp` arms: one refusal spelling each, mutually
+    // exclusive, with the positive arm and the ordering witness each proves. ---
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn plan_phase_arm_names_the_skeleton_and_a_taskless_phase() {
+        let mut records = vec![phase_record(1, None), phase_record(2, None)];
+        records.extend(task_records(1, 1, "planned"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-plan-phase-refuse", &records);
+
+        // No log at all: the skeleton predecessor is missing, and the refusal
+        // names it rather than another arm's name.
+        let stderr = refusal_leaves_the_log_intact(
+            &wt_apg,
+            &wt,
+            "review:plan-phase-1",
+            PLAN_REVIEW,
+            "review:plan-skeleton",
+        );
+        assert!(
+            stderr.contains("missing"),
+            "the refusal reports the skeleton missing: {stderr}"
+        );
+        for arm in ["review:plan-holistic", "review:implementation-phase"] {
+            assert!(
+                !stderr.contains(arm),
+                "the plan-phase arm must not name `{arm}`: {stderr}"
+            );
+        }
+
+        // With the skeleton current, phase 2 — which declares no task — is the
+        // plan-phase arm's other refusal, and it names that phase's task gap.
+        issue_predecessor(&wt_apg, "review:plan-skeleton");
+        let stderr = refusal_leaves_the_log_intact(
+            &wt_apg,
+            &wt,
+            "review:plan-phase-2",
+            PLAN_REVIEW,
+            "reviews plan phase 2, which declares no task",
+        );
+        for arm in ["review:plan-holistic", "review:implementation-phase"] {
+            assert!(
+                !stderr.contains(arm),
+                "the plan-phase arm must not name `{arm}`: {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn plan_phase_arm_admits_a_skeleton_and_a_member_task() {
+        let mut records = vec![phase_record(1, None)];
+        records.extend(task_records(1, 1, "planned"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-plan-phase-admit", &records);
+        issue_predecessor(&wt_apg, "review:plan-skeleton");
+
+        let before = events(&wt_apg).len();
+        let sha = stamp_issued(&wt, "review:plan-phase-1", PLAN_REVIEW);
+
+        let after = events(&wt_apg);
+        assert_eq!(
+            after.len(),
+            before + 1,
+            "the issuance appends exactly one event"
+        );
+        match after.last().unwrap() {
+            StampEvent::StampIssued {
+                sha: recorded,
+                name,
+                ..
+            } => {
+                assert_eq!(recorded, &sha);
+                assert_eq!(name, "review:plan-phase-1");
+            }
+            other => panic!("expected a stamp-issued event, got {other:?}"),
+        }
+        assert_current_through_the_gate(&gate_read(&wt_apg), "review:plan-phase-1");
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn holistic_arm_names_the_first_unlatched_phase_without_a_current_review() {
+        let mut records = vec![phase_record(1, None), phase_record(2, None)];
+        records.extend(task_records(1, 1, "planned"));
+        records.extend(task_records(2, 1, "planned"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-holistic-refuse", &records);
+
+        let stderr = refusal_leaves_the_log_intact(
+            &wt_apg,
+            &wt,
+            "review:plan-holistic",
+            PLAN_REVIEW,
+            "review:plan-phase-1",
+        );
+        assert!(
+            stderr.contains("missing"),
+            "the refusal reports the phase review missing: {stderr}"
+        );
+        assert!(
+            !stderr.contains("review:plan-phase-2"),
+            "the walk stops at the first offender: {stderr}"
+        );
+        for arm in ["review:plan-skeleton", "review:implementation-phase"] {
+            assert!(
+                !stderr.contains(arm),
+                "the holistic arm must not name `{arm}`: {stderr}"
+            );
+        }
+
+        // With phase 1 current, the next unlatched phase is the first offender.
+        issue_predecessor(&wt_apg, "review:plan-phase-1");
+        let stderr = refusal_leaves_the_log_intact(
+            &wt_apg,
+            &wt,
+            "review:plan-holistic",
+            PLAN_REVIEW,
+            "review:plan-phase-2",
+        );
+        assert!(
+            !stderr.contains("review:plan-phase-1"),
+            "phase 1 is current, so the refusal names only phase 2: {stderr}"
+        );
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn holistic_arm_admits_when_every_unlatched_phase_is_current() {
+        let mut records = vec![phase_record(1, None), phase_record(2, None)];
+        records.extend(task_records(1, 1, "planned"));
+        records.extend(task_records(2, 1, "planned"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-holistic-admit", &records);
+        issue_predecessor(&wt_apg, "review:plan-phase-1");
+        issue_predecessor(&wt_apg, "review:plan-phase-2");
+
+        let before = events(&wt_apg).len();
+        let sha = stamp_issued(&wt, "review:plan-holistic", PLAN_REVIEW);
+
+        let after = events(&wt_apg);
+        assert_eq!(
+            after.len(),
+            before + 1,
+            "the issuance appends exactly one event"
+        );
+        match after.last().unwrap() {
+            StampEvent::StampIssued {
+                sha: recorded,
+                name,
+                ..
+            } => {
+                assert_eq!(recorded, &sha);
+                assert_eq!(name, "review:plan-holistic");
+            }
+            other => panic!("expected a stamp-issued event, got {other:?}"),
+        }
+        assert_current_through_the_gate(&gate_read(&wt_apg), "review:plan-holistic");
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn holistic_arm_passes_over_a_latched_phase() {
+        // Phase 1 carries the stored completion latch and no task; phase 2 is
+        // unlatched with a member. The latched phase needs no phase review.
+        let mut records = vec![phase_record(1, Some(true)), phase_record(2, None)];
+        records.extend(task_records(2, 1, "planned"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-holistic-latched", &records);
+        issue_predecessor(&wt_apg, "review:plan-phase-2");
+
+        stamp_issued(&wt, "review:plan-holistic", PLAN_REVIEW);
+
+        assert!(
+            !events(&wt_apg).iter().any(|event| matches!(
+                event,
+                StampEvent::StampIssued { name, .. } if name == "review:plan-phase-1"
+            )),
+            "the latched phase is passed over, so no review:plan-phase-1 is recorded"
+        );
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn implementation_phase_arm_names_the_lexicographically_first_non_terminal_task() {
+        let mut records = vec![phase_record(1, None), phase_record(2, None)];
+        records.extend(task_records(1, 9, "planned"));
+        records.extend(task_records(1, 10, "planned"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-implementation-refuse", &records);
+        // A non-empty log, so the byte-identical assertion is over an existing
+        // record set rather than an absent file.
+        issue_predecessor(&wt_apg, "review:plan-skeleton");
+
+        // `task-10` sorts before `task-9` on the FQN, so the ascending-FQN walk
+        // names task-10 even though task-9 is numerically first.
+        let stderr = refusal_leaves_the_log_intact(
+            &wt_apg,
+            &wt,
+            "review:implementation-phase-1",
+            IMPLEMENTATION_REVIEWER,
+            "task `foo/plan.phase-01.task-10` is `planned`",
+        );
+        assert!(
+            !stderr.contains("task-9"),
+            "the refusal names task-10, the lexicographically first member: {stderr}"
+        );
+
+        let stderr = refusal_leaves_the_log_intact(
+            &wt_apg,
+            &wt,
+            "review:implementation-phase-2",
+            IMPLEMENTATION_REVIEWER,
+            "reviews implementation phase 2, which declares no task",
+        );
+        for arm in [
+            "review:plan-skeleton",
+            "review:plan-phase",
+            "review:plan-holistic",
+        ] {
+            assert!(
+                !stderr.contains(arm),
+                "the implementation-phase arm must not name `{arm}`: {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn implementation_phase_arm_admits_a_terminal_member_set() {
+        let mut records = vec![phase_record(1, None)];
+        records.extend(task_records(1, 1, "done"));
+        records.extend(task_records(1, 2, "cancelled"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-implementation-admit", &records);
+
+        let sha = stamp_issued(
+            &wt,
+            "review:implementation-phase-1",
+            IMPLEMENTATION_REVIEWER,
+        );
+
+        let stamps = gate::implementation_phase_stamps(&wt_apg).unwrap();
+        assert_eq!(
+            stamps.get(&1),
+            Some(&sha),
+            "phase 1's implementation-phase review reads current at the printed sha: {stamps:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn a_completing_stamp_reprojects_the_completion_cell_so_the_next_plan_write_lands() {
+        // Phase 1's member set is already terminal, so the stamp completes it —
+        // the tree's authored verdict moves while the branch DB still holds the
+        // pre-stamp one.
+        let mut records = vec![phase_record(1, None)];
+        records.extend(task_records(1, 1, "done"));
+        records.extend(task_records(1, 2, "cancelled"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-completion-reproject", &records);
+
+        stamp_issued(
+            &wt,
+            "review:implementation-phase-1",
+            IMPLEMENTATION_REVIEWER,
+        );
+        assert_eq!(
+            apg::git::refusal_message(&wt_apg),
+            None,
+            "a completing stamp must publish its verdict, leaving the branch graph fresh"
+        );
+
+        // Idempotent: a second stamp over the now-current graph is not refused
+        // for a verdict the projection already wrote.
+        stamp_issued(
+            &wt,
+            "review:implementation-phase-1",
+            IMPLEMENTATION_REVIEWER,
+        );
+        assert_eq!(apg::git::refusal_message(&wt_apg), None);
+
+        // The deadlock is gone: the plan write that folds the completion latch
+        // lands on the same branch, with no `apg scan` in between.
+        let update = ApgCommand::new(&[
+            "plan", "phase", "update", PROJECT, "1", "--title", "Boundary",
+        ])
+        .cwd(&wt)
+        .env("APG_PROJECT", PROJECT)
+        .env("APG_CALLER_SESSION", SESSION)
+        .output();
+        assert!(
+            update.status.success(),
+            "the first plan-store write after a completing stamp must land; stderr:\n{}",
+            String::from_utf8_lossy(&update.stderr)
+        );
+
+        // `apg plan verify` reaches its own gates rather than refusing on the
+        // stamp's stale authorship.
+        let verify = ApgCommand::new(&["plan", "verify", PROJECT])
+            .cwd(&wt)
+            .env("APG_PROJECT", PROJECT)
+            .env("APG_CALLER_SESSION", SESSION)
+            .output();
+        let stderr = String::from_utf8_lossy(&verify.stderr);
+        assert!(
+            !stderr.contains("branch graph is stale"),
+            "verify must not refuse on stale authorship after a completing stamp: {stderr}"
+        );
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn a_predecessor_staled_by_a_plan_revision_refuses_and_a_fresh_one_admits() {
+        let mut records = vec![phase_record(1, None)];
+        records.extend(task_records(1, 1, "planned"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-holistic-stale", &records);
+        issue_predecessor(&wt_apg, "review:plan-phase-1");
+        stamp_issued(&wt, "review:plan-holistic", PLAN_REVIEW);
+
+        // Revise the plan's definitions: adding a task moves every plan name's
+        // content identity, so the recorded review:plan-phase-1 goes stale.
+        let mut revised = vec![phase_record(1, None)];
+        revised.extend(task_records(1, 1, "planned"));
+        revised.extend(task_records(1, 2, "planned"));
+        seed_plan(&wt_apg, &revised);
+
+        let stderr = refusal_leaves_the_log_intact(
+            &wt_apg,
+            &wt,
+            "review:plan-holistic",
+            PLAN_REVIEW,
+            "review:plan-phase-1",
+        );
+        assert!(
+            stderr.contains("stale"),
+            "the revision stales the phase review: {stderr}"
+        );
+
+        issue_predecessor(&wt_apg, "review:plan-phase-1");
+        stamp_issued(&wt, "review:plan-holistic", PLAN_REVIEW);
     }
 }

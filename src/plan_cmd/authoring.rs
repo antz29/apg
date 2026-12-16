@@ -884,6 +884,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                 })
                 .collect::<anyhow::Result<_>>()?;
             plan_add_phase_at(
+                &apg_root,
                 project,
                 &mut records,
                 &plan_fqn,
@@ -943,6 +944,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
 /// self-gate or transitive Gates cycle is rejected before any write).
 #[allow(clippy::too_many_arguments)]
 pub fn plan_add_phase_at(
+    apg_root: &Path,
     project: &str,
     records: &mut Vec<Record>,
     plan_fqn: &str,
@@ -980,6 +982,16 @@ pub fn plan_add_phase_at(
             to: format!("{project}/plan.phase-{g:02}"),
         });
     }
+    // The phase-add boundary — after every existing refusal, so a refusal lands
+    // no `phase-<n>.jsonl`.
+    artifacts::stamp::gate::require_predecessor(
+        apg_root,
+        project,
+        &artifacts::stamp::gate::predecessor_requirements(
+            artifacts::stamp::gate::Stage::PhaseAdd,
+            artifacts::stamp::gate::global_delta_touched(apg_root)?,
+        ),
+    )?;
     records.extend(recs);
     Ok(())
 }
@@ -990,8 +1002,9 @@ pub fn plan_add_phase_at(
 /// latch (a complete/terminal phase takes no new task — the guard is per
 /// target phase, so a task under a different, unlatched phase still lands),
 /// refuses an existing task (no implicit upsert), validates
-/// the task's assignment and its operation edge set, and appends the Task +
-/// `assigned-to`/`implements` + per-kind operation records + Contains.
+/// the task's assignment and its operation edge set, gates the first task into
+/// an otherwise empty phase on the plan-skeleton boundary, and appends the Task
+/// + `assigned-to`/`implements` + per-kind operation records + Contains.
 ///
 /// The Task record stores its title+status alone; the assignment and the
 /// operation ride beside it as the SCHEMA.md task edges: exactly one
@@ -1045,6 +1058,24 @@ pub fn plan_add_task_at(
     validate_task_assignment(assigned, implements, &agents, &components)?;
     let (scanned, planned) = task_verb_universes(apg_root, records)?;
     validate_task_operations(operations, &scanned, &planned)?;
+    // The plan-skeleton boundary — the first task into an empty phase alone, so
+    // a refusal lands no `tasks-<n>.jsonl`.
+    let phase_empty = !records.iter().any(|r| match r {
+        Record::Task { fqn: tf, .. } => tf
+            .strip_prefix(&phase_fqn)
+            .is_some_and(|rest| rest.starts_with('.')),
+        _ => false,
+    });
+    if phase_empty {
+        artifacts::stamp::gate::require_predecessor(
+            apg_root,
+            project,
+            &artifacts::stamp::gate::predecessor_requirements(
+                artifacts::stamp::gate::Stage::FirstTaskAdd,
+                artifacts::stamp::gate::global_delta_touched(apg_root)?,
+            ),
+        )?;
+    }
     let mut recs = vec![Record::Task {
         fqn: fqn.clone(),
         title: title.to_string(),

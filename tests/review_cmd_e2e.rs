@@ -1461,23 +1461,19 @@ mod e2e {
             .get(&2)
             .cloned()
             .expect("phase 2's issued implementation-phase review stamp is current");
-        // `plan task status … done` admits only a `started` task, so start it first.
-        let started = spawn_apg(
-            &[
-                "plan",
-                "task",
-                "status",
-                "foo",
-                "foo/plan.phase-02.task-1",
-                "started",
-            ],
-            &wt,
-        );
-        assert!(
-            started.status.success(),
-            "{}",
-            String::from_utf8_lossy(&started.stderr)
-        );
+        // `plan task status … done` admits only a `started` task, so seed that
+        // status through the store's own writer: the removal left the plan
+        // declaring no phase-1 completion latch, the predecessor a CLI first
+        // start in phase 2 requires, so the CLI refuses that start by design.
+        let mut seeded = load_store(&apg_root, "foo").unwrap();
+        let seeded_task = seeded
+            .iter_mut()
+            .find(|r| matches!(r, Record::Task { fqn, .. } if fqn == "foo/plan.phase-02.task-1"))
+            .expect("the surviving phase's task must load from the store");
+        if let Record::Task { status, .. } = seeded_task {
+            *status = "started".to_string();
+        }
+        save_store(&apg_root, "foo", &seeded).unwrap();
         let done = spawn_apg(
             &[
                 "plan",
@@ -2106,7 +2102,11 @@ mod e2e {
         // valid (a judgement `apg spec lint` and the merge gate make, not the
         // write boundary — that contract is pinned in `node_cmd_e2e`), and
         // review's own subject is the transient record set, not the durable
-        // write path.
+        // write path. The write gate still demands a current predecessor: the
+        // fixture delta is fail-safe-true (its base tree carries no
+        // `apg/layers/**`), so a requirements write needs a current
+        // `review:global`.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(
             &apg_root,
             &[testutil::node("requirements", "requirement", "gone")],
@@ -2146,6 +2146,9 @@ mod e2e {
             "requirement",
             "gone",
         );
+        // The removal is a requirements-layer write too, and the add above staled
+        // the tier names the seed issued, so re-issue immediately before it.
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &[], &[gone_path]).unwrap();
 
         // The retained record is still reported, with the exact marker cell for
