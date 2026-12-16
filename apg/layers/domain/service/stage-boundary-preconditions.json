@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.first-task-start-requires-the-plan-boundary-review",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.phase-pre-start-stamp-preconditions",
+      "properties": {}
     }
   ],
   "in": [

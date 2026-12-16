@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "pre-start-refusal-assertions-pin-the-evidence-prose",
+  "body": "This test's refusal assertions pin `gate::require_predecessor`'s evidence prose — `missing: <name>` and `stale (the content changed since the stamp was issued): <name>` — so a rewording of that refusal fails the test on wording rather than on behaviour. Re-pin the needles when the refusal text changes, and confirm the behaviour before adjusting them. The cross-discrimination needles target the evidence markers, never the shared `(a stale stamp must be re-issued)` fix clause, which both refusals carry.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.stamp_cmd_e2e.e2e.phase_pre_start_arm_names_the_missing_then_the_stale_phase_review",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

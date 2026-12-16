@@ -74,6 +74,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.feedback-records-the-sha-it-was-filed-against",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.phase-pre-start-stamp-preconditions",
+      "properties": {}
     }
   ],
   "in": [

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "holistic-split-proven-on-metadata-not-touched-files",
+  "body": "This test proves the whole-plan-versus-one-phase sha split on phase metadata alone: its phase-2 task carries no operation edges, so `plan_touched_files` contributes nothing to either name and the difference comes entirely from `plan_definition_text`'s record selection. A phase's implementation staling `review:plan-holistic` through touched files is therefore uncovered here. Upgrade when a touched-file contribution needs proving separately.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.stamp_cmd_e2e.e2e.phase_pre_start_arm_names_the_missing_then_the_stale_holistic_review",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

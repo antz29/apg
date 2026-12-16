@@ -119,6 +119,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.phase-completion-latches",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.phase-pre-start-review",
+      "properties": {}
     }
   ],
   "in": [

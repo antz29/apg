@@ -69,6 +69,16 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-holistic-review-requires-every-phase-review",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.phase-pre-start-review",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.phase-pre-start-stamp-preconditions",
+      "properties": {}
     }
   ],
   "in": []

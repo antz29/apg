@@ -277,14 +277,14 @@ Patch only.
             ("domain-reviewer.md", 117),
             ("solution-reviewer.md", 121),
             ("constraints-reviewer.md", 129),
-            ("plan-review.md", 138),
+            ("plan-review.md", 148),
             ("implementation-phase-reviewer.md", 272),
             ("agent-builder.md", 473),
             ("migration-agent.md", 95),
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 3_001;
+        const CORPUS_CAP: usize = 3_011;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -686,6 +686,56 @@ Patch only.
             template(navigator),
             REQUEST.into_iter().chain(NAVIGATOR),
         );
+    }
+
+    /// The pre-start revalidation duty `plan-review.md` owns: before a phase
+    /// above phase 1 begins the reviewer revalidates that phase against the
+    /// live code and spec — reading the graph, never running a scan — returns
+    /// each drift finding to the plan writer, re-issues the phase and holistic
+    /// review stamps when drift was found, and only then issues the pre-start
+    /// stamp; a stale branch graph is the coordinator's re-scan to run. Matching
+    /// collapses each whitespace run, so a reflow cannot fail a pin.
+    #[test]
+    fn plan_review_template_carries_the_phase_pre_start_revalidation_duty() {
+        fn template(name: &str) -> &'static str {
+            AGENTS
+                .iter()
+                .find(|(installed, _)| *installed == name)
+                .map(|(_, content)| *content)
+                .unwrap_or_else(|| panic!("{name}: no shipped agent template with that name"))
+        }
+
+        fn assert_carries(
+            name: &str,
+            content: &str,
+            needles: impl IntoIterator<Item = &'static str>,
+        ) {
+            // Collapse each whitespace run to one space, so a phrase a template
+            // wraps at its column limit still matches the needle.
+            let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
+            for needle in needles {
+                assert!(
+                    normalized.contains(needle),
+                    "`{name}` must carry the pre-start revalidation prose {needle:?}"
+                );
+            }
+        }
+
+        // Containment only — never an absence — so this pin stays additive to
+        // the escalation pin and no future edit to the subsection can
+        // contradict it.
+        const DUTY: [&str; 7] = [
+            "phase n above 1",
+            "against the live code and spec",
+            "to the plan writer",
+            "review:plan-phase-<n>",
+            "review:plan-holistic",
+            "review:phase-pre-start-<n>",
+            "the coordinator to re-scan",
+        ];
+
+        let name = "plan-review.md";
+        assert_carries(name, template(name), DUTY);
     }
 
     /// The pinned-engine query dialect the navigator prompt and the `apg_query`

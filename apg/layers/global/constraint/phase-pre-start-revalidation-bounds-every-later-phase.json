@@ -1,0 +1,9 @@
+{
+  "layer": "global",
+  "type": "constraint",
+  "name": "phase-pre-start-revalidation-bounds-every-later-phase",
+  "body": "Every phase above the first is bounded by a current phase pre-start review that revalidates its plan against the current code and spec, so a phase's plan is reconciled at that boundary rather than per task.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

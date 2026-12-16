@@ -1,0 +1,25 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "phase-pre-start-stamp-preconditions",
+  "body": "For n above 1, `review:phase-pre-start-<n>` requires phase n-1 latched complete, a current `review:plan-phase-<n>`, and a current `review:plan-holistic`, and hashes the same set as `review:plan-phase-<n>`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.plan-review-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

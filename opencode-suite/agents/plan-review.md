@@ -202,6 +202,16 @@ plan + spec; a branch scan replaces realized planned nodes). Structural/breakdow
 feedback → the **breakdown writer** (the single plan-writer); phase-level feedback → **that
 phase's writer**. A phase **touched by the final holistic review** re-enters its per-phase
 review before the next holistic pass; one per-phase review verifies the fix.
+### Phase pre-start revalidation
+Before phase n above 1 begins, revalidate that phase's plan against the live code and spec by
+reading the graph — `apg_plan_tasks`, `apg_plan_phases`, `apg_plan`, `apg_query`/`apg_hunk`/
+`apg_file_units`, and `apg_spec_lint` — and never by running a scan: this template holds no
+`apg_scan`, so when the branch graph is stale ask the coordinator to re-scan, the same move the
+coverage clause's stale-graph bail already prescribes. Return each drift finding to the plan writer
+as `Feedback` through `apg_review_add`; whenever revalidation finds drift, re-issue
+`review:plan-phase-<n>` and `review:plan-holistic` through `apg_stamp` so the revalidated plan's
+stamps are current again. Only once the phase revalidates clean, issue
+`review:phase-pre-start-<n>` through `apg_stamp`.
 ### Blocking research (RESEARCH REQUEST)
 A finding you cannot settle from the graph, the plan, or the spec's own inputs — an external fact,
 a library's or protocol's behaviour, a version's capability — is never guessed, and the artifact is

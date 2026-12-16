@@ -40,6 +40,13 @@ use crate::schema::Record;
 /// is named, so the order is lexicographic on the task FQN, never numeric task
 /// number. A phase with no members refuses outright: it can never latch and has
 /// nothing terminal to review.
+///
+/// A `review:phase-pre-start-<n>` needs phase `n - 1` to carry its stored
+/// `completion: Some(true)` latch (the plan-write latch — never a re-derived
+/// completion verdict), then a current `review:plan-phase-<n>` and a current
+/// `review:plan-holistic`, checked in that order before the event is appended.
+/// Phase 1 refuses outright: it has no predecessor phase whose completion the
+/// pre-start review could require, the holistic plan review covering it.
 pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     let (Some(project), Some(name)) = (
         args.first().map(String::as_str),
@@ -166,6 +173,40 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
                 );
             }
         }
+    }
+
+    // The phase pre-start arm: a later phase revalidates its plan against the
+    // live code and spec before it begins, so it demands the phase it follows
+    // already complete — phase `n - 1` carrying its stored `completion:
+    // Some(true)` latch, the plan-write latch, never a re-derived completion
+    // verdict (an undeclared phase `n - 1` refuses identically) — and then the
+    // plan reviews its revalidation re-issues on drift: the phase's own
+    // `review:plan-phase-<n>` first, then the holistic `review:plan-holistic`.
+    // The order is the ladder: each rung's refusal names only its own missing
+    // predecessor. Phase 1 has no predecessor phase whose completion the
+    // pre-start review could require — the holistic plan review covers it.
+    if let StampName::PhasePreStart(number) = stamp {
+        if number <= 1 {
+            anyhow::bail!(
+                "refused: stamp name `{name}` reviews the pre-start of plan phase {number}, which has no predecessor phase whose completion the pre-start review could require — the holistic plan review covers phase 1. Fix: no pre-start stamp is issued for phase {number}; issue the plan's holistic review instead, and reserve `review:phase-pre-start-<n>` for a phase above 1."
+            );
+        }
+        let previous = number - 1;
+        let records = crate::plan_cmd::store::load_store(&apg_root, project)?;
+        let latched = records.iter().any(|record| {
+            matches!(
+                record,
+                Record::PlanPhase { number, completion, .. }
+                    if *number == previous && *completion == Some(true)
+            )
+        });
+        if !latched {
+            anyhow::bail!(
+                "refused: stamp name `{name}` reviews the pre-start of plan phase {number} — the plan declares no completed phase {previous} carrying its stored completion latch (`completion: true`), the predecessor this pre-start review requires. Fix: complete phase {previous} first (every task `done` or `cancelled`, then issue its `review:implementation-phase-{previous}`), then re-run `apg plan stamp {project} {name}`."
+            );
+        }
+        gate::require_predecessor(&apg_root, project, &[StampName::PlanPhase(number)])?;
+        gate::require_predecessor(&apg_root, project, &[StampName::PlanHolistic])?;
     }
 
     let sha = issue::issue_stamp(stamp, name, &apg_root, project, &signer)?;

@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "phase-pre-start-review",
+  "body": "Before phase n above 1 begins, a reviewer revalidates the plan against the live code and spec, returns drift to the plan writer, re-issues `review:plan-phase-<n>` and `review:plan-holistic` on drift, and issues `review:phase-pre-start-<n>`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.plan-review-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-verification",
+      "properties": {}
+    }
+  ]
+}

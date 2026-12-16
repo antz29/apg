@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "library-stamp-issuer-projects-no-completion-cell",
+  "body": "An implementation-phase stamp issued through the library issuer appends its event and writes no plan store, so a fixture that issues one after seeding runs a scan before it re-seeds: the seed's authored identity folds implementation-phase stamp evidence into `PlanPhase.completion` (`src/splice/seed.rs`), which moves the tree-side digest while the stored record stays unlatched. Upgrade when a library-side projection twin of `reproject_plan_completion` exists, so a fixture re-seeds without the extra scan and keeps every predecessor off `cmd_stamp`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/stamp_cmd_e2e.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

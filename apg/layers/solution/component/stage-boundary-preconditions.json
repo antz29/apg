@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "stage-boundary-preconditions",
-  "body": "The stage-boundary precondition check: the shared predecessor lookup every mutating verb and the stamp tool call, refusing a stage whose predecessor's review is absent or stale before the write.",
+  "body": "The stage-boundary precondition check: the shared predecessor lookup every mutating verb and stamp call, and the phase pre-start issuer arm requiring phase n-1 complete with current `review:plan-phase-<n>` and `review:plan-holistic`.",
   "properties": {},
   "out": [
     {
