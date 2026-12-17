@@ -20,5 +20,5 @@
     "src/cobollib/tests/nist/",
     "apg/backlog/**"
   ],
-  "version": "0.38.0"
+  "version": "0.38.1"
 }
