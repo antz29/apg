@@ -283,6 +283,15 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
   your crate: the modules named in `go.sum` are fetched by the first
   `go build`/`go test` itself, and nothing else is untracked.
 
+## Prompt body-cap rule
+
+A prompt's body is counted in lines below the frontmatter close; each prompt
+has a line cap and the prompt corpus has a cap, both pinned by the repo's
+prompt test (`src/install/tests.rs` — `CAPS` and `CORPUS_CAP`, guarding the
+sixteen distributed agent templates under `opencode-suite/agents/`, the same
+pin an agent-builder regeneration on main updates). An edit that grows a prompt
+re-pins that prompt's line cap and the corpus cap in the same change-set.
+
 ## Done gate
 
 - Run `go build ./...`, `go vet ./...`, `go test ./...`, `gofmt -l .` as

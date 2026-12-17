@@ -215,7 +215,12 @@ Exactly one command runs per shell call: no allowed pattern contains `&&`,
 
 Afterwards, report to the coordinator that the regenerate-after-RELEASE
 follow-up is due: install the released binary, run `apg upgrade` on the main
-checkout, restart opencode, then run agent-builder on main.
+checkout, then run agent-builder on main. No restart is needed — opencode 2.x
+hot-reloads its config and agent definitions. A restart still applies only to a
+symlinked `~/.config/opencode` (may defeat the file watcher), an `apg init` or
+`apg upgrade` that changed the `@opencode/plugin` pin (and ran `bun install`) —
+unverified, restart until proven otherwise — and environment variables, service
+settings, or switching the opencode binary.
 
 ## Feedback (coordinator-mediated)
 

@@ -278,6 +278,15 @@ Work the **one** dispatched `Feedback` item (read it with the read-only
 - **An untracked dependency directory is bootstrapped, not assumed.** None:
   the JDK ≥ 21 toolchain and the single source tree are all there is.
 
+## Prompt body-cap rule
+
+A prompt's body is counted in lines below the frontmatter close; each prompt
+has a line cap and the prompt corpus has a cap, both pinned by the repo's
+prompt test (`src/install/tests.rs` — `CAPS` and `CORPUS_CAP`, guarding the
+sixteen distributed agent templates under `opencode-suite/agents/`, the same
+pin an agent-builder regeneration on main updates). An edit that grows a prompt
+re-pins that prompt's line cap and the corpus cap in the same change-set.
+
 ## Done gate
 
 - Compile with `javac` (fix every error/warning) and exercise the scanner with
