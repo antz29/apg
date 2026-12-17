@@ -7,7 +7,7 @@
   "out": [
     {
       "kind": "details",
-      "target": "rust.spec_lint_e2e.e2e.node_add_and_update_emit_advisory_wording_warning",
+      "target": "rust.spec_lint_e2e.e2e.node_add_refuses_wording_violation_before_writing",
       "properties": {}
     }
   ],

@@ -7,7 +7,7 @@
   "out": [
     {
       "kind": "details",
-      "target": "rust.apg.artifacts.db.code_universes_from_db",
+      "target": "rust.apg.artifacts.db.ArtifactDb.code_universes_from_db",
       "properties": {}
     }
   ],
