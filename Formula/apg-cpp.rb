@@ -13,8 +13,8 @@ class ApgCpp < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.38.0"
-    rebuild 43
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "70c20162cf47b080007ac0995761f2e8d21e9928701ddd3dc11df4a88969a67a"
+    rebuild 44
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "53f2f1b2e2f884ab609e4af52773e94cc79a2176454c7d2de797da015ae1ec16"
   end
 
   depends_on "scanner"
