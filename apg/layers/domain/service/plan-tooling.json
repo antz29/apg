@@ -104,6 +104,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.plan-cli-exposes-the-grouped-verbs",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.completing-stamp-persists-the-completion-latch",
+      "properties": {}
     }
   ],
   "in": [

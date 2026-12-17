@@ -714,6 +714,11 @@
       "kind": "requires",
       "target": "requirements.requirement.dangling-code-edge-scan-diagnostic",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.completing-stamp-persists-the-completion-latch",
+      "properties": {}
     }
   ],
   "in": []

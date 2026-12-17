@@ -205,6 +205,22 @@ pub(crate) fn latch_completed_phases(
         .collect()
 }
 
+/// Persists the one-way completion latch after a completing stamp is issued:
+/// loads the named project's plan and writes it back through the store's one
+/// write ([`write_through`] → [`save_store`](crate::plan_cmd::store::save_store)),
+/// which folds the current implementation-phase stamp evidence through
+/// [`latch_completed_phases`] and re-ingests, so the phase whose
+/// `review:implementation-phase-<n>` stamp just landed is stored with
+/// `completion: Some(true)` in the same invocation — no intervening plan write.
+/// Only a bucket whose bytes differ is written, so a stamp that latches nothing
+/// leaves the store untouched. Holds the reentrant spec write lock across the
+/// load and write, as the status cores do.
+pub fn persist_completion_latch(apg_root: &Path, project: &str) -> anyhow::Result<()> {
+    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    let records = load_plan(apg_root, project)?;
+    write_through(apg_root, project, &records)
+}
+
 /// Whether a task may move from status `from` to status `to` — the four-value
 /// task-status matrix: `planned` may begin (`started`) or be abandoned
 /// (`cancelled`), `started` may finish (`done`) or be abandoned (`cancelled`),

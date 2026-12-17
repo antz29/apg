@@ -2106,4 +2106,43 @@ mod unit {
         );
         assert!(blocked.is_empty(), "unexpected blockers: {blocked:?}");
     }
+
+    /// The one-way completion latch fold: a completed stamped phase gains
+    /// `completion: Some(true)`, an unstamped phase stays unlatched, and a
+    /// phase already carrying the latch keeps it.
+    #[test]
+    fn latch_completed_phases_latches_completed_phase_and_keeps_existing_latch() {
+        let mut records = review_fixture();
+        for r in &mut records {
+            if let Record::Task { status, .. } = r {
+                *status = "done".into();
+            }
+        }
+        let completion_of = |records: &[Record], number: u32| {
+            records.iter().find_map(|r| match r {
+                Record::PlanPhase {
+                    number: n,
+                    completion,
+                    ..
+                } if *n == number => Some(*completion),
+                _ => None,
+            })
+        };
+
+        // Stamp phase 1 only: it latches, the unstamped phase 2 stays unlatched.
+        let latched = latch_completed_phases(&records, &stamp_map(1));
+        assert_eq!(completion_of(&latched, 1), Some(Some(true)));
+        assert_eq!(completion_of(&latched, 2), Some(None));
+
+        // A phase already carrying the latch keeps it with no stamp at all.
+        let p2 = find(&records, |r| {
+            matches!(r, Record::PlanPhase { number: 2, .. })
+        });
+        if let Record::PlanPhase { completion, .. } = &mut records[p2] {
+            *completion = Some(true);
+        }
+        let kept = latch_completed_phases(&records, &BTreeMap::new());
+        assert_eq!(completion_of(&kept, 1), Some(None));
+        assert_eq!(completion_of(&kept, 2), Some(Some(true)));
+    }
 }

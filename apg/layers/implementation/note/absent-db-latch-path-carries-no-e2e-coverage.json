@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "absent-db-latch-path-carries-no-e2e-coverage",
+  "body": "The absent-database latch path — a completing `review:implementation-phase-<n>` stamp writing `completion: true` through `persist_completion_latch` while the derived `apg/.trans/db.lbug` is absent — carries no e2e coverage: the stamp e2e suite drives the completing stamp with a derived database present, so the hoisted call rests on the unit test and the DB-present path alone. Upgrade when a stamp e2e scenario covers a completing stamp in a worktree whose derived database is absent.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.status.persist_completion_latch",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

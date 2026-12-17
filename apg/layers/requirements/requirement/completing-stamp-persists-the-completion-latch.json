@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "completing-stamp-persists-the-completion-latch",
+  "body": "A completing `review:implementation-phase-<n>` stamp persists the phase's `completion: true` latch in the plan store in the same invocation, so verify and a later phase's pre-start read the phase latched with no intervening plan write.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}

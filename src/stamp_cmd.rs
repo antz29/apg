@@ -219,6 +219,12 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
         let records = crate::artifacts::project::assembled_records(&apg_root, project, None)?;
         crate::artifacts::db::reproject_plan_completion(&apg_root, &records)?;
     }
+    // After the cell is republished (when a DB exists), persist the latch the
+    // completion-cell verdict now grants through the store's one write. The
+    // latch does not depend on the derived DB being present.
+    if let StampName::ImplementationPhase(_) = stamp {
+        crate::plan_cmd::status::persist_completion_latch(&apg_root, project)?;
+    }
     println!("{sha}");
     Ok(())
 }

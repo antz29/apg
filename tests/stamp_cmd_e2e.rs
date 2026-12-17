@@ -1342,8 +1342,9 @@ mod e2e {
         );
         assert_eq!(apg::git::refusal_message(&wt_apg), None);
 
-        // The deadlock is gone: the plan write that folds the completion latch
-        // lands on the same branch, with no `apg scan` in between.
+        // The completing stamp persisted the latch, so phase 1 is terminal at
+        // once: the plan write that used to fold the latch on its own next
+        // write is now refused, naming the stored completion latch.
         let update = ApgCommand::new(&[
             "plan", "phase", "update", PROJECT, "1", "--title", "Boundary",
         ])
@@ -1351,10 +1352,11 @@ mod e2e {
         .env("APG_PROJECT", PROJECT)
         .env("APG_CALLER_SESSION", SESSION)
         .output();
+        assert_refused(&update, "is complete (terminal)");
+        let update_stderr = String::from_utf8_lossy(&update.stderr);
         assert!(
-            update.status.success(),
-            "the first plan-store write after a completing stamp must land; stderr:\n{}",
-            String::from_utf8_lossy(&update.stderr)
+            update_stderr.contains("stored completion latch is set"),
+            "the refusal names the stored completion latch: {update_stderr}"
         );
 
         // `apg plan verify` reaches its own gates rather than refusing on the
@@ -1369,6 +1371,84 @@ mod e2e {
             !stderr.contains("branch graph is stale"),
             "verify must not refuse on stale authorship after a completing stamp: {stderr}"
         );
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn a_completing_stamp_persists_the_latch_so_verify_drops_the_plan_boundary_stamps() {
+        // Phase 1's member set is terminal, so the completing stamp latches it.
+        // Seeded unlatched: the stored latch is not yet set.
+        let mut records = vec![phase_record(1, None)];
+        records.extend(task_records(1, 1, "done"));
+        records.extend(task_records(1, 2, "cancelled"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-completion-latch-verify", &records);
+
+        // Control: with the latch unset, the plan boundary's own names are
+        // required of the gate.
+        let before = gate_read(&wt_apg);
+        for name in [
+            "review:plan-skeleton",
+            "review:plan-phase-1",
+            "review:plan-holistic",
+        ] {
+            assert!(
+                before.missing.iter().any(|n| n == name),
+                "the unlatched phase must require `{name}` before the completing stamp: {before:?}"
+            );
+        }
+
+        // The completing stamp, issued through the CLI, persists the latch in
+        // the plan store in the same invocation — no intervening plan write.
+        stamp_issued(
+            &wt,
+            "review:implementation-phase-1",
+            IMPLEMENTATION_REVIEWER,
+        );
+        let stored = apg::plan_cmd::store::load_store(&wt_apg, PROJECT).unwrap();
+        let phase_one = stored.iter().find_map(|record| match record {
+            Record::PlanPhase {
+                number, completion, ..
+            } if *number == 1 => Some(*completion),
+            _ => None,
+        });
+        assert_eq!(
+            phase_one,
+            Some(Some(true)),
+            "the completing stamp must persist the stored completion latch in the plan store"
+        );
+
+        // Verify over the stored latch: the plan boundary's names drop out of
+        // the required set. The tier stamps are absent, so the gate still
+        // refuses — naming only the tier names, never the plan boundary's.
+        let verify = ApgCommand::new(&["plan", "verify", PROJECT])
+            .cwd(&wt)
+            .env("APG_PROJECT", PROJECT)
+            .env("APG_CALLER_SESSION", SESSION)
+            .output();
+        assert!(
+            !verify.status.success(),
+            "verify still refuses the absent tier stamps; stdout:\n{}",
+            String::from_utf8_lossy(&verify.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&verify.stderr);
+        assert!(
+            stderr.contains("required stamp evidence is incomplete"),
+            "the refusal is the stamp gate's: {stderr}"
+        );
+        assert!(
+            stderr.contains("lint:requirements"),
+            "the absent tier stamps remain required: {stderr}"
+        );
+        for name in [
+            "review:plan-skeleton",
+            "review:plan-phase-1",
+            "review:plan-holistic",
+        ] {
+            assert!(
+                !stderr.contains(name),
+                "the stored latch drops `{name}` from the required set: {stderr}"
+            );
+        }
     }
 
     #[test]
@@ -1464,5 +1544,58 @@ mod e2e {
             pre_start_b, pre_start_a,
             "the revision must move the shared sha, or equality alone could not tell a shared fold from a constant"
         );
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn a_completing_stamp_persists_the_latch_so_the_next_phase_pre_start_admits() {
+        // Phase 1's member set is terminal and phase 2 is declared with a task;
+        // the stored latch starts unset, so the pre-start rung refuses before
+        // the completing stamp lands.
+        let mut records = vec![phase_record(1, None), phase_record(2, None)];
+        records.extend(task_records(1, 1, "done"));
+        records.extend(task_records(2, 1, "planned"));
+        let (wt_apg, _repo, wt) = plan_fixture("stamp-completion-latch-pre-start", &records);
+
+        issue_predecessor(&wt_apg, "review:plan-phase-2");
+        issue_predecessor(&wt_apg, "review:plan-holistic");
+
+        // Control: unlatched, the pre-start arm refuses naming the absent latch.
+        let stderr = refusal_leaves_the_log_intact(
+            &wt_apg,
+            &wt,
+            "review:phase-pre-start-2",
+            PLAN_REVIEW,
+            "the plan declares no completed phase 1 carrying its stored completion latch",
+        );
+        for arm in ["review:plan-phase-", "review:plan-holistic"] {
+            assert!(
+                !stderr.contains(arm),
+                "the latch rung refuses before `{arm}`: {stderr}"
+            );
+        }
+
+        // The completing stamp, issued through the CLI, persists the latch in
+        // the plan store in the same invocation — no intervening plan write.
+        stamp_issued(
+            &wt,
+            "review:implementation-phase-1",
+            IMPLEMENTATION_REVIEWER,
+        );
+
+        // The next phase's pre-start review is admitted on that stored latch,
+        // with both plan reviews already current.
+        let sha = stamp_issued(&wt, "review:phase-pre-start-2", PLAN_REVIEW);
+        match events(&wt_apg).last().unwrap() {
+            StampEvent::StampIssued {
+                sha: recorded,
+                name,
+                ..
+            } => {
+                assert_eq!(recorded, &sha, "the event records the printed sha");
+                assert_eq!(name, "review:phase-pre-start-2");
+            }
+            other => panic!("expected a stamp-issued event, got {other:?}"),
+        }
     }
 }

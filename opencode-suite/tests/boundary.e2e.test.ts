@@ -2323,10 +2323,10 @@ test.skipIf(!enabled || !binary)(
 // read that cell through `phaseComplete(completionCell)` with no recorded
 // `status` fallback. This scenario drives a scratch /tmp repo: one phase whose
 // only task is CANCELLED out under an issued implementation-phase stamp, so the
-// recorded status stays `pending` while the derived verdict is `true`. The stamp
-// is issued before the final plan write, so that write latches the phase and the
-// tool reads `complete: yes` both before and after the rescan; after it the
-// sidebar summary counts the phase and marks its line `✓`. Real I/O (a scratch
+// recorded status stays `pending` while the derived verdict is `true`. The
+// completing stamp persists the latch, so the tool reads `complete: yes` both
+// before and after the rescan, and the post-stamp plan write is refused; after
+// it the sidebar summary counts the phase and marks its line `✓`. Real I/O (a scratch
 // git repo, real scans, a project worktree + registry), so opt-in suite e2e on
 // scratch /tmp only (`global.constraint.no-real-project-test`).
 
@@ -2395,8 +2395,8 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
 
     // One phase, one task, and the task CANCELLED out — a legal terminal status
     // the implementation-phase stamp's arm demands before it issues — then the
-    // `review:implementation-phase-1` stamp, then one more plan write, whose
-    // save latches the phase complete. The phase-add boundary demands a current
+    // `review:implementation-phase-1` stamp, which persists the completion latch
+    // so the phase is terminal at once. The phase-add boundary demands a current
     // `review:solution`; this fixture's base already carries the parseable
     // solution component (`boundary-cmp`) and its delta touches no global node,
     // so `global_delta_touched` is false and no `review:global` is issued here.
@@ -2458,13 +2458,16 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     if (stamp.exitCode !== 0) {
       throw new Error(`stamp review:implementation-phase-1 failed: ${stamp.stderr.toString()}`)
     }
-    // One further plan write after the stamp: the stamp re-projects the derived
-    // verdict, but only a store save folds the stamp evidence into the phase's
-    // one-way `completion` latch the post-rescan projection reads.
-    ok(
-      run(["plan", "phase", "update", project, "1", "--title", "Boundary"], worktree),
-      "plan phase update",
+    // The completing stamp persisted the latch, so phase 1 is terminal at once:
+    // a further plan write is refused, naming the stored completion latch.
+    const refusedUpdate = run(
+      ["plan", "phase", "update", project, "1", "--title", "Boundary"],
+      worktree,
     )
+    expect(refusedUpdate.exitCode).not.toBe(0)
+    const refusedStderr = refusedUpdate.stderr.toString()
+    expect(refusedStderr).toContain("is complete (terminal)")
+    expect(refusedStderr).toContain("stored completion latch is set")
 
     // The `apg_plan_phases` tool, captured through its plugin `setup`.
     type AddedTool = {
@@ -2499,10 +2502,10 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     ok(run(["scan", "."], worktree), "rescan")
 
     // AFTER the scan the tool reports phase health from the projected `completion`
-    // cell alone: the `review:implementation-phase-1` stamp was issued before the
-    // final plan write, so that save latched the phase and the pre-rescan and
-    // post-rescan verdicts agree — `complete: yes` and the `implementation review`
-    // stage — even though the phase's recorded status never left `pending`.
+    // cell alone: the `review:implementation-phase-1` stamp persisted the latch,
+    // so the pre-rescan and post-rescan verdicts agree — `complete: yes` and the
+    // `implementation review` stage — even though the phase's recorded status
+    // never left `pending`.
     const after = await added[0].execute!({ project }, v2Context(repo))
     expect(after.content).toContain(`Phase 1 — Boundary (${project}/plan.phase-01)`)
     expect(after.content).toContain("  complete: yes")

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "completing-stamp-e2e-name-keeps-next-plan-write",
+  "body": "The completing-stamp e2e test `a_completing_stamp_reprojects_the_completion_cell_so_the_next_plan_write_lands` keeps its name's \"next plan write lands\" phrasing although its body now asserts the persisted-latch terminal refusal: the Function FQN is the plan task's operation-edge target, so a rename leaves that edge dangling; upgrade when the test is renamed together with a plan task that re-points the operation edge.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.stamp_cmd_e2e.e2e.a_completing_stamp_reprojects_the_completion_cell_so_the_next_plan_write_lands",
+      "properties": {}
+    }
+  ],
+  "in": []
+}
