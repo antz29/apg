@@ -9,6 +9,42 @@ move from the previous model to the new one. `apg init` slices those sections fo
 the `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.38.1
+
+Patch release: seven defect fixes and prose corrections across the verify gate,
+the plan completion latch, the Feedback surface, the agent prompts, and the
+restart guidance.
+
+- **Agent prose corrections (`agent-prose-omits-operational-facts`).** The
+  navigator template names the quick-verify commands (`git diff HEAD~1 HEAD
+  --stat`, `git status --short`) and reads Feedback ownership from the declaring
+  agent's edit-grant glob; the agent-builder template states the prompt
+  body-cap rule; the prompt caps and `CORPUS_CAP` are re-pinned.
+- **Completion latch (`completion-latch-lands-only-on-the-next-plan-write`).**
+  A completing `review:implementation-phase-<n>` stamp now persists the
+  phase's one-way completion latch immediately, with no intervening plan write;
+  e2e and TypeScript boundary coverage updated.
+- **Dangling code-ref edges (`dangling-code-ref-edge-accepted`).** A
+  dangling-code-ref edge is accepted instead of rejected.
+- **Stale feedback targets (`stale-feedback-target-cannot-be-resolved-under-a-restricted-scan`).**
+  A stale feedback target cannot be resolved under a restricted scan.
+- **Feedback add (`review-add-refuses-targets-without-a-relevant-set`).**
+  Review add refuses targets without a relevant set.
+- **Absolute-code-path feedback targets (`feedback-target-sha-panics-on-an-absolute-code-path`).**
+  Feedback targeting a code path given as an absolute path no longer panics
+  when computing the target sha.
+- **Restart guidance (`restart-opencode-guidance-is-stale`).** The stale
+  restart-opencode guidance is corrected.
+
+This release changes no durable-spec model — no durable layer, layer node type,
+edge kind or cardinality — so no `### Migration` subsection is emitted and
+`apg upgrade` slices an empty migration range. The layout version stays on the
+`0.x` line; a checkout advances its layout through the normal post-install
+`apg upgrade` (or `apg init` on a fresh tree) and needs no manual migration.
+
+**Known limitations (accepted).** `apg/.scratch/defects.md` is absent on this
+checkout (an absent tracker means no open item); no accepted item is recorded.
+
 ## v0.38.0
 
 Minor release: the **plan model rework** (implicit per-worktree plan, grouped
