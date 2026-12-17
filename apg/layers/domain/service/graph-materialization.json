@@ -74,6 +74,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.scaffolding-record-replaced-when-incomplete",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.dangling-code-edge-scan-diagnostic",
+      "properties": {}
     }
   ],
   "in": [
@@ -100,6 +105,11 @@
     {
       "kind": "realises",
       "source": "solution.component.splice-eligibility-guard",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.code-target-drop-diagnostic",
       "properties": {}
     }
   ]

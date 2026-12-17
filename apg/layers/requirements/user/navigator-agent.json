@@ -709,6 +709,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-budget-hard-margin-warning",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.dangling-code-edge-scan-diagnostic",
+      "properties": {}
     }
   ],
   "in": []

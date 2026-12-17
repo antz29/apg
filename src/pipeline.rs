@@ -254,6 +254,9 @@ pub(crate) fn run_pipeline_impl(
             report.shadowed_functions
         ));
     }
+    for diagnostic in &report.diagnostics {
+        log.ln(diagnostic);
+    }
 
     // The delta graph carries only the target files' nodes, so its cleanup must
     // recognise the far endpoints that still live in the seed `db.lbug` —
@@ -487,8 +490,11 @@ pub(crate) fn run_pipeline_impl(
         if let Some(authored) = captured_tail.borrow_mut().take() {
             delta_spool.extend(authored);
         }
-        let (mut assembled, _) =
+        let (mut assembled, assembled_report) =
             ingest::ingest_with_reuse(delta_spool.iter().cloned(), &opts, Some(&reuse), None);
+        for diagnostic in &assembled_report.diagnostics {
+            log.ln(diagnostic);
+        }
         // The ORDINARY cleanup: this is the full graph, not a delta-shaped
         // one, so none of the seed-universe pruning applies.
         cleanup(

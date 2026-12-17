@@ -421,6 +421,16 @@
       "kind": "contains",
       "target": "solution.component.code-universe-read",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.code-target-write-refusal",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.code-target-drop-diagnostic",
+      "properties": {}
     }
   ],
   "in": [

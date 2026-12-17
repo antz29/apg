@@ -105,6 +105,9 @@ pub struct IngestReport {
     /// claimed that name first (a class in a shadowed package can render the
     /// same FQN as a method of the class that shadowed it).
     pub shadowed_functions: u64,
+    /// One diagnostic per authored `details` or `implemented-by` edge dropped
+    /// by the finalizer because its code target is absent from the graph.
+    pub diagnostics: Vec<String>,
 }
 
 /// The **real code** FQNs a scan produced: the `Module`/`File`/`Struct`/
@@ -354,7 +357,7 @@ pub fn ingest_with_reuse(
     reuse: Option<&Reuse>,
     mut progress: Option<&mut Progress<'_>>,
 ) -> (Graph, IngestReport) {
-    let (mut graph, report) = ingest_records(
+    let (mut graph, mut report) = ingest_records(
         records,
         opts,
         Finalizer::Deferred,
@@ -366,7 +369,7 @@ pub fn ingest_with_reuse(
         splice_cached(&mut graph, reuse, progress);
         // One finalize after the cached facts land, so an edge to a cached
         // symbol is not pruned before its endpoint arrives.
-        finalize_graph(&mut graph);
+        report.diagnostics.extend(finalize_graph(&mut graph));
     }
     (graph, report)
 }
@@ -2274,11 +2277,11 @@ fn ingest_records(
     // the splice path the deferred cached facts are merged first, then
     // the caller re-runs `finalize_graph`, so a freshly-emitted
     // edge to a cached symbol survives.
-    match finalizer {
-        Finalizer::Deferred => {}
+    let diagnostics = match finalizer {
+        Finalizer::Deferred => Vec::new(),
         Finalizer::Full => finalize_graph(&mut graph),
         Finalizer::Delta(previous) => finalize_delta_graph(&mut graph, previous),
-    }
+    };
 
     Ok((
         graph,
@@ -2286,6 +2289,7 @@ fn ingest_records(
             skipped,
             shadowed_modules,
             shadowed_functions,
+            diagnostics,
         },
     ))
 }
@@ -2368,7 +2372,10 @@ fn filter_task_ops(
 /// the same FQN-keyed pair onto the realized node, so that re-derivation is
 /// idempotent and the retain still drops only a dangling or wrong-kind
 /// endpoint.
-pub(crate) fn finalize_graph(graph: &mut Graph) {
+///
+/// Returns one diagnostic per dropped authored `details` or `implemented-by`
+/// edge whose code target is absent from the graph.
+pub(crate) fn finalize_graph(graph: &mut Graph) -> Vec<String> {
     // The closed-graph invariant (SPEC R2/R21): every surviving edge endpoint
     // must name a live node — a real Module/File/Struct/Function, an authored
     // or plan node, or a shared `UnresolvedTarget` placeholder. One membership
@@ -2377,6 +2384,7 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
     // unresolved target. The per-table predicates below still enforce the
     // endpoint-kind pairing (`kind_is` looks the endpoint up in the same set).
     let live: HashSet<&str> = graph.nodes.keys().map(String::as_str).collect();
+    let mut dropped_authored_code_edges = Vec::new();
 
     // Drop edges whose endpoints do not exist (dangling ids, blacklisted nodes).
     // Containment is a strict tree: the code pairs (Language→Module,
@@ -2438,6 +2446,15 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
 
     // Spec/plan edge validation (SPEC R2/R21). Spec records carry no ids, so
     // dangling here means a JSONL referenced a node that isn't in the graph.
+    // An authored `details` edge whose code target is absent is dropped, and
+    // the drop is reported naming the source Note, the edge kind and the target.
+    for (a, b) in &graph.details {
+        if kind_is(graph, a, NodeKind::Note) && !live.contains(b.as_str()) {
+            dropped_authored_code_edges.push(format!(
+                "dropped authored details edge from {a} to missing code target {b}"
+            ));
+        }
+    }
     graph.details = filter_edges(graph, &graph.details, |g, a, b| {
         live.contains(a) && live.contains(b) && g.nodes[a].kind == NodeKind::Note
     });
@@ -2466,6 +2483,16 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
     // New-model §3.3 spec edges. SpecImplementedBy runs
     // Component → code; Publishes runs Service → Entity; Subscribes runs
     // Service/Actor → Entity.
+    // An authored `implemented-by` edge whose code target is absent is dropped,
+    // and the drop is reported naming the source Component, the edge kind and
+    // the target.
+    for (a, b) in &graph.spec_implemented_by {
+        if kind_is(graph, a, NodeKind::Component) && !live.contains(b.as_str()) {
+            dropped_authored_code_edges.push(format!(
+                "dropped authored implemented-by edge from {a} to missing code target {b}"
+            ));
+        }
+    }
     graph.spec_implemented_by = filter_edges(graph, &graph.spec_implemented_by, |g, a, b| {
         kind_is(g, a, NodeKind::Component)
             && live.contains(b)
@@ -2542,6 +2569,7 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
     graph.function_delete = filter_task_ops(graph, &graph.function_delete, NodeKind::Function);
     graph.function_move = filter_task_ops(graph, &graph.function_move, NodeKind::Function);
     graph.function_rename = filter_task_ops(graph, &graph.function_rename, NodeKind::Function);
+    dropped_authored_code_edges
 }
 
 /// The target-only counterpart of [`finalize_graph`].
@@ -2572,7 +2600,13 @@ pub(crate) fn finalize_graph(graph: &mut Graph) {
 /// tells a full scan's re-resolution whether the edge is a call (Function) or a
 /// use (Struct). Every other code edge and `contains` parent is left for the
 /// universe-aware [`crate::cleanup::cleanup`].
-pub(crate) fn finalize_delta_graph(graph: &mut Graph, previous: Option<&PreviousScan>) {
+///
+/// Returns one diagnostic per dropped authored `details` or `implemented-by`
+/// edge whose code target is absent from the delta universe.
+pub(crate) fn finalize_delta_graph(
+    graph: &mut Graph,
+    previous: Option<&PreviousScan>,
+) -> Vec<String> {
     // Re-resolve delta-emitted references against the full universe.
     let resolved_calls: Vec<(String, String)> = graph
         .unresolved_calls
@@ -2611,7 +2645,27 @@ pub(crate) fn finalize_delta_graph(graph: &mut Graph, previous: Option<&Previous
         .nodes
         .retain(|fqn, node| node.kind != NodeKind::UnresolvedTarget || referenced.contains(fqn));
 
-    // Authored edges whose far endpoint may live only in the seed.
+    // Authored edges whose far endpoint may live only in the seed. An authored
+    // `details`/`implemented-by` edge whose code target is absent from the
+    // universe is dropped, and the drop is reported naming the source node, the
+    // edge kind and the target.
+    let mut dropped_authored_code_edges = Vec::new();
+    for (a, b) in &graph.details {
+        if kind_is(graph, a, NodeKind::Note) && delta_universe_kind(graph, previous, b).is_none() {
+            dropped_authored_code_edges.push(format!(
+                "dropped authored details edge from {a} to missing code target {b}"
+            ));
+        }
+    }
+    for (a, b) in &graph.spec_implemented_by {
+        if kind_is(graph, a, NodeKind::Component)
+            && delta_universe_kind(graph, previous, b).is_none()
+        {
+            dropped_authored_code_edges.push(format!(
+                "dropped authored implemented-by edge from {a} to missing code target {b}"
+            ));
+        }
+    }
     graph.details = filter_edges(graph, &graph.details, |g, a, b| {
         kind_is(g, a, NodeKind::Note) && delta_universe_kind(g, previous, b).is_some()
     });
@@ -2625,6 +2679,7 @@ pub(crate) fn finalize_delta_graph(graph: &mut Graph, previous: Option<&Previous
                 Some(NodeKind::Module | NodeKind::File | NodeKind::Struct | NodeKind::Function)
             )
     });
+    dropped_authored_code_edges
 }
 
 /// Maps a [`PreviousScan::kinds`] entry (`module`/`file`/`struct`/`function`)

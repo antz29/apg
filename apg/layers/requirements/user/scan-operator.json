@@ -129,6 +129,11 @@
       "kind": "requires",
       "target": "requirements.requirement.warm-unchanged-scan-stays-within-budget",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.dangling-code-edge-scan-diagnostic",
+      "properties": {}
     }
   ],
   "in": []

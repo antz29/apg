@@ -377,6 +377,16 @@
       "kind": "is-role",
       "source": "solution.component.stage-boundary-preconditions",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.code-target-write-refusal",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.code-target-drop-diagnostic",
+      "properties": {}
     }
   ]
 }

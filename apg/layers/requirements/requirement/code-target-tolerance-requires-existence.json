@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "code-target-tolerance-requires-existence",
+  "body": "The language-root tolerance in code-reference classification accepts an authored target only when its rooted or unrooted form exists in the scanned universe, so prefix handling never admits a nonexistent identity.",
+  "properties": {
+    "feature": "durable-spec-integrity"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.graph-identity",
+      "properties": {}
+    }
+  ]
+}

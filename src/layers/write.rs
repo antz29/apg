@@ -206,7 +206,7 @@ pub fn validate_change(
 /// the out-edge matrix ([`validate_edges`]), the assembled §4 rules
 /// ([`validate_assembled_rules`]), in/out edge pairing over the assembled set
 /// ([`check_edge_pairing`](super::validate::check_edge_pairing)), the
-/// `implemented-by` code-ref drift check
+/// code-ref drift check over `implemented-by` and `details` targets
 /// ([`validate_code_refs`]), and the constraint structure rules
 /// ([`eval_constraint`]) — so a change validates against the base the caller
 /// supplies: an edge to a node the same change adds
@@ -292,17 +292,18 @@ pub fn validate_change_over(
     // Both abort before anything is written.
     validate_assembled_rules(&assembled, &universe)?;
 
-    // Code-ref drift (SPEC §4.1): an `implemented-by` target gone from the
-    // scanned graph must abort BEFORE anything is written — otherwise the
-    // file lands and commits and only the step-5 re-merge fails (a committed
-    // partial mutation). The code-identity source is the caller-supplied
-    // `scanned`/`planned` universes — resolved from the worktree database's
-    // handle, which the write-through critical section already holds — so
-    // this admission check performs NO file I/O and never opens `db.lbug`.
+    // Code-ref drift (SPEC §4.1): an `implemented-by` or `details` target gone
+    // from the scanned graph must abort BEFORE anything is written — otherwise
+    // the file lands and commits and only the step-5 re-merge fails (a
+    // committed partial mutation). The code-identity source is the
+    // caller-supplied `scanned`/`planned` universes — resolved from the
+    // worktree database's handle, which the write-through critical section
+    // already holds — so this admission check performs NO file I/O and never
+    // opens `db.lbug`.
     let refs: Vec<&str> = assembled
         .values()
         .flat_map(|n| n.out.iter())
-        .filter(|oe| oe.kind == "implemented-by")
+        .filter(|oe| matches!(oe.kind.as_str(), "implemented-by" | "details"))
         .map(|oe| oe.target.as_str())
         .collect();
     validate_code_refs(&refs, scanned, planned)?;

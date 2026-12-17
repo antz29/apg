@@ -74,23 +74,22 @@ pub const LANGUAGE_ROOTS: [&str; 25] = [
 /// scanned universe is rooted (`rust.apg.cmd_scan`), or the reverse. This keeps
 /// the durable spec language-agnostic so a binary that predates rooting (the
 /// parent) and a rooted binary (the child) resolve the *same* authored target —
-/// neither depends on the other. Exact membership always wins first, then a
-/// `<root>.` prefix add/strip for every known language root.
+/// neither depends on the other. Exact membership always wins first; otherwise
+/// only the opposite form of the same identity is accepted — the unrooted form
+/// of a rooted `fqn` (single-rooted: a double-rooted `rust.rust.apg.main` has
+/// no unrooted identity and is not admitted via a one-root strip), or a
+/// `<root>.`-rooted form of an unrooted `fqn`.
 fn resolves_in_scanned(fqn: &str, scanned: &BTreeSet<String>) -> bool {
     if scanned.contains(fqn) {
         return true;
     }
-    for root in LANGUAGE_ROOTS {
-        if scanned.contains(&format!("{root}.{fqn}")) {
-            return true;
-        }
-        if let Some(rest) = fqn.strip_prefix(root).and_then(|s| s.strip_prefix('.'))
-            && scanned.contains(rest)
-        {
-            return true;
-        }
+    let identity = code_identity(fqn);
+    if identity != fqn && code_identity(identity) == identity && scanned.contains(identity) {
+        return true;
     }
-    false
+    LANGUAGE_ROOTS
+        .iter()
+        .any(|root| scanned.contains(&format!("{root}.{fqn}")))
 }
 
 /// The **language-agnostic identity** of a code FQN: strip ONE leading known

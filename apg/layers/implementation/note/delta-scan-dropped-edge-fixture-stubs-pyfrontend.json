@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "delta-scan-dropped-edge-fixture-stubs-pyfrontend",
+  "body": "The e2e test `delta_scan_reports_dropped_authored_details_and_implemented_by_edges` stubs `pyfrontend` (same language set, forced seed scan) to build a seed database whose previous-scan kind snapshot lacks the target while `app.py` remains a reusable shared-store unit, because the pipeline frontends self-walk and emit whole streams so a delta graph normally still carries every reused file's code FQNs. Upgrade when the pipeline restores per-target emission filtering: simplify the fixture to the sibling reuse-universe shape (author the edges after a shared-store-ahead scan).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.delta_scan_reports_dropped_authored_details_and_implemented_by_edges",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

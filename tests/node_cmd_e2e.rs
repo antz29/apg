@@ -5936,4 +5936,109 @@ mod e2e {
 
         testutil::remove(&repo);
     }
+
+    /// A `details` edge's code target is classified against the scanned code
+    /// universe: a mistyped code FQN is refused before any durable effect,
+    /// naming the FQN, while the real scanned identity succeeds and
+    /// materializes the `Details` edge in the graph after a scan.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn edge_add_details_refuses_a_mistyped_code_fqn_and_accepts_the_real_one() {
+        let (wt_apg, repo, wt) = mutation_fixture("details-code-ref");
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+
+        let add = run(&["node", "add", "implementation", "note", "code-ref"]);
+        assert!(
+            add.status.success(),
+            "apg node add implementation note failed: {}",
+            String::from_utf8_lossy(&add.stderr)
+        );
+
+        let mistyped = "go.fixture.mod.Stroe";
+        let commits = testutil::commit_count(&wt);
+        let refused = run(&[
+            "edge",
+            "add",
+            "details",
+            "implementation.note.code-ref",
+            mistyped,
+        ]);
+        assert!(
+            !refused.status.success(),
+            "a mistyped details code FQN must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("spec drift") && stderr.contains(mistyped),
+            "the refusal must name the mistyped FQN: {stderr}"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits,
+            "a refused details edge must not commit"
+        );
+        let note =
+            layers::read_node_file(&wt_apg, Layer::Implementation, "note", "code-ref").unwrap();
+        assert!(
+            note.out.is_empty(),
+            "a refused details edge must not write its out half"
+        );
+
+        let real = "go.fixture.mod.Store";
+        let landed = run(&[
+            "edge",
+            "add",
+            "details",
+            "implementation.note.code-ref",
+            real,
+        ]);
+        assert!(
+            landed.status.success(),
+            "apg edge add details with the real target failed: {}",
+            String::from_utf8_lossy(&landed.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&landed.stdout).trim(),
+            "Added edge details implementation.note.code-ref -> go.fixture.mod.Store"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "the landed details edge must commit once"
+        );
+        let note =
+            layers::read_node_file(&wt_apg, Layer::Implementation, "note", "code-ref").unwrap();
+        assert!(
+            note.out
+                .iter()
+                .any(|oe| oe.kind == "details" && oe.target == real),
+            "the landed edge must carry the note's details out half"
+        );
+
+        // After a scan the Details edge is materialized against the scanned code.
+        testutil::scan_checkout(&wt).unwrap();
+        let db = ArtifactDb::open(&wt_apg).unwrap();
+        let out = db
+            .q("MATCH (:Note {fqn: 'implementation.note.code-ref'})-[:Details]->(x) RETURN x.fqn")
+            .unwrap();
+        assert!(
+            out.contains(real),
+            "the Details edge must materialize to the scanned code: {out}"
+        );
+        let count = db
+            .q("MATCH (:Note {fqn: 'implementation.note.code-ref'})-[:Details]->(x) RETURN count(*)")
+            .unwrap();
+        assert_eq!(count.lines().last().map(str::trim), Some("1"), "{count}");
+        drop(db);
+
+        testutil::remove(&repo);
+    }
 }

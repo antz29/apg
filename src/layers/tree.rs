@@ -98,7 +98,8 @@ pub fn ingest_tree(
 /// The deterministic ordering, validation, and record conversion are the same
 /// path [`ingest_tree`] runs: sort by `(layer, node_type, name)`, pairwise
 /// [`check_edge_pairing`], property-aware [`validate_assembled_rules`],
-/// [`validate_code_refs`] against `scanned_code` + `planned`, the per-constraint
+/// [`validate_code_refs`] on every `implemented-by` and `details` target
+/// against `scanned_code` + `planned`, the per-constraint
 /// [`eval_constraint`], then one node record per node plus one edge record per
 /// out-edge (out is canonical).
 pub fn ingest_nodes(
@@ -129,11 +130,12 @@ pub fn ingest_nodes(
     // acyclic, and publishes/subscribes targets are Entity (kind: event).
     validate_assembled_rules(&assembled, &universe)?;
 
-    // 3. `implemented-by` code refs against the scanned graph + planned nodes.
+    // 3. `implemented-by` and `details` code refs against the scanned graph +
+    // planned nodes.
     let refs: Vec<&str> = nodes
         .iter()
         .flat_map(|n| n.out.iter())
-        .filter(|oe| oe.kind == "implemented-by")
+        .filter(|oe| matches!(oe.kind.as_str(), "implemented-by" | "details"))
         .map(|oe| oe.target.as_str())
         .collect();
     validate_code_refs(&refs, scanned_code, planned)?;

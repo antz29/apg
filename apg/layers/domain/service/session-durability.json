@@ -39,6 +39,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.merge-driver-runs-outside-the-session-lock",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.code-target-write-refusal",
+      "properties": {}
     }
   ],
   "in": [
@@ -55,6 +60,11 @@
     {
       "kind": "realises",
       "source": "solution.component.cli-session-durability",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.code-target-write-refusal",
       "properties": {}
     }
   ]

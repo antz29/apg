@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "ingest-tree-doc-names-only-implemented-by",
+  "body": "The `ingest_tree` doc comment still describes `validate_code_refs` as running on every `implemented-by` target only, while `ingest_nodes` now also classifies `details` targets; the comment was left untouched because it lies outside the task's declared `ingest_nodes` operation. Upgrade when a task owns the `ingest_tree` doc comment: state that validation covers both `details` and `implemented-by` targets.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.tree.ingest_tree",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

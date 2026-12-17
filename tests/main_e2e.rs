@@ -8714,6 +8714,210 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A delta scan drops an authored `details` (Note) and `implemented-by`
+    /// (Component) edge whose code target lives only in the reused shared-store
+    /// facts — present in the scan universe (via `reuse_universe`, so
+    /// `ingest_tree` does not refuse with `spec drift`) but absent from the
+    /// delta graph and the previous-scan kind snapshot. The scratch repo's
+    /// Python function is scanned once with the real Python frontend (recording
+    /// its fact unit in the shared store), then the repo is forced through a
+    /// stubbed `pyfrontend` (a language-identical artifact replacing the stub's
+    /// stream with nothing) so the local seed and shared manifest hold the
+    /// untouched `app.py` (unit reusable) while the local database lacks its
+    /// code FQN. The authored edges are added afterwards; the delta scan reuses
+    /// `app.py` from the store, drops both edges in `finalize_delta_graph`,
+    /// reports each drop naming the source node, edge kind and missing target
+    /// FQN on stderr and `apg-frontend.log`, splices the delta (so the dropped
+    /// edges are absent from the resulting database), and succeeds with no
+    /// `spec drift` refusal.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fact store); run via cargo test-e2e"]
+    fn delta_scan_reports_dropped_authored_details_and_implemented_by_edges() {
+        let (base, repo_dir) = winb_scratch(
+            "delta-drop-authored",
+            &[
+                ("app.py", "def target():\n    return 1\n"),
+                ("notes.txt", "v0\n"),
+                (
+                    "apg/layers/implementation/note/scratch-note.json",
+                    "{\n  \"layer\": \"implementation\",\n  \"type\": \"note\",\n  \"name\": \"scratch-note\",\n  \"body\": \"test note\",\n  \"properties\": {},\n  \"out\": [],\n  \"in\": []\n}\n",
+                ),
+                (
+                    "apg/layers/solution/component/scratch-seed.json",
+                    "{\n  \"layer\": \"solution\",\n  \"type\": \"component\",\n  \"name\": \"scratch-seed\",\n  \"body\": \"test component\",\n  \"properties\": {},\n  \"out\": [],\n  \"in\": []\n}\n",
+                ),
+            ],
+        );
+        let home = base.join("home");
+        let _ = winb_run(&repo_dir, &home, &["init", "."]);
+        scratch_commit_all(&repo_dir, "apg init");
+
+        // Scan 1 (real frontends): record `app.py`'s fact unit, carrying the
+        // Python function FQN, in the shared store.
+        let cold = winb_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            cold.status.success(),
+            "cold scan: {}",
+            String::from_utf8_lossy(&cold.stderr)
+        );
+        let target_fqn = db_records(&repo_dir)
+            .into_iter()
+            .find_map(|v| {
+                let t = v.get("type").and_then(|t| t.as_str())?;
+                let path = v.get("path").and_then(|p| p.as_str())?;
+                let fqn = v.get("fqn").and_then(|f| f.as_str())?;
+                (t == "function" && path.ends_with("app.py")).then(|| fqn.to_string())
+            })
+            .expect("the cold scan must carry the Python function FQN");
+
+        // An isolated frontend dir with the SAME language set (so the scan
+        // cache key is unchanged) but a `pyfrontend` stub that emits nothing:
+        // `app.py` stays a reuse candidate from the shared store while its code
+        // never enters this scan's graph.
+        let real_frontends = testutil::apg_bin()
+            .parent()
+            .expect("apg binary parent")
+            .join("frontends");
+        assert!(
+            real_frontends.join("pyfrontend").exists(),
+            "the staged Python frontend must exist at {} — run `cargo build` first",
+            real_frontends.join("pyfrontend").display()
+        );
+        let stub_dir = base.join("frontends-stub");
+        std::fs::create_dir_all(&stub_dir).unwrap();
+        for entry in std::fs::read_dir(&real_frontends).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().to_str() == Some("pyfrontend") {
+                continue;
+            }
+            std::os::unix::fs::symlink(entry.path(), stub_dir.join(entry.file_name())).unwrap();
+        }
+        let py_stub = stub_dir.join("pyfrontend");
+        std::fs::write(&py_stub, "#!/bin/sh\nexit 0\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&py_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let stub_run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&repo_dir)
+                .env("HOME", &home.to_string_lossy())
+                .env("APG_FRONTEND_DIR", &stub_dir.to_string_lossy())
+                .output()
+        };
+
+        // Scan 2 (stub Python, forced): `app.py` is unchanged, so its stored
+        // unit survives in the shared store, and it is a reuse candidate; the
+        // forced full scan never emits its code, so the local seed database
+        // lacks the target FQN entirely.
+        std::fs::write(repo_dir.join("notes.txt"), "v1\n").unwrap();
+        scratch_commit_all(&repo_dir, "non-code change");
+        let seed = stub_run(&["scan", ".", "--force"]);
+        let seed_err = String::from_utf8_lossy(&seed.stderr).into_owned();
+        assert!(seed.status.success(), "seed scan: {seed_err}");
+        assert!(
+            db_query(
+                &repo_dir,
+                &format!("MATCH (n:Function {{fqn: '{target_fqn}'}}) RETURN n.fqn")
+            )
+            .is_empty(),
+            "the seed database must lack the reused-only function FQN: {seed_err}"
+        );
+
+        // Scan 3 (stub Python, delta): the authored `details` and
+        // `implemented-by` edges target the reused-only FQN.
+        std::fs::write(
+            repo_dir.join("apg/layers/implementation/note/scratch-note.json"),
+            format!(
+                "{{\n  \"layer\": \"implementation\",\n  \"type\": \"note\",\n  \"name\": \"scratch-note\",\n  \"body\": \"test note\",\n  \"properties\": {{}},\n  \"out\": [{{\"kind\": \"details\", \"target\": \"{target_fqn}\", \"properties\": {{}}}}],\n  \"in\": []\n}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            repo_dir.join("apg/layers/solution/component/scratch-seed.json"),
+            format!(
+                "{{\n  \"layer\": \"solution\",\n  \"type\": \"component\",\n  \"name\": \"scratch-seed\",\n  \"body\": \"test component\",\n  \"properties\": {{}},\n  \"out\": [{{\"kind\": \"implemented-by\", \"target\": \"{target_fqn}\", \"properties\": {{}}}}],\n  \"in\": []\n}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(repo_dir.join("notes.txt"), "v2\n").unwrap();
+        scratch_commit_all(&repo_dir, "authored edges");
+        let inc = stub_run(&["scan", "."]);
+        let err = String::from_utf8_lossy(&inc.stderr).into_owned();
+        assert!(inc.status.success(), "the delta scan must succeed: {err}");
+        assert!(
+            err.contains("[scan] incremental:"),
+            "the scan must take the delta dispatch: {err}"
+        );
+        assert!(!err.contains("spec drift"), "no false spec drift: {err}");
+        assert!(
+            err.contains("[load] splice:"),
+            "the scan must publish the spliced delta database: {err}"
+        );
+
+        let details_diag = format!(
+            "dropped authored details edge from implementation.note.scratch-note to missing code target {target_fqn}"
+        );
+        let implemented_diag = format!(
+            "dropped authored implemented-by edge from solution.component.scratch-seed to missing code target {target_fqn}"
+        );
+        let trans = repo_dir.join("apg/.trans");
+        let log = std::fs::read_to_string(trans.join("apg-frontend.log"))
+            .expect("the scan writes apg/.trans/apg-frontend.log");
+        for (label, diag) in [
+            ("details", &details_diag),
+            ("implemented-by", &implemented_diag),
+        ] {
+            assert!(
+                err.contains(diag.as_str()),
+                "stderr must report the dropped {label} edge: {err}"
+            );
+            assert!(
+                log.contains(diag.as_str()),
+                "apg-frontend.log must report the dropped {label} edge: {log}"
+            );
+        }
+
+        // The authored nodes landed, but the dropped edges are absent from the
+        // resulting database.
+        assert_eq!(
+            db_query(
+                &repo_dir,
+                "MATCH (n:Note {fqn: 'implementation.note.scratch-note'}) RETURN n.fqn"
+            )
+            .len(),
+            1,
+            "the note node must land in the delta database"
+        );
+        assert_eq!(
+            db_query(
+                &repo_dir,
+                "MATCH (c:Component {fqn: 'solution.component.scratch-seed'}) RETURN c.fqn"
+            )
+            .len(),
+            1,
+            "the component node must land in the delta database"
+        );
+        assert!(
+            db_query(
+                &repo_dir,
+                "MATCH (n:Note {fqn: 'implementation.note.scratch-note'})-[:Details]->(x) RETURN x.fqn",
+            )
+            .is_empty(),
+            "the dropped details edge must not land in the database"
+        );
+        assert!(
+            db_query(
+                &repo_dir,
+                "MATCH (c:Component {fqn: 'solution.component.scratch-seed'})-[:SpecImplementedBy]->(x) RETURN x.fqn",
+            )
+            .is_empty(),
+            "the dropped implemented-by edge must not land in the database"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Cross-worktree cache sharing — the reuse half AND
     /// the exactness half. A cold full scan of a scratch repo records the
     /// reference graph; a SECOND clean near-identical worktree started from the

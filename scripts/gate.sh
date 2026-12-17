@@ -785,6 +785,7 @@ HERMETIC_E2E_EXCLUDES=(
   main_e2e:acceptance_python_incremental_graph_equivalence
   main_e2e:acceptance_python_environment_model_and_external_resolution
   main_e2e:python_language_plumbing_detection_and_availability
+  main_e2e:delta_scan_reports_dropped_authored_details_and_implemented_by_edges
 
   # main_e2e — the pinned-scale acceptance (>50k tracked files, a 60 s
   # one-file-rescan bound): hermetic in language terms, but deliberately the

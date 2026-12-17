@@ -119,6 +119,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.constraints-owner-signs-review-global",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.code-target-write-refusal",
+      "properties": {}
     }
   ],
   "in": [
@@ -150,6 +155,11 @@
     {
       "kind": "realises",
       "source": "solution.component.spec-principles-prompts",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.code-target-write-refusal",
       "properties": {}
     }
   ]

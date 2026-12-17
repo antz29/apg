@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "identity-layer",
-  "body": "The identity layer renders file, language-root and non-ps module identities repo-relative, cobol root scopes as cobol..name, ps keys verbatim as ps.<key>, C# global-namespace types and namespace-less files at csharp, and tool paths absolute.",
+  "body": "The identity layer renders repo-relative identities, cobol/ps roots, C# and namespace-less files at csharp, and absolute tool paths; code-reference tolerance admits a target only when a rooted or unrooted form exists in the scanned universe.",
   "properties": {},
   "out": [
     {

@@ -1,0 +1,36 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "code-target-write-refusal",
+  "body": "The write-surface code-target check classifies every `details` and `implemented-by` target against the scanned and planned code universes, admitting a real or planned FQN and refusing a gone one with a message naming the FQN.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.layers.write.validate_change_over",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.spec-authoring",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.session-durability",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

@@ -1568,6 +1568,76 @@ mod unit {
         );
     }
 
+    /// The language-root tolerance admits an authored target ONLY when its
+    /// rooted or unrooted identity actually exists in the scanned universe: an
+    /// existing form resolves in both directions, while a nonexistent identity
+    /// and a double-rooted identity (which strips only one root) stay Drift —
+    /// prefix handling never manufactures an identity. A planned target stays
+    /// exact-match, with no root tolerance.
+    #[test]
+    fn code_ref_tolerance_requires_existence() {
+        let planned: BTreeSet<String> = BTreeSet::new();
+        let rooted = code_universe(&["rust.apg.main"]);
+        let bare = code_universe(&["apg.main"]);
+
+        // Existing forms resolve in both directions.
+        assert_eq!(
+            classify_code_ref("apg.main", &rooted, &planned),
+            CodeRefStatus::Real
+        );
+        assert_eq!(
+            classify_code_ref("rust.apg.main", &bare, &planned),
+            CodeRefStatus::Real
+        );
+
+        // A nonexistent identity is refused in both directions.
+        assert_eq!(
+            classify_code_ref("apg.gone", &rooted, &planned),
+            CodeRefStatus::Drift
+        );
+        assert_eq!(
+            classify_code_ref("rust.apg.gone", &bare, &planned),
+            CodeRefStatus::Drift
+        );
+
+        // A double-rooted authored FQN strips only one root, so its unrooted
+        // identity (`apg.main`) — not the scanned `rust.apg.main` — would have
+        // to exist: refused.
+        assert_eq!(
+            classify_code_ref("rust.rust.apg.main", &rooted, &planned),
+            CodeRefStatus::Drift
+        );
+        // A non-root prefix does not root a bare scanned identity either.
+        assert_eq!(
+            classify_code_ref("nope.apg.main", &bare, &planned),
+            CodeRefStatus::Drift
+        );
+
+        // An unrooted FQN that itself starts with a root token + dot still
+        // resolves against its `root.`-rooted scanned form.
+        let go_rooted = code_universe(&["go.go.uber.org/zap.Func"]);
+        assert_eq!(
+            classify_code_ref("go.uber.org/zap.Func", &go_rooted, &planned),
+            CodeRefStatus::Real
+        );
+        let agent_rooted = code_universe(&["agent.agent.reviewer"]);
+        assert_eq!(
+            classify_code_ref("agent.reviewer", &agent_rooted, &planned),
+            CodeRefStatus::Real
+        );
+
+        // A planned target is exact-match only: rooted spelling is not tolerated.
+        let planned_own = code_universe(&["apg.planned"]);
+        assert_eq!(
+            classify_code_ref("apg.planned", &bare, &planned_own),
+            CodeRefStatus::Pending
+        );
+        assert_eq!(
+            classify_code_ref("rust.apg.planned", &bare, &planned_own),
+            CodeRefStatus::Drift
+        );
+    }
+
     /// `code_identity` strips exactly ONE leading language root — every root in
     /// `LANGUAGE_ROOTS`, a bare FQN unchanged, and only a real `<root>.`
     /// boundary (so `rusty.main` is never mangled). `LANGUAGE_ROOTS` is the
@@ -1766,6 +1836,46 @@ mod unit {
         assert!(msg.contains("requirements.requirement.c"), "{msg}");
         assert!(msg.contains("contains"), "{msg}");
         assert!(msg.contains("BOTH endpoint files"), "{msg}");
+    }
+
+    /// Every assembled `details` and `implemented-by` code target is
+    /// classified against the scanned and planned code universes: a real or
+    /// planned identity is admitted, while a gone one is refused naming the
+    /// FQN.
+    #[test]
+    fn ingest_nodes_refuses_a_dangling_details_and_implemented_by_target() {
+        let scanned = code_universe(&["apg.layers.validate_edges"]);
+        let planned = code_universe(&["apg.layers.ingest_tree"]);
+
+        // Real `details` target + planned `implemented-by` target -> admitted.
+        let mut note = node("implementation", "note", "n1");
+        note.out
+            .push(out_edge("details", "apg.layers.validate_edges"));
+        let mut component = node("solution", "component", "checkout");
+        component
+            .out
+            .push(out_edge("implemented-by", "apg.layers.ingest_tree"));
+        assert!(ingest_nodes(&[note, component], &scanned, &planned).is_ok());
+
+        // Gone `details` target -> refused, naming the FQN.
+        let mut gone_details = node("implementation", "note", "n1");
+        gone_details
+            .out
+            .push(out_edge("details", "apg.layers.ghost"));
+        let msg = ingest_nodes(&[gone_details], &scanned, &planned)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("apg.layers.ghost"), "{msg}");
+
+        // Gone `implemented-by` target -> refused, naming the FQN.
+        let mut gone_impl = node("solution", "component", "checkout");
+        gone_impl
+            .out
+            .push(out_edge("implemented-by", "apg.layers.ghost"));
+        let msg = ingest_nodes(&[gone_impl], &scanned, &planned)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("apg.layers.ghost"), "{msg}");
     }
 
     /// [`records_for_nodes`] is the **partial-delta record seam**: handed a
@@ -3007,5 +3117,70 @@ mod int {
             )
             .is_ok()
         );
+    }
+
+    /// Every assembled `details` and `implemented-by` code target is
+    /// classified against the scanned and planned code universes: a real or
+    /// planned identity is admitted, while a gone one is refused before
+    /// anything is written, naming the FQN.
+    #[test]
+    fn validate_change_over_classifies_details_and_implemented_by_code_targets() {
+        let scanned = code_universe(&["apg.layers.validate_edges"]);
+        let planned = code_universe(&["apg.layers.ingest_tree"]);
+
+        let mut note = node("implementation", "note", "n1");
+        note.out
+            .push(out_edge("details", "apg.layers.validate_edges"));
+        let mut component = node("solution", "component", "checkout");
+        component
+            .out
+            .push(out_edge("implemented-by", "apg.layers.ingest_tree"));
+
+        // Real `details` target + planned `implemented-by` target -> admitted.
+        assert!(
+            validate_change_over(
+                std::path::Path::new(""),
+                &[],
+                &[note, component],
+                &[],
+                &scanned,
+                &planned,
+            )
+            .is_ok()
+        );
+
+        // Gone `details` target -> refused, naming the FQN.
+        let mut gone_details = node("implementation", "note", "n1");
+        gone_details
+            .out
+            .push(out_edge("details", "apg.layers.ghost"));
+        let msg = validate_change_over(
+            std::path::Path::new(""),
+            &[],
+            &[gone_details],
+            &[],
+            &scanned,
+            &planned,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("apg.layers.ghost"), "{msg}");
+
+        // Gone `implemented-by` target -> refused, naming the FQN.
+        let mut gone_impl = node("solution", "component", "checkout");
+        gone_impl
+            .out
+            .push(out_edge("implemented-by", "apg.layers.ghost"));
+        let msg = validate_change_over(
+            std::path::Path::new(""),
+            &[],
+            &[gone_impl],
+            &[],
+            &scanned,
+            &planned,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("apg.layers.ghost"), "{msg}");
     }
 }

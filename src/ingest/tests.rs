@@ -1736,6 +1736,235 @@ mod unit {
         assert!(!graph.nodes.contains_key(vanished_use_target));
     }
 
+    /// [`finalize_graph`] reports one diagnostic per dropped authored
+    /// `details` or `implemented-by` edge whose code target is absent from the
+    /// graph — naming the source node, the edge kind and the missing target
+    /// FQN — while an edge to a live target produces no diagnostic. The graph
+    /// is built by hand and the finalizer is the one unit under test.
+    #[test]
+    fn finalize_graph_reports_dropped_authored_code_edges() {
+        let note = "implementation.note.explain";
+        let component = "solution.component.checkout";
+        let missing_details_target = "rust.apg.missing_details_fn";
+        let missing_implemented_by_target = "rust.apg.missing_implemented_by_fn";
+        let live_details_target = "rust.apg.live_details_fn";
+        let live_implemented_by_target = "rust.apg.live_implemented_by_fn";
+
+        let mut graph = Graph::default();
+        for (fqn, kind) in [
+            (note, NodeKind::Note),
+            (component, NodeKind::Component),
+            (live_details_target, NodeKind::Function),
+            (live_implemented_by_target, NodeKind::Function),
+        ] {
+            add_node(&mut graph, fqn, kind, None);
+        }
+
+        // A `details` edge to an absent target and one to a live target.
+        graph
+            .details
+            .insert((note.to_string(), missing_details_target.to_string()));
+        graph
+            .details
+            .insert((note.to_string(), live_details_target.to_string()));
+        // An `implemented-by` edge to an absent target and one to a live target.
+        graph.spec_implemented_by.insert((
+            component.to_string(),
+            missing_implemented_by_target.to_string(),
+        ));
+        graph.spec_implemented_by.insert((
+            component.to_string(),
+            live_implemented_by_target.to_string(),
+        ));
+
+        let diagnostics = finalize_graph(&mut graph);
+
+        assert_eq!(
+            diagnostics.len(),
+            2,
+            "expected exactly the two dropped-edge diagnostics, got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.contains(note)
+                && d.contains("details")
+                && d.contains(missing_details_target)),
+            "expected a dropped details diagnostic naming source, kind and target, got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.contains(component)
+                && d.contains("implemented-by")
+                && d.contains(missing_implemented_by_target)),
+            "expected a dropped implemented-by diagnostic naming source, kind and target, got {diagnostics:?}"
+        );
+
+        // Dropped edges are removed; live-target edges survive untouched.
+        assert!(
+            !graph
+                .details
+                .contains(&(note.to_string(), missing_details_target.to_string()))
+        );
+        assert!(
+            graph
+                .details
+                .contains(&(note.to_string(), live_details_target.to_string()))
+        );
+        assert!(!graph.spec_implemented_by.contains(&(
+            component.to_string(),
+            missing_implemented_by_target.to_string()
+        )));
+        assert!(graph.spec_implemented_by.contains(&(
+            component.to_string(),
+            live_implemented_by_target.to_string()
+        )));
+    }
+
+    /// [`finalize_delta_graph`] reports one diagnostic per dropped authored
+    /// `details` or `implemented-by` edge whose code target is absent from the
+    /// delta universe — the delta graph's nodes plus the previous scan's
+    /// `scanned` ∪ `planned` snapshot — naming the source node, the edge kind
+    /// and the missing target FQN, while an edge to a live target (a delta node
+    /// or a seed snapshot target) produces no diagnostic. The same holds with
+    /// no previous-scan snapshot. The graph is built by hand and the finalizer
+    /// is the one unit under test.
+    #[test]
+    fn finalize_delta_graph_reports_dropped_authored_code_edges() {
+        let note = "implementation.note.explain";
+        let component = "solution.component.checkout";
+        let missing_details_target = "rust.apg.missing_delta_details_fn";
+        let missing_implemented_by_target = "rust.apg.missing_delta_implemented_by_fn";
+        let delta_details_target = "rust.apg.delta_details_fn";
+        let delta_implemented_by_target = "rust.apg.delta_implemented_by_fn";
+        let seed_details_target = "rust.apg.seed_details_fn";
+        let seed_implemented_by_target = "rust.apg.seed_implemented_by_fn";
+
+        let mut graph = Graph::default();
+        for (fqn, kind) in [
+            (note, NodeKind::Note),
+            (component, NodeKind::Component),
+            (delta_details_target, NodeKind::Function),
+            (delta_implemented_by_target, NodeKind::Function),
+        ] {
+            add_node(&mut graph, fqn, kind, None);
+        }
+
+        graph
+            .details
+            .insert((note.to_string(), missing_details_target.to_string()));
+        graph
+            .details
+            .insert((note.to_string(), delta_details_target.to_string()));
+        graph
+            .details
+            .insert((note.to_string(), seed_details_target.to_string()));
+        graph.spec_implemented_by.insert((
+            component.to_string(),
+            missing_implemented_by_target.to_string(),
+        ));
+        graph.spec_implemented_by.insert((
+            component.to_string(),
+            delta_implemented_by_target.to_string(),
+        ));
+        graph.spec_implemented_by.insert((
+            component.to_string(),
+            seed_implemented_by_target.to_string(),
+        ));
+
+        let previous = PreviousScan {
+            scanned: [seed_details_target, seed_implemented_by_target]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            planned: Default::default(),
+            kinds: [
+                (seed_details_target, "function"),
+                (seed_implemented_by_target, "function"),
+            ]
+            .into_iter()
+            .map(|(fqn, kind)| (fqn.to_string(), kind.to_string()))
+            .collect(),
+            agents: Vec::new(),
+            content_key: None,
+        };
+
+        let diagnostics = finalize_delta_graph(&mut graph, Some(&previous));
+
+        assert_eq!(
+            diagnostics.len(),
+            2,
+            "expected exactly the two dropped-edge diagnostics, got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.contains(note)
+                && d.contains("details")
+                && d.contains(missing_details_target)),
+            "expected a dropped details diagnostic naming source, kind and target, got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.contains(component)
+                && d.contains("implemented-by")
+                && d.contains(missing_implemented_by_target)),
+            "expected a dropped implemented-by diagnostic naming source, kind and target, got {diagnostics:?}"
+        );
+
+        // Dropped edges are removed; live delta and seed-target edges survive.
+        assert!(
+            !graph
+                .details
+                .contains(&(note.to_string(), missing_details_target.to_string()))
+        );
+        assert!(
+            graph
+                .details
+                .contains(&(note.to_string(), delta_details_target.to_string()))
+        );
+        assert!(
+            graph
+                .details
+                .contains(&(note.to_string(), seed_details_target.to_string()))
+        );
+        assert!(!graph.spec_implemented_by.contains(&(
+            component.to_string(),
+            missing_implemented_by_target.to_string()
+        )));
+        assert!(graph.spec_implemented_by.contains(&(
+            component.to_string(),
+            delta_implemented_by_target.to_string()
+        )));
+        assert!(graph.spec_implemented_by.contains(&(
+            component.to_string(),
+            seed_implemented_by_target.to_string()
+        )));
+
+        // With no previous-scan snapshot only the delta graph's nodes make a
+        // target live, so the seed-only edges drop with the missing one and
+        // each drop is reported.
+        let missing_without_previous = "rust.apg.missing_without_previous_fn";
+        graph
+            .details
+            .insert((note.to_string(), missing_without_previous.to_string()));
+        let diagnostics = finalize_delta_graph(&mut graph, None);
+        assert_eq!(
+            diagnostics.len(),
+            3,
+            "expected the three dropped-edge diagnostics, got {diagnostics:?}"
+        );
+        assert!(
+            diagnostics.iter().any(|d| d.contains(note)
+                && d.contains("details")
+                && d.contains(missing_without_previous)),
+            "expected a dropped details diagnostic naming source, kind and target, got {diagnostics:?}"
+        );
+        assert!(
+            !graph
+                .details
+                .contains(&(note.to_string(), seed_details_target.to_string()))
+        );
+        assert!(!graph.spec_implemented_by.contains(&(
+            component.to_string(),
+            seed_implemented_by_target.to_string()
+        )));
+    }
+
     /// [`scanned_universe`] keeps exactly the real code FQNs it is handed —
     /// one `Module`, `File`, `Struct` and `Function` — and nothing else. The
     /// returned `BTreeSet` is sorted and unique, so building the same node set

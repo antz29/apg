@@ -129,6 +129,16 @@
       "kind": "requires",
       "target": "requirements.requirement.spec-write-requires-the-preceding-tiers-review",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.code-target-write-refusal",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.code-target-tolerance-requires-existence",
+      "properties": {}
     }
   ],
   "in": []
