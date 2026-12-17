@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "migration-agent-commits-reconciled-layers",
+  "body": "The migration-agent template grants `git add *` and `git commit *`, and instructs the agent to rewrite `apg/layers/**`, validate, and commit the reconciled change as one commit on the checkout it worked, leaving no uncommitted diff.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

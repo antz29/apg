@@ -372,7 +372,10 @@ The project builds a single `apg` binary (package `apg`):
   `implementation-phase-reviewer` (review a phase's code against its plan and
   spec), `agent-builder` (scaffold a repo's code-writer agents),
   `migration-agent` (migrate `apg/layers/**` to the running durable-spec
-  model), `researcher` (investigate a research question
+  model — its only write surface — and, after `apg_spec_lint` and a green
+  `apg_scan`, commit the reconciled change as one commit on the checkout it
+  worked with its granted `git add *` and `git commit *` shell commands,
+  leaving no uncommitted diff), `researcher` (investigate a research question
   read-only and return a markdown result under `apg/.scratch/`), and
   `conflict-resolver` (resolve a git merge conflict in the durable spec node
   files under `apg/layers/**`, structurally merging base/ours/theirs into one

@@ -189,6 +189,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.stamp-issuance-is-tool-attributed",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.migration-agent-contract-documented",
+      "properties": {}
     }
   ],
   "in": [

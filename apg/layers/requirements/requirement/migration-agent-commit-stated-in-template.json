@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "migration-agent-commit-stated-in-template",
+  "body": "The migration-agent template's frontmatter description, hard limits and report state that the agent commits the reconciled `apg/layers/**` change on the checkout it worked, leaving no uncommitted diff for the human.",
+  "properties": {
+    "feature": "migration-agent-commit"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.migration-agent-commits-its-reconciled-layers",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-roster",
+      "properties": {}
+    }
+  ]
+}

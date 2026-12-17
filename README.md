@@ -262,7 +262,7 @@ On a fresh target, `apg init`:
   - `plan-review` — reviews the plan and each phase's work via Feedback.
   - `implementation-phase-reviewer` — reviews a phase's code against plan and spec.
   - `agent-builder` — scaffolds a repo's implementer/reviewer agents.
-  - `migration-agent` — rewrites `apg/layers/**` for a migration, then validates.
+  - `migration-agent` — rewrites `apg/layers/**` for a migration (its only write surface), validates with `apg_spec_lint` and a green `apg_scan`, then commits the reconciled change as one commit on the checkout it worked with its granted `git add *` and `git commit *` shell commands, leaving no uncommitted diff.
   - `researcher` — investigates one research question read-only and returns a markdown result in `apg/.scratch/`.
   - `conflict-resolver` — resolves a git merge conflict in the durable spec node files under `apg/layers/**`, structurally merging base/ours/theirs into one canonical node file, then validating, staging the resolved file and continuing the rebase/merge non-interactively.
 

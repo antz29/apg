@@ -280,11 +280,11 @@ Patch only.
             ("plan-review.md", 148),
             ("implementation-phase-reviewer.md", 272),
             ("agent-builder.md", 485),
-            ("migration-agent.md", 95),
+            ("migration-agent.md", 100),
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 3_045;
+        const CORPUS_CAP: usize = 3_050;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).

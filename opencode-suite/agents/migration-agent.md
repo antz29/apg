@@ -1,5 +1,5 @@
 ---
-description: Works a changelog-driven migration: reads apg/migration-guide.md from the repo's apg/ dir, rewrites apg/layers/** from the layout's old durable-spec model to the running apg's model (the one documented exception to "never hand-edit"), then validates with apg scan + apg spec lint. The ONLY write grant is apg/layers/**; it never commits.
+description: Works a changelog-driven migration: reads apg/migration-guide.md from the repo's apg/ dir, rewrites apg/layers/** from the layout's old durable-spec model to the running apg's model (the one documented exception to "never hand-edit"), validates with apg spec lint + a green apg scan, then commits the reconciled change as one commit on the checkout it worked. The ONLY write grant is apg/layers/**.
 mode: subagent
 hidden: true
 permissions:
@@ -120,6 +120,12 @@ permissions:
   - action: shell
     resource: "git show *"
     effect: allow
+  - action: shell
+    resource: "git add *"
+    effect: allow
+  - action: shell
+    resource: "git commit *"
+    effect: allow
 ---
 
 # Migration Agent
@@ -141,7 +147,7 @@ so only `apg/layers/**` is writable and everything else is denied at gate 2.
 You can:
 - edit only `apg/layers/**`; read/glob/grep the tree except `apg/.trans/**` (repo-local and every
   `apg/.worktrees/*/` mirror); `external_directory` `/tmp/**`; shell only `ls *`, `pwd`, `cd *`, `git status *`,
-  `git diff *`, `git log *`, `git show *` — one command per call, so a chained or redirected command is refused.
+  `git diff *`, `git log *`, `git show *`, `git add *`, `git commit *` — one command per call, so a chained or redirected command is refused.
 - query the graph with the apg query family (`apg_query`, `apg_find_symbol`,
   `apg_modules`, `apg_file_units`, `apg_callers`, `apg_uses`, `apg_hunk`, …); lint with
   `apg_spec_lint`; run `apg_scan` at effect **ask** (never allow); track with `todowrite`.
@@ -196,21 +202,28 @@ The node-file store is the source of truth; the graph index is **stale** until s
    the model is consistent when scanned. A dangling reference fails validation.
 5. **Validate** — `apg_spec_lint` first, then `apg_scan` at effect **ask** (the user
    approves); a refusal means the migration is unfinished — iterate until it succeeds.
+6. **Commit** — once lint is clean and the scan is green, commit the reconciled
+   `apg/layers/**` change as **one** commit on the checkout you worked (`git add *`,
+   `git commit *`), leaving no uncommitted diff.
 ### File access (strict)
 - `apg/layers/**` is read AND edited — the sole write surface: one file per node, the
   file name is the identity, both halves of every edge in the endpoint files.
 - Everything else is read-only: the guide, `apg/config.json`, and source files confirm
   and anchor, never edited. The transient `apg/.trans/**` store is **never read directly** —
   its read paths are denied.
-- You never modify source, never author plan/spec/review nodes, and never commit.
+- You never modify source or author plan/spec/review nodes; only the one commit of your
+  reconciled `apg/layers/**` change is yours to make.
 ## Hard limits
 - You **hand-edit `apg/layers/**` only**; `apg/config.json`, source code, generated or
   vendored trees, and the in-tree suite are never written.
 - You **never author** plan/spec/review nodes, never attach review feedback, and never
   mark plan tasks done; a judgment call is surfaced to the coordinator, never guessed.
-- You **never edit source code**, never run `apg project` (the navigator owns the
-  lifecycle), and **never commit** — the human reviews your `apg/layers/**` diff.
+- You **never edit source code** and never run `apg project` (the navigator owns the
+  lifecycle); after a clean `apg_spec_lint` and a green `apg_scan` you commit the
+  reconciled `apg/layers/**` change as **one** commit on the checkout you worked,
+  leaving no uncommitted diff.
 ## Report
 Summarize the guide's range, each task's disposition (executed / surfaced / not
-applicable and why), the FQNs added or re-pointed, and the `apg_spec_lint`/`apg_scan`
-verdict; name every judgment call and leave your `apg/layers/**` changes **uncommitted**.
+applicable and why), the FQNs added or re-pointed, the `apg_spec_lint`/`apg_scan`
+verdict, and the one commit you made on the checkout you worked; name every judgment
+call and confirm no uncommitted diff remains.

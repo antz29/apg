@@ -154,6 +154,17 @@ through `GIT_EDITOR=true git rebase --continue` for a rebase or
 `requirements.constraint.agent-driven-git-never-waits-on-an-editor`: no
 agent-driven rebase or merge blocks on user input.
 
+### The migration-agent's shell surface
+
+The migration-agent — the documented `apg/layers/**` hand-edit exception above —
+grants `git add *` and `git commit *` beside its read-only inspection commands
+(`git status *`, `git diff *`, `git log *`, `git show *`). Its only write
+surface stays `apg/layers/**`: it never edits source, config, agent
+definitions, or plan/spec/review nodes. After reconciling `apg/layers/**` and
+validating with `apg_spec_lint` and a green `apg_scan` (at effect `ask`, never
+`allow`), it commits the reconciled change as one commit on the checkout it
+worked, leaving no uncommitted diff.
+
 ## The scratch markdown grant
 
 An agent's `edit` grant is what admits `edit`, `write`, and `patch` — `edit` is
