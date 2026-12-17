@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "prompt-body-cap-repin-same-change-set",
+  "body": "A template-growth edit re-pins that template's line cap and the corpus cap in the same change-set, and the deterministic prompt test stays green.",
+  "properties": {
+    "feature": "agent-prose-omits-operational-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-roster",
+      "properties": {}
+    }
+  ]
+}

@@ -719,6 +719,16 @@
       "kind": "requires",
       "target": "requirements.requirement.completing-stamp-persists-the-completion-latch",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-feedback-owner-from-the-grant-glob",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-quick-verify-commands",
+      "properties": {}
     }
   ],
   "in": []

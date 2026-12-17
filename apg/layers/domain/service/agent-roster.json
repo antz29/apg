@@ -124,6 +124,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.agent-read-only-suite-uniform",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.prompt-body-cap-rule-in-editor-prose",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.prompt-body-cap-repin-same-change-set",
+      "properties": {}
     }
   ],
   "in": [

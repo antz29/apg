@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "prompt-body-cap-rule-in-editor-prose",
+  "body": "The shipped agent-builder template and the generated implementer prompt state the template body-cap rule: a body is counted below the frontmatter close, each template has a line cap, and a prompt test pins the per-template and corpus caps.",
+  "properties": {
+    "feature": "agent-prose-omits-operational-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-roster",
+      "properties": {}
+    }
+  ]
+}

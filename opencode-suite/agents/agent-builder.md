@@ -438,6 +438,11 @@ durable node/edge mutation refuses outside a project worktree.
   per `solution.constraint.prompt-grants-cover-invoked-suite-tools` (a delegated tool stays ungranted), so no `apg_plan_cancel`; the repo's own `.opencode/agents/**` are out-of-band consumer artifacts regenerated after a release.
 - **Gate ownership.** Name the gate-owning implementer and state the rule in its body: it runs the repo gate
   and marks a gate task done only on an observed green run; a red gate means the phase is not done.
+- **Prompt body-cap rule in every generated implementer body.** Every generated implementer body states it: a prompt's
+  body is counted in lines below the frontmatter close; each prompt has a line cap and the prompt corpus has a cap,
+  both pinned by the repo's prompt test (in this repository, the test guarding the distributed agent templates —
+  the same pin an agent-builder regeneration on main updates); and an edit that grows a prompt re-pins that
+  prompt's line cap and the corpus cap in the same change-set.
 - **`apg_review`** is read-only: the implementer never actions Feedback — when it addresses an item it returns a
   claim (fixed/wont-fix) to the coordinator, who performs the shallow claim-vs-change check and then actions it.
 - **git: `add` + `commit` only** — no `push`/`tag` grant (absent verbs are denied by deny-by-default); git runs

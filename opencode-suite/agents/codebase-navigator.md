@@ -640,8 +640,9 @@ resolved file, and continues the rebase or merge non-interactively — the resol
   1. **Dispatch the one task** — its `assigned-to` Agent first runs `apg_plan_start` on its
      task (planned→started), then works, runs its done-gates, **commits** and returns; it does
      not mark done after committing (the commit makes the recorded HEAD lag).
-  2. **Quick verify** (not a review): the commit touched the expected path(s)/FQN(s), the tree
-     is clean, and the target resolves — or is still pending for a `creates`.
+  2. **Quick verify** (not a review): run `git diff HEAD~1 HEAD --stat` to confirm the commit
+     touched the expected path(s)/FQN(s) and `git status --short` for a clean tree; the target
+     resolves — or is still pending for a `creates`.
   3. **Scan** the worktree so the recorded HEAD catches up to the commit.
   4. **Resume that same session, only to mark done** (`apg_plan_done`) after the rescan, then
      end it. This is the **only** permitted resume — the bounded same-dispatch hand-back above,
@@ -707,8 +708,10 @@ carries that material, so this protocol adds **no second handover template**.
 ### Feedback routing (coordinator-mediated)
 You are the **coordinator**: every `Feedback` item belongs to the writer whose artifact it
 targets — a spec node → the tier writer that owns its layer; a plan/phase/task → `plan-writer`; a code artifact → the
-implementer that owns the target's path. Route each item one at a time, each a fresh, isolated
-dispatch (no `subagent_id`); a re-dispatch is a new dispatch, never a resume:
+implementer that owns the target's path, read from the declaring agent's `.opencode/agents/<name>.md`
+declared edit grant whose `apg/.worktrees/*/<path>` glob covers the target path. Route each item
+one at a time, each a fresh, isolated dispatch (no `subagent_id`); a re-dispatch is a new
+dispatch, never a resume:
 1. **Dispatch one item** — a single **open** `Feedback` (from `apg_review`) to its owning
    writer; never batch, never misroute.
 2. **Receive the writer's claim** — the single **ACTIONED/WONT-FIX claim** (the `--fix` made or

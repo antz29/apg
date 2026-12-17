@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "navigator-feedback-ownership-from-edit-grant",
+  "body": "The navigator's Feedback routing reads ownership from the declaring agent's `.opencode/agents/<name>.md` edit-grant `apg/.worktrees/*/<path>` glob covering the target path, with no repository-specific roster.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

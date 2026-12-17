@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "codebase-navigator-prompt",
-  "body": "The navigator prompt carries the per-task cadence with implementer dispatch, the task-boundary context-budget check and handover, the git grant set, research triage and re-dispatch, and markdown-only scratch write.",
+  "body": "The navigator prompt carries the per-task cadence and git-granted quick-verify commands, the context-budget check and handover, Feedback ownership from the agent's edit grant, research triage and re-dispatch, and markdown-only scratch write.",
   "properties": {},
   "out": [
     {

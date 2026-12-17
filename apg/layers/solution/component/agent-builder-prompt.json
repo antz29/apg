@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "agent-builder-prompt",
-  "body": "The distributed agent-builder template: it scaffolds a repository's code-writer agents and grant guidance with both filesystem gates, maintains the agent-to-model map and agent guide, and reserves push and tag for the optional release-agent.",
+  "body": "The distributed agent-builder template scaffolds a repository's code-writer agents with both-gate grants, states the body-cap rule re-pinning per-template and corpus caps on growth, and reserves push and tag for the optional release-agent.",
   "properties": {},
   "out": [
     {

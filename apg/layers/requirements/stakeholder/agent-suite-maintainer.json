@@ -214,6 +214,16 @@
       "kind": "requires",
       "target": "requirements.requirement.agent-read-only-suite-uniform",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.prompt-body-cap-rule-in-editor-prose",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.prompt-body-cap-repin-same-change-set",
+      "properties": {}
     }
   ],
   "in": []

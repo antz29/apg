@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "prompt-shell-commands-inside-declared-grant",
+  "body": "Every shell command a distributed agent template instructs the agent to run lies within that template's declared shell grant, the navigator's quick-verify checks inside its existing `git` grant included.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

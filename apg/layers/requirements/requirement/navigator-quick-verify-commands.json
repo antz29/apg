@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-quick-verify-commands",
+  "body": "The navigator's Implementation flow quick-verify step names `git diff HEAD~1 HEAD --stat` and `git status --short` as its checks, each inside the navigator's existing `git` shell grant.",
+  "properties": {
+    "feature": "agent-prose-omits-operational-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

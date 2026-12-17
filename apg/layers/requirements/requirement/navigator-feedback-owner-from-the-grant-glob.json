@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-feedback-owner-from-the-grant-glob",
+  "body": "The navigator's Feedback routing reads ownership from the agent's `.opencode/agents/<name>.md` declared edit grant: the worktree-rooted `apg/.worktrees/*/<path>` glob covering the target path, with no repository-specific roster.",
+  "properties": {
+    "feature": "agent-prose-omits-operational-facts"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

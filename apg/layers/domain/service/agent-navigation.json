@@ -89,6 +89,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.navigator-rebase-continue-is-non-interactive",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-feedback-owner-from-the-grant-glob",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-quick-verify-commands",
+      "properties": {}
     }
   ],
   "in": [
