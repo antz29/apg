@@ -8,14 +8,14 @@ class ApgBicep < Formula
   desc "Bicep scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.38.0",
-      revision: "b8d7d325e1779e2c0415800ec838d2b800cbab0c"
+      tag:      "v0.38.1",
+      revision: "aa6e7579482d5551e572bad79b085a147b96e77d"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.38.0"
-    rebuild 13
+    root_url "https://github.com/antz29/apg/releases/download/v0.38.1"
+    rebuild 14
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "ec1ec4501831014b80b6f8820702bafd881e8402a5b8628310c33a444ab683d8"
   end
 
