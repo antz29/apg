@@ -387,6 +387,16 @@
       "kind": "is-role",
       "source": "solution.component.code-target-drop-diagnostic",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.release-migration-section",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.release-migration-guard",
+      "properties": {}
     }
   ]
 }

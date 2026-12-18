@@ -1,0 +1,31 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "release-migration-section",
+  "body": "The v0.38.2 CHANGELOG entry's `### Migration` subsection names the `details` and `implemented-by` code-ref reconciliation and the `apg spec lint` then `apg scan` validation for a layout at v0.38.0 or v0.38.1.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "realises",
+      "target": "domain.service.release-migration-section",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "CHANGELOG.md",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

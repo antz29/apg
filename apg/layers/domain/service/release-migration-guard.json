@@ -1,0 +1,31 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "release-migration-guard",
+  "body": "The capability that fails the release gate when a release changing the durable-spec validation contract omits its `### Migration` subsection from its CHANGELOG entry.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.changelog-migration-section",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.durable-spec-contract-change-migration-guard",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-migration",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.release-migration-guard",
+      "properties": {}
+    }
+  ]
+}

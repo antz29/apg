@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "changelog-migration-section",
+  "body": "The `### Migration` subsection of a release's CHANGELOG entry: the ordered tasks a layout performs to move from the previous durable-spec model to the release's, sliced into `apg/migration-guide.md`.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.migration-task-list",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-migration",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.release-migration-section",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.release-migration-guard",
+      "properties": {}
+    }
+  ]
+}

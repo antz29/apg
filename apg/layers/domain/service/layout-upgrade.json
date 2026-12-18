@@ -44,6 +44,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.upgrade-is-the-documented-release-follow-up",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.upgrade-slices-the-0-38-2-migration-guide",
+      "properties": {}
     }
   ],
   "in": [

@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "release-migration-section-for-durable-spec-contract-change",
+  "body": "A release that changes the durable-spec validation contract carries a `### Migration` subsection in its CHANGELOG entry naming that change's reconciliation tasks, and a release guard fails the release gate without it.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

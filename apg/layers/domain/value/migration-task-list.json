@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "migration-task-list",
+  "body": "The bullet list of reconciliation and validation tasks the `### Migration` subsection carries, the migration-agent's work list.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.changelog-migration-section",
+      "properties": {}
+    }
+  ]
+}

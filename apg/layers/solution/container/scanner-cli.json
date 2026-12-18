@@ -431,6 +431,16 @@
       "kind": "contains",
       "target": "solution.component.code-target-drop-diagnostic",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.release-migration-guard",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.release-migration-section",
+      "properties": {}
     }
   ],
   "in": [

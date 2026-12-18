@@ -1,0 +1,27 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "release-migration",
+  "body": "The release-migration subdomain: the `### Migration` subsection a release whose durable-spec validation contract changes carries in its CHANGELOG entry, the release guard that requires it, and the tasks it names.",
+  "properties": {
+    "attribute": "supporting"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.service.release-migration-guard",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.release-migration-section",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.changelog-migration-section",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "migration-section-names-code-ref-reconciliation",
+  "body": "The migration section names finding and reconciling every `details` and `implemented-by` target in `apg/layers` that resolves to no node in the scanned graph — deleting notes and edges whose target is absent and re-pointing renamed code FQNs.",
+  "properties": {
+    "feature": "release-migration-section"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.migration-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-migration-section",
+      "properties": {}
+    }
+  ]
+}

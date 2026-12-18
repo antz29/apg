@@ -14,6 +14,16 @@
       "kind": "requires",
       "target": "requirements.requirement.migration-agent-commits-its-reconciled-layers",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.migration-section-names-validation-steps",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.migration-section-names-code-ref-reconciliation",
+      "properties": {}
     }
   ],
   "in": []

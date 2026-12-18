@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "v0-38-2-changelog-migration-section",
+  "body": "The `## v0.38.2` CHANGELOG entry carries a `### Migration` subsection covering the v0.38.1 `details`-edge validation change and naming the durable-spec reconciliation tasks for a layout at v0.38.0 or v0.38.1.",
+  "properties": {
+    "feature": "release-migration-section"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-migration-section",
+      "properties": {}
+    }
+  ]
+}

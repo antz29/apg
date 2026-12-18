@@ -133,6 +133,31 @@ Patch only.
     }
 
     #[test]
+    fn the_shipped_changelog_slices_the_0_38_2_migration() {
+        for old in ["0.38.0", "0.38.1"] {
+            let guide = render_migration_guide(CHANGELOG, Some(old), "0.38.2");
+            assert!(guide.contains("## Migration:"), "{old}: {guide}");
+            assert!(guide.contains("### v0.38.2"), "{old}: {guide}");
+            assert!(
+                !guide.contains("No migration required"),
+                "{old}: a layout at {old} has migration work: {guide}"
+            );
+            for needle in ["details", "implemented-by", "apg spec lint", "apg scan"] {
+                assert!(
+                    guide.contains(needle),
+                    "{old}: the shipped 0.38.2 migration: {needle}"
+                );
+            }
+            let (_, count) = render_migration_guide_with_count(CHANGELOG, Some(old), "0.38.2");
+            assert_eq!(
+                upgrade_advice(true, count),
+                vec!["advice: agent-builder", "advice: migration-agent"],
+                "{old}: a sliced migration advises both follow-up agents"
+            );
+        }
+    }
+
+    #[test]
     fn the_shipped_changelog_is_a_no_op_for_the_current_binary() {
         // A fresh init (no prior version) never needs a migration, whatever
         // the binary version is.

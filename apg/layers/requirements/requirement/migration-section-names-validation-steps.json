@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "migration-section-names-validation-steps",
+  "body": "The migration section names running `apg spec lint` and then `apg scan` as the validation a reconciled `apg/layers` layout passes.",
+  "properties": {
+    "feature": "release-migration-section"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.migration-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-migration-section",
+      "properties": {}
+    }
+  ]
+}

@@ -14,7 +14,7 @@ use std::process::Command;
 /// the `[package] version` line on every release: the assertions below fail
 /// on any drift (manifest/lockfile/compiled constant ahead of or behind the
 /// advertised release), so a bump commit cannot silently skip it.
-const RELEASE_VERSION: &str = "0.38.1";
+const RELEASE_VERSION: &str = "0.38.2";
 
 /// The `version = "..."` declared directly under a Cargo.toml `[package]`
 /// header.
@@ -4781,52 +4781,19 @@ mod e2e {
 
     /// `apg upgrade` emits stable machine-readable follow-up advice on stdout
     /// beside its human summary: every version crossing advises `agent-builder`
-    /// (the distributed agents must be regenerated), and `migration-agent` only
-    /// when the traversed `(old layout version, binary version]` range actually
-    /// sliced at least one `### Migration` section into `apg/migration-guide.md`.
-    /// A same-version re-run is a no-op and emits no advice line at all.
+    /// (the distributed agents must be regenerated) and `migration-agent` when
+    /// the traversed `(old layout version, binary version]` range slices at
+    /// least one `### Migration` section into `apg/migration-guide.md`. The
+    /// embedded changelog carries the `### Migration` subsection for the v0.38.2
+    /// release, so each strictly-older boundary layout — `0.38.0` and `0.38.1` —
+    /// slices it and advises both agents. A same-version re-run is a no-op and
+    /// emits no advice line at all.
     ///
-    /// The guide is sliced from the **binary-embedded** CHANGELOG, so the two
-    /// crossing phases probe it for two strictly-older boundary layouts — one
-    /// whose range is migration-free, one whose range carries a migration
-    /// section — rather than hard-coding a version that a changelog edit could
-    /// invalidate. The spawned binary is the real `apg`.
+    /// The guide is sliced from the **binary-embedded** CHANGELOG. The spawned
+    /// binary is the real `apg`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/isolated HOME/spawned apg/git/fs writes); run via cargo test-e2e"]
     fn upgrade_advises_agent_builder_on_a_crossing_and_migration_agent_only_when_sliced() {
-        let version = env!("CARGO_PKG_VERSION");
-        // Two strictly-older boundary layouts from the embedded changelog: one
-        // whose `(old, binary]` range carries no `### Migration` section, one
-        // whose range carries at least one.
-        let (migration_free, with_migration) = {
-            let (major, minor) = {
-                let mut parts = version.split('.').map(|p| p.parse::<u64>().unwrap());
-                (parts.next().unwrap(), parts.next().unwrap())
-            };
-            let mut no_mig: Option<String> = None;
-            let mut with_mig: Option<String> = None;
-            for m in (0..minor).rev() {
-                let old = format!("{major}.{m}.0");
-                let guide = apg::install::render_migration_guide(
-                    apg::install::CHANGELOG,
-                    Some(old.as_str()),
-                    version,
-                );
-                if guide.contains("No migration required") {
-                    no_mig.get_or_insert(old);
-                } else {
-                    with_mig.get_or_insert(old);
-                }
-                if no_mig.is_some() && with_mig.is_some() {
-                    break;
-                }
-            }
-            (
-                no_mig.expect("the embedded changelog has a migration-free older range"),
-                with_mig.expect("the embedded changelog has a range carrying a Migration section"),
-            )
-        };
-
         let base = std::env::temp_dir().join(format!("apg-upgrade-advice-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let repo_dir = base.join("repo");
@@ -4859,64 +4826,35 @@ mod e2e {
         };
         let apg_dir = repo_dir.join(specs::LAYOUT);
 
-        // A fresh init at the binary version, then a rewrite to the
-        // migration-free older boundary and a commit: a clean, provably-old tree.
+        // A fresh init at the binary version, then each strictly-older boundary
+        // layout is rewritten into `apg/config.json` and committed.
         let (ok, stdout, stderr) = run(&["init", "."]);
         assert!(ok, "a fresh `apg init` must succeed: {stdout}{stderr}");
-        apg::version_gate::ensure_config_version(&apg_dir, &migration_free).unwrap();
-        scratch_commit_all(
-            &repo_dir,
-            &format!("layout at migration-free v{migration_free}"),
-        );
 
-        // Phase 1: the crossing's range carries no Migration section, so only
-        // the agent-builder is advised and the guide records no migration work.
-        let (ok, stdout, stderr) = run(&["upgrade", "."]);
-        assert!(
-            ok,
-            "`apg upgrade` must advance the migration-free older layout: {stdout}{stderr}"
-        );
-        assert_eq!(
-            advice(&stdout),
-            vec!["agent-builder".to_string()],
-            "a migration-free crossing advises the agent-builder alone; got:\n{stdout}"
-        );
-        let guide = std::fs::read_to_string(apg_dir.join(MIGRATION_GUIDE)).unwrap();
-        assert!(
-            guide.contains("No migration required"),
-            "the migration-free range writes a no-migration guide; got:\n{guide}"
-        );
-        assert!(
-            !guide.contains("## Migration:"),
-            "no migration section is sliced into the guide; got:\n{guide}"
-        );
+        for old in ["0.38.0", "0.38.1"] {
+            apg::version_gate::ensure_config_version(&apg_dir, old).unwrap();
+            scratch_commit_all(&repo_dir, &format!("layout at v{old}"));
 
-        // Phase 2: rewrite to the older boundary whose range carries a Migration
-        // section and commit, then cross again.
-        apg::version_gate::ensure_config_version(&apg_dir, &with_migration).unwrap();
-        scratch_commit_all(
-            &repo_dir,
-            &format!("layout at migration-carrying v{with_migration}"),
-        );
-        let (ok, stdout, stderr) = run(&["upgrade", "."]);
-        assert!(
-            ok,
-            "`apg upgrade` must advance the migration-carrying older layout: {stdout}{stderr}"
-        );
-        assert_eq!(
-            advice(&stdout),
-            vec!["agent-builder".to_string(), "migration-agent".to_string()],
-            "a crossing that slices a Migration section advises the migration-agent too; got:\n{stdout}"
-        );
-        let guide = std::fs::read_to_string(apg_dir.join(MIGRATION_GUIDE)).unwrap();
-        assert!(
-            guide.contains("## Migration:"),
-            "the sliced section lands in apg/migration-guide.md; got:\n{guide}"
-        );
-        assert!(
-            !guide.contains("No migration required"),
-            "the guide lists migration work, not a no-migration note; got:\n{guide}"
-        );
+            let (ok, stdout, stderr) = run(&["upgrade", "."]);
+            assert!(
+                ok,
+                "`apg upgrade` must advance the v{old} layout: {stdout}{stderr}"
+            );
+            assert_eq!(
+                advice(&stdout),
+                vec!["agent-builder".to_string(), "migration-agent".to_string()],
+                "a crossing that slices a Migration section advises the migration-agent too; got:\n{stdout}"
+            );
+            let guide = std::fs::read_to_string(apg_dir.join(MIGRATION_GUIDE)).unwrap();
+            assert!(
+                guide.contains("### v0.38.2"),
+                "the v0.38.2 section lands in apg/migration-guide.md; got:\n{guide}"
+            );
+            assert!(
+                !guide.contains("No migration required"),
+                "the guide lists migration work, not a no-migration note; got:\n{guide}"
+            );
+        }
 
         // A same-version re-run is a clean no-op and emits no advice lines.
         let (ok, stdout, stderr) = run(&["upgrade", "."]);
@@ -6343,6 +6281,94 @@ mod e2e {
                 "README must not carry the stale release pin {stale}"
             );
         }
+    }
+
+    /// A release whose diff since the previous release tag changes the
+    /// durable-spec validation contract must carry a `### Migration`
+    /// subsection in its `CHANGELOG.md` entry: the `details`/`implemented-by`
+    /// code-ref reconciliation the change needs is a layout migration, and
+    /// `apg upgrade` only slices it when the entry carries it. An empty diff
+    /// is exempt (the parse itself still has to succeed).
+    #[test]
+    #[ignore = "e2e tier: real I/O (repo files + git diff); run via cargo test-e2e"]
+    fn changelog_carries_a_migration_section_when_the_durable_spec_contract_changes() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let changelog = std::fs::read_to_string(format!("{root}/CHANGELOG.md")).unwrap();
+        let version_of = |line: &str| -> Option<String> {
+            let rest = line.trim().strip_prefix("## v")?;
+            let parts: Vec<&str> = rest.split('.').collect();
+            if parts.len() == 3
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            {
+                Some(rest.to_string())
+            } else {
+                None
+            }
+        };
+        let lines: Vec<&str> = changelog.lines().collect();
+        let (v_idx, v_version) = lines
+            .iter()
+            .enumerate()
+            .find_map(|(i, l)| version_of(l).map(|v| (i, v)))
+            .expect("CHANGELOG.md must carry a newest `## vX.Y.Z` entry heading");
+        let (_, p_version) = lines
+            .iter()
+            .enumerate()
+            .skip(v_idx + 1)
+            .find_map(|(i, l)| version_of(l).map(|v| (i, v)))
+            .expect(
+                "CHANGELOG.md must carry a previous `## vX.Y.Z` heading after the newest entry",
+            );
+        let entry_end = lines
+            .iter()
+            .enumerate()
+            .skip(v_idx + 1)
+            .find(|(_, l)| l.starts_with("## "))
+            .map(|(i, _)| i)
+            .unwrap_or(lines.len());
+        let has_migration = lines[v_idx + 1..entry_end]
+            .iter()
+            .any(|l| l.trim() == "### Migration");
+
+        let base_tag = format!("v{p_version}");
+        let range = format!("{base_tag}..HEAD");
+        let out = Command::new("git")
+            .current_dir(root)
+            .args([
+                "diff",
+                "--name-only",
+                range.as_str(),
+                "--",
+                "src/layers/code_refs.rs",
+                "src/layers/catalog.rs",
+                "src/layers/validate.rs",
+                "src/layers/write.rs",
+                "src/layers/tree.rs",
+                "src/spec_lint.rs",
+            ])
+            .output()
+            .expect("git diff must run at the repo root");
+        assert!(
+            out.status.success(),
+            "git diff against the previous release tag `{base_tag}` failed (a missing tag fails closed): {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let changed: Vec<&str> = std::str::from_utf8(&out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        assert!(
+            has_migration,
+            "CHANGELOG.md entry `## v{v_version}` must carry a `### Migration` subsection because this release changed the durable-spec validation contract: {}",
+            changed.join(", ")
+        );
     }
 
     /// The relocated test layout must classify as `test` while production

@@ -1157,9 +1157,13 @@ Forward release (the `scripts/release.sh <version>` helper automates steps 4–5
    highest version (newest-first), summarizing the release. Review
    `apg/.scratch/defects.md` first: the entry must carry a **Known limitations
    (accepted)** section listing the tracker's `Accepted` items and their
-   reasons, and no release is cut while an `Open` item is unaccounted for. Add
-   a `### Migration` subsection only when the release changes the durable-spec
-   model (`apg upgrade` slices those sections into `apg/migration-guide.md`).
+   reasons, and no release is cut while an `Open` item is unaccounted for. A
+   release that changes the durable-spec model or its validation contract
+   carries a `### Migration` subsection in its `CHANGELOG.md` entry naming the
+   code-ref reconciliation and validation steps (reconciling `details` and
+   `implemented-by` code references in `apg/layers`, then validating with
+   `apg spec lint` and `apg scan`); `apg upgrade` slices those sections into
+   `apg/migration-guide.md`.
    Once the new binary is installed, run `apg upgrade` on the main checkout: it
    advances the repo's own `apg/config.json` layout `version` so it shares the
    binary's major.minor (the version gate blocks otherwise), re-installs the

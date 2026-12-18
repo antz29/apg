@@ -3,11 +3,66 @@
 All notable changes to apg are recorded here, newest version first. Versions are
 `X.Y.Z`.
 
-A release that changes the durable-spec model adds an **`### Migration`**
-subsection to its version: a bullet list of the tasks a layout must perform to
-move from the previous model to the new one. `apg init` slices those sections for
-the `(old layout version, running binary version]` range and writes them into the
+A release that changes the durable-spec model or its validation contract adds an
+**`### Migration`** subsection to its version: a bullet list of the tasks a
+layout must perform to move to the new state, naming its code-ref reconciliation
+and validation steps (reconciling `details` and `implemented-by` code references
+in `apg/layers`, then validating with `apg spec lint` and `apg scan`).
+`apg upgrade` slices those sections for the
+`(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
+
+## v0.38.2
+
+Patch release: the `### Migration` subsection the v0.38.1 `details`-edge
+validation-contract change requires, a release guard that fails the release gate
+when a validation-contract change omits it, the matching rule-wording updates,
+the migration-agent's self-committing contract, and the `0.38.2` version bump.
+
+- **Release migration section (`release-omits-migration-section-for-details-validation`).**
+  The `## v0.38.2` entry carries a `### Migration` subsection covering the
+  v0.38.1 `details`-edge validation change: it names finding and reconciling
+  every `details` and `implemented-by` target in `apg/layers` that resolves to
+  no node in the scanned graph — deleting notes and edges whose target is
+  absent and re-pointing renamed code FQNs — and the `apg spec lint` then
+  `apg scan` validation for a layout at v0.38.0 or v0.38.1. `apg upgrade` from
+  either layout slices it into `apg/migration-guide.md` and prints
+  `advice: migration-agent`.
+- **Release migration guard.** A new e2e test in `tests/main_e2e.rs` fails the
+  release gate when the diff since the previous release tag touches the
+  durable-spec validation contract (`src/layers/code_refs.rs`, `catalog.rs`,
+  `validate.rs`, `write.rs`, `tree.rs` and `src/spec_lint.rs`) and the newest
+  CHANGELOG entry carries no `### Migration` subsection.
+- **Rule wording.** The CHANGELOG header migration rule and AGENTS.md release
+  step 2 now require a `### Migration` subsection for a release that changes
+  the durable-spec model **or its validation contract**, naming the code-ref
+  reconciliation and validation steps.
+- **Migration-agent self-commit (`migration-agent-leaves-its-layers-fix-uncommitted`).**
+  The migration-agent template, the permission guide, README and AGENTS.md
+  state that the agent rewrites `apg/layers/**`, validates with `apg_spec_lint`
+  and a green `apg_scan`, and commits the reconciled change itself as one
+  commit, leaving no uncommitted diff; the template's shell grant admits
+  `git add *` and `git commit *`.
+- **Coverage.** A unit test pins the shipped CHANGELOG's v0.38.2 slicing for
+  layouts at v0.38.0 and v0.38.1, and the upgrade-advice e2e asserts the
+  `advice: agent-builder` then `advice: migration-agent` output for both.
+- **Version.** `Cargo.toml`, `Cargo.lock` and the `RELEASE_VERSION` const move to
+  `0.38.2`; the README pins stay on the `0.38.x` line.
+
+**Known limitations (accepted).** `apg/.scratch/defects.md` is absent on this
+checkout (an absent tracker means no open item); no accepted item is recorded.
+
+### Migration
+
+- **Reconcile `details` and `implemented-by` code references (a layout at
+  v0.38.0 or v0.38.1).** The v0.38.1 `details`-edge validation change checks
+  `details` and `implemented-by` targets against the scanned graph. In
+  `apg/layers`, find every `details` and `implemented-by` target that resolves
+  to no node in the scanned graph and reconcile it: delete notes and edges
+  whose target is absent, and re-point renamed code FQNs to their current
+  identities.
+- **Validate the reconciled layout.** Run `apg spec lint`, then `apg scan`, on
+  the reconciled `apg/layers` layout.
 
 ## v0.38.1
 

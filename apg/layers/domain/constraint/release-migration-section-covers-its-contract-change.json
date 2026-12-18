@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "release-migration-section-covers-its-contract-change",
+  "body": "A release whose durable-spec validation contract changes carries a `### Migration` subsection naming its code-ref reconciliation and validation steps, and the release gate fails without it.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

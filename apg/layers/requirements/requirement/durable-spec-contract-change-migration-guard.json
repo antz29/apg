@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "durable-spec-contract-change-migration-guard",
+  "body": "The repository's release guard — a test or check — requires a release whose durable-spec validation contract changes to carry its `### Migration` subsection in the CHANGELOG entry, and fails the release gate otherwise.",
+  "properties": {
+    "feature": "release-migration-section"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.apg-upgrader",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-migration-guard",
+      "properties": {}
+    }
+  ]
+}

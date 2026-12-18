@@ -1,0 +1,41 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "release-migration-section",
+  "body": "The capability that a release whose durable-spec validation contract changes states its `### Migration` subsection in the CHANGELOG entry, naming the code-ref reconciliation and validation tasks.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.migration-section-names-code-ref-reconciliation",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.changelog-migration-section",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.v0-38-2-changelog-migration-section",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.migration-section-names-validation-steps",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-migration",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.release-migration-section",
+      "properties": {}
+    }
+  ]
+}
