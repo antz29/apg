@@ -1,0 +1,11 @@
+{"seq":1,"kind":"stamp-issued","sha":"28ebeb7c92351de6447afcb957b44737e8aa9aee30bb6b016bb1dc2a0259eeb1","name":"review:global","signer":"agent.constraints-reviewer"}
+{"seq":2,"kind":"stamp-issued","sha":"e621f3af259dfd89f4e5fd68be4f985795878415111598435807a6101b43a5b6","name":"lint:requirements","signer":"agent.requirements-reviewer"}
+{"seq":3,"kind":"stamp-issued","sha":"e621f3af259dfd89f4e5fd68be4f985795878415111598435807a6101b43a5b6","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":4,"kind":"stamp-issued","sha":"4dc130baa9eba967b212df4b683c19919c5598214e3f3f87d9f3cd81a2ab23dd","name":"lint:domain","signer":"agent.domain-reviewer"}
+{"seq":5,"kind":"stamp-issued","sha":"4dc130baa9eba967b212df4b683c19919c5598214e3f3f87d9f3cd81a2ab23dd","name":"review:domain","signer":"agent.domain-reviewer"}
+{"seq":6,"kind":"stamp-issued","sha":"791ed20123ae6bd0ad5212689873f618f8aa1556e490adaadbbf3dabb98b48da","name":"lint:solution","signer":"agent.solution-reviewer"}
+{"seq":7,"kind":"stamp-issued","sha":"791ed20123ae6bd0ad5212689873f618f8aa1556e490adaadbbf3dabb98b48da","name":"review:solution","signer":"agent.solution-reviewer"}
+{"seq":8,"kind":"stamp-issued","sha":"2afd374039c2b9dbef7cf1501ca34620be739282cfc9fd3059a2425ed869f319","name":"review:plan-skeleton","signer":"agent.plan-review"}
+{"seq":9,"kind":"stamp-issued","sha":"cdb849b740730d7b40fa1b9f33aa3b4916bb564fb5db02d80eb645387d65542d","name":"review:plan-phase-1","signer":"agent.plan-review"}
+{"seq":10,"kind":"stamp-issued","sha":"1be4b77a19f33546285d91d5b35f89bdc22d8f1b9d44e7c1842d01cf9196a1ea","name":"review:plan-holistic","signer":"agent.plan-review"}
+{"seq":11,"kind":"stamp-issued","sha":"256c21f7da2cf58f6988549ddbe9e543d870bec691b852b3a4cb2ad397bbfff3","name":"review:implementation-phase-1","signer":"agent.implementation-phase-reviewer"}

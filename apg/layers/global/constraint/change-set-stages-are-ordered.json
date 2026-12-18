@@ -2,7 +2,7 @@
   "layer": "global",
   "type": "constraint",
   "name": "change-set-stages-are-ordered",
-  "body": "Every change-set follows the fixed nine-stage order from spec through implementation review, each stage has exactly one owner, no stage begins before every predecessor's review is green, and a phase's review precedes the next phase's implementation.",
+  "body": "Every change-set runs its stages in a fixed order from spec through implementation review: the spec stage, the plan stage, then implementation phase by phase. The spec stage is the tiered pipeline — its delta-triggered constraints tier first, only when the branch delta touches `apg/layers/global/**`, then the requirements, domain and solution tiers in that order — each tier written by its own writer and then reviewed by its own reviewer (`review:global`, `review:requirements`, `review:domain`, `review:solution`). The plan stage writes the plan skeleton (`review:plan-skeleton`), then each phase's task set (`review:plan-phase-<n>`), then the holistic plan review (`review:plan-holistic`). Implementation follows one phase at a time, each phase closed by its own implementation-phase review (`review:implementation-phase-<n>`). Each stage has its owners — the tier writer and its reviewer for every spec tier, the plan writer and plan reviewers for the plan stage, the implementer and implementation-phase reviewer for a phase — no stage or tier begins before its predecessor's review is green, and a phase's review precedes the next phase's implementation.",
   "properties": {},
   "out": [],
   "in": []

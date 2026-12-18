@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stage-order-runs-without-a-skip",
-  "body": "Every change-set runs its stages in the fixed order — the spec stage's delta-triggered constraints tier, then its requirements, domain and solution tiers — and no stage or tier begins before its predecessor's review is green.",
+  "body": "Every change-set runs its stages in fixed order — the spec stage's delta-triggered constraints tier, requirements, domain and solution, the plan stage, then implementation phase by phase — each beginning after its predecessor's review is green.",
   "properties": {
     "feature": "plan-review-hardening"
   },
