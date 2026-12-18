@@ -12,6 +12,69 @@ in `apg/layers`, then validating with `apg spec lint` and `apg scan`).
 `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.38.3
+
+Patch release: the change-set stage-order law reconciled with the tiered spec
+pipeline, the phase-completion predicate stated with all four conditions across
+every prose surface, the context-budget policy parser now refusing a hard margin
+that leaves the pause band unreachable, and doc-comment corrections across the
+context-budget, stamp, feedback-target and parity-test surfaces.
+
+- **Stage-order law reconciliation (`stages-law-reconciliation`, spec-only).**
+  The global constraint `global.constraint.change-set-stages-are-ordered` and
+  the requirement `requirements.requirement.stage-order-runs-without-a-skip`
+  now state the tiered spec-pipeline order and ownership: the spec stage's
+  delta-triggered constraints tier first (`review:global`, only when the branch
+  delta touches `apg/layers/global/**`), then the requirements, domain and
+  solution tiers (each written by its own writer and reviewed by its own
+  reviewer), then the plan stage (`review:plan-skeleton`, per-phase
+  `review:plan-phase-<n>`, `review:plan-holistic`), then implementation phase by
+  phase, each phase closed by its `review:implementation-phase-<n>` — no stage
+  or tier before its predecessor's review is green.
+- **Completion predicate prose
+  (`completion-prose-omits-the-zero-task-condition`).** Every prose surface —
+  AGENTS.md, SCHEMA.md, the distributed agent prompts, the durable spec nodes,
+  and the source doc comments (`src/graph.rs`, `src/pipeline.rs`,
+  `src/scan.rs`, `src/schema.rs`, `src/artifacts/stamp/gate.rs`,
+  `src/ingest/mod.rs`, `src/splice/seed.rs`, `src/plan_cmd/store.rs`,
+  `src/plan_cmd/status.rs`, `src/stamp_cmd.rs`, `src/testutil.rs`) — names all
+  four phase-completion conditions: a non-empty task set, every task `done` or
+  `cancelled`, a valid `review:implementation-phase-<n>` stamp, and zero open
+  Feedback reviewing the phase or its tasks, with the derived latch invariant
+  stated beside them.
+- **Context-budget hard margin (`context-hard-margin-band-inversion`).**
+  `parseContextPolicy` in `opencode-suite/lib/context_budget.ts` now refuses a
+  `context` section whose `hardAtPercent` minus `hardMarginPercent` is at or
+  below `pauseAtPercent` (the pause band would be unreachable), falling back
+  to the inert malformed-policy result; unit and boundary tests cover the
+  refusal and the reachable band.
+- **Context-budget comments
+  (`context-budget-retired-vocabulary-in-comments`).** The `context_budget.ts`
+  module header and `clampMaxTokens` doc comment (and the matching test
+  comments) describe the current hooks, live fill arithmetic and generic
+  cost-reservation clamp instead of retired vocabulary; no behaviour change.
+- **Doc-comment corrections.** `src/artifacts/stamp/mod.rs`'s module doc names
+  what the fold derives — each stamp name's latest effective `(sha, signer)`
+  and each feedback item's derived status with its trusted resolve sha
+  (`stamp-module-doc-says-open-feedback`);
+  `src/artifacts/stamp/relevant_set.rs`'s feedback-target-paths doc states the
+  target classes and non-empty predicate, and that a plan-family target
+  delegates to `stamp_sha` rather than folding a path set
+  (`feedback-target-paths-doc-describes-a-fold-it-no-longer-performs`);
+  `tests/parity_e2e.rs`'s `seed_plan` comment names the current plans-tier
+  transient file and `Record::PlannedNode` placeholder
+  (`parity-doc-comment-names-retired-plan-spelling`).
+- **Version.** `Cargo.toml`, `Cargo.lock` and the `RELEASE_VERSION` const move
+  to `0.38.3`; the README pins stay on the `0.38.x` line.
+
+This release changes no durable-spec model or validation contract — the spec
+changes are prose-only — so no `### Migration` subsection is emitted and
+`apg upgrade` slices an empty migration range; a checkout advances its layout
+through the normal post-install `apg upgrade` and needs no manual migration.
+
+**Known limitations (accepted).** `apg/.scratch/defects.md` is absent on this
+checkout (an absent tracker means no open item); no accepted item is recorded.
+
 ## v0.38.2
 
 Patch release: the `### Migration` subsection the v0.38.1 `details`-edge
