@@ -74,10 +74,11 @@ fn write_item(main_apg_root: &Path, item: &BacklogItem, msg: &str) -> Result<()>
 }
 
 /// Claims item `id` — whose id is the project name — recording its pre-claim
-/// state as its release bucket and moving it to `doing`. Refuses an item already
-/// `doing` (already claimed), so a live project never claims a second time, and
-/// an item whose `depends-on` list names an item not in state `done`, so a
-/// blocked item is never claimed before what it waits on finishes.
+/// state as its release bucket and moving it to `doing`. Refuses an item in
+/// `done` (`done` is terminal) and an item already `doing` (already claimed),
+/// so a live project never claims a second time, and an item whose `depends-on`
+/// list names an item not in state `done`, so a blocked item is never claimed
+/// before what it waits on finishes.
 /// Durable mode commits the item; local mode writes it only.
 ///
 /// `apg project start <id>` calls this with the positional name, so a missing
@@ -90,6 +91,11 @@ pub fn claim(main_apg_root: &Path, id: &str) -> Result<()> {
             "`apg project start {id}` claims backlog item `{id}` — the item id is the project name, read from the queue at `apg/backlog/{id}.md`. Fix: add it to the `now` bucket first (`apg backlog add {id} --kind <stem> --state now`), then re-run `apg project start {id}`."
         )
     })?;
+    if item.state == BacklogState::Done {
+        bail!(
+            "refused: backlog item `{id}` is in `done`, and `done` is terminal — keep it finished, or add a new item with `apg backlog add <new-id> --kind <stem> --body <text>`."
+        );
+    }
     if item.state == BacklogState::Doing {
         bail!(
             "refused: backlog item `{id}` is already claimed (state doing) at `apg/backlog/{id}.md`, so `apg project start {id}` would claim it twice. If project `{id}` is live, release it (`apg project delete {id}`); if its `apg project start` never cut a worktree, restore the item from its recorded `bucket:` line (`apg backlog move {id} <bucket>`, or to the `now` bucket with `apg backlog move {id} now`), then re-run `apg project start {id}`."

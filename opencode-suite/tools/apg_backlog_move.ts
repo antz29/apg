@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_backlog_move",
         options: { codemode: false },
         description:
-          "Move one item to a destination bucket and position in the main checkout's backlog queue (`apg backlog move <id> <state>`). The sparse rank slots the item between the destination bucket's neighbours without renumbering them, so only the moved item's file is rewritten. `before`/`after` name a neighbour id in the destination bucket; with neither, the item is appended past the bucket's last item. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
+          "Move one item to a destination bucket and position in the main checkout's backlog queue (`apg backlog move <id> <state>`). Moving an item out of `done` is refused, because `done` is terminal (keep it finished or add a new item). The sparse rank slots the item between the destination bucket's neighbours without renumbering them, so only the moved item's file is rewritten. `before`/`after` name a neighbour id in the destination bucket; with neither, the item is appended past the bucket's last item. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
         input: {
           type: "object",
           properties: {

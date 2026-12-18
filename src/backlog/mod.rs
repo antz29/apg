@@ -620,6 +620,12 @@ pub enum LintFinding {
         /// The kind stem the item names, or `None` when it has no `kind:` line.
         kind: Option<String>,
     },
+    /// An item outside `done` records a completion reason: the artifact of a
+    /// reopen attempt.
+    NotDoneWithReason {
+        /// The offending item.
+        item_id: String,
+    },
 }
 
 impl LintFinding {
@@ -634,6 +640,7 @@ impl LintFinding {
             LintFinding::DependsOnCycle { .. } => 4,
             LintFinding::DependsOnDangling { .. } => 5,
             LintFinding::UnknownKind { .. } => 6,
+            LintFinding::NotDoneWithReason { .. } => 7,
         }
     }
 
@@ -646,7 +653,8 @@ impl LintFinding {
             | LintFinding::DependsOnSelfEdge { item_id }
             | LintFinding::DependsOnCycle { item_id, .. }
             | LintFinding::DependsOnDangling { item_id, .. }
-            | LintFinding::UnknownKind { item_id, .. } => item_id,
+            | LintFinding::UnknownKind { item_id, .. }
+            | LintFinding::NotDoneWithReason { item_id } => item_id,
         }
     }
 }
@@ -664,6 +672,8 @@ impl LintFinding {
 ///   names no project in `live_projects` (the id is the project identity);
 /// - **`done` without a recorded completion reason** — a `done` item whose
 ///   `reason` is `None`;
+/// - **reason on a non-`done` item** — an item outside `done` whose `reason`
+///   is recorded, the artifact of a reopen attempt;
 /// - **`depends-on` self-edge** — an item naming its own id; it reports only
 ///   this finding, never the one-element cycle [`dependency_cycle`] also sees;
 /// - **`depends-on` cycle** — [`dependency_cycle`] finds a path back to the
@@ -702,6 +712,11 @@ pub fn lint(
         }
         if item.state == BacklogState::Done && item.reason.is_none() {
             findings.push(LintFinding::DoneWithoutReason {
+                item_id: item.id.clone(),
+            });
+        }
+        if item.state != BacklogState::Done && item.reason.is_some() {
+            findings.push(LintFinding::NotDoneWithReason {
                 item_id: item.id.clone(),
             });
         }

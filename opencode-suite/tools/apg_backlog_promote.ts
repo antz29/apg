@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_backlog_promote",
         options: { codemode: false },
         description:
-          "Advance one item one bucket along the main checkout's backlog queue (`apg backlog promote <id>`): later → next → now → doing → done, rewriting only that item's file. An item already in `done` stays there. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
+          "Advance one item one bucket along the main checkout's backlog queue (`apg backlog promote <id>`): later → next → now → doing → done, rewriting only that item's file. An item already in `done` is refused, because `done` is terminal (keep it finished or add a new item). The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
         input: {
           type: "object",
           properties: {

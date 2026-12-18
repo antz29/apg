@@ -163,8 +163,10 @@ USAGE:
                                add/move/rm/update/list/board/promote/complete/
                                sync/rebuild/lint — a mutation rewrites only its
                                item file and re-derives the index; list/board
-                               rebuild a stale index before serving; lint
-                               reports queue inconsistencies as errors
+                               rebuild a stale index before serving; done is
+                               terminal: move and promote refuse a done source,
+                               while complete still enters done from any state;
+                               lint reports queue inconsistencies as errors
   apg node <sub> …            Durable node-file model mutations:
                               add/update/rm (type-as-argument, writes apg/layers;
                               the name is identity and is never updatable)

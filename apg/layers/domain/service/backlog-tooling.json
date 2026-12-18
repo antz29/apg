@@ -69,6 +69,26 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-suite-lands-done-with-a-reason",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-done-is-terminal",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-complete-enters-done-from-any-state",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-help-states-done-is-terminal",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-lint-reports-reopen-artifact",
+      "properties": {}
     }
   ],
   "in": [

@@ -1519,6 +1519,41 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real FS + real redb registry (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn lint_reports_a_reason_on_a_non_done_item() {
+        let (repo, dir) = scratch_backlog("lint-non-done-reason");
+        write_backlog_item(
+            &dir,
+            &lint_item(
+                "reopened",
+                BacklogState::Next,
+                10,
+                Some(BacklogReason::Merged),
+            ),
+        );
+        write_backlog_item(
+            &dir,
+            &lint_item(
+                "finished",
+                BacklogState::Done,
+                20,
+                Some(BacklogReason::Merged),
+            ),
+        );
+
+        let findings = lint_from_disk(&dir, &repo.root).unwrap();
+        assert_eq!(
+            findings,
+            vec![LintFinding::NotDoneWithReason {
+                item_id: "reopened".into(),
+            }],
+            "a non-done item carrying a reason line is reported, and a done item with a reason is not"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + real redb registry (scratch apg/backlog tree); run via cargo test-e2e"]
     fn lint_reports_nothing_for_a_consistent_queue() {
         let (repo, dir) = scratch_backlog("lint-consistent");
         seed_live_projects(&repo, &["alpha"]);
@@ -2751,6 +2786,143 @@ mod e2e {
             backlog_ok(&repo, &["lint"]).contains("no inconsistencies"),
             "a done item with a recorded reason lints clean"
         );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn move_and_promote_refuse_a_done_source() {
+        let (repo, _dir) = scratch_backlog("cli-done-terminal");
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "finished",
+                "--kind",
+                "feature",
+                "--body",
+                "already landed",
+                "--state",
+                "now",
+            ],
+        );
+        backlog_ok(&repo, &["complete", "finished", "--merged"]);
+        let item = reread_item(&repo, "finished");
+        assert_eq!(item.state, BacklogState::Done);
+        assert_eq!(item.reason, Some(BacklogReason::Merged));
+
+        for (verb, out) in [
+            ("move", run_backlog(&repo, &["move", "finished", "now"])),
+            ("promote", run_backlog(&repo, &["promote", "finished"])),
+        ] {
+            assert!(!out.status.success(), "{verb} refuses a done source");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("`finished`"),
+                "{verb} refusal names the item: {err}"
+            );
+            assert!(
+                err.contains("`done` is terminal"),
+                "{verb} refusal names terminal done: {err}"
+            );
+            assert!(
+                err.contains("keep it finished") && err.contains("add a new item"),
+                "{verb} refusal names the keep-finished and add-new paths: {err}"
+            );
+            let item = reread_item(&repo, "finished");
+            assert_eq!(
+                item.state,
+                BacklogState::Done,
+                "{verb} leaves the item done"
+            );
+            assert_eq!(item.reason, Some(BacklogReason::Merged));
+        }
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn update_state_refuses_a_done_source() {
+        let (repo, _dir) = scratch_backlog("cli-update-done-terminal");
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "finished",
+                "--kind",
+                "feature",
+                "--body",
+                "already landed",
+                "--state",
+                "now",
+            ],
+        );
+        backlog_ok(&repo, &["complete", "finished", "--merged"]);
+        let item = reread_item(&repo, "finished");
+        assert_eq!(item.state, BacklogState::Done);
+        assert_eq!(item.reason, Some(BacklogReason::Merged));
+
+        for state in ["later", "next", "now"] {
+            let out = run_backlog(&repo, &["update", "finished", "--state", state]);
+            assert!(
+                !out.status.success(),
+                "update --state {state} refuses a done source"
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("`finished`"),
+                "update --state {state} refusal names the item: {err}"
+            );
+            assert!(
+                err.contains("`done` is terminal"),
+                "update --state {state} refusal names terminal done: {err}"
+            );
+            assert!(
+                err.contains("keep it finished") && err.contains("add a new item"),
+                "update --state {state} refusal names the keep-finished and add-new paths: {err}"
+            );
+            let item = reread_item(&repo, "finished");
+            assert_eq!(
+                item.state,
+                BacklogState::Done,
+                "update --state {state} leaves the item done"
+            );
+            assert_eq!(item.reason, Some(BacklogReason::Merged));
+        }
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg; run via cargo test-e2e"]
+    fn complete_lands_done_from_any_state() {
+        let (repo, _dir) = scratch_backlog("cli-complete-any-state");
+        for (id, state) in [
+            ("from-later", "later"),
+            ("from-next", "next"),
+            ("from-now", "now"),
+        ] {
+            backlog_ok(
+                &repo,
+                &[
+                    "add", id, "--kind", "feature", "--body", "land me", "--state", state,
+                ],
+            );
+            backlog_ok(&repo, &["complete", id, "--merged"]);
+            let item = reread_item(&repo, id);
+            assert_eq!(
+                item.state,
+                BacklogState::Done,
+                "{id} lands in done from {state}"
+            );
+            assert_eq!(
+                item.reason,
+                Some(BacklogReason::Merged),
+                "{id} keeps the merged reason recorded from {state}"
+            );
+        }
 
         testutil::remove(&repo);
     }

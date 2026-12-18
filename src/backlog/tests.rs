@@ -421,6 +421,23 @@ mod unit {
     }
 
     #[test]
+    fn flags_a_reason_on_a_non_done_item() {
+        // Only the non-done item recording a reason is flagged; a done item
+        // recording the same reason is consistent.
+        let mut reopened = item("reopened", BacklogState::Next, 1);
+        reopened.reason = Some(BacklogReason::Merged);
+        let mut finished = item("finished", BacklogState::Done, 2);
+        finished.reason = Some(BacklogReason::Merged);
+
+        assert_eq!(
+            lint(&[reopened, finished], &HashSet::new(), &defined_kinds()),
+            vec![LintFinding::NotDoneWithReason {
+                item_id: "reopened".into(),
+            }]
+        );
+    }
+
+    #[test]
     fn a_consistent_queue_produces_no_findings() {
         // Equal ranks live in different states, the doing item's id names a
         // live project, and the done item records its reason: nothing to report.

@@ -2035,6 +2035,103 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// A `done` backlog item is terminal: `apg project start <done-id>` refuses
+    /// at the claim site naming the item, terminal `done`, and the two paths
+    /// (keep it finished or add a new item) — leaving the item `done` with its
+    /// recorded reason and creating no branch, worktree or registry row.
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan + spawned apg; run via cargo test-e2e"]
+    fn start_refuses_a_done_item() {
+        let (base, repo_dir, home) = durable_scratch("start-done", "finished", "now");
+
+        // Complete the item through the CLI so it lands `done` with its reason
+        // recorded (durable mode writes the tracked item without a commit), then
+        // commit it so the main checkout is clean.
+        let complete = warm_run(
+            &repo_dir,
+            &home,
+            &["backlog", "complete", "finished", "--merged"],
+        );
+        assert!(
+            complete.status.success(),
+            "backlog complete: {}{}",
+            String::from_utf8_lossy(&complete.stdout),
+            String::from_utf8_lossy(&complete.stderr)
+        );
+        warm_commit_all(&repo_dir, "complete the item");
+
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let item_path = repo_dir
+            .join(specs::LAYOUT)
+            .join("backlog")
+            .join("finished.md");
+        let before = std::fs::read_to_string(&item_path).unwrap();
+        let item = apg::backlog::BacklogItem::parse(&item_path, &before).unwrap();
+        assert_eq!(item.state, apg::backlog::BacklogState::Done);
+        assert_eq!(item.reason, Some(apg::backlog::BacklogReason::Merged));
+
+        let main_tip = git2::Repository::open(&repo_dir)
+            .unwrap()
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+
+        // A done item is terminal: start refuses at the claim, naming the item,
+        // terminal done and both paths.
+        let start = warm_run(&repo_dir, &home, &["project", "start", "finished"]);
+        assert!(!start.status.success(), "starting a done item is refused");
+        let err = String::from_utf8_lossy(&start.stderr);
+        assert!(err.contains("`finished`"), "refusal names the item: {err}");
+        assert!(
+            err.contains("`done` is terminal"),
+            "refusal names terminal done: {err}"
+        );
+        assert!(
+            err.contains("keep it finished") && err.contains("add a new item"),
+            "refusal names the keep-finished and add-new paths: {err}"
+        );
+
+        // The item is still done with its reason, main is untouched, and no
+        // project context was created.
+        let after = std::fs::read_to_string(&item_path).unwrap();
+        assert_eq!(
+            after, before,
+            "the refused start leaves the item byte-identical"
+        );
+        let unchanged = apg::backlog::BacklogItem::parse(&item_path, &after).unwrap();
+        assert_eq!(unchanged.state, apg::backlog::BacklogState::Done);
+        assert_eq!(unchanged.reason, Some(apg::backlog::BacklogReason::Merged));
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().id(),
+            main_tip,
+            "a refused start makes no commit on the default branch"
+        );
+        assert!(
+            repo.find_branch("finished", git2::BranchType::Local)
+                .is_err(),
+            "a refused start creates no project branch"
+        );
+        let wt = repo_dir
+            .join(specs::LAYOUT)
+            .join(".worktrees")
+            .join("finished");
+        assert!(
+            !wt.exists(),
+            "a refused start creates no worktree: {}",
+            wt.display()
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild); run via cargo test-e2e"]
     fn start_self_heals_missing_worktrees_gitignore_entry() {

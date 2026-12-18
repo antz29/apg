@@ -245,7 +245,8 @@ fn backlog_add(args: &[String]) -> Result<()> {
 /// `apg backlog move <id> <state> [--before <id>] [--after <id>]` — move an item
 /// to a state and position. The sparse rank slots it between the destination
 /// bucket's neighbours without renumbering them; without a position it is
-/// appended past the bucket's last item.
+/// appended past the bucket's last item. A `done` source is terminal and
+/// refuses.
 fn backlog_move(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let usage = || "usage: apg backlog move <id> <state> [--before <id>] [--after <id>]";
@@ -264,6 +265,11 @@ fn backlog_move(args: &[String]) -> Result<()> {
         .find(|item| item.id.as_str() == id.as_str())
         .cloned()
         .ok_or_else(|| anyhow!("backlog item `{id}` not found"))?;
+    if item.state == BacklogState::Done {
+        bail!(
+            "refused: backlog item `{id}` is in `done`, and `done` is terminal — keep it finished, or add a new item with `apg backlog add <new-id> --kind <stem> --body <text>`."
+        );
+    }
     if let Some(err) = doing_requires_claim(id, state, item.reason) {
         return Err(err);
     }
@@ -392,6 +398,11 @@ fn backlog_update(args: &[String]) -> Result<()> {
     }
     if let Some(word) = p.get("state") {
         let state = parse_state(&word)?;
+        if item.state == BacklogState::Done && state != BacklogState::Done {
+            bail!(
+                "refused: backlog item `{id}` is in `done`, and `done` is terminal — keep it finished, or add a new item with `apg backlog add <new-id> --kind <stem> --body <text>`."
+            );
+        }
         if let Some(err) = doing_requires_claim(id, state, item.reason) {
             return Err(err);
         }
@@ -493,6 +504,7 @@ fn backlog_board(args: &[String]) -> Result<()> {
 }
 
 /// `apg backlog promote <id>` — advance the item one state along the queue.
+/// A `done` source is terminal and refuses.
 fn backlog_promote(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
@@ -501,6 +513,11 @@ fn backlog_promote(args: &[String]) -> Result<()> {
     validate_id(id)?;
     let queue = Queue::resolve()?;
     let item = load_item(&queue.dir, id)?;
+    if item.state == BacklogState::Done {
+        bail!(
+            "refused: backlog item `{id}` is in `done`, and `done` is terminal — keep it finished, or add a new item with `apg backlog add <new-id> --kind <stem> --body <text>`."
+        );
+    }
     let promoted = promote(&item);
     if promoted.state != item.state
         && let Some(err) = doing_requires_claim(id, promoted.state, item.reason)
@@ -618,6 +635,9 @@ fn describe(finding: &LintFinding) -> String {
         }
         LintFinding::DependsOnDangling { item_id, missing } => {
             format!("`{item_id}` depends on `{missing}`, which is not in the queue")
+        }
+        LintFinding::NotDoneWithReason { item_id } => {
+            format!("`{item_id}` is not done but records a completion reason")
         }
     }
 }

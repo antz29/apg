@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "backlog-done-is-terminal",
+  "body": "A backlog item in `done` stays `done`: no queue verb moves an item out of `done`, `apg backlog complete` enters `done` from any state, and the lint reports a non-`done` item carrying a `reason:` line.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

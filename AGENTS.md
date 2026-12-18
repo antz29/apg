@@ -228,6 +228,11 @@ whose fenced front-matter carries `merge: true|false`; `apg init` and
 of truth; the index is derived and disposable. The queue is authored through
 `apg backlog add|move|rm|update|promote|complete` (beside `sync`/`rebuild`/`lint`).
 
+**`done` is terminal.** `apg backlog move` and `apg backlog promote` refuse a
+`done` source state — naming the item, that `done` is terminal, and the two
+paths of keeping it finished or adding a new item — while `apg backlog complete`
+still enters `done` from any state.
+
 **Durable vs local mode.** A committed `apg/config.json` `durable` flag selects
 where the queue lives (absent = local):
 

@@ -855,7 +855,7 @@ to you (the project-lifecycle helpers below commit their own item change).
   each in queue order, every item tagged with its kind (`[<kind>]`, empty
   brackets for a legacy item with no kind).
 - `promote <id>` — advance one state (`later` → `next` → `now` → `doing` →
-  `done`; an item already `done` stays `done`).
+  `done`).
 - `complete <id> --merged|--dropped` — land the item in `done` with a required
   reason: `--merged` records `reason: merged`, `--dropped` records
   `reason: dropped`; a bare or both-flag completion refuses.
@@ -863,10 +863,14 @@ to you (the project-lifecycle helpers below commit their own item change).
   when stale or damaged); `rebuild` — force a full re-derivation.
 - `lint` — report the queue's inconsistencies as errors: a duplicate rank within
   a state, a `doing` item whose id names no live registered project, a `done`
-  item without a recorded reason, an item whose `kind` is absent or names no
+  item without a recorded reason, a non-`done` item that records a `reason`
+  (the artifact of a reopen attempt), an item whose `kind` is absent or names no
   `apg/types/` definition.
 
-No queue verb writes `doing` directly — `add --state doing`, `move … doing`, an
+`done` is terminal: `move` and `promote` refuse a `done` source — naming the
+item, the terminality and the two paths of keeping it finished or adding a new
+item — while `complete` still enters `done` from any state. No queue verb writes
+`doing` directly — `add --state doing`, `move … doing`, an
 `update --state doing` and a `promote` across `now → doing` all refuse, because
 an item enters `doing` only through `apg project start <id>` (its claim). Every
 other route into `done` follows the same requirement — `add --state done`, a
