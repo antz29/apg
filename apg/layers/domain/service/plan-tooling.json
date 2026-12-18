@@ -109,6 +109,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.completing-stamp-persists-the-completion-latch",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.parity-test-comment-names-live-plan-grammar",
+      "properties": {}
     }
   ],
   "in": [

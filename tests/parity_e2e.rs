@@ -125,9 +125,8 @@ fn seed_durable_spec(repo: &Repo) {
     }
 }
 
-/// Seeds the transient plan store (`.trans/plans/<project>.jsonl`) with its
-/// planned-node placeholder at a FQN no source declares — the record
-/// `apg plan add <project> planned` writes.
+/// Seeds the plans-tier transient file (`.trans/plans/<project>.jsonl`) with a
+/// `Record::PlannedNode` placeholder row at a FQN no source declares.
 fn seed_plan(repo: &Repo) {
     let records = [Record::PlannedNode {
         fqn: PLANNED_FQN.to_string(),

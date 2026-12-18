@@ -99,6 +99,11 @@
       "kind": "requires",
       "target": "requirements.requirement.durable-spec-contract-change-migration-guard",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.parity-test-comment-names-live-plan-grammar",
+      "properties": {}
     }
   ],
   "in": []

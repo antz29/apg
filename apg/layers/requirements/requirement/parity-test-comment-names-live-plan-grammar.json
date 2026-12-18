@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "parity-test-comment-names-live-plan-grammar",
+  "body": "The `tests/parity_e2e.rs` plan-seeding helper's doc comment names the grouped plan grammar or the split-store record it writes, and the file's comments name no plan-level `apg plan` verb or top-level `apg stamp` spelling.",
+  "properties": {
+    "feature": "plan-tooling"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.plan-tooling",
+      "properties": {}
+    }
+  ]
+}
