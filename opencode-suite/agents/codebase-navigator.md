@@ -468,8 +468,8 @@ main there are none.
   `renames`/`moves`) are edges. `creates` names only the planned node; `renames`/`moves` carry
   the live source plus a `target` destination; an empty edge set is a target-less activity.
 - `Feedback` — `status` ∈ open/actioned/resolved; an artifact is done only when every item on
-  it is resolved. A phase's completion is derived and latched from every task terminal, a valid
-  `review:implementation-phase-<n>` stamp and zero open Feedback — terminal once latched, its verdict reported by `apg_plan_phases` and the verify gate's green summary.
+  it is resolved. A phase's completion is derived and latched from a non-empty task set, every task
+  terminal (`done` or `cancelled`), a valid `review:implementation-phase-<n>` stamp and zero open Feedback — terminal once latched, its verdict reported by `apg_plan_phases` and the verify gate's green summary.
 - `agent-builder` scaffolds **into the repo it runs against**; the apg repo's own
   `.opencode/agents/**` are refreshed out-of-band with the installed release after a release,
   never as a feature task and never by pointing a candidate build at the repo.

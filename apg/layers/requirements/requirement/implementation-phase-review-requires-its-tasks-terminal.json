@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "implementation-phase-review-requires-its-tasks-terminal",
-  "body": "`review:implementation-phase-<n>` requires every task of phase n `done` or `cancelled`.",
+  "body": "`review:implementation-phase-<n>` requires phase n to declare at least one task and every task of phase n `done` or `cancelled`.",
   "properties": {},
   "out": [],
   "in": [

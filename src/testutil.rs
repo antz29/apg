@@ -1037,7 +1037,9 @@ pub fn issue_plan_stamps(apg_root: &Path, project: &str) -> anyhow::Result<()> {
 /// Issues each declared phase's `review:implementation-phase-<n>` stamp for
 /// `project` — the shared e2e fixture helper that lets a stamp-derived verdict
 /// (the plan-store latch, the render and the projected completion column) see a
-/// phase as review-valid.
+/// phase's completion rule satisfied: the phase owns a non-empty task set, every
+/// task is `done` or `cancelled`, its valid `review:implementation-phase-<n>`
+/// stamp is present and zero open Feedback reviews it or its tasks.
 ///
 /// The declared phases are read through
 /// [`crate::plan_cmd::store::load_store`] — the same read `apg plan verify`
@@ -1409,8 +1411,10 @@ pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
 
     // The fixture checkout's own valid implementation-phase stamp evidence, read
     // exactly as `cmd_scan` reads it, so a fixture that issued
-    // `review:implementation-phase-<n>` stamps projects the same completion
-    // verdict a real scan would. Read before the tail closure takes `apg_root`.
+    // `review:implementation-phase-<n>` stamps (with a non-empty task set, every
+    // task `done` or `cancelled`, and zero open Feedback reviewing the phase or
+    // its tasks) projects the same completion verdict a real scan would. Read
+    // before the tail closure takes `apg_root`.
     let stamps = gate::implementation_phase_stamps(&apg_root)?;
 
     // The deferred spec/plan tail (mirrors `cmd_scan`): `layers::ingest_tree`

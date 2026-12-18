@@ -384,9 +384,11 @@ fn bucket_number(path: &Path) -> Option<(bool, u32)> {
 /// for the resolved worktree `apg` root
 /// ([`crate::artifacts::stamp::gate::implementation_phase_stamps`]) and folds it
 /// through [`super::status::latch_completed_phases`], so a save latches a phase
-/// exactly while its `review:implementation-phase-<n>` stamp is present and
-/// current — never a recorded review — adding only `completion` to that phase's
-/// file and leaving an unlatched phase's wire form unchanged.
+/// exactly while the phase owns a non-empty task set, every task is `done` or
+/// `cancelled`, its `review:implementation-phase-<n>` stamp is present and
+/// current, and zero open Feedback reviews the phase or its tasks — never a
+/// recorded review — adding only `completion` to that phase's file and leaving
+/// an unlatched phase's wire form unchanged.
 ///
 /// The write is **fail-closed against a legacy plan**: when the plans-tier
 /// companion exists and holds a line that is not `Feedback`/`Reviews` — the

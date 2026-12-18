@@ -529,8 +529,10 @@ pub fn require_predecessor(
 /// recomputation of that name's content sha, mapped to the sha.
 ///
 /// This is the stamp-derived evidence the plan's completion verdict rests on: a
-/// phase is review-valid only while its implementation-phase stamp is present
-/// and current. The log is opened read-only through [`StampStore::open`], so an
+/// phase is complete only when it owns a non-empty task set, every task is
+/// `done` or `cancelled`, its implementation-phase stamp is present and
+/// current, and zero open Feedback reviews it or its tasks. The log is opened
+/// read-only through [`StampStore::open`], so an
 /// absent log is the empty map, as is a log recording no implementation-phase
 /// name — nothing is hashed in either case. Every other recorded name is
 /// ignored (the tier and plan names, and a `lint:` implementation-phase name,

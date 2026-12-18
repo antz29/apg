@@ -143,7 +143,7 @@ each task assigning one Agent and carrying its per-kind operation edges, authore
 file write access**, never commit, and never run `apg_scan`. The plan is the **tier-4 delta**
 from the spec's proposed reality to present code: you declare not-yet-built code as **planned
 Implementation nodes** at the real FQNs where it will land; a branch scan replaces realized ones.
-An implementer's `apg plan task status <project> <task-fqn> done|cancelled` is an assertion; completion is derived and latched from every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero open Feedback, reported by `apg_plan_phases` and the verify gate.
+An implementer's `apg plan task status <project> <task-fqn> done|cancelled` is an assertion; completion is derived and latched from a non-empty task set (a phase owning at least one task), every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero open Feedback, reported by `apg_plan_phases` and the verify gate.
 ## Permissions
 Your grants are an ordered `{action, resource, effect}` rule list, deny-by-default, last match winning. Patterns
 match a resource's whole value (`*` spans `/`, `?` matches one character). Two gates stand between a call and its

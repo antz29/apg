@@ -744,6 +744,11 @@
       "kind": "requires",
       "target": "requirements.requirement.context-budget-pause-band-reachable",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.phase-completion-predicate-stated-across-surfaces",
+      "properties": {}
     }
   ],
   "in": []

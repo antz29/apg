@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "graph-node-completion-doc-omits-latch",
+  "body": "The `Node.completion` field is the PlanPhase's scan-projected completion verdict cell: an unlatched phase projects complete when it owns a non-empty task set, every task is `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp is present and zero open Feedback reviews it or its tasks. The stored `completion: Some(true)` latch is one-way: a latched phase projects complete and never returns to incomplete.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.graph.Node",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

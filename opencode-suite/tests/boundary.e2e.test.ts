@@ -2396,7 +2396,9 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
 
     // One phase, one task, and the task CANCELLED out — a legal terminal status
     // the implementation-phase stamp's arm demands before it issues — then the
-    // `review:implementation-phase-1` stamp, which persists the completion latch
+    // valid `review:implementation-phase-1` stamp, which — with the phase's
+    // non-empty task set, every task `done` or `cancelled`, and zero open
+    // Feedback reviewing the phase or its tasks — persists the completion latch
     // so the phase is terminal at once. The phase-add boundary demands a current
     // `review:solution`; this fixture's base already carries the parseable
     // solution component (`boundary-cmp`) and its delta touches no global node,
@@ -2459,8 +2461,11 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     if (stamp.exitCode !== 0) {
       throw new Error(`stamp review:implementation-phase-1 failed: ${stamp.stderr.toString()}`)
     }
-    // The completing stamp persisted the latch, so phase 1 is terminal at once:
-    // a further plan write is refused, naming the stored completion latch.
+    // The valid `review:implementation-phase-1` stamp — with the phase's
+    // non-empty task set, every task `done` or `cancelled`, and zero open
+    // Feedback reviewing the phase or its tasks — persisted the latch, so phase 1
+    // is terminal at once: a further plan write is refused, naming the stored
+    // completion latch.
     const refusedUpdate = run(
       ["plan", "phase", "update", project, "1", "--title", "Boundary"],
       worktree,
@@ -2503,8 +2508,10 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     ok(run(["scan", "."], worktree), "rescan")
 
     // AFTER the scan the tool reports phase health from the projected `completion`
-    // cell alone: the `review:implementation-phase-1` stamp persisted the latch,
-    // so the pre-rescan and post-rescan verdicts agree — `complete: yes` and the
+    // cell alone: the valid `review:implementation-phase-1` stamp — with the
+    // phase's non-empty task set, every task `done` or `cancelled`, and zero open
+    // Feedback reviewing the phase or its tasks — persisted the latch, so the
+    // pre-rescan and post-rescan verdicts agree — `complete: yes` and the
     // `implementation review` stage — even though the phase's recorded status
     // never left `pending`.
     const after = await added[0].execute!({ project }, v2Context(repo))

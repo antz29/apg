@@ -244,6 +244,11 @@
       "kind": "requires",
       "target": "requirements.requirement.migration-agent-commit-stated-in-template",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.phase-completion-predicate-stated-across-surfaces",
+      "properties": {}
     }
   ],
   "in": []

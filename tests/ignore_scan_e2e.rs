@@ -698,10 +698,12 @@ mod e2e {
             .output();
         assert_ok(&stamp, "implementation-phase stamp");
 
-        // The stamp is plan evidence the branch graph's authored identity folds
-        // (`PlanPhase.completion` derives over it), and no plan write follows
-        // here to re-project that cell, so the branch graph is rescanned once
-        // before verify reads it.
+        // The stamp is one of the four conditions the branch graph's authored
+        // identity folds (`PlanPhase.completion` derives over the phase's
+        // non-empty task set, every task `done` or `cancelled`, this valid
+        // `review:implementation-phase-<n>` stamp and zero open Feedback), and
+        // no plan write follows here to re-project that cell, so the branch
+        // graph is rescanned once before verify reads it.
         assert_ok(&scan(&wt, &[]), "branch rescan after the stamp");
 
         // The verify half of `project merge` requires the aggregate stamp set

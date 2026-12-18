@@ -1499,7 +1499,7 @@ asserted by the binary.
 - `Feedback {fqn, body, status, disposition}` is a review item;
   `status` ∈ open/actioned/resolved. An artifact is done only when every
   `Feedback` on it is `resolved`, and a phase's completion is derived and
-  latched from every task terminal, a valid
+  latched from a non-empty task set, every task `done` or `cancelled`, a valid
   `review:implementation-phase-<n>` stamp and zero open Feedback — terminal
   once latched, reported by the plan readers and the verify gate's green
   summary; the gate itself refuses on missing or stale required stamps and on

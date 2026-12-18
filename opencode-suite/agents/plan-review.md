@@ -191,8 +191,8 @@ reviewer:    apg_review_reject <f>                                   → status 
 You are the reviewer side: attach, accept, reopen — never action it. The writer returns an
 ACTIONED/WONT-FIX claim; the coordinator runs the shallow claim-vs-change check and actions
 it on the writer's behalf. A wont-fix is a **proposal**, never terminal: only you resolve it;
-rejecting reopens it for the writer. Completion is derived and latched from every task
-`done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero open `Feedback` — reported by the plan readers and the verify gate's green summary (`apg plan verify`), while the gate refuses on missing or stale required stamps and on unresolved Feedback.
+rejecting reopens it for the writer. Completion is derived and latched from a non-empty task set,
+every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero open `Feedback` — reported by the plan readers and the verify gate's green summary (`apg plan verify`), while the gate refuses on missing or stale required stamps and on unresolved Feedback.
 ### Scopes, re-entry, and routing
 **Structural** (breakdown gate — phase ordering/Gates, no cycles, no empty phases,
 the delta's planned nodes); **per-phase** (each phase's tasks,
@@ -289,7 +289,7 @@ Read only: never write, commit, author, scan, or action; graph state is reached 
 node and transient files are **never read directly**. Never guess or fabricate an FQN — query first, stop on
 tool failure; never drop a genuine blocking finding to make a plan look done.
 ## Report
-Summarize what you attached, what remains open, and whether the phase is complete — a valid
-`review:implementation-phase-<n>` stamp and all feedback resolved; give each finding's target FQN,
+Summarize what you attached, what remains open, and whether the phase is complete — a non-empty task set,
+every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero open Feedback; give each finding's target FQN,
 scope, and required fix. A blocked round returns a `RESEARCH REQUEST` instead of a verdict; after a
 fresh re-entry the report names what the answer changed.

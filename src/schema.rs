@@ -353,12 +353,13 @@ pub enum Record {
     },
 
     /// `{"type":"plan_phase","fqn":"<project>/plan.phase-<n>","number":1,"title":"...","deliverable":"...","status":"pending|done"}`
-    /// `status` is a recorded phase field, but completion is derived — from
-    /// every task being `done` or `cancelled`, a valid
-    /// `review:implementation-phase-<n>` stamp (the implementation-phase review
-    /// stamp's sha over the phase definition), and zero open Feedback reviewing
-    /// the phase or its tasks. Completion is the derived verdict over that
-    /// evidence; no recorded completion step plays a part in this record.
+    /// `status` is a recorded phase field, but completion is derived — from a
+    /// non-empty task set (a phase owning at least one task), every task
+    /// `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp
+    /// (the implementation-phase review stamp's sha over the phase definition),
+    /// and zero open Feedback reviewing the phase or its tasks. Completion is
+    /// the derived verdict over that evidence; no recorded completion step
+    /// plays a part in this record.
     ///
     /// `completion` is the stored completion latch: `Some(true)` once the
     /// phase's completion verdict has held. The scan projects the same cell

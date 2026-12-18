@@ -172,7 +172,9 @@ pub(crate) fn plan_blocking_feedback(records: &[Record]) -> BTreeSet<String> {
 /// over — never `plan verify`'s sha-aware set — and over the caller's valid
 /// implementation-phase stamp evidence (`stamps`, see [`phase_completion`]) —
 /// never the retired recorded review, so a save latches a phase exactly while
-/// its `review:implementation-phase-<n>` stamp is present and current. The latch
+/// the phase owns a non-empty task set, every task is `done` or `cancelled`,
+/// its `review:implementation-phase-<n>` stamp is present and current, and zero
+/// open Feedback reviews the phase or its tasks. The latch
 /// is one-way: this helper only ever writes `Some(true)`, so a save can never
 /// clear a latch or reset it to `None`, and a phase that once held stays
 /// terminal. Pure — no filesystem, database, git or process.
@@ -209,8 +211,9 @@ pub(crate) fn latch_completed_phases(
 /// loads the named project's plan and writes it back through the store's one
 /// write ([`write_through`] → [`save_store`](crate::plan_cmd::store::save_store)),
 /// which folds the current implementation-phase stamp evidence through
-/// [`latch_completed_phases`] and re-ingests, so the phase whose
-/// `review:implementation-phase-<n>` stamp just landed is stored with
+/// [`latch_completed_phases`] and re-ingests, so a phase with a non-empty task
+/// set, every task `done` or `cancelled`, zero open Feedback and the
+/// `review:implementation-phase-<n>` stamp that just landed is stored with
 /// `completion: Some(true)` in the same invocation — no intervening plan write.
 /// Only a bucket whose bytes differ is written, so a stamp that latches nothing
 /// leaves the store untouched. Holds the reentrant spec write lock across the

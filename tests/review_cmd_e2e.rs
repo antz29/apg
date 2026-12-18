@@ -335,10 +335,11 @@ mod e2e {
         let (apg_root, repo, _wt) = plan_fixture("feedback-sha");
 
         // Phase 1 carries a second, permanently non-done task: the phase can
-        // never derive complete — every task done/cancelled is one leg of the
-        // rule, beside the `review:implementation-phase-<n>` stamp and zero open
-        // Feedback — so its one-way completion latch never flips and the phase
-        // file gains no `completion` field — the definition fold pinned stays clean.
+        // never derive complete — completion requires a non-empty task set (a
+        // phase owning at least one task), every task `done` or `cancelled`, a
+        // valid `review:implementation-phase-<n>` stamp and zero open Feedback —
+        // so its one-way completion latch never flips and the phase file gains
+        // no `completion` field — the definition fold pinned stays clean.
         let records = |phase_one_title: &str,
                        phase_two_title: &str,
                        task_one_title: &str,
@@ -1512,7 +1513,7 @@ mod e2e {
                 2
             )
             .is_ok(),
-            "the issued green review stays valid: every task is terminal under a current stamp"
+            "the issued green review stays valid: the phase owns at least one task, every task is `done` or `cancelled`, the `review:implementation-phase-2` stamp is valid and zero open Feedback reviews it"
         );
         let companion_before_edits = std::fs::read(&companion).unwrap();
         let err = plan_verify_at(&apg_root, "foo").unwrap_err().to_string();

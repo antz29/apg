@@ -211,11 +211,12 @@ pub struct Node {
     /// planned/started/done/cancelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
-    /// A PlanPhase's derived completion verdict — projected by ingest from the
-    /// phase's task set, a valid `review:implementation-phase-<n>` stamp and its
-    /// unresolved phase/task feedback; `None` until a scan projects it. The
-    /// write-through re-merge never writes this column, so the scan's value
-    /// survives.
+    /// A PlanPhase's derived completion verdict — projected by ingest from a
+    /// non-empty task set (the phase owns at least one task), every task `done`
+    /// or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero
+    /// open Feedback reviewing the phase or its tasks; `None` until a scan
+    /// projects it. The write-through re-merge never writes this column, so the
+    /// scan's value survives.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completion: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

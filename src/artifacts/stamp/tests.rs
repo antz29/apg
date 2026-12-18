@@ -126,8 +126,10 @@ fn derived_complete_phase(project: &str, number: u32, k: u32) -> Vec<Record> {
 }
 
 /// The derived-complete records for phase `number` carrying the stored
-/// `completion` latch — the state a phase reaches once its last blocking
-/// `Feedback` resolves.
+/// `completion` latch — the state a phase reaches once it owns a non-empty
+/// task set, every task is `done` or `cancelled`, a valid
+/// `review:implementation-phase-<n>` stamp is present and zero open Feedback
+/// reviews the phase or its tasks.
 fn latched_complete_phase(project: &str, number: u32, k: u32) -> Vec<Record> {
     let mut records = derived_complete_phase(project, number, k);
     if let Record::PlanPhase { completion, .. } = &mut records[0] {

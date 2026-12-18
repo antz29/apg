@@ -563,16 +563,19 @@ fn phase_definitions(records: &[Record]) -> Vec<Record> {
 /// [`store::save_store`] with each declared phase's
 /// `review:implementation-phase-<n>` stamp issued after the phase definitions
 /// are saved (see [`green_reviewed`]) and the full record set saved once more,
-/// so that save derives the one-way completion latch over the stamp evidence —
-/// the seeding helper of the split store.
+/// so that save derives the one-way completion latch from a non-empty task
+/// set, every task `done` or `cancelled`, a valid
+/// `review:implementation-phase-<n>` stamp and zero open Feedback — the
+/// seeding helper of the split store.
 ///
 /// The first save lands the phase definitions alone: the issuer enumerates the
-/// phases from the store, and a task status seeded at the same time would let a
-/// terminal task derive its phase complete the moment the stamp lands. The
-/// stamp evidence is an authored-digest input, so a branch DB still projecting
-/// the pre-stamp verdict would refuse the latch save stale — the phases-only
-/// seed instead lands every terminal status through the save that also
-/// re-projects the verdict.
+/// phases from the store, and a task status seeded at the same time would let
+/// a non-empty task set of `done`/`cancelled` tasks derive its phase complete
+/// the moment the valid stamp lands with zero open Feedback. The stamp
+/// evidence is an authored-digest input, so a branch DB still projecting the
+/// pre-stamp verdict would refuse the latch save stale — the phases-only seed
+/// instead lands every terminal status through the save that also re-projects
+/// the verdict.
 fn write_plan_jsonl(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
     store::save_store(apg_root, project, &phase_definitions(records))?;
     testutil::issue_implementation_phase_stamps(apg_root, project)?;
@@ -581,7 +584,9 @@ fn write_plan_jsonl(apg_root: &Path, project: &str, records: &[Record]) -> anyho
 
 /// [`write_through`] with the same stamp-issued completion seed as
 /// [`write_plan_jsonl`]: the phase definitions, the declared phases' stamps,
-/// then the full write-through that derives the latch over that evidence.
+/// then the full write-through that derives the latch from a non-empty task
+/// set, every task `done` or `cancelled`, a valid
+/// `review:implementation-phase-<n>` stamp and zero open Feedback.
 fn write_through_green(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
     write_through(apg_root, project, &phase_definitions(records))?;
     testutil::issue_implementation_phase_stamps(apg_root, project)?;
@@ -847,9 +852,9 @@ mod e2e {
         let (apg_root, repo, wt) = fixture("terminal-latch");
         author_component(&apg_root, "implementer");
 
-        // Phase 1 latches: its one task is done under the
-        // `review:implementation-phase-1` stamp `write_plan_jsonl` issues.
-        // Phase 2 stays unlatched (no tasks).
+        // Phase 1 latches: its non-empty task set is one done task under the
+        // valid `review:implementation-phase-1` stamp `write_plan_jsonl` issues
+        // and zero open Feedback. Phase 2 stays unlatched (no tasks).
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
@@ -889,7 +894,7 @@ mod e2e {
                     ..
                 }
             )),
-            "a done task under a valid implementation-phase stamp must latch phase 1: {latched:?}"
+            "a non-empty task set of done/cancelled tasks, a valid implementation-phase stamp and zero open Feedback must latch phase 1: {latched:?}"
         );
         let before = store_snapshot(&apg_root);
 
@@ -1087,11 +1092,14 @@ mod e2e {
     /// task writes throughout.
     ///
     /// The phase is derived-incomplete only because an open item reviews it: its
-    /// one task is terminal under the `review:implementation-phase-1` stamp
-    /// [`write_through_green`] issues, so the stored latch stays absent and the
-    /// projection reads `false`. `apg review resolve` of that
-    /// item clears the blocking set and the same invocation re-derives the latch
-    /// through `save_store`; the projected column flips to `true`. A tree change
+    /// non-empty task set is one terminal task and it holds the valid
+    /// `review:implementation-phase-1` stamp [`write_through_green`] issues,
+    /// but an open Feedback reviews it, so the stored latch stays absent and
+    /// the projection reads `false`. `apg review resolve` of that
+    /// item clears the blocking set and the same invocation re-derives the
+    /// latch from the non-empty task set, every task `done` or `cancelled`,
+    /// the valid stamp and zero open Feedback through `save_store`; the
+    /// projected column flips to `true`. A tree change
     /// and a hermetic re-scan then re-project the column from the persisted
     /// latch — still `true` — and the phase is terminal, refusing a phase update
     /// and a task update.
@@ -1103,8 +1111,9 @@ mod e2e {
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
 
         // Phase 1 derives incomplete only because `foo/feedback-1` is open: its
-        // one task is terminal under the `review:implementation-phase-1` stamp
-        // `write_through_green` issues.
+        // task set is non-empty, its one task is terminal under the valid
+        // `review:implementation-phase-1` stamp `write_through_green` issues,
+        // and the open Feedback breaks the zero-open-Feedback condition.
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
@@ -1157,8 +1166,9 @@ mod e2e {
             "a phase still blocked by an open item projects incomplete"
         );
 
-        // Resolving the last blocking item latches the phase in the same
-        // invocation through the store's one write.
+        // Resolving the last blocking item zeroes the open Feedback, so the
+        // non-empty task set, every task done or cancelled and the valid stamp
+        // latch the phase in the same invocation through the store's one write.
         apg::review_cmd::set_feedback_at(&apg_root, "foo/feedback-1", "foo", "resolved", None)
             .unwrap();
         let latched = load_plan(&apg_root, "foo").unwrap();
@@ -1548,10 +1558,12 @@ mod e2e {
         register_project(&repo, "foo");
         let apg_root = wt.join(specs::LAYOUT);
 
-        // The store: phase 1's task is terminal under the
-        // `review:implementation-phase-1` stamp `write_plan_jsonl` issues (through
-        // `testutil::issue_implementation_phase_stamps`), so the
-        // phase derives complete; phase 2's task is still `planned`.
+        // The store: phase 1's task set is non-empty and every task is terminal
+        // under the valid `review:implementation-phase-1` stamp
+        // `write_plan_jsonl` issues (through
+        // `testutil::issue_implementation_phase_stamps`) with zero open
+        // Feedback, so the phase derives complete; phase 2's task is still
+        // `planned`.
         let records = vec![
             Record::PlanPhase {
                 fqn: "foo/plan.phase-01".to_string(),
@@ -4561,8 +4573,9 @@ mod e2e {
         // derives completion; a completed phase keeps the stamp evidence it
         // completed with.
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        // Completion is derived: the phase's current verdict holds over the done
-        // task, its stamp and no blocking feedback.
+        // Completion is derived: the phase's current verdict holds from its
+        // non-empty task set, every task done or cancelled, its valid stamp and
+        // zero open Feedback.
         let mut recs = load_plan(&apg_root, "foo").unwrap();
         let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
         assert!(
@@ -4610,7 +4623,9 @@ mod e2e {
     }
 
     /// The stamp gate's required-name set keys each phase's openness on the
-    /// completion predicate (every phase here stays `pending`): a cancelled-out
+    /// completion predicate — a non-empty task set, every task `done` or
+    /// cancelled, a valid `review:implementation-phase-<n>` stamp and zero open
+    /// Feedback (every phase here stays `pending`): a cancelled-out
     /// phase is derived complete, so it latches and contributes no per-phase
     /// name, a zero-task phase always keeps its own (a phase with no task set is
     /// never complete), and the stored latch short-circuits the derived verdict
@@ -4770,11 +4785,12 @@ mod e2e {
             "a phase is still open, so the boundary stays required: {names:?}"
         );
 
-        // A third phase the predicate would latch — one terminal task under a
-        // valid phase stamp — written beside an open Feedback that names it: its
-        // live verdict is derived-incomplete, so the store keeps no latch on
-        // it, it keeps its per-phase name, and the plan boundary's names stay
-        // required beside the zero-task phase's.
+        // A third phase the predicate would latch — a non-empty task set, every
+        // task done or cancelled and a valid phase stamp — written beside an
+        // open Feedback that names it: its zero-open-Feedback condition fails,
+        // its live verdict is derived-incomplete, so the store keeps no latch
+        // on it, it keeps its per-phase name, and the plan boundary's names
+        // stay required beside the zero-task phase's.
         let mut records = load_plan(&apg_root, "foo").unwrap();
         records.push(Record::PlanPhase {
             fqn: "foo/plan.phase-03".to_string(),
@@ -5852,10 +5868,11 @@ mod e2e {
             phase_completion(&recs, &blocking, &stamps, 1).is_ok(),
             "structural (Plan-scope) feedback must not block phase completion"
         );
-        // Completion derives from every task being done/cancelled, a valid
-        // `review:implementation-phase-<n>` stamp and zero open Feedback on the
-        // phase or its tasks; resolving is not a definition input, so the stamp
-        // holds and verify fails on the structural feedback, not the gate.
+        // Completion derives from a non-empty task set, every task being
+        // done/cancelled, a valid `review:implementation-phase-<n>` stamp and
+        // zero open Feedback on the phase or its tasks; resolving is not a
+        // definition input, so the stamp holds and verify fails on the
+        // structural feedback, not the gate.
 
         // Apply is blocked by the STRUCTURAL feedback — every scope must be
         // green at the coherence gate.
@@ -5988,8 +6005,11 @@ mod e2e {
             "verify must pass once the cascade left no feedback outstanding"
         );
 
-        // Finish the remaining task: the phase now derives complete and stores
-        // its one-way latch, so the verdict below reads a terminal phase.
+        // Finish the remaining task: the phase's non-empty task set is now all
+        // done or cancelled, its `review:implementation-phase-1` stamp is valid
+        // and zero open Feedback reviews the phase or its tasks, so the phase
+        // derives complete and stores its one-way latch; the verdict below
+        // reads a terminal phase.
         seed_task_status(&apg_root, "foo/plan.phase-01.task-2", "done");
 
         // A durable-node review lands in the requirements tier mirror — NOT the
@@ -7349,8 +7369,10 @@ mod e2e {
         write_through(&apg_root, "foo", &records).unwrap();
         seed_task_status(&apg_root, "foo/plan.phase-01.task-1", "started");
         plan_done_at(&apg_root, "foo", "foo/plan.phase-01.task-1").unwrap();
-        // The derived verdict holds over the store's own
-        // `review:implementation-phase-1` stamp; completion writes no status.
+        // The derived verdict holds from the non-empty task set (every task
+        // done or cancelled), the store's valid
+        // `review:implementation-phase-1` stamp and zero open Feedback;
+        // completion writes no status.
         testutil::issue_implementation_phase_stamps(&apg_root, "foo").unwrap();
         let recs = load_plan(&apg_root, "foo").unwrap();
         let stamps = apg::artifacts::stamp::gate::implementation_phase_stamps(&apg_root).unwrap();
@@ -8838,7 +8860,8 @@ mod e2e {
     /// the phase's issued `review:implementation-phase-1` stamp sha. The
     /// fixture's stored phase `status` is NOT `done`: the rendered status,
     /// `(complete)` marker and `implementation review` stage are all derived
-    /// from the terminal task and that issued stamp evidence. `main` itself
+    /// from the non-empty task set of terminal tasks, that issued stamp
+    /// evidence and zero open Feedback. `main` itself
     /// carries no plan store; no `mutation refused` text.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/plan store/process); run via cargo test-e2e"]
@@ -9635,9 +9658,11 @@ mod e2e {
         drop(conn);
         drop(db);
 
-        // The authored phase's `review:implementation-phase-1` stamp supplies
-        // its review evidence, so the derived verdict is green and the
-        // realization verdict is the subject.
+        // Phase completion is derived and latched from a non-empty task set,
+        // every task `done` or `cancelled`, a valid
+        // `review:implementation-phase-1` stamp and zero open Feedback; the
+        // authored phase's stamp supplies its review evidence, the verify
+        // verdict is green and the realization verdict is the subject.
         testutil::issue_implementation_phase_stamps(&apg_root, "demo").unwrap();
 
         // GREEN: the bare authored planned node is satisfied by the rooted

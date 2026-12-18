@@ -202,7 +202,7 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
         });
         if !latched {
             anyhow::bail!(
-                "refused: stamp name `{name}` reviews the pre-start of plan phase {number} — the plan declares no completed phase {previous} carrying its stored completion latch (`completion: true`), the predecessor this pre-start review requires. Fix: complete phase {previous} first (every task `done` or `cancelled`, then issue its `review:implementation-phase-{previous}`), then re-run `apg plan stamp {project} {name}`."
+                "refused: stamp name `{name}` reviews the pre-start of plan phase {number} — the plan declares no completed phase {previous} carrying its stored completion latch (`completion: true`), the predecessor this pre-start review requires. Fix: complete phase {previous} first (a non-empty task set, every task `done` or `cancelled`, its valid `review:implementation-phase-{previous}` stamp and zero open Feedback on the phase or its tasks), then re-run `apg plan stamp {project} {name}`."
             );
         }
         gate::require_predecessor(&apg_root, project, &[StampName::PlanPhase(number)])?;

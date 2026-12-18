@@ -176,7 +176,7 @@ review:implementation-phase-<n>`, through `apg_stamp`) or attach `Feedback`. You
 scan tool**, **no task mutations**, **no task notes** (`apg_plan_note`), and **no spec/plan authoring**
 (`apg_node`/`apg_edge`/`apg_plan_add` and the rest of the `apg_plan_*` surface). Your only plan mutation is that
 stamp; your only feedback channel is `apg_review_*` (`apg_review_action` is the coordinator's). Completion is
-derived and latched from every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp
+derived and latched from a non-empty task set, every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp
 and zero open `Feedback` — reported by `apg_plan_phases` and the verify gate's green summary, never asserted by you. When all phases complete you run
 the final implementation review — divergence discovery: fix the code or reconcile the spec.
 ## Permissions

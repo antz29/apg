@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "phase-completion-predicate-stated-across-surfaces",
+  "body": "Every prose surface that enumerates the phase-completion predicate names all four conditions the binary checks: a non-empty task set, every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero open Feedback.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

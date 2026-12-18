@@ -743,8 +743,10 @@ pub fn tree_authored_identity(apg_root: &Path) -> anyhow::Result<String> {
     }
 
     // The same implementation-phase stamp evidence `cmd_scan` threads into its
-    // ingest: `PlanPhase.completion` folds over it, so the tree-side cells are
-    // byte-identical to the seed DB's (projected by a scan over that evidence).
+    // ingest: `PlanPhase.completion` folds over it — the verdict derives from a
+    // non-empty task set, every task `done` or `cancelled`, this valid stamp
+    // and zero open Feedback — so the tree-side cells are byte-identical to the
+    // seed DB's (projected by a scan over that evidence).
     let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
     let (graph, _) = crate::ingest::ingest(
         records,

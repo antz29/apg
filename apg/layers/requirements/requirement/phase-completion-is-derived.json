@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "phase-completion-is-derived",
-  "body": "Phase completion is derived — all tasks done or cancelled, a valid `review:implementation-phase-<n>` stamp, zero open Feedback — and latched once it holds, so render, phase-health and verify report that verdict.",
+  "body": "Phase completion is derived and latched from a non-empty task set, every task `done` or `cancelled`, a valid `review:implementation-phase-<n>` stamp and zero open Feedback.",
   "properties": {
     "feature": "plan-tooling"
   },

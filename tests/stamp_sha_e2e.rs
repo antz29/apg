@@ -858,12 +858,13 @@ mod e2e {
     }
 
     /// Flipping a phase's completion latch in the real split plan store moves no
-    /// plan-name content sha: the phase's tasks go terminal while its issued
-    /// `review:implementation-phase-1` stamp stays current over the stored phase,
-    /// so the store's own `save_store` derives the latch over that stamp evidence
-    /// and writes it into the phase file — and the skeleton, per-phase and
-    /// holistic definition projections clear it beside status, exactly as they
-    /// already do for a status flip.
+    /// plan-name content sha: the phase owns a non-empty task set, every task
+    /// goes `done` or `cancelled`, its issued `review:implementation-phase-1`
+    /// stamp stays current over the stored phase, and zero open Feedback reviews
+    /// the phase or its tasks — so the store's own `save_store` derives the
+    /// latch over all four conditions and writes it into the phase file — and
+    /// the skeleton, per-phase and holistic definition projections clear it
+    /// beside status, exactly as they already do for a status flip.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git); run via cargo test-e2e"]
     fn plan_name_fold_is_invariant_under_a_stored_completion_latch() {
@@ -898,8 +899,10 @@ mod e2e {
             }
         }
         write_plan_store(&apg_root, project, &records);
-        // The phases' implementation-phase review stamps are the evidence the
-        // latch derives over. The stamp log lives in the worktree's gitignored
+        // The phases' implementation-phase review stamps are one of the four
+        // conditions the latch derives over — with a non-empty task set, every
+        // task `done` or `cancelled`, and zero open Feedback reviewing the phase
+        // or its tasks. The stamp log lives in the worktree's gitignored
         // `.trans`, so issuing it moves neither the tracked tree nor any
         // plan-name sha the no-move assertion below compares.
         apg::testutil::issue_implementation_phase_stamps(&apg_root, project)
@@ -927,10 +930,11 @@ mod e2e {
         );
         let before = plan_shas(&repo, project);
 
-        // The flip: every task terminal while the phase's implementation-phase
-        // stamp is current, so the same store write derives the latch over that
-        // stamp evidence and persists it — a real completion verdict, never a
-        // hand-written field.
+        // The flip: a non-empty task set with every task `done` or `cancelled`,
+        // the phase's implementation-phase stamp current, and zero open Feedback
+        // reviewing the phase or its tasks, so the same store write derives the
+        // latch over all four conditions and persists it — a real completion
+        // verdict, never a hand-written field.
         for record in &mut records {
             if let Record::Task { fqn, status, .. } = record
                 && fqn.starts_with(&format!("{project}/plan.phase-01."))

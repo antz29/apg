@@ -873,10 +873,10 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn phase_pre_start_arm_reads_the_stored_latch_not_a_derived_completion() {
-        // Phase 1's only task is terminal and phase 2 is declared, so the fixture
-        // splits a latch-only read from a re-derived completion verdict as soon as
-        // phase 1's implementation review lands: `save_store`'s auto-latch ran
-        // before that review existed.
+        // Phase 1's non-empty task set is terminal, with zero open Feedback, and
+        // phase 2 is declared, so the fixture splits a latch-only read from a
+        // re-derived completion verdict as soon as phase 1's implementation review
+        // lands: `save_store`'s auto-latch ran before that review existed.
         let mut records = vec![phase_record(1, None), phase_record(2, None)];
         records.extend(task_records(1, 1, "done"));
         records.extend(task_records(2, 1, "planned"));
@@ -1314,8 +1314,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn a_completing_stamp_reprojects_the_completion_cell_so_the_next_plan_write_lands() {
-        // Phase 1's member set is already terminal, so the stamp completes it —
-        // the tree's authored verdict moves while the branch DB still holds the
+        // Phase 1's member set is non-empty and every task is terminal, with
+        // zero open Feedback, so the completing stamp completes it — the
+        // tree's authored verdict moves while the branch DB still holds the
         // pre-stamp one.
         let mut records = vec![phase_record(1, None)];
         records.extend(task_records(1, 1, "done"));
@@ -1376,7 +1377,8 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn a_completing_stamp_persists_the_latch_so_verify_drops_the_plan_boundary_stamps() {
-        // Phase 1's member set is terminal, so the completing stamp latches it.
+        // Phase 1's member set is non-empty and every task is terminal, with
+        // zero open Feedback, so the completing stamp latches it.
         // Seeded unlatched: the stored latch is not yet set.
         let mut records = vec![phase_record(1, None)];
         records.extend(task_records(1, 1, "done"));
@@ -1549,9 +1551,10 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn a_completing_stamp_persists_the_latch_so_the_next_phase_pre_start_admits() {
-        // Phase 1's member set is terminal and phase 2 is declared with a task;
-        // the stored latch starts unset, so the pre-start rung refuses before
-        // the completing stamp lands.
+        // Phase 1's member set is non-empty and every task is terminal, with
+        // zero open Feedback, and phase 2 is declared with a task; the stored
+        // latch starts unset, so the pre-start rung refuses before the
+        // completing stamp lands.
         let mut records = vec![phase_record(1, None), phase_record(2, None)];
         records.extend(task_records(1, 1, "done"));
         records.extend(task_records(2, 1, "planned"));

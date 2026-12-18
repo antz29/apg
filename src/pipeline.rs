@@ -35,8 +35,11 @@ use crate::{cache, classify, graph, incremental, ingest, load, schema, session, 
 /// `SystemConfig` calls that entry point directly.
 ///
 /// `stamps` is the valid implementation-phase stamp evidence the ingest's
-/// `PlanPhase.completion` projection derives its verdict over; `None` — a
-/// caller with none — stamps no phase complete.
+/// `PlanPhase.completion` projection derives its verdict over — the verdict is
+/// derived from the phase's non-empty task set, every task `done` or
+/// `cancelled`, this current `review:implementation-phase-<n>` stamp and zero
+/// open Feedback reviewing the phase or its tasks; `None` — a caller with none
+/// — stamps no phase complete.
 ///
 /// Returns the recorded phase timings, except when the shared fact store is
 /// held by another writer: that named contention error is propagated so the

@@ -64,11 +64,17 @@ pub struct IngestOptions<'a> {
     pub ignore: Option<&'a Gitignore>,
     /// The valid implementation-phase stamp evidence —
     /// [`crate::artifacts::stamp::gate::implementation_phase_stamps`]'s phase
-    /// number → sha map — that the `PlanPhase.completion` projection derives its
-    /// verdict over. A recorded-but-stale `review:implementation-phase-<n>`
-    /// stamp is absent from the map, so this evidence never trusts a recorded
-    /// claim. `None` — a caller with none — stamps no phase complete, so every
-    /// unlatched phase projects `false`.
+    /// number → sha map — the stamp leg of the four-condition verdict the
+    /// `PlanPhase.completion` projection derives over each phase: the phase owns
+    /// at least one task, every task is `done` or `cancelled`, this current
+    /// `review:implementation-phase-<n>` stamp is present, and zero open
+    /// Feedback reviews the phase or its tasks (the projection's blocking set
+    /// is every non-`resolved` `Feedback` record, narrowed to those whose
+    /// `Reviews` edge names the phase or one of its tasks). A
+    /// recorded-but-stale `review:implementation-phase-<n>` stamp is absent
+    /// from the map, so this evidence never trusts a recorded claim. `None` — a
+    /// caller with none — supplies no stamp evidence, so every unlatched phase
+    /// projects `false`.
     pub stamps: Option<&'a BTreeMap<u32, String>>,
 }
 
@@ -2218,10 +2224,15 @@ fn ingest_records(
     // Project each phase's derived completion onto its `PlanPhase` node from the
     // plan tier's own accumulated records and the valid implementation-phase
     // stamp evidence (`opts.stamps`), so the full, warm-splice and delta graphs
-    // all publish one verdict. The verdict is stamp-derived: an unlatched phase
-    // completes only with a non-empty terminal task set and a current
-    // `review:implementation-phase-<n>` stamp, so an absent or empty map stamps
-    // no phase complete and every unlatched phase projects `false`. The store
+    // all publish one verdict. The verdict is stamp-derived and four-condition:
+    // an unlatched phase completes only when it owns at least one task, every
+    // task is `done` or `cancelled`, a current
+    // `review:implementation-phase-<n>` stamp is present in the map, and zero
+    // open Feedback reviews the phase or its tasks — the blocking set below is
+    // every non-`resolved` `Feedback` record, which `phase_completion` narrows
+    // to items whose `Reviews` edge names the phase or one of its tasks — so an
+    // absent or empty map stamps no phase complete and every unlatched phase
+    // projects `false`. The store
     // serialises every task twice —
     // its definition with no status in `tasks-<n>.jsonl`, its status-bearing
     // line in `progress.jsonl`, which `specs::plan_files` orders last — so fold

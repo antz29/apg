@@ -495,9 +495,11 @@ fn write_merge_spec(apg_root: &Path, project: &str, implemented_by: &str) {
 /// are saved first so the declared phase is readable, the phase's
 /// `review:implementation-phase-1` review stamp is issued over them
 /// (`testutil::issue_implementation_phase_stamps`), and the store is saved once
-/// more so that save derives the completion latch over the stamp evidence —
-/// never a recorded review. `.trans` never commits, so the branch carries only
-/// the spec commit.
+/// more so that save derives the completion latch over all four conditions — the
+/// phase's non-empty task set, every task `done` or `cancelled`, the valid
+/// `review:implementation-phase-1` stamp and zero open Feedback — never a
+/// recorded review. `.trans` never commits, so the branch carries only the
+/// spec commit.
 fn merge_plan(apg_root: &Path, project: &str) {
     let phase = format!("{project}/plan.phase-01");
     let task = format!("{project}/plan.phase-01.task-1");

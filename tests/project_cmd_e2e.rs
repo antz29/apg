@@ -209,8 +209,10 @@ fn plan_records(with_feedback: bool) -> Vec<Record> {
 /// the declared phases are readable, each phase's
 /// `review:implementation-phase-<n>` review stamp is issued over them
 /// (`testutil::issue_implementation_phase_stamps`), and the store is saved once
-/// more so that save derives the completion latch over the stamp evidence —
-/// never a recorded review. Each scenario's record set carries only the phases,
+/// more so that save derives the completion latch over all four conditions —
+/// the phase's non-empty task set, every task `done` or `cancelled`, the valid
+/// `review:implementation-phase-<n>` stamp and zero open Feedback — never a
+/// recorded review. Each scenario's record set carries only the phases,
 /// tasks, planned nodes and (where asserted) the `Feedback`/`Reviews` pair its
 /// subject needs.
 fn write_plan(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {

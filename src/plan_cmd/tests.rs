@@ -1557,10 +1557,11 @@ mod unit {
         BTreeMap::from([(phase, "0123456789abcdef".to_string())])
     }
 
-    /// `phase_completion` is `Ok(())` — the empty reason set — when every task
-    /// is terminal and the phase carries a current
-    /// `review:implementation-phase-<n>` stamp; a caller-supplied `blocking` set
-    /// with nothing in it adds no reason.
+    /// `phase_completion` is `Ok(())` — the empty reason set — when the phase
+    /// owns a non-empty task set, every task is `done` or `cancelled`, the
+    /// phase carries a valid `review:implementation-phase-<n>` stamp, and zero
+    /// open Feedback reviews the phase or its tasks (the caller-supplied
+    /// `blocking` set with nothing in it adds no reason).
     #[test]
     fn phase_completion_accepts_an_all_done_phase() {
         let mut records = review_fixture();
@@ -1576,8 +1577,10 @@ mod unit {
         );
     }
 
-    /// `cancelled` is terminal exactly like `done`: an abandoned-out phase is
-    /// complete once its implementation-phase stamp is present.
+    /// `cancelled` is terminal exactly like `done`: an abandoned-out phase
+    /// with a non-empty task set, every task `cancelled` or `done`, a valid
+    /// `review:implementation-phase-<n>` stamp and zero open Feedback (the
+    /// caller-supplied `blocking` set empty) is complete.
     #[test]
     fn phase_completion_accepts_a_cancelled_only_phase() {
         let mut records = review_fixture();
