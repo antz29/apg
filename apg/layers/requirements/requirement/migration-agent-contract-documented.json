@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "migration-agent-contract-documented",
-  "body": "The agent guide, the permission guide and the readme state that the migration-agent commits its reconciled `apg/layers/**` change wherever they restate the migration-agent's contract.",
+  "body": "The agent guide, the permission guide, the readme and the navigator template state that the migration-agent commits its reconciled `apg/layers/**` change wherever they restate the migration-agent's contract.",
   "properties": {
     "feature": "migration-agent-commit"
   },

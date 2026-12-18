@@ -38,11 +38,11 @@ the migration-agent's self-committing contract, and the `0.38.2` version bump.
   the durable-spec model **or its validation contract**, naming the code-ref
   reconciliation and validation steps.
 - **Migration-agent self-commit (`migration-agent-leaves-its-layers-fix-uncommitted`).**
-  The migration-agent template, the permission guide, README and AGENTS.md
-  state that the agent rewrites `apg/layers/**`, validates with `apg_spec_lint`
-  and a green `apg_scan`, and commits the reconciled change itself as one
-  commit, leaving no uncommitted diff; the template's shell grant admits
-  `git add *` and `git commit *`.
+  The migration-agent template, the navigator template, the permission guide,
+  README and AGENTS.md state that the agent rewrites `apg/layers/**`,
+  validates with `apg_spec_lint` and a green `apg_scan`, and commits the
+  reconciled change itself as one commit, leaving no uncommitted diff; the
+  template's shell grant admits `git add *` and `git commit *`.
 - **Coverage.** A unit test pins the shipped CHANGELOG's v0.38.2 slicing for
   layouts at v0.38.0 and v0.38.1, and the upgrade-advice e2e asserts the
   `advice: agent-builder` then `advice: migration-agent` output for both.

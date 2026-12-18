@@ -611,7 +611,9 @@ runs `apg_spec_lint`; each reviewer holds that tier's review stamp and alone res
 its Feedback.
 The `implementation-phase-reviewer` is not generated at all — `apg init` distributes it; the optional
 per-repo `release-agent` is generated only when the project wants one. `migration-agent` rewrites
-`apg/layers/**` for a changelog-driven migration (reading `apg/migration-guide.md`), then validates with `apg_spec_lint` + `apg_scan`.
+`apg/layers/**` for a changelog-driven migration (reading `apg/migration-guide.md`), then validates with
+`apg_spec_lint` + a green `apg_scan`, and commits the reconciled change as one commit on the checkout
+it worked with its granted `git add *` and `git commit *` shell commands, leaving no uncommitted diff.
 The hidden read-only `researcher` investigates one research question through the read-only graph and file tools plus web search
 and fetch, then returns a single markdown result under `apg/.scratch/<subject>.md` — it never edits a project file and runs no shell.
 The hidden `conflict-resolver` resolves a git merge conflict in the durable spec node files under `apg/layers/**`: it merges the
