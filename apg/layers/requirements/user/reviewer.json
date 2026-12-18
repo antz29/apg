@@ -94,6 +94,11 @@
       "kind": "requires",
       "target": "requirements.requirement.restricted-scan-prunes-a-departed-target",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.feedback-target-paths-doc-states-the-classes",
+      "properties": {}
     }
   ],
   "in": []

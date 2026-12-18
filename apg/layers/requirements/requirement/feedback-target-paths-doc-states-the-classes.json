@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "feedback-target-paths-doc-states-the-classes",
+  "body": "`feedback_target_paths`' doc says code and durable-node paths fold through `entry_for_path`, while the plan-family set is the classification and non-empty predicate, and the target's filing sha folds the plan definition through `stamp_sha`.",
+  "properties": {
+    "feature": "review-integrity"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "relevant-set-resolver",
-  "body": "The resolver maps each stamp name and each review-filable target — located code, durable node, plan family or Agent definition — to its relevant file set, refusing planned code, Feedback and UnresolvedTarget.",
+  "body": "Stamp names and review-filable targets — code, durable node, plan-family or Agent — map to path sets, refusing planned code, Feedback, UnresolvedTarget; plan-family sets classify and are non-empty; `stamp_sha` folds its plan definition.",
   "properties": {},
   "out": [
     {

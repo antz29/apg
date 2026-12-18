@@ -1,0 +1,15 @@
+{"seq":1,"kind":"stamp-issued","sha":"c4d4b60950f16ae7ef23760e0ce842866de3d68574521994fb8d09cbeadc5f72","name":"lint:requirements","signer":"agent.requirements-reviewer"}
+{"seq":2,"kind":"stamp-issued","sha":"c4d4b60950f16ae7ef23760e0ce842866de3d68574521994fb8d09cbeadc5f72","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":3,"kind":"stamp-issued","sha":"241e3f0f7de0ab47109ecc600a4752966ba333e097f6ff6d01ed91165eedfb68","name":"lint:requirements","signer":"agent.requirements-reviewer"}
+{"seq":4,"kind":"stamp-issued","sha":"241e3f0f7de0ab47109ecc600a4752966ba333e097f6ff6d01ed91165eedfb68","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":5,"kind":"feedback-opened","sha":"ea084ecd8becacad05b4da7afa070087597698a2774c1256e6805d4eccde4a27","feedback":"feedback-target-paths-doc-describes-a-fold-it-no-longer-performs/feedback-1"}
+{"seq":6,"kind":"feedback-actioned","sha":"7edb3de361f6ce5988f8193b11334d9e64ed264b518525623bc034cd16c479b5","feedback":"feedback-target-paths-doc-describes-a-fold-it-no-longer-performs/feedback-1"}
+{"seq":7,"kind":"feedback-resolved","sha":"7edb3de361f6ce5988f8193b11334d9e64ed264b518525623bc034cd16c479b5","feedback":"feedback-target-paths-doc-describes-a-fold-it-no-longer-performs/feedback-1"}
+{"seq":8,"kind":"stamp-issued","sha":"512a1e80ce99664ddea136ac54e216db3a7a3dd7641b11bbef10fe69b2d72570","name":"review:domain","signer":"agent.domain-reviewer"}
+{"seq":9,"kind":"stamp-issued","sha":"512a1e80ce99664ddea136ac54e216db3a7a3dd7641b11bbef10fe69b2d72570","name":"lint:domain","signer":"agent.domain-reviewer"}
+{"seq":10,"kind":"stamp-issued","sha":"0d97883b62220a07be8709bcf741755e365152893bf22849dffa5e8f9facec4f","name":"lint:solution","signer":"agent.solution-reviewer"}
+{"seq":11,"kind":"stamp-issued","sha":"0d97883b62220a07be8709bcf741755e365152893bf22849dffa5e8f9facec4f","name":"review:solution","signer":"agent.solution-reviewer"}
+{"seq":12,"kind":"stamp-issued","sha":"d3d5b2e44a2f88931da2a7ae4fbfbdd8991633088f021e9658035fb3fc49ce51","name":"review:plan-skeleton","signer":"agent.plan-review"}
+{"seq":13,"kind":"stamp-issued","sha":"abcbb482734c15edeb1e846d1b4ed970e72a149a93e71bb9dcb0327fcd417081","name":"review:plan-phase-1","signer":"agent.plan-review"}
+{"seq":14,"kind":"stamp-issued","sha":"b4dbd43c0217b5325b21886f572debec4ccaf50d5c0d08d300dafb0fefef5091","name":"review:plan-holistic","signer":"agent.plan-review"}
+{"seq":15,"kind":"stamp-issued","sha":"03c6487006e316a05ac38c8701453bf998b3cf5f830e7a2ae4e496cfc033ebf8","name":"review:implementation-phase-1","signer":"agent.implementation-phase-reviewer"}

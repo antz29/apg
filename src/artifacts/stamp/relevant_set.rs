@@ -261,26 +261,38 @@ pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String>
 }
 
 /// The repo-relative paths a feedback item's reviewed target is filed against —
-/// the set a filing sha folds — selected by the target's own class:
+/// the target's classification and non-empty predicate, selected by the target's
+/// own class:
 ///
-/// - a **located code node** — a `Struct`, `Function` or `File` FQN present in
-///   `code_paths` ([`branch_code_paths`]' FQN → path(s) map) — is the file(s) it
-///   lives in, so a `File` FQN maps to itself and a `Module` to every file it
-///   directly contains;
+/// - a **located code node** — a `Module`, `File`, `Struct` or `Function` FQN
+///   present in `code_paths` ([`branch_code_paths`]' FQN → path(s) map) — is
+///   the file(s) it lives in, so a `File` FQN maps to itself and a `Module` to
+///   every file it directly contains; the paths fold through [`entry_for_path`]
+///   and [`content_sha`];
 /// - an **Agent definition** (`agent.<stem>`) is its `.opencode/agents/<stem>.md`
-///   definition file, the source a review of that agent reads;
+///   definition file, the source a review of that agent reads; when the branch
+///   graph holds a located `Agent` row for the target, [`feedback_target_sha`]
+///   resolves it to that recorded path instead — either way the definition file
+///   folds through [`entry_for_path`];
 /// - a **durable authored node** (`<layer>.<type>.<name>`, via
 ///   [`crate::layers::parse_fqn`]) is its own node file under
 ///   `apg/layers/<layer>/<type>/<name>.json` — the reviewed node alone, never
 ///   its neighbours — only when `<type>` is one of that layer's declared node
-///   types. The mapping is shape-only; [`feedback_target_sha`] classifies the
+///   types; that node file folds through [`entry_for_path`]. The mapping is
+///   shape-only; [`feedback_target_sha`] classifies the
 ///   target from the branch DB before folding, so a foreign symbol shaped like
 ///   an authored FQN (an `UnresolvedTarget`) is refused rather than filed
 ///   against a phantom node file;
 /// - a **plan-family node** (`<project>/plan…`) is the plan store's content
-///   files, the ones the corresponding plan name's sha reads through
-///   [`WorktreeContent::plan_store_bytes`], with `progress.jsonl` dropped: a
-///   task's status is runtime progress, never plan content.
+///   files — the ones the corresponding plan name's definition projection reads
+///   through [`WorktreeContent::plan_store_bytes`] — with `progress.jsonl`
+///   dropped: a task's status is runtime progress, never plan content. This set
+///   only classifies the target and proves it non-empty; the path set itself is
+///   never folded. For a plan-family target [`feedback_target_sha`] maps the
+///   target through [`plan_target_name`] to its [`StampName`] and delegates to
+///   [`stamp_sha`], whose plan definition is resolved by
+///   [`resolve_plan_relevant_set`], so the identity folded is the plan
+///   definition — a definition edit moves it while a status flip does not.
 ///
 /// Planned code (`status: planned` — no location, so absent from `code_paths`),
 /// `Feedback` nodes (`<project>/feedback-<n>`) and `UnresolvedTarget` targets are
