@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "backlog-compact-rows-pass-through-clients",
+  "body": "No suite tool, status sidebar, or other queue reader re-expands a compact `done` row; each consumer presents the compact output of the CLI verb as read.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -2966,16 +2966,24 @@ mod e2e {
             "id\tkind\tstate\tblocked\treason\tbody",
             "list prints the six-column header"
         );
-        // The list's `reason` cell carries the blocked reason derived from
-        // `unfinished_depends_on`, not the `--dropped` completion reason, so an
-        // unblocked item's blocked and reason cells are both empty.
+        // A `done` item renders compactly: the completion reason `--dropped`
+        // recorded sits in the `reason` cell with an empty body cell, while an
+        // unblocked item's blocked cell stays empty.
         let row = list
             .lines()
             .find(|line| line.starts_with("dropped\t"))
             .unwrap_or_else(|| panic!("list serves the dropped item: {list}"));
         assert_eq!(
-            row, "dropped\tfeature\tdone\t\t\tabandon",
-            "the list leaves the blocked and reason cells empty, the completion reason being file-only: {row}"
+            row, "dropped\tfeature\tdone\t\tdropped\t",
+            "the compact done row carries the completion reason and an empty body: {row}"
+        );
+        let full = backlog_ok(&repo, &["list", "--full"]);
+        assert_eq!(
+            full.lines()
+                .find(|line| line.starts_with("dropped\t"))
+                .unwrap_or_else(|| panic!("list --full serves the dropped item: {full}")),
+            "dropped\tfeature\tdone\t\t\tabandon",
+            "--full restores the full row with the body in the body cell"
         );
         let board = backlog_ok(&repo, &["board"]);
         assert!(
@@ -3001,6 +3009,297 @@ mod e2e {
         );
 
         testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg backlog list/board; run via cargo test-e2e"]
+    fn done_item_renders_compactly_by_default_and_full_under_full() {
+        let (repo, dir) = scratch_backlog("cli-compact-done");
+        // Non-done rows: a plain next item and a blocked next item, both with
+        // multi-line prose to prove their escaped full rows stay byte-identical.
+        write_item(
+            &dir,
+            "open-next",
+            "---\nstate: next\nrank: 10\nkind: feature\n---\nnext body line one\nnext body line two\n",
+        );
+        write_item(
+            &dir,
+            "blocked-next",
+            "---\nstate: next\nrank: 20\nkind: feature\ndepends-on: open-next\n---\nblocked next body\n",
+        );
+        // Done items: merged prose spanning two lines, dropped, a legacy
+        // reason-less done item, and a done item still blocked on an unfinished
+        // dependency (the blocked marker stays while the `blocked by` text goes).
+        write_item(
+            &dir,
+            "done-merged",
+            "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\nmerged body line one\nsecond line\n",
+        );
+        write_item(
+            &dir,
+            "done-dropped",
+            "---\nstate: done\nrank: 20\nkind: feature\nreason: dropped\n---\ndropped body\n",
+        );
+        write_item(
+            &dir,
+            "bare-done",
+            "---\nstate: done\nrank: 30\nkind: feature\n---\nbare body\n",
+        );
+        write_item(
+            &dir,
+            "done-blocked",
+            "---\nstate: done\nrank: 40\nkind: feature\nreason: merged\ndepends-on: open-next\n---\ndone blocked body\n",
+        );
+
+        let before = snapshot(&dir);
+
+        let list = backlog_ok(&repo, &["list"]);
+        let expected_list = concat!(
+            "id\tkind\tstate\tblocked\treason\tbody\n",
+            "open-next\tfeature\tnext\t\t\tnext body line one\\nnext body line two\n",
+            "blocked-next\tfeature\tnext\tblocked\tblocked by open-next\tblocked next body\n",
+            "done-merged\tfeature\tdone\t\tmerged\t\n",
+            "done-dropped\tfeature\tdone\t\tdropped\t\n",
+            "bare-done\tfeature\tdone\t\t\t\n",
+            "done-blocked\tfeature\tdone\tblocked\tmerged\t\n",
+        );
+        assert_eq!(
+            list, expected_list,
+            "list renders compact done rows (reason in `reason`, empty body) and leaves non-done rows unchanged: {list}"
+        );
+        assert_eq!(
+            list.lines()
+                .find(|line| line.starts_with("bare-done\t"))
+                .unwrap_or_else(|| panic!("list serves the legacy done item: {list}")),
+            "bare-done\tfeature\tdone\t\t\t",
+            "a legacy reason-less done row carries an empty completion reason"
+        );
+
+        let list_full = backlog_ok(&repo, &["list", "--full"]);
+        let expected_list_full = concat!(
+            "id\tkind\tstate\tblocked\treason\tbody\n",
+            "open-next\tfeature\tnext\t\t\tnext body line one\\nnext body line two\n",
+            "blocked-next\tfeature\tnext\tblocked\tblocked by open-next\tblocked next body\n",
+            "done-merged\tfeature\tdone\t\t\tmerged body line one\\nsecond line\n",
+            "done-dropped\tfeature\tdone\t\t\tdropped body\n",
+            "bare-done\tfeature\tdone\t\t\tbare body\n",
+            "done-blocked\tfeature\tdone\tblocked\tblocked by open-next\tdone blocked body\n",
+        );
+        assert_eq!(
+            list_full, expected_list_full,
+            "list --full restores the exact previous full row for every item: {list_full}"
+        );
+        let list_non_done = |out: &str| -> Vec<String> {
+            out.lines()
+                .filter(|line| line.split('\t').nth(2) != Some("done"))
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(
+            list_non_done(&list),
+            list_non_done(&list_full),
+            "non-done list rows are byte-identical with and without --full"
+        );
+
+        let board = backlog_ok(&repo, &["board"]);
+        let expected_board = concat!(
+            "later\n",
+            "next\n",
+            "  open-next\t[feature]\tnext body line one\\nnext body line two\n",
+            "  blocked-next\t[feature]\tblocked next body\tblocked by open-next\n",
+            "now\n",
+            "doing\n",
+            "done\n",
+            "  done-merged\t[feature]\tmerged\n",
+            "  done-dropped\t[feature]\tdropped\n",
+            "  bare-done\t[feature]\t\n",
+            "  done-blocked\t[feature]\tmerged\tblocked by open-next\n",
+        );
+        assert_eq!(
+            board, expected_board,
+            "board renders compact done rows (`reason` in place of the body) and leaves non-done rows unchanged: {board}"
+        );
+
+        let board_full = backlog_ok(&repo, &["board", "--full"]);
+        let expected_board_full = concat!(
+            "later\n",
+            "next\n",
+            "  open-next\t[feature]\tnext body line one\\nnext body line two\n",
+            "  blocked-next\t[feature]\tblocked next body\tblocked by open-next\n",
+            "now\n",
+            "doing\n",
+            "done\n",
+            "  done-merged\t[feature]\tmerged body line one\\nsecond line\n",
+            "  done-dropped\t[feature]\tdropped body\n",
+            "  bare-done\t[feature]\tbare body\n",
+            "  done-blocked\t[feature]\tdone blocked body\tblocked by open-next\n",
+        );
+        assert_eq!(
+            board_full, expected_board_full,
+            "board --full restores the exact previous full row for every item: {board_full}"
+        );
+        let board_non_done = |out: &str| -> Vec<String> {
+            out.split("\ndone\n")
+                .next()
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(
+            board_non_done(&board),
+            board_non_done(&board_full),
+            "non-done board rows are byte-identical with and without --full"
+        );
+
+        for args in [
+            ["list", "--bogus"],
+            ["board", "--bogus"],
+            ["list", "--full=yes"],
+            ["board", "--full=yes"],
+        ] {
+            let out = run_backlog(&repo, &args);
+            assert!(
+                !out.status.success(),
+                "apg backlog {args:?} must be refused, not render the queue"
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            let expected = if args[1].starts_with("--full=") {
+                "--full takes no value"
+            } else {
+                "unexpected argument `--bogus`"
+            };
+            assert!(
+                err.contains(expected),
+                "apg backlog {args:?} names the refusal `{expected}`: {err}"
+            );
+        }
+
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "a compact (or --full) read never rewrites an item file"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg backlog list/board; run via cargo test-e2e"]
+    fn durable_and_local_render_the_same_compact_done_rows() {
+        let (durable, durable_dir) = scratch_backlog("compact-done-durable");
+        let (local, local_dir) = scratch_backlog("compact-done-local");
+        set_durable(&durable, true);
+        assert_eq!(
+            config_json(&durable)["durable"].as_bool(),
+            Some(true),
+            "the durable fixture commits durable mode"
+        );
+        assert_eq!(
+            config_json(&local)["durable"].as_bool(),
+            None,
+            "the local fixture leaves durable unset"
+        );
+
+        // The same item files in both queues: open, merged, dropped, legacy
+        // reason-less done, and a done item still blocked on open.
+        let items: [(&str, &str); 5] = [
+            (
+                "open-next",
+                "---\nstate: next\nrank: 10\nkind: feature\n---\nnext body line one\nnext body line two\n",
+            ),
+            (
+                "done-merged",
+                "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\nmerged body line one\nsecond line\n",
+            ),
+            (
+                "done-dropped",
+                "---\nstate: done\nrank: 20\nkind: feature\nreason: dropped\n---\ndropped body\n",
+            ),
+            (
+                "bare-done",
+                "---\nstate: done\nrank: 30\nkind: feature\n---\nbare body\n",
+            ),
+            (
+                "done-blocked",
+                "---\nstate: done\nrank: 40\nkind: feature\nreason: merged\ndepends-on: open-next\n---\ndone blocked body\n",
+            ),
+        ];
+        for (id, content) in items {
+            write_item(&durable_dir, id, content);
+            write_item(&local_dir, id, content);
+        }
+        let durable_before = snapshot(&durable_dir);
+        let local_before = snapshot(&local_dir);
+        assert_eq!(
+            durable_before, local_before,
+            "both queues hold the same item files"
+        );
+
+        let list = backlog_ok(&durable, &["list"]);
+        assert_eq!(
+            list,
+            backlog_ok(&local, &["list"]),
+            "list renders the same compact done rows in durable and local mode"
+        );
+        assert!(
+            list.contains("done-merged\tfeature\tdone\t\tmerged\t\n")
+                && list.contains("done-dropped\tfeature\tdone\t\tdropped\t\n")
+                && list.contains("bare-done\tfeature\tdone\t\t\t\n")
+                && list.contains("done-blocked\tfeature\tdone\tblocked\tmerged\t\n"),
+            "done rows are compact by default: {list}"
+        );
+
+        let board = backlog_ok(&durable, &["board"]);
+        assert_eq!(
+            board,
+            backlog_ok(&local, &["board"]),
+            "board renders the same compact done rows in durable and local mode"
+        );
+        assert!(
+            board.contains("  done-merged\t[feature]\tmerged\n")
+                && board.contains("  done-dropped\t[feature]\tdropped\n")
+                && board.contains("  bare-done\t[feature]\t\n")
+                && board.contains("  done-blocked\t[feature]\tmerged\tblocked by open-next\n"),
+            "done board rows are compact by default: {board}"
+        );
+
+        let list_full = backlog_ok(&durable, &["list", "--full"]);
+        assert_eq!(
+            list_full,
+            backlog_ok(&local, &["list", "--full"]),
+            "list --full expands identically in durable and local mode"
+        );
+        assert!(
+            list_full
+                .contains("done-merged\tfeature\tdone\t\t\tmerged body line one\\nsecond line\n"),
+            "--full restores the full list row: {list_full}"
+        );
+
+        let board_full = backlog_ok(&durable, &["board", "--full"]);
+        assert_eq!(
+            board_full,
+            backlog_ok(&local, &["board", "--full"]),
+            "board --full expands identically in durable and local mode"
+        );
+        assert!(
+            board_full.contains("  done-merged\t[feature]\tmerged body line one\\nsecond line\n"),
+            "--full restores the full board row: {board_full}"
+        );
+
+        assert_eq!(
+            snapshot(&durable_dir),
+            durable_before,
+            "a compact read leaves the durable item files unchanged"
+        );
+        assert_eq!(
+            snapshot(&local_dir),
+            local_before,
+            "a compact read leaves the local item files unchanged"
+        );
+
+        testutil::remove(&durable);
+        testutil::remove(&local);
     }
 
     #[test]
@@ -3525,8 +3824,9 @@ mod e2e {
             merged_row.starts_with("life\tfeature\tdone\t"),
             "the completion reaches the very next list read: {merged_list}"
         );
-        // The list's reason column is the blocked reason, not the completion
-        // reason; the merge reason is asserted on the landing commit's tree.
+        // The compact done row carries the completion reason `merged` in its
+        // `reason` cell with an empty body; the merge reason is also asserted
+        // on the landing commit's tree.
         let merged_board = backlog_ok(&repo, &["board"]);
         assert!(
             merged_board.contains("done\n  life\t"),

@@ -41,6 +41,7 @@ import apgQuery from "../tools/apg_query.ts"
 import apgScan from "../tools/apg_scan.ts"
 import apgProject from "../tools/apg_project.ts"
 import apgUpgrade from "../tools/apg_upgrade.ts"
+import apgBacklog from "../tools/apg_backlog.ts"
 import apgBacklogComplete from "../tools/apg_backlog_complete.ts"
 import apgPlanPhases from "../tools/apg_plan_phases.ts"
 import apgContext, { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
@@ -2219,6 +2220,117 @@ test.skipIf(!enabled)(
   30000,
 )
 
+// `buildSidebarModel` tallies the five backlog buckets from the `state` cell of
+// the rows `apg backlog list` prints. Since `done` items render compactly — the
+// completion reason in `reason`, an empty body — each done item must still
+// count once in `done` (the state cell is unchanged, not the body). A scratch
+// /tmp repo holds one item per bucket (two `done`, one per reason); a shim in
+// front of the candidate passes every command through to it except `query`,
+// which answers the valid empty CSV so the branch-graph read cannot overwrite
+// the backlog verdict. Real I/O (scratch /tmp repo, spawned binary), so opt-in
+// suite e2e against a candidate binary
+// (`global.constraint.no-real-project-test`).
+async function sidebar_counts_compact_done_rows(): Promise<void> {
+  const bin = binary as string
+  const previousBinary = process.env.APG_BINARY
+  process.env.APG_BINARY = bin
+
+  const repo = scratchRepo()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-sidebar-compact-home-"))
+  // Keep `apg init` hermetic: pre-create the plugin dir so it never shells out
+  // to `bun install`.
+  fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+    recursive: true,
+  })
+  const env = { ...process.env, HOME: home, APG_CALLER_SESSION: "s1" }
+  const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-sidebar-compact-shim-"))
+  const shim = path.join(shimDir, "apg")
+  try {
+    const run = (args: string[], cwd: string = repo) =>
+      Bun.spawnSync({ cmd: [bin, ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+    const ok = (result: ReturnType<typeof run>, what: string): string => {
+      if (result.exitCode !== 0) throw new Error(`${what} failed: ${result.stderr.toString()}`)
+      return result.stdout.toString()
+    }
+
+    ok(run(["init", "."]), "init")
+    seedBacklogType(repo)
+
+    for (const [id, state] of [
+      ["sidebar-later", "later"],
+      ["sidebar-next", "next"],
+      ["sidebar-now", "now"],
+    ] as const) {
+      ok(
+        run(["backlog", "add", id, "--kind", "feature", "--body", `${id} body`, "--state", state]),
+        `backlog add ${id}`,
+      )
+    }
+    // `doing` is claim-only through the CLI (`apg project start`), so model the
+    // hand-edited/pulled queue item directly.
+    fs.writeFileSync(
+      path.join(repo, "apg", "backlog", "sidebar-doing.md"),
+      "---\nstate: doing\nrank: 10\nkind: feature\n---\nsidebar-doing body\n",
+    )
+    for (const [id, reason] of [
+      ["sidebar-dropped", "--dropped"],
+      ["sidebar-merged", "--merged"],
+    ] as const) {
+      ok(
+        run(["backlog", "add", id, "--kind", "feature", "--body", `${id} body`, "--state", "now"]),
+        `backlog add ${id}`,
+      )
+      ok(run(["backlog", "complete", id, reason]), `backlog complete ${id} ${reason}`)
+    }
+
+    // The CLI's done rows are compact: completion reason in `reason`, empty
+    // body — the rows `buildSidebarModel` counts.
+    const lines = ok(run(["backlog", "list"]), "backlog list").split("\n")
+    expect(lines[0]).toBe("id\tkind\tstate\tblocked\treason\tbody")
+    for (const [id, reason] of [
+      ["sidebar-dropped", "dropped"],
+      ["sidebar-merged", "merged"],
+    ] as const) {
+      const row = lines.find((line) => line.startsWith(`${id}\t`))
+      expect(row).toBeDefined()
+      expect(row!.split("\t").slice(0, 5)).toEqual([id, "feature", "done", "", reason])
+      expect(row!.split("\t")[5] ?? "").toBe("")
+    }
+
+    fs.writeFileSync(
+      shim,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "query" ]; then',
+        "  printf 'kind,name,status,title,number\\n'",
+        "else",
+        `  exec '${bin}' "$@"`,
+        "fi",
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    )
+    process.env.APG_BINARY = shim
+
+    const model = await buildSidebarModel({ sessionID: "s1", directory: repo })
+    expect(model.error).toBe("")
+    expect(model.buckets).toEqual({ later: 1, next: 1, now: 1, doing: 1, done: 2 })
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true })
+    fs.rmSync(shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled || !binary)(
+  "e2e: buildSidebarModel counts compact done backlog rows in the done bucket",
+  sidebar_counts_compact_done_rows,
+  60000,
+)
+
 // `apg_backlog_complete` is a MAIN-checkout queue write: it resolves the
 // registered project to its worktree (here the `main` row `apg init` records,
 // whose worktree IS the scratch repo), derives the main checkout root, and runs
@@ -2311,6 +2423,126 @@ test.skipIf(!enabled || !binary)(
       fs.rmSync(home, { recursive: true, force: true })
     }
   },
+  60000,
+)
+
+// `apg_backlog` is a pass-through reader: it resolves the registered project to
+// its worktree, derives the main checkout root, and returns the stdout of
+// `apg backlog board` / `apg backlog list` verbatim — never re-expanding a
+// compact `done` row. The scratch repo's queue holds one `dropped` and one
+// `merged` done item (plus a non-done item), completed through the CLI; both
+// views' content equals the CLI verb's stdout byte for byte, and the compact
+// done rows carry the completion reason (`reason` cell in `list`, the board
+// cell in `board`) with no body. Real I/O (scratch /tmp git repo, spawned
+// binary), so opt-in suite e2e against a candidate binary
+// (`global.constraint.no-real-project-test`).
+async function backlog_suite_tool_returns_compact_done_rows_unchanged(): Promise<void> {
+  const bin = binary as string
+  const previousBinary = process.env.APG_BINARY
+  process.env.APG_BINARY = bin
+
+  const repo = scratchRepo()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-backlog-read-home-"))
+  // Keep `apg init` hermetic: pre-create the plugin dir so it never shells out
+  // to `bun install`.
+  fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+    recursive: true,
+  })
+  const env = { ...process.env, HOME: home, APG_CALLER_SESSION: "s1" }
+  try {
+    const run = (args: string[], cwd: string = repo) =>
+      Bun.spawnSync({ cmd: [bin, ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+    const ok = (result: ReturnType<typeof run>, what: string): string => {
+      if (result.exitCode !== 0) throw new Error(`${what} failed: ${result.stderr.toString()}`)
+      return result.stdout.toString()
+    }
+
+    ok(run(["init", "."]), "init")
+    seedBacklogType(repo)
+
+    const droppedId = "suite-backlog-read-dropped"
+    const mergedId = "suite-backlog-read-merged"
+    const openId = "suite-backlog-read-open"
+    const addItems: [string, string, string][] = [
+      [droppedId, "now", "the dropped item body"],
+      [mergedId, "now", "the merged item body"],
+      [openId, "next", "the open item body"],
+    ]
+    for (const [id, state, body] of addItems) {
+      ok(
+        run(["backlog", "add", id, "--kind", "feature", "--body", body, "--state", state]),
+        "backlog add",
+      )
+    }
+    ok(run(["backlog", "complete", droppedId, "--dropped"]), "backlog complete --dropped")
+    ok(run(["backlog", "complete", mergedId, "--merged"]), "backlog complete --merged")
+
+    // The CLI verbs' stdout, trimmed exactly as `runCli` returns it.
+    const cliList = ok(run(["backlog", "list"]), "backlog list").trim()
+    const cliBoard = ok(run(["backlog", "board"]), "backlog board").trim()
+    const listLines = cliList.split("\n")
+    expect(listLines[0]).toBe("id\tkind\tstate\tblocked\treason\tbody")
+    // Compact `done` list rows: completion reason in `reason`, empty body.
+    // `trim()` drops the trailing tab of the final (done) row, so only the
+    // first five cells are checked and a missing sixth cell counts as empty.
+    const droppedRow = listLines.find((line) => line.startsWith(`${droppedId}\t`))
+    const mergedRow = listLines.find((line) => line.startsWith(`${mergedId}\t`))
+    expect(droppedRow).toBeDefined()
+    expect(mergedRow).toBeDefined()
+    expect(droppedRow!.split("\t").slice(0, 5)).toEqual([droppedId, "feature", "done", "", "dropped"])
+    expect(mergedRow!.split("\t").slice(0, 5)).toEqual([mergedId, "feature", "done", "", "merged"])
+    expect(droppedRow!.split("\t")[5] ?? "").toBe("")
+    expect(mergedRow!.split("\t")[5] ?? "").toBe("")
+    expect(cliList).toContain(`${openId}\tfeature\tnext\t\t\tthe open item body`)
+    expect(cliList).not.toContain("the dropped item body")
+    expect(cliList).not.toContain("the merged item body")
+    expect(cliBoard).toContain(`  ${droppedId}\t[feature]\tdropped`)
+    expect(cliBoard).toContain(`  ${mergedId}\t[feature]\tmerged`)
+    expect(cliBoard).toContain(`  ${openId}\t[feature]\tthe open item body`)
+    expect(cliBoard).not.toContain("the dropped item body")
+    expect(cliBoard).not.toContain("the merged item body")
+
+    // Capture the `apg_backlog` tool through its plugin setup.
+    type AddedTool = {
+      name?: string
+      execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+    }
+    const added: AddedTool[] = []
+    const editor = { add: (tool: AddedTool) => added.push(tool) }
+    await apgBacklog.setup({
+      location: { directory: repo },
+      permission: { assert: async () => {} },
+      tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
+    } as never)
+    expect(added).toHaveLength(1)
+    expect(added[0].name).toBe("apg_backlog")
+
+    // Both views return the CLI verb's stdout verbatim; the default view is
+    // `board`.
+    const list = await added[0].execute!({ project: "main", view: "list" }, v2Context(repo))
+    const board = await added[0].execute!({ project: "main", view: "board" }, v2Context(repo))
+    const defaultBoard = await added[0].execute!({ project: "main" }, v2Context(repo))
+    expect(list.content).toBe(cliList)
+    expect(board.content).toBe(cliBoard)
+    expect(defaultBoard.content).toBe(cliBoard)
+
+    // The tool-returned rows are the same compact done rows: the completion
+    // reason is carried through, never re-expanded to the body.
+    expect(list.content).not.toContain("the dropped item body")
+    expect(list.content).not.toContain("the merged item body")
+    expect(board.content).not.toContain("the dropped item body")
+    expect(board.content).not.toContain("the merged item body")
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled || !binary)(
+  "e2e: apg_backlog's board and list return the same compact done rows the CLI verbs print",
+  backlog_suite_tool_returns_compact_done_rows_unchanged,
   60000,
 )
 

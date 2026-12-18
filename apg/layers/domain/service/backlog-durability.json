@@ -29,6 +29,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-scaffold-matches-the-mode",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-compact-view-is-mode-independent",
+      "properties": {}
     }
   ],
   "in": [

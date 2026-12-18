@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parse-read-flags-coverage-is-e2e-only",
+  "body": "`parse_read_flags` ships with no unit test of its own: no plan task owned one, so its `--full`/refusal behaviour (`--full=<value>` and stray arguments) is covered only indirectly by the e2e test `rust.backlog_e2e.e2e.done_item_renders_compactly_by_default_and_full_under_full`. Add a direct unit test when a unit-test fixture for `src/backlog_cmd.rs` lands or when `parse_read_flags` gains branches beyond the flag check.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog_cmd.parse_read_flags",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

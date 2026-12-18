@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-cli",
-  "body": "The `apg backlog` commands over the item store: `add`/`update` take a validated `kind`, `list` shows id, kind, state, blocked, reason, body, `board` flags blocked items and shows kind; reads present positional order, never the internal rank.",
+  "body": "The `apg backlog` commands over the item store: `add`/`update` take a validated `kind`; `list` and `board` print a `done` row compactly unless `--full` prints the full form, keep non-`done` rows and positional order, never the internal rank.",
   "properties": {},
   "out": [
     {

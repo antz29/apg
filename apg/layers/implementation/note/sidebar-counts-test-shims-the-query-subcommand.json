@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "sidebar-counts-test-shims-the-query-subcommand",
+  "body": "The `sidebar_counts_compact_done_rows` boundary test stubs the `query` subcommand (empty valid CSV via a shim in front of the candidate binary) instead of running a full scratch-repo scan, so `buildSidebarModel` is driven by the real `apg backlog list` output without needing a graph. Upgrade to a real scratch-repo scan (or a lightweight graph fixture for boundary tests) when one becomes available.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.tests.boundary.e2e.test.sidebar_counts_compact_done_rows",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

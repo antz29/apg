@@ -104,6 +104,41 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-lint-reports-reopen-artifact",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-done-row-compact-by-default",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-done-full-body-flag",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-compaction-is-read-only",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-non-done-rendering-unchanged",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-compact-view-is-mode-independent",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-sidebar-counts-from-compact-list",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-suite-view-matches-cli-rows",
+      "properties": {}
     }
   ],
   "in": []

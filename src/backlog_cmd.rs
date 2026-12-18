@@ -435,27 +435,60 @@ fn backlog_update(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Parses the read verbs' shared flags: the valueless `--full` flag, which
+/// renders the full item form instead of the compact `done` row. Any other
+/// argument — `--full=<value>` included — is refused.
+pub fn parse_read_flags(args: &[String]) -> Result<bool> {
+    let mut full = false;
+    for arg in args {
+        if arg == "--full" {
+            full = true;
+        } else if arg.starts_with("--full=") {
+            bail!("--full takes no value");
+        } else {
+            bail!("unexpected argument `{arg}`");
+        }
+    }
+    Ok(full)
+}
+
+/// The completion-reason cell for a `done` item: `merged` or `dropped`, empty
+/// for a legacy reason-less `done` item.
+pub fn done_reason_label(reason: Option<BacklogReason>) -> &'static str {
+    reason.map_or("", BacklogReason::as_str)
+}
+
 /// `apg backlog list` — serve the queue through the derived index (rebuilding
 /// it first when the item files moved on). One tab-separated row per item, in
-/// queue order, with the body's newlines escaped. The six columns are `id`,
-/// `kind`, `state`, `blocked`, `reason` and `body`: `kind` is the item's type
-/// stem, an empty cell on a legacy item with no kind; `blocked` is `blocked`
-/// and `reason` reads `blocked by <ids>` naming each unfinished dependency in
-/// the item's own `depends_on` order; both are empty on an unblocked item.
+/// queue order, under the six-column header `id`, `kind`, `state`, `blocked`,
+/// `reason`, `body`: `kind` is the item's type stem (empty on a legacy item
+/// with no kind) and `blocked` is `blocked` when any dependency is unfinished,
+/// empty otherwise. A `done` item renders compactly by default: its completion
+/// reason (`merged`/`dropped`, empty for a reason-less legacy item) in
+/// `reason`, an empty body cell, and no `blocked by <ids>` text. `--full`
+/// renders the full item instead — the body's newlines escaped and `reason`
+/// reading `blocked by <ids>` naming each unfinished dependency in the item's
+/// own `depends_on` order. Non-`done` rows are unchanged: the body escaped and
+/// `reason` empty unless the item is blocked.
 fn backlog_list(args: &[String]) -> Result<()> {
-    if !args.is_empty() {
-        bail!("apg backlog list takes no arguments");
-    }
+    let full = parse_read_flags(args)?;
     let queue = Queue::resolve()?;
     let index = open_fresh(&queue.index, &queue.dir)?;
     let items = index.list()?;
     println!("id\tkind\tstate\tblocked\treason\tbody");
     for item in &items {
         let unfinished = unfinished_depends_on(item, &items);
-        let (blocked, reason) = if unfinished.is_empty() {
-            ("", String::new())
+        let blocked = if unfinished.is_empty() { "" } else { "blocked" };
+        let compact_done = item.state == BacklogState::Done && !full;
+        let (reason, body) = if compact_done {
+            (done_reason_label(item.reason).to_string(), String::new())
         } else {
-            ("blocked", format!("blocked by {}", unfinished.join(", ")))
+            let reason = if unfinished.is_empty() {
+                String::new()
+            } else {
+                format!("blocked by {}", unfinished.join(", "))
+            };
+            (reason, escape(&item.body))
         };
         println!(
             "{}\t{}\t{}\t{}\t{}\t{}",
@@ -464,7 +497,7 @@ fn backlog_list(args: &[String]) -> Result<()> {
             item.state.as_str(),
             blocked,
             reason,
-            escape(&item.body)
+            body
         );
     }
     Ok(())
@@ -472,13 +505,15 @@ fn backlog_list(args: &[String]) -> Result<()> {
 
 /// `apg backlog board` — the five-bucket board view, every state present, each
 /// bucket in queue order. Every row is `  <id>\t[<kind>]\t<body>`, the item's
-/// kind stem in brackets (empty brackets on a legacy item with no kind); a
-/// blocked row keeps that shape and appends one `blocked by <ids>` cell naming
-/// each unfinished dependency in the item's own `depends_on` order.
+/// kind stem in brackets (empty brackets on a legacy item with no kind). A
+/// `done` item renders compactly by default: its completion reason
+/// (`merged`/`dropped`, empty for a reason-less legacy item) in place of the
+/// body. `--full` renders the full item instead, with the body's newlines
+/// escaped. Non-`done` rows are unchanged. A blocked row keeps its shape and
+/// appends one `blocked by <ids>` cell naming each unfinished dependency in
+/// the item's own `depends_on` order.
 fn backlog_board(args: &[String]) -> Result<()> {
-    if !args.is_empty() {
-        bail!("apg backlog board takes no arguments");
-    }
+    let full = parse_read_flags(args)?;
     let queue = Queue::resolve()?;
     let index = open_fresh(&queue.index, &queue.dir)?;
     let items = index.list()?;
@@ -491,11 +526,16 @@ fn backlog_board(args: &[String]) -> Result<()> {
             } else {
                 format!("\tblocked by {}", unfinished.join(", "))
             };
+            let cell = if item.state == BacklogState::Done && !full {
+                done_reason_label(item.reason).to_string()
+            } else {
+                escape(&item.body)
+            };
             println!(
                 "  {}\t[{}]\t{}{}",
                 item.id,
                 item.kind.as_deref().unwrap_or(""),
-                escape(&item.body),
+                cell,
                 suffix
             );
         }
