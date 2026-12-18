@@ -1,5 +1,8 @@
 // Pure context-budget policy, measurement and decision library for the
-// opencode-suite `apg_context` plugin.
+// opencode-suite `apg_context` plugin: the live fill arithmetic, the threshold
+// table, the policy parser, handover validation, and the helpers behind the
+// status/policy/handover actions and the three hooks (`context`, `compaction`,
+// `experimental.idle`).
 //
 // This module never imports `@opencode/plugin`: the plugin events and session
 // messages are described structurally below, so the bun runner exercises the
@@ -301,11 +304,10 @@ export function advisoryLine(fill: FillReading, policy: ContextPolicy): string |
 }
 
 /**
- * Reserves a pushed nudge's own token cost from the outgoing output budget.
- * With no nudge (`nudgeTokens <= 0`) the caller's `maxTokens` is returned
- * unchanged. With a nudge the cost is subtracted but the result never drops
- * below `floorTokens` and never exceeds `maxTokens`; a caller already below the
- * floor therefore keeps its own value, never raised.
+ * Clamps an outgoing output budget by deducting a reserved token cost: with no
+ * cost (`<= 0`) the caller's `maxTokens` is returned unchanged, and otherwise
+ * the result never drops below `floorTokens` and never exceeds `maxTokens`; a
+ * caller already below the floor therefore keeps its own value, never raised.
  */
 export function clampMaxTokens(maxTokens: number, floorTokens: number, nudgeTokens: number): number {
   if (nudgeTokens <= 0) return maxTokens

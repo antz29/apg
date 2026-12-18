@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-test-comments-drop-retired-vocabulary",
+  "body": "Comments in `opencode-suite/tests/context_budget.test.ts` name no hysteresis bucket, idle watchdog or pushed nudge.",
+  "properties": {
+    "feature": "context-budget-comments"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.context-budget-code-reader",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.context-budget-comments-describe-current-behaviour",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.context-budget-guard",
+      "properties": {}
+    }
+  ]
+}

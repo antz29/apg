@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "worktree-boundary-tests",
-  "body": "The opt-in suite end-to-end test pinning the worktree write boundary: a code-writer path resolving into the main checkout is refused, the matching worktree path succeeds, and escapes stay refused.",
+  "body": "Opt-in suite e2e tests pin the worktree write boundary (a code-writer path into the main checkout refused, the matching worktree path allowed, escapes refused) and the context-budget handover write and hook registration.",
   "properties": {},
   "out": [
     {
@@ -23,6 +23,11 @@
     {
       "kind": "realises",
       "target": "domain.service.project-authorisation",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.context-budget-guard",
       "properties": {}
     }
   ],

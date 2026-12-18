@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-comment-change-preserves-behaviour",
+  "body": "The comment and doc-block rewrite leaves every runtime behaviour, test assertion and exported symbol unchanged.",
+  "properties": {
+    "feature": "context-budget-comments"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.context-budget-code-reader",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.context-budget-comments-describe-current-behaviour",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.context-budget-guard",
+      "properties": {}
+    }
+  ]
+}

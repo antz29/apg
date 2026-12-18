@@ -79,6 +79,36 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-budget-hard-margin-warning",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-comments-describe-current-behaviour",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-test-header-names-current-surface",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-test-comments-drop-retired-vocabulary",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.boundary-e2e-registration-comment-names-current-hooks",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.clamp-max-tokens-doc-names-remaining-purpose",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-comment-change-preserves-behaviour",
+      "properties": {}
     }
   ],
   "in": [
@@ -95,6 +125,11 @@
     {
       "kind": "realises",
       "source": "solution.component.opencode-tool-plugin",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.worktree-boundary-tests",
       "properties": {}
     }
   ]

@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "context-budget-comments-describe-current-behaviour",
+  "body": "Comments and doc blocks in the opencode-suite context-budget library and tests describe only the shipped behaviour: the per-band advisory, the hard stop from the idle hook, and the durable handover.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

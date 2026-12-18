@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "context-budget-comments-present-truth",
+  "body": "Context-budget comments and doc blocks describe only behaviour the code implements; no comment names a hysteresis table, an idle watchdog, a pushed nudge, or per-band re-admission.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -209,6 +209,11 @@
       "kind": "realises",
       "target": "domain.service.project-integration",
       "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "opencode-suite/tests/context_budget.test.ts",
+      "properties": {}
     }
   ],
   "in": [

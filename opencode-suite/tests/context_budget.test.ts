@@ -6,10 +6,11 @@
 // (`session.context` / `session.get` / `session.compact` / `model.list`) and
 // the actions' `ContextDeps` (`resolveWorktree` / `readConfig` /
 // `writeHandover`) — so no live session, no filesystem, no subprocess and no
-// network runs. Phases 1–4: the fill arithmetic, the threshold/hysteresis
-// table, the policy parser, the handover validation and cap, the
-// status/policy/handover actions, the resume text, the `context` and
-// `compaction` hooks, and the `experimental.idle` watchdog.
+// network runs. The fill arithmetic, the threshold table, the policy parser,
+// handover validation and its cap, the status/policy/handover actions, the
+// resume text, and the three hooks — `context` (the fixed per-band advisory
+// appended to the message tail), `compaction`, and `experimental.idle` (the
+// hard stop).
 import { describe, expect, test } from "bun:test"
 
 import type { ToolContext } from "../lib/apg.ts"
@@ -682,7 +683,7 @@ interface FakeSurfaceOptions {
   location?: { directory?: string } | null
   /** A set parentID marks a subagent session the hook must skip. */
   parentID?: string | null
-  /** The session's agent id the idle watchdog checks against the policy scope. */
+  /** The session's agent id the `experimental.idle` hook checks against the policy scope. */
   agent?: string | null
   /** Make `session.context` reject, proving the hook swallows the fault. */
   contextFails?: boolean
@@ -903,9 +904,10 @@ describe("status action (fake session, model and config deps)", () => {
 
 // ---------------------------------------------------------------------------
 // Phase 2: the per-step `context` hook and the `policy` action. The hook's
-// per-session caches (fill, hysteresis bucket) are module-level Maps, so every
-// case uses a fresh unique session id — no case ever inherits another's latch. The model catalogue is cached per
-// provider/model, so a fresh model id per case keeps the measurements honest.
+// per-session fill cache is a module-level Map, so every case uses a fresh
+// unique session id — no case ever inherits another's fill. The model catalogue
+// is cached per provider/model, so a fresh model id per case keeps the
+// measurements honest.
 
 let sessionSeq = 0
 let modelSeq = 0
@@ -954,7 +956,7 @@ describe("maxTokens clamp", () => {
     expect(clampMaxTokens(8000, 4000, 100)).toBe(7900)
     expect(clampMaxTokens(8000, 4000, 5000)).toBe(4000) // never below the floor
     expect(clampMaxTokens(4500, 4000, 1000)).toBe(4000)
-    expect(clampMaxTokens(8000, 4000, 0)).toBe(8000) // no nudge
+    expect(clampMaxTokens(8000, 4000, 0)).toBe(8000) // zero reserved cost
     expect(clampMaxTokens(8000, 4000, -5)).toBe(8000)
     expect(clampMaxTokens(3000, 4000, 100)).toBe(3000) // a caller below the floor keeps its own value
     expect(clampMaxTokens(8000, 4000, 100)).toBeLessThanOrEqual(8000) // never above the caller's maxTokens
@@ -1036,7 +1038,7 @@ describe("per-step context hook: safety", () => {
       const sessionID = uniqueSession("inert")
       const { event, system } = hookEvent(sessionID, model.ref)
       await applyContextHook(surface, event, deps)
-      expect(system).toHaveLength(0) // inert: no nudge
+      expect(system).toHaveLength(0) // inert: no advisory
 
       // The fill was cached before the inert return, so `status` answers from it
       // even through a fresh surface with no messages of its own.

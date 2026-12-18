@@ -1,0 +1,15 @@
+{
+  "layer": "requirements",
+  "type": "stakeholder",
+  "name": "opencode-suite-maintainer",
+  "body": "The maintainers who own the opencode suite's context-budget library, tool and tests.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-comments-describe-current-behaviour",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

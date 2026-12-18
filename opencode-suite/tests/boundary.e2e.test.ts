@@ -1891,16 +1891,17 @@ test.skipIf(!enabled)(
 
 // CONTEXT-BUDGET REGISTRATION, STRUCTURAL. `apg_context` is the suite plugin
 // that registers session hooks: the per-step `context` hook, the `compaction`
-// hook and the `experimental.idle` watchdog. Without a live opencode host the
-// registration is pinned structurally: a faked plugin context records every
+// hook and the `experimental.idle` hard stop. The `context` hook appends the
+// fixed per-band advisory line to the request's message tail on every request
+// (no stored band state, so no per-band re-admission), and the
+// `experimental.idle` hook queues a steered compaction at or over the hard
+// threshold. Without a live opencode host the registration is pinned
+// structurally: a faked plugin context records every
 // `ctx.session.hook(name, cb)` beside the tool `editor.add` capture, and the
 // fake session is never drained. Registering `experimental.idle` is the
 // e2e-visible part of the pinned `@opencode/plugin@2.5.1` surface (a hook name
-// the host must accept); the per-band re-admission itself — re-admitting the
-// fixed write-handover instruction at the pause threshold and each one-percent
-// band above the last admission, once per visit, until a handover exists, with
-// a fill below the pause threshold resetting the band — stays in the unit/int
-// file (`tests/context_budget.test.ts`). No candidate binary, no live session,
+// the host must accept); the hook behaviour itself stays in the unit/int file
+// (`tests/context_budget.test.ts`). No candidate binary, no live session,
 // scratch /tmp fixture only (`global.constraint.no-real-project-test`).
 test.skipIf(!enabled)(
   "e2e: apg_context registers the apg_context tool and the context/compaction/experimental.idle hooks",
