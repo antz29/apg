@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "feedback-audit-status",
-  "body": "The open or terminal status a feedback item's folded event sequence yields, from opened through to resolved or rejected.",
+  "body": "The derived status a feedback item's folded event sequence yields — open, actioned or resolved — where a rejected feedback event reopens the item as open.",
   "properties": {},
   "out": [],
   "in": [

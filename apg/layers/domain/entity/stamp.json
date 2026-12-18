@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "stamp",
-  "body": "A named, signed assertion about a commit, folded from a stamp-issued event into a valid stamp for its SHA.",
+  "body": "A named, signed assertion about a commit, folded from stamp-issued events into the effective stamp state of (sha, signer) for its name.",
   "properties": {
     "kind": "entity"
   },

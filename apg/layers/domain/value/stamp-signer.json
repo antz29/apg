@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "stamp-signer",
-  "body": "The identity that issued a stamp, recorded on its stamp-issued event and folded into the valid stamp.",
+  "body": "The identity that issued a stamp, recorded as the signer on the stamp-issued event and carried in the folded stamp state.",
   "properties": {},
   "out": [],
   "in": [

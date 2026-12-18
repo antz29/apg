@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stamp-module-doc-names-the-fold-result",
+  "body": "The stamp module doc summarises the fold as deriving each stamp name's effective stamp state and each feedback item's derived status with its trusted resolve sha.",
+  "properties": {
+    "feature": "stamp-store"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.audit-state-fold",
+      "properties": {}
+    }
+  ]
+}

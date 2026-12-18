@@ -2,12 +2,17 @@
   "layer": "domain",
   "type": "service",
   "name": "audit-state-fold",
-  "body": "The capability that folds an ordered event log into its valid stamps and its open and terminal feedback state, deterministically and without side effects.",
+  "body": "The capability that folds an ordered event log into each stamp name's effective stamp state and each feedback item's derived status with its trusted resolve sha, deterministically and without side effects.",
   "properties": {},
   "out": [
     {
       "kind": "driven-by",
       "target": "requirements.requirement.stamp-state-is-a-deterministic-fold",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stamp-module-doc-names-the-fold-result",
       "properties": {}
     }
   ],

@@ -39,6 +39,11 @@
       "kind": "requires",
       "target": "requirements.requirement.stamp-log-is-staged-into-the-squashed-merge",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stamp-module-doc-names-the-fold-result",
+      "properties": {}
     }
   ],
   "in": []

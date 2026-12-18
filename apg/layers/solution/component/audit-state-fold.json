@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "audit-state-fold",
-  "body": "The audit state fold: a pure function that reduces an ordered event log to its valid stamps and each feedback item's recorded content sha and open or terminal state.",
+  "body": "The audit state fold: a pure function that reduces the seq-ordered event log to each stamp name's latest (sha, signer) and each feedback item's derived status (open, actioned or resolved) with its trusted resolve sha.",
   "properties": {},
   "out": [
     {
