@@ -5,14 +5,14 @@ class ApgGo < Formula
   desc "Go scanner frontend for apg"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.38.2",
-      revision: "0f67258cd909bcc78bf3be6ac0fa61845e0cd9cf"
+      tag:      "v0.38.3",
+      revision: "37d9fa26c8d3a714b273c939d2302145facd387c"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.38.2"
-    rebuild 48
+    root_url "https://github.com/antz29/apg/releases/download/v0.38.3"
+    rebuild 49
     sha256 cellar: :any_skip_relocation, arm64_sequoia: "b09e99d380c25e335dcbd424b986cc5b5b87a19a171c41051f3d7d58ea3bbe23"
   end
 
