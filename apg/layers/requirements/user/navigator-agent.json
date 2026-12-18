@@ -729,6 +729,21 @@
       "kind": "requires",
       "target": "requirements.requirement.navigator-quick-verify-commands",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-zero-hard-margin",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-hard-margin-validation",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.context-budget-pause-band-reachable",
+      "properties": {}
     }
   ],
   "in": []

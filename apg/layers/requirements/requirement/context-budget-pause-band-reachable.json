@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-pause-band-reachable",
+  "body": "Every valid `context` policy has `hardAtPercent - hardMarginPercent` above `pauseAtPercent`, so a fill in the pause band draws `ADVISORY_PAUSE_TEXT` and the hard-margin warning starts at that boundary.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.context-budget-guard",
+      "properties": {}
+    }
+  ]
+}

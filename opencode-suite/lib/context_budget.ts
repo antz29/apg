@@ -241,6 +241,7 @@ export function parseContextPolicy(section: unknown, warn: (message: string) => 
   if (lowerAtPercent >= pauseAtPercent) problems.push("`lowerAtPercent` must be below `pauseAtPercent`")
   if (hardAtPercent < pauseAtPercent) problems.push("`hardAtPercent` must be at least `pauseAtPercent`")
   if (hardAtPercent > 60) problems.push("`hardAtPercent` must be at most 60")
+  if (hardAtPercent - hardMarginPercent <= pauseAtPercent) problems.push("`hardAtPercent` minus `hardMarginPercent` must be above `pauseAtPercent`")
 
   if (problems.length > 0) {
     return inertPolicy(`malformed \`context\` section (${problems.join("; ")})`, warn)

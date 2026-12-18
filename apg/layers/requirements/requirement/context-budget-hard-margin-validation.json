@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "context-budget-hard-margin-validation",
+  "body": "A `context` policy whose `hardAtPercent - hardMarginPercent` is at or below `pauseAtPercent` parses as inert with the default thresholds and one warning naming `hardMarginPercent`.",
+  "properties": {
+    "feature": "context-budget"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.context-budget-guard",
+      "properties": {}
+    }
+  ]
+}

@@ -552,6 +552,65 @@ describe("context policy parsing", () => {
   })
 })
 
+describe("hard-margin band boundary", () => {
+  test("an inverted hard margin (60 - 30 = 30 <= pause 40) is inert with defaults and one warning naming hardMarginPercent", () => {
+    const { policy, warnings } = warningsOf({ hardMarginPercent: 30 })
+    expect(policy.inert).toBe(true)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain("hardMarginPercent")
+    expect(warnings[0]).toContain("inert")
+    expect(policy.warnings).toEqual(warnings)
+    expectDefaultPolicy(policy)
+    // The inert policy keeps the default thresholds, never the bad margin.
+    expect(policy.hardAtPercent).toBe(60)
+    expect(policy.hardMarginPercent).toBe(5)
+    expect(advisoryLine(fill(5000, 54), policy)).toBe(ADVISORY_PAUSE_TEXT)
+    expect(advisoryLine(fill(5000, 55), policy)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+  })
+
+  test("the exact boundary hardAtPercent - hardMarginPercent = pauseAtPercent is inert with defaults", () => {
+    // 60 - 20 = 40 = pauseAtPercent: not above pause, so inert with defaults.
+    const { policy, warnings } = warningsOf({ hardMarginPercent: 20 })
+    expect(policy.inert).toBe(true)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain("hardMarginPercent")
+    expect(policy.warnings).toEqual(warnings)
+    expectDefaultPolicy(policy)
+  })
+
+  test("a policy just inside the boundary (60 - 19 = 41 > 40) is valid; pause advisory runs to 41 and hard-margin starts at 41", () => {
+    const { policy, warnings } = warningsOf({ hardMarginPercent: 19 })
+    expect(policy.inert).toBe(false)
+    expect(warnings).toEqual([])
+    expect(policy.pauseAtPercent).toBe(40)
+    expect(policy.hardAtPercent).toBe(60)
+    expect(policy.hardMarginPercent).toBe(19)
+    // Below pauseAtPercent is still the lower band.
+    expect(advisoryLine(fill(5000, 39), policy)).toBe(ADVISORY_LOWER_TEXT)
+    // Pause band: pauseAtPercent (40) up to hardAtPercent - hardMarginPercent (41).
+    expect(advisoryLine(fill(5000, 40), policy)).toBe(ADVISORY_PAUSE_TEXT)
+    // The hard-margin warning starts at 60 - 19 = 41.
+    expect(advisoryLine(fill(5000, 41), policy)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+    expect(advisoryLine(fill(5000, 59), policy)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+  })
+
+  test("hardMarginPercent 0 is valid when hardAtPercent > pauseAtPercent; pause advisory to hardAtPercent, hard-margin from hardAtPercent", () => {
+    const { policy, warnings } = warningsOf({ hardMarginPercent: 0 })
+    expect(policy.inert).toBe(false)
+    expect(warnings).toEqual([])
+    expect(policy.pauseAtPercent).toBe(40)
+    expect(policy.hardAtPercent).toBe(60)
+    expect(policy.hardMarginPercent).toBe(0)
+    // Pause advisory up to (not including) hardAtPercent.
+    expect(advisoryLine(fill(5000, 40), policy)).toBe(ADVISORY_PAUSE_TEXT)
+    expect(advisoryLine(fill(5000, 50), policy)).toBe(ADVISORY_PAUSE_TEXT)
+    expect(advisoryLine(fill(5000, 59), policy)).toBe(ADVISORY_PAUSE_TEXT)
+    // Hard-margin warning from hardAtPercent (60 - 0 = 60).
+    expect(advisoryLine(fill(5000, 60), policy)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+    expect(advisoryLine(fill(5000, 99), policy)).toBe(ADVISORY_HARD_MARGIN_TEXT)
+  })
+})
+
 describe("effective policy report", () => {
   test("the default policy reports every resolved field", () => {
     const report = effectivePolicyReport(DEFAULT_POLICY)
@@ -840,10 +899,11 @@ describe("status action (fake session, model and config deps)", () => {
     expect((await statusWith({}, options)).status.state).toBe("ok")
     // With the floor lowered, the same fill crosses an overridden pause threshold...
     expect((await statusWith({ lowerAtPercent: 5, pauseAtPercent: 15, hardAtPercent: 40, floorTokens: 1000 }, options)).status.state).toBe("over-pause")
-    // ...and an overridden hard threshold (pause 12 / hard 15, still over-hard at 20%).
-    expect((await statusWith({ lowerAtPercent: 5, pauseAtPercent: 12, hardAtPercent: 15, floorTokens: 1000 }, options)).status.state).toBe("over-hard")
+    // ...and an overridden hard threshold (pause 12 / hard 18; with the default
+    // margin 5 the hard-margin line sits at 13 > 12, still over-hard at 20%).
+    expect((await statusWith({ lowerAtPercent: 5, pauseAtPercent: 12, hardAtPercent: 18, floorTokens: 1000 }, options)).status.state).toBe("over-hard")
     // ...but an overridden token floor still gates the band (5000 tokens against a 2000-token fill).
-    expect((await statusWith({ lowerAtPercent: 5, pauseAtPercent: 12, hardAtPercent: 15, floorTokens: 5000 }, options)).status.state).toBe("ok")
+    expect((await statusWith({ lowerAtPercent: 5, pauseAtPercent: 12, hardAtPercent: 18, floorTokens: 5000 }, options)).status.state).toBe("ok")
   })
 
   test("status is unknown with null numbers when the model or usage is absent", async () => {

@@ -109,6 +109,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.context-budget-comment-change-preserves-behaviour",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-hard-margin-validation",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-pause-band-reachable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.context-budget-zero-hard-margin",
+      "properties": {}
     }
   ],
   "in": [
