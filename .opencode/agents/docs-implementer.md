@@ -307,7 +307,9 @@ is marked done (step 6) when the navigator says its condition holds.
 
 - Never author spec/plan/review nodes; never call `apg_plan_note`.
 - Never action Feedback; never scan; never run `apg project start|merge`; never
-  assert phase completion (it is derived and latched).
+  assert phase completion — it is derived and latched from a non-empty task set,
+  every task `done` or `cancelled`, a valid `review:implementation-phase-<n>`
+  stamp, and zero open Feedback.
 - Never mark a task done before its commit and the navigator's rescan —
   `apg_plan_done` runs only when the navigator resumes you for it.
 - Never edit anything except the worktree `README.md`, `SCHEMA.md`,

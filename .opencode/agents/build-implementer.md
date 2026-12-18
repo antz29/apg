@@ -445,7 +445,9 @@ run — report that run in step 6.
 
 - Never author spec/plan/review nodes; never call `apg_plan_note`.
 - Never action Feedback; never scan; never run `apg project start|merge`; never
-  assert phase completion (it is derived and latched).
+  assert phase completion — it is derived and latched from a non-empty task set,
+  every task `done` or `cancelled`, a valid `review:implementation-phase-<n>`
+  stamp, and zero open Feedback.
 - Never mark a task done before its commit and the navigator's rescan —
   `apg_plan_done` runs only when the navigator resumes you for it.
 - Never edit `src/**`, `opencode-suite/**`, `README.md`, `.opencode/**`, or the

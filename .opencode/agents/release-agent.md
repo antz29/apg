@@ -186,7 +186,15 @@ Exactly one command runs per shell call: no allowed pattern contains `&&`,
    summarizing the release, with a **Known limitations (accepted)** section
    listing every `Accepted` tracker item and its reason. Include a
    `### Migration` subsection ONLY when the release changes the durable-spec
-   model; otherwise state that there is no durable-spec model change.
+   model or its validation contract — naming the code-ref reconciliation and
+   validation steps (reconciling `details` and `implemented-by` code references
+   in `apg/layers`, then validating with `apg spec lint` and `apg scan`);
+   otherwise state that there is no durable-spec model or validation-contract
+   change. The release gate's e2e guard
+   (`changelog_carries_a_migration_section_when_the_durable_spec_contract_changes`
+   in `tests/main_e2e.rs`) fails the gate when the diff since the previous
+   release tag changes the durable-spec validation contract and the newest
+   `CHANGELOG.md` entry carries no `### Migration` subsection.
 3. **Gate green.** Run `scripts/gate.sh --e2e-full` — the release gate is the
    complete e2e tier, and the release-version guard tests are e2e and run only
    under it. Its `opencode-suite`

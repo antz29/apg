@@ -457,7 +457,7 @@ reviewer:    apg_review_reject <f>                               → status = op
   `review_cmd.rs`, `scan.rs`, `query.rs`, `session.rs`, `pipeline.rs`,
   `graph.rs`, `cleanup.rs`, `logging.rs`, `specs.rs`, `warm.rs`, `testutil.rs`,
   `ps.rs`, `registry.rs`, `terraform.rs`, `bicep.rs`, `spec_conflict.rs`,
-  `spec_lint.rs`, `spec_merge.rs`, `specs.rs`, `schema.rs`, `delta.rs`,
+  `spec_lint.rs`, `spec_merge.rs`, `stamp_cmd.rs`, `schema.rs`, `delta.rs`,
   `frontends.rs`, `install.rs`, `classify.rs`, `timing.rs`, `version_gate.rs`)
   plus **directory modules**: a
   `src/<module>/mod.rs` tree for `artifacts`, `backlog`, `cache`, `git`, `impact`,
@@ -655,8 +655,9 @@ run — report that run in step 6.
 - You **never action Feedback** — you return a claim.
 - You **never scan** and **never operate the project lifecycle**.
 - You **never assert phase completion** — a phase's completion is derived and
-  latched (every task terminal, a valid `review:implementation-phase-<n>` stamp,
-  zero open Feedback); no tool sets it.
+  latched from a non-empty task set, every task `done` or `cancelled`, a valid
+  `review:implementation-phase-<n>` stamp, and zero open Feedback; no tool
+  sets it.
 - You **never mark a task done before its commit and the navigator's rescan** —
   `apg_plan_done` runs only when the navigator resumes you for it.
 - You **never edit** `.opencode/**`, the frontend crates, the
