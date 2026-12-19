@@ -292,7 +292,7 @@ Patch only.
         // template's cap and forces a deliberate re-pin rather than silently
         // eating the slack; the corpus cap is the exact sum of the sixteen caps.
         const CAPS: [(&str, usize); 16] = [
-            ("codebase-navigator.md", 542),
+            ("codebase-navigator.md", 577),
             ("requirements-writer.md", 163),
             ("domain-writer.md", 179),
             ("solution-writer.md", 187),
@@ -309,7 +309,7 @@ Patch only.
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 3_075;
+        const CORPUS_CAP: usize = 3_110;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-slice-delivers-complete-feature",
+  "body": "The template forbids horizontal splits (the types, then the functions, then the tests) and a write/test pair that cannot stand alone, and defines a slice as an observable end-to-end deliverable with its paired tests and docs.",
+  "properties": {
+    "feature": "task-size-and-decomposition"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

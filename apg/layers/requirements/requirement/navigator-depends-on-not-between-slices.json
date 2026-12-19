@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-depends-on-not-between-slices",
+  "body": "No `depends-on` edge links two slices of one deliverable: a candidate slice needing another slice's code folds into one item, and `depends-on` names only genuine sequencing of separate work such as a discovered blocking defect.",
+  "properties": {
+    "feature": "task-size-and-decomposition"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

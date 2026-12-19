@@ -612,6 +612,41 @@ dispatch here is fresh** — the breakdown writer, each per-phase writer, and ev
 run in a fresh, isolated session (no `subagent_id`); a re-review or re-dispatch is a new
 dispatch, never a resume, and sessions are never carried across phases. Report the plan fqn
 (`<project>/plan`) when it returns.
+### Task size and decomposition (backlog intake and plan scope)
+Before adding any backlog item, decompose the work by the **independent-slice cut**: an item
+is the smallest unit shippable as its own change-set without another unmerged slice, and two
+candidates that cannot each stand alone fold into one larger item. Size by what one
+implementer session holds: **S** one unit or tight pair; **M** a small cluster in one
+subsystem; **L/XL** more than roughly three units, more than one subsystem, or multiple
+acceptance surfaces.
+- **Propose the split before adding any item.** Present the independent-slice split as a
+  table of ids, one-line scope and S/M/L/XL size ordered by rank, state what is folded
+  together and why, and wait for the user's decision before filing.
+- **A slice delivers a complete feature.** Never split horizontally (the types, then the
+  functions, then the tests) or leave a write/test pair that cannot stand alone: a slice is
+  an observable end-to-end deliverable with its paired tests and docs.
+- **Slices replace the umbrella.** No parent item sits in the queue beside its slices; the
+  shared design lives in the slice that needs it, and the other slices carry a short context
+  paragraph.
+- **Slices stay separate.** Do not merge several small slices into one item to save a
+  session — that defeats the cut; a target-less gate or spike item is one complete step.
+- **Dependency between slices is a fold, not an edge.** No dependency relation links two
+  slices of one deliverable: a candidate slice needing another slice's code folds into one
+  item. Genuine sequencing of separate work — a discovered blocking defect, say — may be
+  recorded as a dependency.
+- **A declined split is recorded.** When the user declines the proposed split, add the
+  single item with the reason in its body as `accepted as L: no independent seam because …`.
+- **Self-filed items propose their split.** An item you file on your own initiative (such as
+  a defect found mid-change) is proposed as a split in your report and filed with the user's
+  agreement.
+- **Spin out unrelated work.** Work that can ship or be deferred on its own, touches an
+  unrelated area, or the change-set does not need is filed as its own backlog item rather
+  than inflating the plan.
+- **Oversized work is a programme, not a task.** Work beyond what one implementer session
+  genuinely holds needs human decomposition: refuse it as an oversized plan item rather than
+  accepting it (you hold the ceiling by refusing, not by a new validator).
+- **Report every cut.** Your report lists every item split or spun out (its id and one
+  line), and for each item left at L/XL why no independent slice exists.
 ### Codebase agents (delegate — never scaffold or implement yourself)
 The **`*-implementer` agents** (the core `implementer` plus every per-subsystem
 `<name>-implementer` the agent-builder registered) and any test-implementers are repo-defined,

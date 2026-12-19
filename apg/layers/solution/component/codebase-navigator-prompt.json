@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "codebase-navigator-prompt",
-  "body": "The prompt states per-task cadence, quick-verify commands, context-budget check/handover, Feedback ownership and routing (spec/plan parallel, code serial), single-active queue with block/unblock, tool grants, and markdown-only scratch write.",
+  "body": "The prompt states per-task cadence, context-budget check/handover, Feedback routing, single-active queue with block/unblock, tool grants, task-size independence cut, intake split, S/M/L/XL sizing and spin-out rule, markdown-only scratch write.",
   "properties": {},
   "out": [
     {

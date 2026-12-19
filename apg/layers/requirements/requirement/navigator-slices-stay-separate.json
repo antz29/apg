@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-slices-stay-separate",
+  "body": "Independent slices stay separate: merging several small slices into one item to save a session defeats the cut, and a target-less gate or spike item is one complete step.",
+  "properties": {
+    "feature": "task-size-and-decomposition"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

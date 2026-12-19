@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "task-size-guidance-stays-prompt-prose",
+  "body": "The task-size and decomposition guidance is prompt prose alone: it changes no plan-tool schema, task model or dispatcher, and the navigator holds the size ceiling by refusing an oversized plan rather than by a new validator.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

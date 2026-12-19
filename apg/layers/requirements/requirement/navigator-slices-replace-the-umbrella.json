@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-slices-replace-the-umbrella",
+  "body": "A split replaces its umbrella item: no parent item sits in the queue beside its slices, the shared design lives in the slice that needs it, and the other slices carry a short context paragraph.",
+  "properties": {
+    "feature": "task-size-and-decomposition"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-task-size-independence-cut",
+  "body": "The navigator template states the independence cut: an item is the smallest unit shippable as its own change-set without another unmerged slice, and two candidates that cannot each stand alone fold into one larger item.",
+  "properties": {
+    "feature": "task-size-and-decomposition"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

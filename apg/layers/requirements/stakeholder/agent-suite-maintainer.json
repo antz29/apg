@@ -264,6 +264,11 @@
       "kind": "requires",
       "target": "requirements.requirement.navigator-feedback-routing-template-stated",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-task-size-template-stated",
+      "properties": {}
     }
   ],
   "in": []
