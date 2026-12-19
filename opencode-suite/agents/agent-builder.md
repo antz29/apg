@@ -513,8 +513,8 @@ durable node/edge mutation refuses outside a project worktree.
   prompts for explicit human approval. Every other generated agent carries no push/tag grant at all. This single
   scoped grant is the deliberate carve-out from "push/tag remain human-approved acts": the navigator captures
   explicit user consent before dispatching, so approval surfaces at dispatch and per command.
-- **Known-limitations ledger**: it reviews the project's defect/known-limits tracker first (the apg repo's is `apg/.scratch/defects.md`),
-  and refuses to cut a release while an `Open` item is unaccounted for; its `CHANGELOG.md` entry carries a **Known limitations (accepted)** section listing every accepted item and its reason.
+- **Release defect check — the backlog queue**: its `description`, release procedure and **hard boundary** all state the backlog-queue `defect` check: a `defect`-kind item in `now` or `doing` blocks the release and it stops and reports the blocking item, while a `defect` in `next` or `later` is the user's explicit deferral (recorded by its queue state; no agent moves or defers a defect on its own); the backlog queue is the durable defect record and no other ledger answers the check.
+- **Known limitations (accepted)**: its `CHANGELOG.md` entry carries a **Known limitations (accepted)** section listing the accepted/deferred `defect` items and their reasons.
 - It otherwise follows the **common permission shape** (read-guard denies on the graph-state paths, no `question`,
   stop-and-report tool-failure prose, no-internals body), and its apg-tool grant stays an explicit enumeration
   that **never includes `apg_plan_render`** — nor `apg_plan_note`.

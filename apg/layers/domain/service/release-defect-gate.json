@@ -1,0 +1,51 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "release-defect-gate",
+  "body": "The capability that answers the release defect check from the backlog queue's `defect` items: a release is admitted with no `defect` item in `now` or `doing`, and a `next` or `later` item is the user's explicit deferral.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.release-defect-check",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.defect-fixed-before-release",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-agent-refuses-a-now-or-doing-defect",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-defect-check-answered-from-the-queue",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-procedure-checks-the-defect-queue",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-procedure",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.repo-agent-guide",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.agent-builder-prompt",
+      "properties": {}
+    }
+  ]
+}

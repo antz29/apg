@@ -244,6 +244,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-rm-keeps-dependents-refusal",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.defect-deferral-is-an-explicit-user-act",
+      "properties": {}
     }
   ],
   "in": []

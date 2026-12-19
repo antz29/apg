@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-procedure-checks-the-defect-queue",
+  "body": "`AGENTS.md`'s release procedure cuts a release only when no `defect`-kind backlog item sits in `now` or `doing`: an item in `next` or `later` is the user's explicit deferral, and the queue is the durable record.",
+  "properties": {
+    "feature": "retire-defects-md-tracker"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.frontend-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-defect-gate",
+      "properties": {}
+    }
+  ]
+}

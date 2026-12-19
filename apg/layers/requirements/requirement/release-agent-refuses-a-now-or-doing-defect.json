@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-agent-refuses-a-now-or-doing-defect",
+  "body": "The release-agent refuses to cut a release while a `defect`-kind backlog item sits in `now` or `doing`, reporting the blocking item instead.",
+  "properties": {
+    "feature": "retire-defects-md-tracker"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.frontend-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-defect-gate",
+      "properties": {}
+    }
+  ]
+}

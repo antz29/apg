@@ -1,0 +1,31 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "release-history",
+  "body": "The capability that keeps each release's `CHANGELOG.md` entry as release history: the entry's text stays as written, including an entry naming the scratch defect tracker.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.release-history-entry",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.changelog-history-keeps-scratch-tracker-mentions",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-procedure",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.release-migration-section",
+      "properties": {}
+    }
+  ]
+}

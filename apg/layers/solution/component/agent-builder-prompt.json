@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "agent-builder-prompt",
-  "body": "The distributed agent-builder template scaffolds a repository's code-writer agents with both-gate grants, states the body-cap rule re-pinning per-template and corpus caps on growth, and reserves push and tag for the optional release-agent.",
+  "body": "The distributed agent-builder template scaffolds a repository's code-writer agents, pins per-template/corpus body caps, reserves push and tag for the optional release-agent, whose known-limitations ledger reads the backlog's `defect` items.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,11 @@
     {
       "kind": "realises",
       "target": "domain.service.implementer-discipline",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.release-defect-gate",
       "properties": {}
     }
   ],

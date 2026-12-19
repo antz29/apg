@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "agent-builder-release-agent-states-the-queue-check",
+  "body": "The agent-builder template's release-agent description, procedure and hard boundary state the backlog queue's `defect` check and name no scratch defect tracker.",
+  "properties": {
+    "feature": "retire-defects-md-tracker"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-roster",
+      "properties": {}
+    }
+  ]
+}

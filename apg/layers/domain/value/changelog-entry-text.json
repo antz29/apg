@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "changelog-entry-text",
+  "body": "The `CHANGELOG.md` entry text a release keeps as history, intact as written, including an entry naming the scratch defect tracker.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.release-history-entry",
+      "properties": {}
+    }
+  ]
+}

@@ -44,6 +44,31 @@
       "kind": "requires",
       "target": "requirements.requirement.unresolved-target-identity-proven-by-frontend-tests",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.defect-fixed-before-release",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-defect-check-answered-from-the-queue",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-procedure-checks-the-defect-queue",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-agent-refuses-a-now-or-doing-defect",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.changelog-history-keeps-scratch-tracker-mentions",
+      "properties": {}
     }
   ],
   "in": []

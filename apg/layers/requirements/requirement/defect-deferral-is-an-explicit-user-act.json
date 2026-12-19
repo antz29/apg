@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "defect-deferral-is-an-explicit-user-act",
+  "body": "A defect leaves `now` only when the user moves it to `next` or `later`, and no agent moves or defers a defect on its own.",
+  "properties": {
+    "feature": "retire-defects-md-tracker"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

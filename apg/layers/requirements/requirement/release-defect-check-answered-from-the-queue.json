@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-defect-check-answered-from-the-queue",
+  "body": "The release defect check is answered entirely from the backlog queue's `defect` items, so no other ledger answers it.",
+  "properties": {
+    "feature": "retire-defects-md-tracker"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.frontend-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-defect-gate",
+      "properties": {}
+    }
+  ]
+}

@@ -164,6 +164,16 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-retention-documented-per-checkout",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.defect-record-is-a-backlog-item-in-now",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.defect-deferral-is-its-queue-state",
+      "properties": {}
     }
   ],
   "in": []

@@ -279,6 +279,26 @@
       "kind": "requires",
       "target": "requirements.requirement.navigator-defect-filing-uses-existing-grants",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.agent-builder-known-limitations-duty-reads-the-queue",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.agent-builder-release-agent-states-the-queue-check",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.scratch-defect-tracker-removed",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.generated-agents-refresh-after-release",
+      "properties": {}
     }
   ],
   "in": []

@@ -19,6 +19,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.scratch-outside-change-set",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.scratch-defect-tracker-removed",
+      "properties": {}
     }
   ],
   "in": [

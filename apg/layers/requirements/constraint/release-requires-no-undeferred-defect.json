@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "release-requires-no-undeferred-defect",
+  "body": "A release is cut only when no `defect`-kind backlog item sits in `now` or `doing`, and a `defect` item in `next` or `later` is the user's explicit deferral.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

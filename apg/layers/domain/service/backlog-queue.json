@@ -104,6 +104,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-archived-item-leaves-the-queue",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.defect-record-is-a-backlog-item-in-now",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.defect-deferral-is-its-queue-state",
+      "properties": {}
     }
   ],
   "in": [

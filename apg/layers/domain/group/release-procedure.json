@@ -1,0 +1,32 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "release-procedure",
+  "body": "The release subdomain: the release-time defect gate over the backlog queue's `defect` items, the release-agent refusal on an undeferred defect, and the CHANGELOG release history that keeps each entry's text.",
+  "properties": {
+    "attribute": "supporting"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.service.release-defect-gate",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.release-history",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.release-defect-check",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.release-history-entry",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

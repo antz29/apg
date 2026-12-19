@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "repo-agent-guide",
-  "body": "The repository's own agent guide: the file-tool guidance, the artifact-class boundary, the durable-spec layer table, the single-active queue rule with block and unblock, and the queue's archive and prune retention per checkout.",
+  "body": "The repository's agent guide: file-tool guidance, artifact-class boundary, durable-spec layer table, the single-active queue rule with block and unblock, archive/prune retention, and the release defect gate over the backlog's `defect` items.",
   "properties": {},
   "out": [
     {
@@ -23,6 +23,11 @@
     {
       "kind": "realises",
       "target": "domain.service.agent-roster",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.release-defect-gate",
       "properties": {}
     }
   ],

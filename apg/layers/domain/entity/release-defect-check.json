@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "release-defect-check",
+  "body": "The release-time check answered from the backlog queue's `defect` items alone: a `defect` item in `now` or `doing` blocks the release, and an item in `next` or `later` records the user's explicit deferral.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.defect-blocking-set",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-procedure",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.release-defect-gate",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "defect-blocking-set",
+  "body": "The `defect`-kind backlog items a release check reads: an item in `now` or `doing` blocks the release, and an item in `next` or `later` records the user's explicit deferral.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.release-defect-check",
+      "properties": {}
+    }
+  ]
+}

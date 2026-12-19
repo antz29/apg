@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "scratch-defect-tracker-removed",
+  "body": "No scratch defect tracker exists in the repository, and `AGENTS.md`, the agent-builder template and the generated agents name none.",
+  "properties": {
+    "feature": "retire-defects-md-tracker"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.scratch-surface",
+      "properties": {}
+    }
+  ]
+}

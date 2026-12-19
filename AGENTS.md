@@ -1214,10 +1214,15 @@ Forward release (the `scripts/release.sh <version>` helper automates steps 4–5
    pins — the four surfaces the release-version guard tests read
    (`env!("CARGO_PKG_VERSION")` ties Cargo.toml to the const) — and write the
    release's `CHANGELOG.md` entry: a `## v<X.Y.Z>` heading above the existing
-   highest version (newest-first), summarizing the release. Review
-   `apg/.scratch/defects.md` first: the entry must carry a **Known limitations
-   (accepted)** section listing the tracker's `Accepted` items and their
-   reasons, and no release is cut while an `Open` item is unaccounted for. A
+   highest version (newest-first), summarizing the release. At release time
+   no `defect`-kind backlog item sits in `now` or `doing`: any such item
+   blocks the release — a `defect` in `now` is fixed before the release
+   unless the user moves it, and a `doing` item is in flight. A `defect`-kind
+   backlog item in `next` or `later` is the user's explicit deferral, recorded
+   by the item's queue state; no agent moves or defers a defect on its own.
+   The backlog queue is the durable record of defects, and the entry must
+   carry a **Known limitations (accepted)** section listing the
+   accepted/deferred items and their reasons. A
    release that changes the durable-spec model or its validation contract
    carries a `### Migration` subsection in its `CHANGELOG.md` entry naming the
    code-ref reconciliation and validation steps (reconciling `details` and

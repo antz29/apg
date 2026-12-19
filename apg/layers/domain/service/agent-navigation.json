@@ -299,6 +299,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.navigator-report-lists-unfiled-candidates",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.defect-deferral-is-an-explicit-user-act",
+      "properties": {}
     }
   ],
   "in": [

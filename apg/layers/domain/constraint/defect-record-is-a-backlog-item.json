@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "defect-record-is-a-backlog-item",
+  "body": "A defect's record is a `defect`-kind backlog item in the queue: only the user defers it by moving the item to `next` or `later`, and no scratch defect tracker exists.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "defect-fixed-before-release",
+  "body": "At release time no `defect`-kind backlog item sits in `now` or `doing`, so every defect the user has not deferred is fixed before the release.",
+  "properties": {
+    "feature": "retire-defects-md-tracker"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.frontend-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-defect-gate",
+      "properties": {}
+    }
+  ]
+}

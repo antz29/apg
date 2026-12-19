@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "changelog-history-keeps-scratch-tracker-mentions",
+  "body": "`CHANGELOG.md` entries that mention the scratch defect tracker keep their text as release history.",
+  "properties": {
+    "feature": "retire-defects-md-tracker"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.frontend-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-history",
+      "properties": {}
+    }
+  ]
+}

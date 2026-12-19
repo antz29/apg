@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "release-migration-section",
-  "body": "The v0.38.2 CHANGELOG entry's `### Migration` subsection names the `details` and `implemented-by` code-ref reconciliation and the `apg spec lint` then `apg scan` validation for a layout at v0.38.0 or v0.38.1.",
+  "body": "`CHANGELOG.md` keeps each release entry's text as written as release history, including entries naming the scratch defect tracker, and its v0.38.2 `### Migration` subsection names the code-ref reconciliation and validation steps.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,11 @@
     {
       "kind": "implemented-by",
       "target": "CHANGELOG.md",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.release-history",
       "properties": {}
     }
   ],
