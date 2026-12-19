@@ -259,6 +259,11 @@
       "kind": "requires",
       "target": "requirements.requirement.navigator-grant-pin-covers-backlog-tools",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-feedback-routing-template-stated",
+      "properties": {}
     }
   ],
   "in": []

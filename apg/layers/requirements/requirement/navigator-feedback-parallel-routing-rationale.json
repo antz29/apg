@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-feedback-parallel-routing-rationale",
+  "body": "The navigator prompt states the parallel-routing rationale: spec and plan feedback is independent prose with no shared build or test surface, code feedback shares files and one build gate, and durable writes serialize on the worktree lock.",
+  "properties": {
+    "feature": "feedback-routing-parallelism"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

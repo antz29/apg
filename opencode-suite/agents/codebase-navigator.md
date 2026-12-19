@@ -727,11 +727,16 @@ carries that material, so this protocol adds **no second handover template**.
 You are the **coordinator**: every `Feedback` item belongs to the writer whose artifact it
 targets — a spec node → the tier writer that owns its layer; a plan/phase/task → `plan-writer`; a code artifact → the
 implementer that owns the target's path, read from the declaring agent's `.opencode/agents/<name>.md`
-declared edit grant whose `apg/.worktrees/*/<path>` glob covers the target path. Route each item
-one at a time, each a fresh, isolated dispatch (no `subagent_id`); a re-dispatch is a new
-dispatch, never a resume:
-1. **Dispatch one item** — a single **open** `Feedback` (from `apg_review`) to its owning
-   writer; never batch, never misroute.
+declared edit grant whose `apg/.worktrees/*/<path>` glob covers the target path. Every dispatch is
+fresh and isolated (no `subagent_id`); a re-dispatch is a new dispatch, never a resume.
+**Spec and plan feedback** targeting **distinct nodes or phases** is routed to its owning writers
+**in parallel** — one fresh, isolated dispatch per item — because spec/plan prose is independent
+with no shared build or test surface, and durable writes still serialize on the blocking worktree
+lock, so parallel dispatch is safe. **Code feedback** stays routed **one at a time** (strictly
+serial), since code items share files and one build gate. Only actioning is parallel — the reviewer
+step and each item's lifecycle are unchanged:
+1. **Dispatch the item** — a single **open** `Feedback` (from `apg_review`) to its owning
+   writer; never batch items into one dispatch, never misroute.
 2. **Receive the writer's claim** — the single **ACTIONED/WONT-FIX claim** (the `--fix` made or
    the `--wont-fix` proposed). The writer never runs `apg_review_action`; it reports the claim.
 3. **Shallow consistency check** — verify the claim against the actual change (the named edit or

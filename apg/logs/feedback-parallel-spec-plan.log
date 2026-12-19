@@ -1,0 +1,16 @@
+{"seq":1,"kind":"stamp-issued","sha":"d319b642839843386b3c8c68dadcdb5db81c5136ebba8fe9040aa96f4982fd82","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":2,"kind":"stamp-issued","sha":"63b9e64d2d24f7de84bb6b580689ff670aa9949226ab89ad93fd6a4bd77f9920","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":3,"kind":"stamp-issued","sha":"755d455c20bde983434e6a9010f30fa764a9f1cf426816d0f99653087817f41c","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":4,"kind":"stamp-issued","sha":"37d8bcc0040afe0a5429327f28d656d991d36048c460757721c18a58beff19f3","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":5,"kind":"stamp-issued","sha":"bd3c885b723c5aad9a444c772b01c5a51cdc7868f0e14efae68990f1b6189a70","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":6,"kind":"stamp-issued","sha":"7668f0f50e7dd91059e33c3dd2e0b1c4b579e693779a75b412701b4842879058","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":7,"kind":"stamp-issued","sha":"cf7678bc242b3f21fe0a003c1b839a4dd3b837eea4d7a0f8987678ed4b8685aa","name":"review:requirements","signer":"agent.requirements-reviewer"}
+{"seq":8,"kind":"stamp-issued","sha":"5552d5116fe54de7260d05d44a02e8723b2cbd9e888df5f029907add655a3536","name":"review:domain","signer":"agent.domain-reviewer"}
+{"seq":9,"kind":"stamp-issued","sha":"11d0829fa17cfdec4c73fddad3fbacc8c110ef4aaffb407f34916f69e4260a27","name":"review:solution","signer":"agent.solution-reviewer"}
+{"seq":10,"kind":"stamp-issued","sha":"29640eefdcda0143731bda5ce2443eee66041160dbff3cf21e4be5872366c07c","name":"review:plan-skeleton","signer":"agent.plan-review"}
+{"seq":11,"kind":"stamp-issued","sha":"26b8aea389092e2deb9b5428e5de15e0b9f52ddb1fb5c9b4f625f63f1f035415","name":"review:plan-phase-1","signer":"agent.plan-review"}
+{"seq":12,"kind":"stamp-issued","sha":"9c0af77b4af0028c7ce7fe6fc39a329f27111d60d691acbce306d52a41541ea4","name":"review:plan-holistic","signer":"agent.plan-review"}
+{"seq":13,"kind":"stamp-issued","sha":"cf7678bc242b3f21fe0a003c1b839a4dd3b837eea4d7a0f8987678ed4b8685aa","name":"lint:requirements","signer":"agent.requirements-reviewer"}
+{"seq":14,"kind":"stamp-issued","sha":"5552d5116fe54de7260d05d44a02e8723b2cbd9e888df5f029907add655a3536","name":"lint:domain","signer":"agent.domain-reviewer"}
+{"seq":15,"kind":"stamp-issued","sha":"11d0829fa17cfdec4c73fddad3fbacc8c110ef4aaffb407f34916f69e4260a27","name":"lint:solution","signer":"agent.solution-reviewer"}
+{"seq":16,"kind":"stamp-issued","sha":"e664a68af594ba44af98e7619916dbfd6fede575dfb9f8a75b24556327bc952b","name":"review:implementation-phase-1","signer":"agent.implementation-phase-reviewer"}

@@ -119,6 +119,26 @@
       "kind": "driven-by",
       "target": "requirements.requirement.navigator-backlog-archive-prune-granted",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-feedback-parallel-routing",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-feedback-parallel-routing-rationale",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-feedback-routing-template-stated",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-feedback-action-and-resolve-per-item",
+      "properties": {}
     }
   ],
   "in": [

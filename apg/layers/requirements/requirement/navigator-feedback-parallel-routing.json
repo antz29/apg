@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-feedback-parallel-routing",
+  "body": "The navigator routes spec and plan feedback items targeting distinct nodes or phases to their owning writers in parallel, while code feedback items are routed one at a time.",
+  "properties": {
+    "feature": "feedback-routing-parallelism"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ]
+}

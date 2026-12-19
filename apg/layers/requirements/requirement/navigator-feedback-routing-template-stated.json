@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-feedback-routing-template-stated",
+  "body": "The distributed navigator template `opencode-suite/agents/codebase-navigator.md` states the parallel spec-and-plan and serial code feedback routing rules, so the rule ships through `apg init` and `apg upgrade` and survives a release.",
+  "properties": {
+    "feature": "feedback-routing-parallelism"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

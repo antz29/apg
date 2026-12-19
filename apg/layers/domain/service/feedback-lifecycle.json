@@ -109,6 +109,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.restricted-scan-prunes-a-departed-target",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-feedback-parallel-routing",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-feedback-action-and-resolve-per-item",
+      "properties": {}
     }
   ],
   "in": [

@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-feedback-action-and-resolve-per-item",
+  "body": "Parallel spec and plan feedback dispatch preserves the per-item feedback lifecycle: the coordinator runs `apg_review_action` on a consistent writer claim, and the reviewer resolves or rejects the item.",
+  "properties": {
+    "feature": "feedback-routing-parallelism"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.feedback-lifecycle",
+      "properties": {}
+    }
+  ]
+}
