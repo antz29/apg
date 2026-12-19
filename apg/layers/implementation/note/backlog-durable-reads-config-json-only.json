@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-durable-reads-config-json-only",
+  "body": "`backlog_durable` (and so `backlog_archive`/`backlog_prune`) reads only `apg/config.json` and does not consult the legacy `apg.json` fallback that `ApgConfig::load` used; this matches `scaffold_backlog_layout`. Upgrade if legacy `apg.json` checkouts still need retention-mode support.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog_cmd.backlog_durable",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

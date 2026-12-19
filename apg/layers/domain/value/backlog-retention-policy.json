@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "backlog-retention-policy",
+  "body": "The retention rule for a done backlog item: the committed `apg/config.json` mode archives it in durable mode and deletes it in local mode, with no override.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.backlog-archive",
+      "properties": {}
+    }
+  ]
+}

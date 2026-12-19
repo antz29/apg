@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-mode",
-  "body": "The backlog durability mode: the `durable` key in the committed `apg/config.json`, the mode-aware gitignore scaffolding in init, upgrade and project start, and the whole-item mode switch.",
+  "body": "The backlog durability mode: the `durable` key in the committed `apg/config.json`, the mode-aware gitignore scaffolding in init, upgrade and project start, the whole-item mode switch, and the stranded-archive report of a mode flip.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.classify.parse_durable",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.install.scaffold_backlog_layout",
       "properties": {}
     }
   ],

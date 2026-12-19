@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-retention-documented-per-checkout",
+  "body": "The README backlog-queue section and the agent guide each name `archive` and `prune` and state the durable-archives/local-deletes retention per checkout, with the queue at the main checkout root.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ]
+}

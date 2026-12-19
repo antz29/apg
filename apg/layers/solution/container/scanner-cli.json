@@ -446,6 +446,11 @@
       "kind": "contains",
       "target": "solution.component.backlog-doing-slot",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-retention",
+      "properties": {}
     }
   ],
   "in": [

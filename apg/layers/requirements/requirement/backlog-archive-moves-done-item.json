@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-archive-moves-done-item",
+  "body": "`apg backlog archive <id>…` moves each named `done` item to `apg/backlog/archive/<id>.md` in durable mode, keeping the file's content unchanged so moving it back restores the item to the queue.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

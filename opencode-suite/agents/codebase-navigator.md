@@ -173,6 +173,12 @@ permissions:
   - action: apg_backlog_unblock
     resource: "*"
     effect: allow
+  - action: apg_backlog_archive
+    resource: "*"
+    effect: allow
+  - action: apg_backlog_prune
+    resource: "*"
+    effect: allow
   - action: question
     resource: "*"
     effect: allow
@@ -329,7 +335,7 @@ You can:
   `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; check context with `apg_context`;
   manage the backlog queue with `apg_backlog`, `apg_backlog_add`, `apg_backlog_move`,
   `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`, `apg_backlog_complete`,
-  `apg_backlog_block`, `apg_backlog_unblock`; scan with `apg_scan` (`ask`);
+  `apg_backlog_block`, `apg_backlog_unblock`, `apg_backlog_archive`, `apg_backlog_prune`; scan with `apg_scan` (`ask`);
   advance the layout to an installed release with `apg_upgrade`.
   **Single-piece flow.** At most one `doing.active` backlog item per checkout — an enforced queue
   rule: `apg backlog block` frees the slot for a blocked `doing` item; `apg backlog unblock`

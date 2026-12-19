@@ -1,0 +1,106 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "backlog-retention",
+  "body": "The capability that retains work by mode: durable mode archives a `done` item under `apg/backlog/archive/`, local mode deletes it, and an explicit prune selects done items, dry-runs by default, and strips their ids from dependents.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.backlog-item",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.backlog-item",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.backlog-archive",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-retention-follows-the-committed-mode",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-archive-moves-done-item",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-archive-local-refuses",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-archive-is-a-staged-rename",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-prune-apply-with-yes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-prune-dry-run-is-default",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-prune-dry-run-touches-nothing",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-prune-is-explicit",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-prune-leaves-queue-lint-clean",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-prune-selector",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-prune-strips-satisfied-dependencies",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-rm-keeps-dependents-refusal",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-retention-never-commits",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-retention-refreshes-the-index-once",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

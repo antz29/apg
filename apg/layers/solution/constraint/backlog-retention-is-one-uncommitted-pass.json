@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "backlog-retention-is-one-uncommitted-pass",
+  "body": "An `archive` or `prune --yes` pass refreshes the derived index once and commits nothing: a durable rename is staged and a prune's dependent rewrite stays an unstaged edit; only `prune --yes` strips each pruned id from dependents' `depends-on`.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

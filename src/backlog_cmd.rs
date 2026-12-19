@@ -33,7 +33,7 @@ const STATES: [BacklogState; 5] = [
 pub fn cmd_backlog(args: &[String]) -> Result<()> {
     let Some(sub) = args.first().map(String::as_str) else {
         bail!(
-            "usage: apg backlog <add|move|rm|update|list|board|promote|complete|block|unblock|sync|rebuild|lint> …"
+            "usage: apg backlog <add|move|rm|update|list|board|promote|complete|block|unblock|archive|prune|sync|rebuild|lint> …"
         );
     };
     let rest = &args[1..];
@@ -48,6 +48,8 @@ pub fn cmd_backlog(args: &[String]) -> Result<()> {
         "complete" => backlog_complete(rest),
         "block" => backlog_block(rest),
         "unblock" => backlog_unblock(rest),
+        "archive" => backlog_archive(rest),
+        "prune" => backlog_prune(rest),
         "sync" => backlog_sync(rest),
         "rebuild" => backlog_rebuild(rest),
         "lint" => backlog_lint(rest),
@@ -360,6 +362,325 @@ fn backlog_rm(args: &[String]) -> Result<()> {
         .with_context(|| format!("removing the backlog item `{}`", path.display()))?;
     refresh_index(&queue)?;
     println!("Removed backlog item `{id}`");
+    Ok(())
+}
+
+/// The checkout's committed backlog mode, read the way `scaffold_backlog_layout`
+/// reads it: `apg/config.json`'s text through `parse_durable` (an absent file
+/// is local mode), so a malformed config or non-boolean `durable` is refused
+/// instead of silently treated as local.
+fn backlog_durable(checkout_root: &Path) -> Result<bool> {
+    let path = checkout_root.join("apg/config.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::from("{}"),
+        Err(e) => return Err(e).with_context(|| format!("reading `{}`", path.display())),
+    };
+    crate::classify::parse_durable(&text)
+        .with_context(|| format!("reading the backlog mode from `{}`", path.display()))
+}
+
+/// `apg backlog archive <id>…` — move each named `done` item out of the queue
+/// to `apg/backlog/archive/<id>.md`, keeping the file's content unchanged.
+/// Retention follows the committed `apg/config.json` `durable` flag: durable
+/// mode stages each move as one rename in the git index (the item stays
+/// tracked and history follows it), while local mode refuses, naming the local
+/// mode, and creates no archive file. An id naming no `done` item refuses in
+/// either mode before any file is touched. The derived index is refreshed once
+/// at the end; nothing is committed.
+fn backlog_archive(args: &[String]) -> Result<()> {
+    if args.is_empty() {
+        bail!("usage: apg backlog archive <id>…");
+    }
+    let queue = Queue::resolve()?;
+    let durable = backlog_durable(queue.checkout_root())?;
+    if !durable {
+        bail!(
+            "refused: `apg backlog archive` is durable-mode only, and this checkout is in local backlog mode (`apg/config.json` has no `durable: true`) — local mode deletes done items instead of archiving them."
+        );
+    }
+    let items = load_dir(&queue.dir)?;
+    let archive_dir = queue.dir.join("archive");
+    let mut ids: Vec<String> = Vec::new();
+    for arg in args {
+        let id = arg.as_str();
+        validate_id(id)?;
+        if ids.iter().any(|seen| seen == id) {
+            continue;
+        }
+        let Some(item) = items.iter().find(|item| item.id == id) else {
+            bail!(
+                "backlog item `{id}` not found at {}",
+                item_path(&queue.dir, id).display()
+            );
+        };
+        if item.state != BacklogState::Done {
+            bail!(
+                "refused: backlog item `{id}` is `{}`, not `done` — only a `done` item can be archived",
+                item.state.as_str()
+            );
+        }
+        let archive_path = archive_dir.join(format!("{id}.md"));
+        if archive_path.exists() {
+            bail!(
+                "refused: the archive file `{}` already exists",
+                archive_path.display()
+            );
+        }
+        ids.push(id.to_string());
+    }
+    std::fs::create_dir_all(&archive_dir)
+        .with_context(|| format!("creating the archive directory `{}`", archive_dir.display()))?;
+    let repo = git2::Repository::discover(&queue.apg_root).with_context(|| {
+        format!(
+            "opening the git repository at `{}` to stage the archive rename",
+            queue.apg_root.display()
+        )
+    })?;
+    let base = crate::git::repo_rel(&queue.apg_root);
+    let rel = |path: &Path| -> Result<PathBuf> {
+        crate::git::state::canonical_allow_missing(path)
+            .strip_prefix(&base)
+            .map(Path::to_path_buf)
+            .map_err(|_| {
+                anyhow!(
+                    "`{}` is outside the checkout `{}`",
+                    path.display(),
+                    base.display()
+                )
+            })
+    };
+    let mut index = repo.index().context("opening the git index")?;
+    for id in &ids {
+        let from = item_path(&queue.dir, id);
+        let to = archive_dir.join(format!("{id}.md"));
+        std::fs::rename(&from, &to)
+            .with_context(|| format!("archiving the backlog item `{}`", from.display()))?;
+        let from_rel = rel(&from)?;
+        if index.get_path(&from_rel, 0).is_some() {
+            index
+                .remove_path(&from_rel)
+                .with_context(|| format!("unstaging `{}`", from_rel.display()))?;
+        }
+        let to_rel = rel(&to)?;
+        index
+            .add_path(&to_rel)
+            .with_context(|| format!("staging `{}`", to_rel.display()))?;
+    }
+    index.write().context("writing the git index")?;
+    refresh_index(&queue)?;
+    for id in &ids {
+        println!("Archived backlog item `{id}` to apg/backlog/archive/{id}.md");
+    }
+    Ok(())
+}
+
+/// `apg backlog prune [<id>…] [--keep-done <n>] [--reason merged|dropped] [--yes]`
+/// — retire `done` items from the queue, selected by explicit ids, by keeping
+/// the first `n` `done` items in queue order (rank then id) and pruning the
+/// rest, or by completion reason. An explicit id naming a missing or non-`done`
+/// item refuses. Without `--yes` it is a dry run that reports each
+/// `would archive`/`would delete` item, the item count, and every dependent
+/// `depends-on` rewrite it would make, touching no file and no index. `--yes`
+/// applies the selection — durable mode stages each move to
+/// `apg/backlog/archive/<id>.md` as one index rename, local mode deletes the
+/// item file — strips each pruned id from every remaining dependent's
+/// `depends-on` as an unstaged rewrite, names each rewritten dependent,
+/// refreshes the derived index once at the end, and commits nothing.
+fn backlog_prune(args: &[String]) -> Result<()> {
+    if args.is_empty() {
+        bail!("usage: apg backlog prune <id>… | --keep-done <n> | --reason merged|dropped [--yes]");
+    }
+    let p = parse_args(args);
+    if p.has("yes") && !p.all("yes").is_empty() {
+        bail!("--yes takes no value");
+    }
+    let explicit = !p.positional.is_empty();
+    let selectors =
+        usize::from(explicit) + usize::from(p.has("keep-done")) + usize::from(p.has("reason"));
+    if selectors == 0 {
+        bail!(
+            "refused: `apg backlog prune` needs a selector — explicit ids, `--keep-done <n>`, or `--reason merged|dropped`"
+        );
+    }
+    if selectors > 1 {
+        bail!(
+            "refused: choose one prune selector — explicit ids, `--keep-done <n>`, or `--reason merged|dropped`"
+        );
+    }
+    let queue = Queue::resolve()?;
+    let durable = backlog_durable(queue.checkout_root())?;
+    let items = load_dir(&queue.dir)?;
+    let done_in_order: Vec<&BacklogItem> = ordered(&items)
+        .into_iter()
+        .filter(|item| item.state == BacklogState::Done)
+        .collect();
+    let mut selected: Vec<String> = Vec::new();
+    if explicit {
+        for id in &p.positional {
+            validate_id(id)?;
+            if selected.iter().any(|seen| seen == id) {
+                continue;
+            }
+            let Some(item) = items.iter().find(|item| item.id == *id) else {
+                bail!(
+                    "backlog item `{id}` not found at {}",
+                    item_path(&queue.dir, id).display()
+                );
+            };
+            if item.state != BacklogState::Done {
+                bail!(
+                    "refused: backlog item `{id}` is `{}`, not `done` — only a `done` item can be pruned",
+                    item.state.as_str()
+                );
+            }
+            selected.push(id.clone());
+        }
+    } else if p.has("keep-done") {
+        let raw = p
+            .get("keep-done")
+            .with_context(|| "--keep-done requires a count")?;
+        let keep = raw
+            .parse::<usize>()
+            .with_context(|| format!("invalid --keep-done `{raw}`"))?;
+        selected = done_in_order
+            .iter()
+            .skip(keep)
+            .map(|item| item.id.clone())
+            .collect();
+    } else {
+        let word = p
+            .get("reason")
+            .with_context(|| "--reason requires merged|dropped")?;
+        let reason = match word.as_str() {
+            "merged" => BacklogReason::Merged,
+            "dropped" => BacklogReason::Dropped,
+            other => bail!("unknown --reason `{other}` (expected merged|dropped)"),
+        };
+        selected = done_in_order
+            .iter()
+            .filter(|item| item.reason == Some(reason))
+            .map(|item| item.id.clone())
+            .collect();
+    }
+    // Each remaining item that names a pruned id, with the ids stripped from
+    // its `depends-on`, in queue order. A pruned item is removed outright, so
+    // its own dependency line is never rewritten.
+    let mut rewrites: Vec<(&BacklogItem, Vec<String>)> = Vec::new();
+    for item in ordered(&items) {
+        if selected.contains(&item.id) {
+            continue;
+        }
+        let mut removed: Vec<String> = Vec::new();
+        for dep in &item.depends_on {
+            if selected.contains(dep) && !removed.contains(dep) {
+                removed.push(dep.clone());
+            }
+        }
+        if !removed.is_empty() {
+            rewrites.push((item, removed));
+        }
+    }
+    let verb = if durable { "archive" } else { "delete" };
+    if !p.has("yes") {
+        for id in &selected {
+            println!("would {verb} backlog item `{id}`");
+        }
+        for (item, removed) in &rewrites {
+            println!(
+                "would rewrite dependent backlog item `{}` (removing `{}` from `depends-on`)",
+                item.id,
+                removed.join("`, `")
+            );
+        }
+        println!("would {verb} {} items", selected.len());
+        return Ok(());
+    }
+    if !selected.is_empty() {
+        if durable {
+            let archive_dir = queue.dir.join("archive");
+            for id in &selected {
+                let archive_path = archive_dir.join(format!("{id}.md"));
+                if archive_path.exists() {
+                    bail!(
+                        "refused: the archive file `{}` already exists",
+                        archive_path.display()
+                    );
+                }
+            }
+            std::fs::create_dir_all(&archive_dir).with_context(|| {
+                format!("creating the archive directory `{}`", archive_dir.display())
+            })?;
+            let repo = git2::Repository::discover(&queue.apg_root).with_context(|| {
+                format!(
+                    "opening the git repository at `{}` to stage the archive rename",
+                    queue.apg_root.display()
+                )
+            })?;
+            let base = crate::git::repo_rel(&queue.apg_root);
+            let rel = |path: &Path| -> Result<PathBuf> {
+                crate::git::state::canonical_allow_missing(path)
+                    .strip_prefix(&base)
+                    .map(Path::to_path_buf)
+                    .map_err(|_| {
+                        anyhow!(
+                            "`{}` is outside the checkout `{}`",
+                            path.display(),
+                            base.display()
+                        )
+                    })
+            };
+            let mut index = repo.index().context("opening the git index")?;
+            for id in &selected {
+                let from = item_path(&queue.dir, id);
+                let to = archive_dir.join(format!("{id}.md"));
+                std::fs::rename(&from, &to)
+                    .with_context(|| format!("archiving the backlog item `{}`", from.display()))?;
+                let from_rel = rel(&from)?;
+                if index.get_path(&from_rel, 0).is_some() {
+                    index
+                        .remove_path(&from_rel)
+                        .with_context(|| format!("unstaging `{}`", from_rel.display()))?;
+                }
+                let to_rel = rel(&to)?;
+                index
+                    .add_path(&to_rel)
+                    .with_context(|| format!("staging `{}`", to_rel.display()))?;
+            }
+            index.write().context("writing the git index")?;
+        } else {
+            for id in &selected {
+                let path = item_path(&queue.dir, id);
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("removing the backlog item `{}`", path.display()))?;
+            }
+        }
+        for (item, _) in &rewrites {
+            let mut revised = (*item).clone();
+            revised.depends_on.retain(|dep| !selected.contains(dep));
+            write_item(&queue.dir, &revised)?;
+        }
+    }
+    refresh_index(&queue)?;
+    for id in &selected {
+        if durable {
+            println!("Archived backlog item `{id}` to apg/backlog/archive/{id}.md");
+        } else {
+            println!("Deleted backlog item `{id}`");
+        }
+    }
+    for (item, removed) in &rewrites {
+        println!(
+            "Rewrote dependent backlog item `{}` (removing `{}` from `depends-on`)",
+            item.id,
+            removed.join("`, `")
+        );
+    }
+    println!(
+        "{verb_cap} {} items",
+        selected.len(),
+        verb_cap = if durable { "Archived" } else { "Deleted" }
+    );
     Ok(())
 }
 

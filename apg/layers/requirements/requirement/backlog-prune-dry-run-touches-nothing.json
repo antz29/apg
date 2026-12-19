@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-prune-dry-run-touches-nothing",
+  "body": "A `prune` dry run changes no item file, no dependent file and no index entry, leaving the queue and working tree as it found them.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

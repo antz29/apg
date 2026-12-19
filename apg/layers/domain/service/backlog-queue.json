@@ -99,6 +99,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-item-carries-no-bucket-field",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-archived-item-leaves-the-queue",
+      "properties": {}
     }
   ],
   "in": [

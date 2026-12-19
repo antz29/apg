@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-suite-archive-prune-tools",
+  "body": "The suite exposes `apg_backlog_archive` and `apg_backlog_prune`, each forwarding its `apg backlog` verb against the main checkout's queue.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ]
+}

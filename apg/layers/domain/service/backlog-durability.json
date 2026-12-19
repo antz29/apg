@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "backlog-durability",
-  "body": "The capability that commits or gitignores the queue by the repository's mode, scaffolds the matching ignore entries, keeps every item whole across a mode switch, and merges concurrent durable edits.",
+  "body": "The capability that commits or gitignores the queue by mode, scaffolds the matching ignore entries, keeps every item whole across a mode switch, strands archived paths once on a durable-to-local flip, and merges concurrent durable edits.",
   "properties": {},
   "out": [
     {
@@ -33,6 +33,16 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-compact-view-is-mode-independent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-archived-item-stays-under-the-merge-driver",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-mode-switch-strands-archives-once",
       "properties": {}
     }
   ],

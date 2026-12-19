@@ -199,6 +199,51 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-pre-start-return-is-explicit-requeue",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-prune-selector",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-prune-dry-run-touches-nothing",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-prune-dry-run-is-default",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-prune-leaves-queue-lint-clean",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-prune-apply-with-yes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-prune-is-explicit",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-prune-strips-satisfied-dependencies",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-suite-archive-prune-tools",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-rm-keeps-dependents-refusal",
+      "properties": {}
     }
   ],
   "in": []

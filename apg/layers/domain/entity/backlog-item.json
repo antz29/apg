@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "backlog-item",
-  "body": "One backlog work item: a markdown file at `apg/backlog/<id>.md` whose file stem is its id and project name, carrying its state, kind, rank, depends-on, doing sub-state and body.",
+  "body": "One backlog work item: a markdown file at `apg/backlog/<id>.md`, or `apg/backlog/archive/<id>.md` once archived, whose file stem is its id and project name, carrying its state, kind, rank, depends-on, doing sub-state and body.",
   "properties": {
     "kind": "entity"
   },
@@ -32,6 +32,16 @@
     {
       "kind": "contains",
       "source": "domain.group.backlog-board",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.backlog-retention",
       "properties": {}
     }
   ]

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-archived-item-stays-under-the-merge-driver",
+  "body": "Archived item files under `apg/backlog/archive/` stay under the `apg/backlog/**` merge-driver binding, so a conflicted archive item merges structurally like a queue item.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-durability",
+      "properties": {}
+    }
+  ]
+}

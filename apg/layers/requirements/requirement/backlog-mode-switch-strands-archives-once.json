@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-mode-switch-strands-archives-once",
+  "body": "A durable-to-local mode switch by `scaffold_backlog_layout` drops the archive paths from the index, leaves their files on disk, and prints each stranded path once.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-durability",
+      "properties": {}
+    }
+  ]
+}

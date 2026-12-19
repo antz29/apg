@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-prune-selectors-mutually-exclusive",
+  "body": "The prune selectors are mutually exclusive (explicit ids | `--keep-done` | `--reason`); a combination refuses. Limit: there is no combined-selector rule (e.g. `--keep-done` with `--reason`). Upgrade by adding that combination rule when the spec wants combined selectors.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog_cmd.backlog_prune",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

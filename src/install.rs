@@ -215,6 +215,14 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
         "apg_backlog_unblock.ts",
         include_str!("../opencode-suite/tools/apg_backlog_unblock.ts"),
     ),
+    (
+        "apg_backlog_archive.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_archive.ts"),
+    ),
+    (
+        "apg_backlog_prune.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_prune.ts"),
+    ),
     // Filesystem scope tools.
     (
         "apg_rm.ts",
@@ -1609,8 +1617,10 @@ const BACKLOG_GITIGNORE_ENTRY: &str = "apg/backlog/";
 /// - **tracking**: inside a git repository it switches **every** item in one
 ///   step — durable stages the whole `apg/backlog/` directory, local drops
 ///   every tracked `apg/backlog/` path from the index (files left on disk) —
-///   so no item is left half-tracked. Outside a repository (the pre-git init
-///   bootstrap) the config/gitignore halves still apply and this is skipped.
+///   so no item is left half-tracked. A local switch reports each archive path
+///   (`apg/backlog/archive/**`) it leaves untracked on disk, once. Outside a
+///   repository (the pre-git init bootstrap) the config/gitignore halves still
+///   apply and this is skipped.
 ///
 /// It never commits: `apg init` leaves the staged change for the user's own
 /// commit, and `apg project start` commits the healed layout itself. Returns
@@ -1713,12 +1723,21 @@ pub fn scaffold_backlog_layout(dir: &Path) -> anyhow::Result<bool> {
                 .filter(|e| in_backlog(&e.path))
                 .map(|e| e.path.clone())
                 .collect();
+            let mut stranded_archive: Vec<String> = Vec::new();
             if durable {
                 if backlog_abs.is_dir() {
                     index.add_all([rel.as_str()], git2::IndexAddOption::FORCE, None)?;
                 }
             } else {
                 index.remove_all([rel.as_str()], None)?;
+                let archive_prefix = format!("{prefix}archive/");
+                stranded_archive = before
+                    .iter()
+                    .map(|p| String::from_utf8_lossy(p).into_owned())
+                    .filter(|p| p.starts_with(&archive_prefix) && base.join(p).is_file())
+                    .collect();
+                stranded_archive.sort();
+                stranded_archive.dedup();
             }
             let after: Vec<Vec<u8>> = index
                 .iter()
@@ -1728,6 +1747,11 @@ pub fn scaffold_backlog_layout(dir: &Path) -> anyhow::Result<bool> {
             tracked_changed = before != after;
             if tracked_changed {
                 index.write()?;
+            }
+            for path in &stranded_archive {
+                eprintln!(
+                    "warning: local backlog mode leaves archive path {path} untracked on disk (dropped from the index; the file is kept)"
+                );
             }
         }
     }

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "backlog-scaffold-no-ignore-shape-validation",
-  "body": "`scaffold_backlog_layout` no longer inspects the committed `ignore` value: with the `apg/backlog/**` injection removed, a malformed `ignore` (for example a string instead of an array) is refused only by the scan's config parse, not by `apg init` or `apg project start`'s self-heal, so the heal can report success and leave a config the next scan rejects. Upgrade to an array-of-strings shape check inside the scaffold (without re-introducing any scan pattern) if an init-time diagnostic for a malformed `ignore` is wanted; the scan stays the authority either way.",
+  "body": "`scaffold_backlog_layout` no longer inspects the committed `ignore` value: with the `apg/backlog/**` injection removed, a malformed `ignore` (for example a string instead of an array) is refused only by the scan's config parse, not by `apg init` or `apg project start`'s self-heal, so the heal can report success and leave a config the next scan rejects. Upgrade to an array-of-strings shape check inside the scaffold (without re-introducing any scan pattern) if an init-time diagnostic for a malformed `ignore` is wanted; the scan stays the authority either way.\n\nStranded-archive report limits: only tracked archive paths present on disk are reported — a tracked archive path deleted from disk before the durable→local flip is dropped silently. The flip still untracks the whole `apg/backlog/` tree with one `remove_all`, and archive paths are reported from the pre-flip index rather than through a separate removal pass. Upgrade if a report of vanished-but-tracked archive entries or per-path removal/error reporting is wanted.",
   "properties": {},
   "out": [
     {

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-prune-apply-with-yes",
+  "body": "`apg backlog prune --yes` applies the selection: durable mode archives each selected `done` item to `apg/backlog/archive/`, local mode deletes its file, and each rewritten dependent line is named in the output.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

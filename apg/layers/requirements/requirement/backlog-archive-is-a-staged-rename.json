@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-archive-is-a-staged-rename",
+  "body": "In durable mode the move from `apg/backlog/<id>.md` to `apg/backlog/archive/<id>.md` is one staged rename, so the file stays tracked, history follows it, and the scaffold's `add_all` sees one path change, not delete plus add.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

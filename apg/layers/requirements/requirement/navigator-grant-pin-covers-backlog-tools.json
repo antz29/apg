@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "navigator-grant-pin-covers-backlog-tools",
-  "body": "The navigator grant pin asserts that `apg_backlog_block` and `apg_backlog_unblock` are named in the instruction body and granted in the frontmatter, beside every other backlog tool.",
+  "body": "The navigator grant pin asserts that `apg_backlog_block`, `apg_backlog_unblock`, `apg_backlog_archive` and `apg_backlog_prune` are named in the instruction body and granted in the frontmatter, beside every other backlog tool.",
   "properties": {
     "feature": "backlog-board"
   },

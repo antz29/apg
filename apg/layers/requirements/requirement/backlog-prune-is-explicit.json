@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-prune-is-explicit",
+  "body": "`apg project merge` leaves the merged item in `done` with reason `merged`; no queue verb automatically archives or deletes a `done` item, and explicit `archive` or `prune --yes` is the retention path.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

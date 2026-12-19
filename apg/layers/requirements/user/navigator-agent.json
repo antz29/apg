@@ -809,6 +809,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-project-delete-requeue-destination-refusal",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-backlog-archive-prune-granted",
+      "properties": {}
     }
   ],
   "in": []

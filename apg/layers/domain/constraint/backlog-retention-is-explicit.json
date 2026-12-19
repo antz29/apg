@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "backlog-retention-is-explicit",
+  "body": "Only an explicit `archive` or `prune --yes` moves a `done` item out of the queue: durable mode archives it under `apg/backlog/archive/`, local mode deletes it, and a prune dry run and a project merge change nothing.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

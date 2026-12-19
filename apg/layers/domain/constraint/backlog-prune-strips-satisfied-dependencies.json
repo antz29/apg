@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "backlog-prune-strips-satisfied-dependencies",
+  "body": "A prune strips each pruned id from every dependent's `depends-on` line — `merged` and `dropped` both satisfy — while `apg backlog rm` keeps its dependents refusal.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

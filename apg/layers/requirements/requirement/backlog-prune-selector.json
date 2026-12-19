@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-prune-selector",
+  "body": "`apg backlog prune` targets `done` items by `--keep-done <n>` (keeping the first `n` `done` items in queue order, rank then id), by `--reason merged|dropped`, or by explicit ids; an explicit id naming a missing or non-`done` item refuses.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

@@ -57,6 +57,11 @@
       "kind": "is-role",
       "source": "solution.component.backlog-doing-slot",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-retention",
+      "properties": {}
     }
   ]
 }

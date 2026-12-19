@@ -215,7 +215,8 @@ packaging formulae are unchanged.
 
 ## The backlog queue (durable vs local)
 
-The backlog is the main checkout's prioritisation queue. Each item is one
+The backlog is the main checkout's prioritisation queue, at the main checkout
+root (`apg/backlog/`). Each item is one
 `apg/backlog/<id>.md` file (the file name is the identity), ordered by a per-state
 `rank` in five states — `later`, `next`, `now`, `doing`, `done` — and served
 through the disposable `apg/.trans/backlog.db` index, which is re-derived from the
@@ -226,8 +227,8 @@ whose fenced front-matter carries `merge: true|false`; `apg init` and
 `apg upgrade` seed `feature`, `defect` and `chore` with `merge: true` and
 `spike` with `merge: false`. The item files are the source
 of truth; the index is derived and disposable. The queue is authored through
-`apg backlog add|move|rm|update|promote|complete|block|unblock` (beside
-`sync`/`rebuild`/`lint`).
+`apg backlog add|move|rm|update|promote|complete|block|unblock|archive|prune`
+(beside `sync`/`rebuild`/`lint`).
 
 **Single-piece flow.** A checkout holds at most one `doing.active` backlog
 item — an enforced queue rule: `apg project start` claims an item `doing.active`
@@ -253,6 +254,28 @@ where the queue lives (absent = local):
 `apg/.trans/**` (the derived `backlog.db` and every other transient artifact) is
 gitignored in **both** modes.
 
+**Archive and prune (retention follows the committed mode).** `apg backlog
+archive <id>…` moves each named `done` item out of the queue to
+`apg/backlog/archive/<id>.md`, content unchanged. Retention follows the
+committed `apg/config.json` `durable` flag per checkout: durable mode stages
+the move as one index rename per item (the file stays tracked), while local
+mode refuses — naming the local mode — and creates no archive file. An id
+naming no `done` item refuses in either mode. `apg backlog prune [<id>…]
+[--keep-done <n>] [--reason merged|dropped] [--yes]` retires `done` items
+selected by explicit ids, by keeping the first `n` `done` items in queue order
+(rank then id), or by completion reason — one selector. Without `--yes` it is
+a dry run — reporting each `would archive` (durable mode) or `would delete`
+(local mode) item, the item count, and every dependent `depends-on` rewrite —
+touching no file and no index entry; `--yes` applies the selection: durable
+mode stages each move to `apg/backlog/archive/<id>.md` as an index rename,
+local mode deletes the item file, each pruned id is stripped from every
+remaining dependent's `depends-on` (an unstaged rewrite, every rewritten
+dependent named), and the derived index is refreshed once at the end. Neither
+verb commits — retention follows the committed mode (there is no `--archive`
+or `--delete` override). A durable-to-local mode switch (`scaffold_backlog_layout`)
+drops every tracked `apg/backlog/**` path from the index while leaving the
+files on disk, warning once per stranded `apg/backlog/archive/**` path.
+
 **Scan exclusion (both modes).** Backlog item markdown is never a scan input:
 the tool-owned top-level `apg/` layout is pruned — the structural walk skips
 that directory at the scan root (`src/warm.rs`) and the ingestor drops every
@@ -272,7 +295,7 @@ no rescan. **Any** non-backlog commit or edit — untracked non-backlog files
 included — still moves the key and reads stale. Only the `apg/backlog/**` prefix
 is excluded.
 
-**Which writes commit.** The plain `apg backlog add|move|rm|update|promote|complete|block|unblock`
+**Which writes commit.** The plain `apg backlog add|move|rm|update|promote|complete|block|unblock|archive|prune`
 verbs write the item file and re-derive the index but **never auto-commit** — in
 durable mode the queue is tracked, but committing queue edits is the user's act.
 The project lifecycle commits in durable mode:
@@ -321,7 +344,8 @@ call `scaffold_backlog_layout`, healing the layout to the committed mode — the
 additive `durable` flag, the `apg/backlog/` `.gitignore` entry kept (local) or
 removed (durable), and the whole `apg/backlog/` tracked set switched in one step
 (durable stages every item; local drops every tracked item from the index, files
-left on disk) so no item is ever half-tracked.
+left on disk, warning once per stranded `apg/backlog/archive/**` path) so no
+item is ever half-tracked.
 `apg init` leaves the change staged for the user's own commit; `apg project start`
 commits the healed layout itself. Both also write the `.gitattributes` binding
 `apg/backlog/** merge=apg-durable-node` additively and idempotently beside the

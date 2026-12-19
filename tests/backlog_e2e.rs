@@ -563,18 +563,36 @@ fn run_git(repo: &Repo, args: &[&str]) -> Output {
         .expect("spawn git")
 }
 
-/// A repo whose `main` and `theirs` branches each change
-/// `apg/backlog/demo.md` from `base` (to `ours`/`theirs` respectively), left on
-/// `main` ready for a real `git merge theirs` through the shipped driver.
+/// The sorted output lines of a successful `git` invocation in `repo`.
+fn git_lines(repo: &Repo, args: &[&str]) -> Vec<String> {
+    let out = run_git(repo, args);
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// A repo whose `main` and `theirs` branches each change the item in
+/// `item_dir` (repo-relative `apg/backlog` or `apg/backlog/archive`) from
+/// `base` (to `ours`/`theirs` respectively), left on `main` ready for a real
+/// `git merge theirs` through the shipped driver.
 fn two_sided_item_repo(
     tag: &str,
+    item_dir: &str,
     base: &BacklogItem,
     ours: &BacklogItem,
     theirs: &BacklogItem,
 ) -> Repo {
     let repo = Repo::new(tag);
     repo.write(".gitattributes", "apg/backlog/** merge=apg-durable-node\n");
-    let dir = repo.apg_root().join("backlog");
+    let dir = repo.root.join(item_dir);
     std::fs::create_dir_all(&dir).unwrap();
     write_backlog_item(&dir, base);
     repo.commit_all("base");
@@ -4690,7 +4708,7 @@ mod e2e {
         let mut theirs = base.clone();
         theirs.rank = 20;
         theirs.body = "alpha\nbravo\ncharlie\ndelta\nECHO".into();
-        let repo = two_sided_item_repo("phase11-merge-union", &base, &ours, &theirs);
+        let repo = two_sided_item_repo("phase11-merge-union", "apg/backlog", &base, &ours, &theirs);
 
         let merge = run_git(&repo, &["merge", "--no-edit", "theirs"]);
         assert!(
@@ -4732,7 +4750,7 @@ mod e2e {
         ours.state = BacklogState::Now;
         let mut theirs = base.clone();
         theirs.state = BacklogState::Done;
-        let repo = two_sided_item_repo("phase11-merge-field", &base, &ours, &theirs);
+        let repo = two_sided_item_repo("phase11-merge-field", "apg/backlog", &base, &ours, &theirs);
 
         let merge = run_git(&repo, &["merge", "--no-edit", "theirs"]);
         assert!(
@@ -4748,6 +4766,96 @@ mod e2e {
             "the path stays unmerged in the index"
         );
         let text = std::fs::read_to_string(backlog_item_path(&repo, "demo")).unwrap();
+        assert_eq!(
+            text,
+            ours.render(),
+            "a refused merge leaves the driver's %A untouched"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git merge + spawned merge driver; run via cargo test-e2e"]
+    fn a_real_archived_backlog_merge_conflict_resolves_through_the_shipped_driver() {
+        let base = merge_item("alpha\nbravo\ncharlie\ndelta\necho");
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        ours.body = "alpha\nBRAVO\ncharlie\ndelta\necho".into();
+        let mut theirs = base.clone();
+        theirs.rank = 20;
+        theirs.body = "alpha\nbravo\ncharlie\ndelta\nECHO".into();
+        let repo = two_sided_item_repo(
+            "phase11-merge-archive-union",
+            "apg/backlog/archive",
+            &base,
+            &ours,
+            &theirs,
+        );
+
+        let merge = run_git(&repo, &["merge", "--no-edit", "theirs"]);
+        assert!(
+            merge.status.success(),
+            "a disjoint metadata/body conflict on an archived item must merge structurally: {}{}",
+            String::from_utf8_lossy(&merge.stdout),
+            String::from_utf8_lossy(&merge.stderr)
+        );
+
+        // The archived item is routed through the structural backlog merge:
+        // metadata merged per field, body per line — not a text union.
+        let path = repo.apg_root().join("backlog/archive/demo.md");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("<<<<<<<") && !text.contains(">>>>>>>"),
+            "the structural merge leaves no conflict markers: {text}"
+        );
+        let merged = BacklogItem::parse(&path, &text).unwrap();
+        assert_eq!(merged.state, BacklogState::Now, "ours' state survives");
+        assert_eq!(merged.rank, 20, "theirs' rank survives");
+        assert_eq!(
+            merged.body, "alpha\nBRAVO\ncharlie\ndelta\nECHO",
+            "both disjoint body lines survive"
+        );
+        assert_eq!(
+            text,
+            merged.render(),
+            "the driver writes the canonical item"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git merge + spawned merge driver; run via cargo test-e2e"]
+    fn a_same_field_archived_backlog_merge_conflict_exits_non_zero_and_stays_conflicted() {
+        let base = merge_item("alpha\nbravo");
+        let mut ours = base.clone();
+        ours.state = BacklogState::Now;
+        let mut theirs = base.clone();
+        theirs.state = BacklogState::Done;
+        let repo = two_sided_item_repo(
+            "phase11-merge-archive-field",
+            "apg/backlog/archive",
+            &base,
+            &ours,
+            &theirs,
+        );
+
+        let merge = run_git(&repo, &["merge", "--no-edit", "theirs"]);
+        assert!(
+            !merge.status.success(),
+            "a same-field metadata conflict on an archived item must exit non-zero"
+        );
+
+        // The path stays conflicted: git recorded the three stages and left
+        // the driver's `%A` (ours) byte-identical in the working file.
+        let git = testutil::git2_repo(&repo);
+        assert!(
+            git.index().unwrap().has_conflicts(),
+            "the archived path stays unmerged in the index"
+        );
+        let text =
+            std::fs::read_to_string(repo.apg_root().join("backlog/archive/demo.md")).unwrap();
         assert_eq!(
             text,
             ours.render(),
@@ -6696,5 +6804,1042 @@ mod e2e {
             "a legacy refusal leaves the main checkout clean"
         );
         testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree) + spawned apg backlog prune; run via cargo test-e2e"]
+    fn prune_refuses_an_existing_archive_file_in_durable_mode() {
+        let (repo, dir) = scratch_backlog("prune-archive-collision");
+        set_durable(&repo, true);
+        write_item(
+            &dir,
+            "x",
+            "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\nx body\n",
+        );
+        let archive_path = dir.join("archive").join("x.md");
+        std::fs::create_dir_all(archive_path.parent().unwrap()).unwrap();
+        std::fs::write(&archive_path, "earlier archived content\n").unwrap();
+        let item_before = std::fs::read(dir.join("x.md")).unwrap();
+
+        let out = run_backlog(&repo, &["prune", "x", "--yes"]);
+        assert!(
+            !out.status.success(),
+            "pruning onto an existing archive file exits non-zero"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(&format!(
+                "refused: the archive file `{}` already exists",
+                archive_path.canonicalize().unwrap().display()
+            )),
+            "the refusal names the existing archive file: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&archive_path).unwrap(),
+            b"earlier archived content\n",
+            "the earlier archive file is kept intact"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("x.md")).unwrap(),
+            item_before,
+            "the selected item stays in the queue"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree) + spawned apg backlog prune/archive; run via cargo test-e2e"]
+    fn prune_and_archive_refuse_an_invalid_durable_config() {
+        for (tag, config) in [
+            ("retention-malformed-config", "{ not json\n"),
+            ("retention-non-boolean-durable", "{\"durable\": \"yes\"}\n"),
+        ] {
+            let (repo, dir) = scratch_backlog(tag);
+            set_durable(&repo, true);
+            std::fs::write(repo.root.join("apg/config.json"), config).unwrap();
+            write_item(
+                &dir,
+                "x",
+                "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\nx body\n",
+            );
+            let item = dir.join("x.md");
+            let before = std::fs::read(&item).unwrap();
+
+            let out = run_backlog(&repo, &["prune", "x", "--yes"]);
+            assert!(
+                !out.status.success(),
+                "prune refuses the invalid config `{config}`"
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("apg/config.json"),
+                "the refusal names the config: {err}"
+            );
+            assert_eq!(
+                std::fs::read(&item).unwrap(),
+                before,
+                "the selected item is not deleted on an invalid config"
+            );
+            assert!(
+                !dir.join("archive/x.md").exists(),
+                "no archive file is created on an invalid config"
+            );
+
+            let out = run_backlog(&repo, &["archive", "x"]);
+            assert!(
+                !out.status.success(),
+                "archive refuses the invalid config `{config}`"
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("apg/config.json"),
+                "the refusal names the config: {err}"
+            );
+            assert!(
+                !err.contains("local backlog mode"),
+                "archive does not report local mode: {err}"
+            );
+            assert_eq!(
+                std::fs::read(&item).unwrap(),
+                before,
+                "the archived item stays in the queue on an invalid config"
+            );
+
+            testutil::remove(&repo);
+        }
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg backlog archive/list/board; run via cargo test-e2e"]
+    fn archive_moves_a_done_item_as_one_staged_rename_in_durable_mode() {
+        let (repo, dir) = scratch_backlog("durable-archive");
+        set_durable(&repo, true);
+        write_item(
+            &dir,
+            "done-a",
+            "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\ndone-a body\n",
+        );
+        write_item(
+            &dir,
+            "done-b",
+            "---\nstate: done\nrank: 20\nkind: feature\nreason: dropped\n---\ndone-b body\n",
+        );
+        write_item(
+            &dir,
+            "next-a",
+            "---\nstate: next\nrank: 10\nkind: feature\n---\nnext-a body\n",
+        );
+        repo.commit_all("durable archive fixture");
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected_backlog_paths(&["done-a", "done-b", "next-a"]),
+            "the durable fixture tracks its committed items"
+        );
+        let archived = std::fs::read(dir.join("done-a.md")).unwrap();
+        let list_before = backlog_ok(&repo, &["list"]);
+        let board_before = backlog_ok(&repo, &["board"]);
+        let git = testutil::git2_repo(&repo);
+        let base = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        let out = backlog_ok(&repo, &["archive", "done-a"]);
+        assert!(
+            out.contains("Archived backlog item `done-a` to apg/backlog/archive/done-a.md"),
+            "archive names the moved item and destination: {out}"
+        );
+
+        assert!(
+            !dir.join("done-a.md").exists(),
+            "the archived item leaves the queue"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("archive/done-a.md")).unwrap(),
+            archived,
+            "the archived file keeps its content byte-for-byte"
+        );
+        let mut expected = expected_backlog_paths(&["done-b", "next-a"]);
+        expected.push("apg/backlog/archive/done-a.md".to_string());
+        expected.sort();
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected,
+            "the index tracks only the archive destination"
+        );
+        assert_eq!(
+            git_lines(&repo, &["diff", "--cached", "--name-status", "-M"]),
+            vec!["R100\tapg/backlog/done-a.md\tapg/backlog/archive/done-a.md".to_string()],
+            "the move is one staged rename, not a delete plus add"
+        );
+        assert!(
+            git_lines(&repo, &["diff", "--name-status"]).is_empty(),
+            "archive leaves no unstaged working-tree change"
+        );
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(head, base, "archive commits nothing");
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "archive adds no commit between base and HEAD"
+        );
+
+        let list_after = backlog_ok(&repo, &["list"]);
+        let board_after = backlog_ok(&repo, &["board"]);
+        assert_eq!(
+            list_after.lines().collect::<Vec<_>>(),
+            list_before
+                .lines()
+                .filter(|line| !line.contains("done-a"))
+                .collect::<Vec<_>>(),
+            "list keeps every remaining row unchanged and drops the archived item"
+        );
+        assert_eq!(
+            board_after.lines().collect::<Vec<_>>(),
+            board_before
+                .lines()
+                .filter(|line| !line.contains("done-a"))
+                .collect::<Vec<_>>(),
+            "board keeps every remaining row unchanged and drops the archived item"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg backlog prune; run via cargo test-e2e"]
+    fn prune_keep_done_selects_by_queue_order_after_a_dry_run_that_touches_nothing() {
+        let (repo, dir) = scratch_backlog("durable-prune-keep-done");
+        set_durable(&repo, true);
+        // Written out of queue order: queue order is rank then id (done-a and
+        // done-b tie on rank 10, so the id breaks the tie).
+        for (id, rank, reason) in [
+            ("done-d", 30, "dropped"),
+            ("done-c", 20, "merged"),
+            ("done-b", 10, "dropped"),
+            ("done-a", 10, "merged"),
+        ] {
+            write_item(
+                &dir,
+                id,
+                &format!(
+                    "---\nstate: done\nrank: {rank}\nkind: feature\nreason: {reason}\n---\n{id} body\n"
+                ),
+            );
+        }
+        write_item(
+            &dir,
+            "next-a",
+            "---\nstate: next\nrank: 10\nkind: feature\ndepends-on: done-c, done-d\n---\nnext-a body\n",
+        );
+        repo.commit_all("durable keep-done fixture");
+        let before = snapshot(&dir);
+        let tracked_before = tracked_backlog(&repo);
+        let git = testutil::git2_repo(&repo);
+        let base = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        let out = backlog_ok(&repo, &["prune", "--keep-done", "2"]);
+        for line in [
+            "would archive backlog item `done-c`",
+            "would archive backlog item `done-d`",
+            "would rewrite dependent backlog item `next-a` (removing `done-c`, `done-d` from `depends-on`)",
+            "would archive 2 items",
+        ] {
+            assert!(out.contains(line), "dry run prints `{line}`: {out}");
+        }
+        assert!(
+            !out.contains("would archive backlog item `done-a`")
+                && !out.contains("would archive backlog item `done-b`"),
+            "the first two done items in queue order are kept: {out}"
+        );
+        assert_eq!(snapshot(&dir), before, "dry run changes no item file");
+        assert_eq!(
+            tracked_backlog(&repo),
+            tracked_before,
+            "dry run changes no index entry"
+        );
+        assert!(
+            git_lines(&repo, &["status", "--porcelain"]).is_empty(),
+            "dry run leaves the working tree and index untouched"
+        );
+        assert!(
+            !dir.join("archive").exists(),
+            "dry run creates no archive directory"
+        );
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "dry run commits nothing"
+        );
+
+        let out = backlog_ok(&repo, &["prune", "--keep-done", "2", "--yes"]);
+        for line in [
+            "Archived backlog item `done-c` to apg/backlog/archive/done-c.md",
+            "Archived backlog item `done-d` to apg/backlog/archive/done-d.md",
+            "Rewrote dependent backlog item `next-a` (removing `done-c`, `done-d` from `depends-on`)",
+            "Archived 2 items",
+        ] {
+            assert!(out.contains(line), "--yes prints `{line}`: {out}");
+        }
+        for id in ["done-a", "done-b"] {
+            assert!(
+                dir.join(format!("{id}.md")).is_file(),
+                "{id} is kept in the queue"
+            );
+        }
+        for id in ["done-c", "done-d"] {
+            assert!(
+                dir.join("archive").join(format!("{id}.md")).is_file(),
+                "{id} is archived"
+            );
+            assert!(
+                !dir.join(format!("{id}.md")).exists(),
+                "{id} leaves the queue"
+            );
+        }
+        assert!(
+            reread_item(&repo, "next-a").depends_on.is_empty(),
+            "the dependent's pruned ids are stripped"
+        );
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "--yes commits nothing"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg backlog prune; run via cargo test-e2e"]
+    fn prune_reason_dry_run_and_yes_apply_only_the_matching_reason() {
+        let (repo, dir) = scratch_backlog("durable-prune-reason");
+        set_durable(&repo, true);
+        for (id, content) in [
+            (
+                "done-m1",
+                "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\ndone-m1 body\n",
+            ),
+            (
+                "done-d1",
+                "---\nstate: done\nrank: 20\nkind: feature\nreason: dropped\n---\ndone-d1 body\n",
+            ),
+            (
+                "done-m2",
+                "---\nstate: done\nrank: 30\nkind: feature\nreason: merged\n---\ndone-m2 body\n",
+            ),
+            (
+                "next-a",
+                "---\nstate: next\nrank: 10\nkind: feature\ndepends-on: done-m1\n---\nnext-a body\n",
+            ),
+            (
+                "later-a",
+                "---\nstate: later\nrank: 10\nkind: feature\n---\nlater-a body\n",
+            ),
+        ] {
+            write_item(&dir, id, content);
+        }
+        repo.commit_all("durable prune reason fixture");
+        let before = snapshot(&dir);
+        let tracked_before = tracked_backlog(&repo);
+        let git = testutil::git2_repo(&repo);
+        let base = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        let out = backlog_ok(&repo, &["prune", "--reason", "merged"]);
+        for line in [
+            "would archive backlog item `done-m1`",
+            "would archive backlog item `done-m2`",
+            "would rewrite dependent backlog item `next-a` (removing `done-m1` from `depends-on`)",
+            "would archive 2 items",
+        ] {
+            assert!(out.contains(line), "merged dry run prints `{line}`: {out}");
+        }
+        assert!(
+            !out.contains("done-d1") && !out.contains("later-a"),
+            "the merged dry run leaves non-matching done items and non-done items out: {out}"
+        );
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "merged dry run changes no item file"
+        );
+        assert_eq!(
+            tracked_backlog(&repo),
+            tracked_before,
+            "merged dry run changes no index entry"
+        );
+        assert!(
+            git_lines(&repo, &["status", "--porcelain"]).is_empty(),
+            "merged dry run leaves the working tree and index untouched"
+        );
+        assert!(
+            !dir.join("archive").exists(),
+            "merged dry run creates no archive directory"
+        );
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "merged dry run commits nothing"
+        );
+
+        let out = backlog_ok(&repo, &["prune", "--reason", "dropped"]);
+        for line in [
+            "would archive backlog item `done-d1`",
+            "would archive 1 items",
+        ] {
+            assert!(out.contains(line), "dropped dry run prints `{line}`: {out}");
+        }
+        assert!(
+            !out.contains("done-m1") && !out.contains("done-m2") && !out.contains("later-a"),
+            "the dropped dry run leaves non-matching done items and non-done items out: {out}"
+        );
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "dropped dry run changes no item file"
+        );
+        assert!(
+            git_lines(&repo, &["status", "--porcelain"]).is_empty(),
+            "dropped dry run leaves the working tree and index untouched"
+        );
+        assert!(
+            !dir.join("archive").exists(),
+            "dropped dry run creates no archive directory"
+        );
+
+        let out = backlog_ok(&repo, &["prune", "--reason", "merged", "--yes"]);
+        for line in [
+            "Archived backlog item `done-m1` to apg/backlog/archive/done-m1.md",
+            "Archived backlog item `done-m2` to apg/backlog/archive/done-m2.md",
+            "Rewrote dependent backlog item `next-a` (removing `done-m1` from `depends-on`)",
+            "Archived 2 items",
+        ] {
+            assert!(out.contains(line), "--yes prints `{line}`: {out}");
+        }
+        assert!(
+            !out.contains("done-d1") && !out.contains("later-a"),
+            "--yes retires only the matching reason: {out}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("done-d1.md")).unwrap(),
+            before["done-d1.md"],
+            "the non-matching done item stays byte-identical in the queue"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("later-a.md")).unwrap(),
+            before["later-a.md"],
+            "the non-done item stays byte-identical in the queue"
+        );
+        for id in ["done-m1", "done-m2"] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join("archive").join(format!("{id}.md"))).unwrap(),
+                before[&format!("{id}.md")],
+                "{id} is archived with its content unchanged"
+            );
+            assert!(
+                !dir.join(format!("{id}.md")).exists(),
+                "{id} leaves the queue"
+            );
+        }
+        let next_a = reread_item(&repo, "next-a");
+        assert!(
+            next_a.depends_on.is_empty(),
+            "the dependent's pruned id is stripped"
+        );
+        let next_a_text = std::fs::read_to_string(dir.join("next-a.md")).unwrap();
+        assert!(
+            !next_a_text
+                .lines()
+                .any(|line| line.starts_with("depends-on:")),
+            "the dependent loses its depends-on line: {next_a_text}"
+        );
+        let mut expected = expected_backlog_paths(&["done-d1", "later-a", "next-a"]);
+        expected.push("apg/backlog/archive/done-m1.md".to_string());
+        expected.push("apg/backlog/archive/done-m2.md".to_string());
+        expected.sort();
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected,
+            "the index tracks the two archive destinations"
+        );
+        assert_eq!(
+            git_lines(&repo, &["diff", "--cached", "--name-status", "-M"]),
+            vec![
+                "R100\tapg/backlog/done-m1.md\tapg/backlog/archive/done-m1.md".to_string(),
+                "R100\tapg/backlog/done-m2.md\tapg/backlog/archive/done-m2.md".to_string(),
+            ],
+            "only the two archive renames are staged"
+        );
+        assert_eq!(
+            git_lines(&repo, &["diff", "--name-status"]),
+            vec!["M\tapg/backlog/next-a.md".to_string()],
+            "the dependent rewrite is an unstaged working-tree edit"
+        );
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(head, base, "--yes commits nothing");
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "--yes adds no commit between base and HEAD"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg backlog prune/lint; run via cargo test-e2e"]
+    fn prune_yes_strips_satisfied_dependencies_and_leaves_lint_clean() {
+        let (repo, dir) = scratch_backlog("durable-prune-dependencies");
+        set_durable(&repo, true);
+        for (id, content) in [
+            (
+                "done-m",
+                "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\ndone-m body\n",
+            ),
+            (
+                "done-d",
+                "---\nstate: done\nrank: 20\nkind: feature\nreason: dropped\n---\ndone-d body\n",
+            ),
+            (
+                "keep-next",
+                "---\nstate: done\nrank: 30\nkind: feature\nreason: merged\n---\nkeep-next body\n",
+            ),
+            (
+                "next-m",
+                "---\nstate: next\nrank: 10\nkind: feature\ndepends-on: done-m\n---\nnext-m body\n",
+            ),
+            (
+                "next-d",
+                "---\nstate: next\nrank: 20\nkind: feature\ndepends-on: done-d\n---\nnext-d body\n",
+            ),
+            (
+                "next-both",
+                "---\nstate: next\nrank: 30\nkind: feature\ndepends-on: done-m, keep-next\n---\nnext-both body\n",
+            ),
+        ] {
+            write_item(&dir, id, content);
+        }
+        repo.commit_all("durable prune dependency fixture");
+        let clean = backlog_ok(&repo, &["lint"]);
+        assert!(
+            clean.contains("no inconsistencies"),
+            "the fixture lints clean before the prune: {clean}"
+        );
+
+        let out = backlog_ok(&repo, &["prune", "done-m", "done-d", "--yes"]);
+        for line in [
+            "Archived backlog item `done-m` to apg/backlog/archive/done-m.md",
+            "Archived backlog item `done-d` to apg/backlog/archive/done-d.md",
+            "Rewrote dependent backlog item `next-m` (removing `done-m` from `depends-on`)",
+            "Rewrote dependent backlog item `next-d` (removing `done-d` from `depends-on`)",
+            "Rewrote dependent backlog item `next-both` (removing `done-m` from `depends-on`)",
+            "Archived 2 items",
+        ] {
+            assert!(out.contains(line), "--yes prints `{line}`: {out}");
+        }
+
+        let items = load_dir(&dir).unwrap();
+        for (id, expected_deps) in [
+            ("next-m", Vec::new()),
+            ("next-d", Vec::new()),
+            ("next-both", vec!["keep-next".to_string()]),
+        ] {
+            let item = reread_item(&repo, id);
+            assert_eq!(
+                item.depends_on, expected_deps,
+                "{id} keeps only its unpruned dependencies"
+            );
+            assert!(
+                unfinished_depends_on(&item, &items).is_empty(),
+                "{id} is unblocked after the prune"
+            );
+        }
+        let next_m_text = std::fs::read_to_string(backlog_item_path(&repo, "next-m")).unwrap();
+        assert!(
+            !next_m_text
+                .lines()
+                .any(|line| line.starts_with("depends-on:")),
+            "a dependent with every dependency pruned loses its depends-on line: {next_m_text}"
+        );
+        assert!(
+            dir.join("keep-next.md").is_file() && !dir.join("archive/keep-next.md").exists(),
+            "the unpruned done item stays in the queue"
+        );
+        let clean = backlog_ok(&repo, &["lint"]);
+        assert!(
+            clean.contains("no inconsistencies"),
+            "the queue lints clean after the prune: {clean}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg backlog archive/prune/rm/complete; run via cargo test-e2e"]
+    fn archive_and_prune_refuse_invalid_ids_and_retention_verbs_keep_dependents_and_done_items() {
+        let (repo, dir) = scratch_backlog("durable-retention-refusals");
+        set_durable(&repo, true);
+        for (id, content) in [
+            (
+                "done-a",
+                "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\ndone-a body\n",
+            ),
+            (
+                "next-dep",
+                "---\nstate: next\nrank: 10\nkind: feature\ndepends-on: done-a\n---\nnext-dep body\n",
+            ),
+            (
+                "next-a",
+                "---\nstate: next\nrank: 20\nkind: feature\n---\nnext-a body\n",
+            ),
+            (
+                "now-finish",
+                "---\nstate: now\nrank: 10\nkind: feature\n---\nnow-finish body\n",
+            ),
+        ] {
+            write_item(&dir, id, content);
+        }
+        repo.commit_all("durable retention refusal fixture");
+        let before = snapshot(&dir);
+        let tracked_before = tracked_backlog(&repo);
+        let git = testutil::git2_repo(&repo);
+        let base = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        for (args, expected) in [
+            (
+                vec!["archive", "missing"],
+                "backlog item `missing` not found at",
+            ),
+            (
+                vec!["archive", "next-a"],
+                "refused: backlog item `next-a` is `next`, not `done` — only a `done` item can be archived",
+            ),
+            (
+                vec!["prune", "missing"],
+                "backlog item `missing` not found at",
+            ),
+            (
+                vec!["prune", "missing", "--yes"],
+                "backlog item `missing` not found at",
+            ),
+            (
+                vec!["prune", "next-a"],
+                "refused: backlog item `next-a` is `next`, not `done` — only a `done` item can be pruned",
+            ),
+            (
+                vec!["prune", "next-a", "--yes"],
+                "refused: backlog item `next-a` is `next`, not `done` — only a `done` item can be pruned",
+            ),
+        ] {
+            let out = run_backlog(&repo, &args);
+            assert!(
+                !out.status.success(),
+                "apg backlog {args:?} refuses the invalid id"
+            );
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains(expected),
+                "the refusal names `{expected}`: {err}"
+            );
+        }
+        assert_eq!(snapshot(&dir), before, "refusals change no item file");
+        assert_eq!(
+            tracked_backlog(&repo),
+            tracked_before,
+            "refusals change no index entry"
+        );
+        assert!(
+            git_lines(&repo, &["status", "--porcelain"]).is_empty(),
+            "refusals leave the working tree and index untouched"
+        );
+        assert!(
+            !dir.join("archive").exists(),
+            "refusals create no archive directory"
+        );
+
+        let out = run_backlog(&repo, &["rm", "done-a"]);
+        assert!(!out.status.success(), "rm still refuses with dependents");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`next-dep`"),
+            "the rm refusal names the dependent: {err}"
+        );
+        assert!(
+            dir.join("done-a.md").is_file(),
+            "the refused rm keeps the item file"
+        );
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "the refused rm changes no item file"
+        );
+
+        let out = backlog_ok(&repo, &["complete", "now-finish", "--merged"]);
+        assert!(
+            out.contains("Completed backlog item `now-finish`"),
+            "complete reports the completion: {out}"
+        );
+        let completed = reread_item(&repo, "now-finish");
+        assert_eq!(completed.state, BacklogState::Done);
+        assert_eq!(completed.reason, Some(BacklogReason::Merged));
+        assert!(
+            dir.join("now-finish.md").is_file() && !dir.join("archive/now-finish.md").exists(),
+            "complete leaves the item in the queue, not in the archive"
+        );
+        let board = backlog_ok(&repo, &["board"]);
+        assert!(
+            board.contains("  now-finish\t[feature]\tmerged\n"),
+            "complete leaves the item on the board: {board}"
+        );
+        assert!(dir.join("done-a.md").is_file(), "complete archives nothing");
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "complete commits nothing"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + spawned apg backlog prune; run via cargo test-e2e"]
+    fn local_prune_yes_deletes_the_done_item_and_leaves_head_unchanged() {
+        // `Repo::new` carries no `durable` flag, so the checkout is in local mode.
+        let (repo, dir) = scratch_backlog("local-prune-delete");
+        for (id, content) in [
+            (
+                "done-a",
+                "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\ndone-a body\n",
+            ),
+            (
+                "done-b",
+                "---\nstate: done\nrank: 20\nkind: feature\nreason: dropped\n---\ndone-b body\n",
+            ),
+            (
+                "next-a",
+                "---\nstate: next\nrank: 10\nkind: feature\ndepends-on: done-a\n---\nnext-a body\n",
+            ),
+        ] {
+            write_item(&dir, id, content);
+        }
+        let before = snapshot(&dir);
+        let git = testutil::git2_repo(&repo);
+        let base = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        // Dry run by default: `would delete`, no file or archive touched.
+        let out = backlog_ok(&repo, &["prune", "done-a"]);
+        for line in [
+            "would delete backlog item `done-a`",
+            "would rewrite dependent backlog item `next-a` (removing `done-a` from `depends-on`)",
+            "would delete 1 items",
+        ] {
+            assert!(out.contains(line), "local dry run prints `{line}`: {out}");
+        }
+        assert!(
+            !out.contains("would archive"),
+            "local mode reports delete, never archive: {out}"
+        );
+        assert_eq!(snapshot(&dir), before, "local dry run changes no item file");
+        assert!(
+            !dir.join("archive").exists(),
+            "local dry run creates no archive directory"
+        );
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "local dry run commits nothing"
+        );
+
+        // `--yes` deletes the selected done item's file, strips it from the
+        // dependent, creates no archive, and commits nothing.
+        let out = backlog_ok(&repo, &["prune", "done-a", "--yes"]);
+        for line in [
+            "Deleted backlog item `done-a`",
+            "Rewrote dependent backlog item `next-a` (removing `done-a` from `depends-on`)",
+            "Deleted 1 items",
+        ] {
+            assert!(out.contains(line), "local --yes prints `{line}`: {out}");
+        }
+        assert!(
+            !out.contains("Archived"),
+            "local mode deletes, never archives: {out}"
+        );
+        assert!(
+            !dir.join("done-a.md").exists(),
+            "the pruned done item's file is deleted"
+        );
+        assert!(
+            dir.join("done-b.md").is_file(),
+            "the unpruned done item stays in the queue"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("done-b.md")).unwrap(),
+            before["done-b.md"],
+            "the unpruned done item stays byte-identical"
+        );
+        assert!(
+            !dir.join("archive").exists(),
+            "local prune creates no archive file or directory"
+        );
+        assert!(
+            reread_item(&repo, "next-a").depends_on.is_empty(),
+            "the dependent's pruned id is stripped"
+        );
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(head, base, "local prune commits nothing");
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "local prune adds no commit between base and HEAD"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + spawned apg backlog archive; run via cargo test-e2e"]
+    fn local_archive_refuses_naming_the_local_mode_without_an_archive_file() {
+        // No `durable` flag in the fixture config means local mode.
+        let (repo, dir) = scratch_backlog("local-archive-refusal");
+        write_item(
+            &dir,
+            "done-a",
+            "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\ndone-a body\n",
+        );
+        let item_before = std::fs::read(dir.join("done-a.md")).unwrap();
+        let git = testutil::git2_repo(&repo);
+        let base = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        let out = run_backlog(&repo, &["archive", "done-a"]);
+        assert!(
+            !out.status.success(),
+            "local archive refuses instead of archiving"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`apg backlog archive` is durable-mode only"),
+            "the refusal names archive as durable-mode only: {err}"
+        );
+        assert!(
+            err.contains("local backlog mode"),
+            "the refusal names the local mode: {err}"
+        );
+        assert!(
+            !dir.join("archive").exists(),
+            "local archive creates no archive directory"
+        );
+        assert!(
+            !dir.join("archive/done-a.md").exists(),
+            "local archive creates no archive file"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("done-a.md")).unwrap(),
+            item_before,
+            "the refused archive leaves the item file unchanged in the queue"
+        );
+        let head = git.head().unwrap().peel_to_commit().unwrap().id();
+        assert!(
+            commits_between(&git, head, base).is_empty(),
+            "the refused archive commits nothing"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS + git + spawned apg init/scan/project start/backlog archive; run via cargo test-e2e"]
+    fn durable_to_local_mode_switch_prints_each_stranded_archive_once_and_archived_items_stay_out_of_the_queue()
+     {
+        let repo = Repo::new("phase02-mode-switch-archives");
+        repo.write("docs/a.md", "# a\n");
+        repo.commit_all("docs");
+        let home = init_home("phase02-mode-switch-archives");
+        strip_fixture_config(&repo);
+        run_init(&repo, &home); // the local-mode scaffold
+
+        let dir = repo.apg_root().join("backlog");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (id, content) in [
+            (
+                "done-a",
+                "---\nstate: done\nrank: 10\nkind: feature\nreason: merged\n---\ndone-a body\n",
+            ),
+            (
+                "done-b",
+                "---\nstate: done\nrank: 20\nkind: feature\nreason: dropped\n---\ndone-b body\n",
+            ),
+            (
+                "to-durable",
+                "---\nstate: next\nrank: 10\nkind: feature\n---\nto-durable body\n",
+            ),
+            (
+                "switch",
+                "---\nstate: next\nrank: 20\nkind: feature\n---\nswitch body\n",
+            ),
+        ] {
+            write_item(&dir, id, content);
+        }
+        repo.commit_all("local-mode items on disk");
+        assert!(gitignore_ignores_backlog(&repo));
+        assert_eq!(
+            tracked_backlog(&repo),
+            Vec::<String>::new(),
+            "local mode tracks no backlog item"
+        );
+
+        // local -> durable through `apg project start`'s self-heal.
+        set_durable(&repo, true);
+        repo.commit_all("request durable backlog mode");
+        apg_ok(&repo, &["scan", "."]);
+        apg_ok(&repo, &["project", "start", "to-durable"]);
+        assert_eq!(config_json(&repo)["durable"].as_bool(), Some(true));
+        assert!(
+            !gitignore_ignores_backlog(&repo),
+            "durable mode drops the apg/backlog/ .gitignore entry"
+        );
+        let ids = ["done-a", "done-b", "to-durable", "switch"];
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected_backlog_paths(&ids),
+            "durable mode tracks every item, none half-tracked"
+        );
+
+        // Release the claimed project so the next start's slot is free.
+        apg_ok(&repo, &["project", "delete", "to-durable"]);
+
+        // Archive both done items in durable mode and commit the renames so
+        // main is clean for the switch.
+        let out = backlog_ok(&repo, &["archive", "done-a"]);
+        assert!(
+            out.contains("Archived backlog item `done-a` to apg/backlog/archive/done-a.md"),
+            "archive names the moved item and destination: {out}"
+        );
+        let out = backlog_ok(&repo, &["archive", "done-b"]);
+        assert!(
+            out.contains("Archived backlog item `done-b` to apg/backlog/archive/done-b.md"),
+            "archive names the moved item and destination: {out}"
+        );
+        repo.commit_all("archive the done items");
+        let mut expected_durable = expected_backlog_paths(&["to-durable", "switch"]);
+        expected_durable.push("apg/backlog/archive/done-a.md".to_string());
+        expected_durable.push("apg/backlog/archive/done-b.md".to_string());
+        expected_durable.sort();
+        assert_eq!(
+            tracked_backlog(&repo),
+            expected_durable,
+            "durable mode tracks the queue items and archive files, none half-tracked"
+        );
+
+        // Archived files sit outside the queue and stay out of its reads.
+        let queue_ids: Vec<String> = load_dir(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert!(
+            !queue_ids.iter().any(|id| id == "done-a" || id == "done-b"),
+            "archived items are not loaded from the queue: {queue_ids:?}"
+        );
+        for read in ["list", "board"] {
+            let rendered = backlog_ok(&repo, &[read]);
+            assert!(
+                !rendered.contains("done-a") && !rendered.contains("done-b"),
+                "{read} omits the archived items: {rendered}"
+            );
+        }
+
+        // durable -> local through `apg project start`'s self-heal: every
+        // backlog path (archived files included) drops out of the index
+        // together, stays on disk, and each stranded archive path is printed
+        // once on stderr.
+        set_durable(&repo, false);
+        repo.commit_all("request local backlog mode");
+        assert!(
+            !gitignore_ignores_backlog(&repo),
+            "the switch is not applied until start heals the layout"
+        );
+        apg_ok(&repo, &["scan", "."]);
+        let out = apg_ok(&repo, &["project", "start", "switch"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("warning: local backlog mode leaves archive path"))
+            .collect();
+        assert_eq!(
+            warnings.len(),
+            2,
+            "one stranded-archive warning per archive path: {stderr}"
+        );
+        for id in ["done-a", "done-b"] {
+            let path = format!("apg/backlog/archive/{id}.md");
+            let warning = format!(
+                "warning: local backlog mode leaves archive path {path} untracked on disk (dropped from the index; the file is kept)"
+            );
+            assert!(
+                warnings.iter().any(|line| *line == warning),
+                "the stranded archive path {path} is printed: {stderr}"
+            );
+            assert_eq!(
+                stderr.matches(&path).count(),
+                1,
+                "the stranded archive path {path} is printed once: {stderr}"
+            );
+            assert!(
+                dir.join("archive").join(format!("{id}.md")).is_file(),
+                "the stranded archive file {id} stays on disk"
+            );
+            assert!(
+                !dir.join(format!("{id}.md")).exists(),
+                "{id} stays out of the queue"
+            );
+        }
+        assert_eq!(config_json(&repo)["durable"].as_bool(), Some(false));
+        assert!(
+            gitignore_ignores_backlog(&repo),
+            "local mode re-adds the apg/backlog/ .gitignore entry"
+        );
+        assert_eq!(
+            tracked_backlog(&repo),
+            Vec::<String>::new(),
+            "local mode drops every backlog path, archived files included, none half-tracked"
+        );
+        for id in ["to-durable", "switch"] {
+            assert!(
+                dir.join(format!("{id}.md")).is_file(),
+                "{id} stays on disk in local mode (untracking never deletes)"
+            );
+        }
+        assert!(
+            repo.is_clean(),
+            "start commits the healed local layout, leaving the main checkout clean"
+        );
+
+        // The archived files never re-enter the queue: not through a fresh
+        // sync, a forced rebuild, or the reads after either.
+        let synced = backlog_ok(&repo, &["sync"]);
+        assert!(
+            synced.contains("(2 item(s))"),
+            "sync counts only the two queue items: {synced}"
+        );
+        let rebuilt = backlog_ok(&repo, &["rebuild"]);
+        assert!(
+            rebuilt.contains("(2 item(s))"),
+            "rebuild derives only the two queue items: {rebuilt}"
+        );
+        let queue_ids: Vec<String> = load_dir(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(
+            queue_ids,
+            vec!["switch".to_string(), "to-durable".to_string()],
+            "the queue holds only the unarchived items"
+        );
+        for read in ["list", "board"] {
+            let rendered = backlog_ok(&repo, &[read]);
+            assert!(
+                !rendered.contains("done-a") && !rendered.contains("done-b"),
+                "{read} never re-admits archived items: {rendered}"
+            );
+        }
+
+        testutil::remove(&repo);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

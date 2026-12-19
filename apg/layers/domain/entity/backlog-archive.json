@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "backlog-archive",
+  "body": "The durable archive of finished items: done items moved to `apg/backlog/archive/<id>.md`, outside the queue's non-recursive loader and under the `apg/backlog/**` tracking and merge-driver binding.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-retention-policy",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "backlog-retention-is-explicit-and-mode-following",
+  "body": "Backlog retention is mode-dependent and explicit: durable mode archives a `done` item under `apg/backlog/archive/`, local mode deletes it, prune removes nothing without `--yes`, and no mode override exists.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

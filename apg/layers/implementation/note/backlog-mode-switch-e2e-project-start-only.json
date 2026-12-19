@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-mode-switch-e2e-project-start-only",
+  "body": "`durable_to_local_mode_switch_prints_each_stranded_archive_once_and_archived_items_stay_out_of_the_queue` exercises the durable-to-local flip only via `apg project start`'s `scaffold_backlog_layout` self-heal: `apg init` is fresh-target-only and refuses an existing config, so it supplies the local scaffold in the test but cannot drive a durable-to-local flip. Upgrade to cover an init-driven durable-to-local flip path if one is ever added.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.backlog_e2e.e2e.durable_to_local_mode_switch_prints_each_stranded_archive_once_and_archived_items_stay_out_of_the_queue",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "backlog-depends-on-set",
-  "body": "The item ids a backlog item names on its `depends-on` line, kept after a target completes and satisfied only when every named item is `done`, whether `merged` or `dropped`.",
+  "body": "The item ids a backlog item names on its `depends-on` line, kept after a target completes until a prune strips the satisfied ids or an update rewrites the line, and satisfied only when every named item is `done`, whether merged or dropped.",
   "properties": {},
   "out": [],
   "in": [

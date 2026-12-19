@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-archived-item-leaves-the-queue",
+  "body": "An archived item sits at `apg/backlog/archive/<id>.md` outside the queue: the loader reads only direct `*.md` files under `apg/backlog/`, so the item appears in no `list`, `board` or suite view and never re-enters the queue.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-queue",
+      "properties": {}
+    }
+  ]
+}

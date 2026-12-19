@@ -869,6 +869,26 @@ to you (the project-lifecycle helpers below commit their own item change).
 - `complete <id> --merged|--dropped` — land the item in `done` with a required
   reason: `--merged` records `reason: merged`, `--dropped` records
   `reason: dropped`; a bare or both-flag completion refuses.
+- `archive <id>…` — move each named `done` item out of the queue to
+  `apg/backlog/archive/<id>.md`, content unchanged. Retention follows the
+  committed `apg/config.json` `durable` flag per checkout: durable mode stages
+  the move as one index rename per item (the file stays tracked); local mode
+  refuses, naming the local mode, and creates no archive file. An id naming no
+  `done` item refuses in either mode. Nothing is committed; the derived index is
+  refreshed once at the end.
+- `prune [<id>…] [--keep-done <n>] [--reason merged|dropped] [--yes]` — retire
+  `done` items from the queue, selected by explicit ids, by keeping the first
+  `n` `done` items in queue order (rank then id), or by completion reason. An
+  explicit id naming a missing or non-`done` item refuses. Without `--yes` it is
+  a dry run — reporting each `would archive` (durable mode) or `would delete`
+  (local mode) item, the item count, and every dependent `depends-on` rewrite —
+  touching no file and no index entry; `--yes` applies the selection: durable
+  mode stages each move to `apg/backlog/archive/<id>.md` as an index rename,
+  local mode deletes the item file; each pruned id is stripped from every
+  remaining dependent's `depends-on` (an unstaged rewrite, every rewritten
+  dependent named), the derived index is refreshed once, and nothing is
+  committed. There is no `--archive` or `--delete` override — retention
+  follows the committed mode.
 - `sync` — bring the derived index in line with the item files (rebuilding only
   when stale or damaged); `rebuild` — force a full re-derivation.
 - `lint` — report the queue's inconsistencies as errors: a duplicate rank within

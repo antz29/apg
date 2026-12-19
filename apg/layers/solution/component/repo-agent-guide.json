@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "repo-agent-guide",
-  "body": "The repository's own agent guide: the repo-local guidance agents read in this checkout, carrying the file-tool guidance, the artifact-class boundary, the durable-spec layer table, and the single-active queue rule with block and unblock.",
+  "body": "The repository's own agent guide: the file-tool guidance, the artifact-class boundary, the durable-spec layer table, the single-active queue rule with block and unblock, and the queue's archive and prune retention per checkout.",
   "properties": {},
   "out": [
     {

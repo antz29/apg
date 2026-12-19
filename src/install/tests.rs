@@ -1111,7 +1111,7 @@ Patch only.
     /// forbidden filesystem mutators and the resumed implementer's
     /// `apg_plan_start`/`apg_plan_done` status assertions are excluded. The D18
     /// case (`apg_context`, named in the body and granted in the frontmatter)
-    /// and the nine `apg_backlog*` tools are asserted present on both sides so
+    /// and the eleven `apg_backlog*` tools are asserted present on both sides so
     /// the pin cannot pass vacuously.
     #[test]
     fn navigator_template_grants_every_suite_tool_its_instructions_invoke() {
@@ -1210,7 +1210,7 @@ Patch only.
             "{NAME}: the body names `apg_context`, but the frontmatter does not grant it"
         );
 
-        // The nine backlog tools the navigator's instructions invoke must each
+        // The eleven backlog tools the navigator's instructions invoke must each
         // be genuinely exercised on both sides for the same reason.
         for tool in [
             "apg_backlog",
@@ -1222,6 +1222,8 @@ Patch only.
             "apg_backlog_complete",
             "apg_backlog_block",
             "apg_backlog_unblock",
+            "apg_backlog_archive",
+            "apg_backlog_prune",
         ] {
             assert!(
                 invoked.contains(&tool),

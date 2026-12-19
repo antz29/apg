@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-item-is-one-file",
-  "body": "Each backlog item is one markdown file at `apg/backlog/<id>.md` named by its id, carrying its state, rank and body, so editing an item touches only that item's file.",
+  "body": "Each backlog item is one markdown file named by its id, at `apg/backlog/<id>.md` in the queue or `apg/backlog/archive/<id>.md` once archived, carrying its state, rank and body, so editing an item touches only that item's file.",
   "properties": {
     "feature": "backlog-board"
   },

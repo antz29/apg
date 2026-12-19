@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-rm-keeps-dependents-refusal",
+  "body": "`apg backlog rm` refuses while another item's `depends-on` names the removed item, naming the dependents; among removal verbs only a prune strips satisfied dependencies, while `update --depends-on`/`--no-depends-on` rewrites the list.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-retention",
+      "properties": {}
+    }
+  ]
+}

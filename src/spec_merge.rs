@@ -170,9 +170,13 @@ fn apg_root_from_node_file(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// The `apg/` layout root of a backlog item path
-/// (`<apg_root>/backlog/<id>.md`), or `None` when the path is not one.
+/// (`<apg_root>/backlog/<id>.md` or `<apg_root>/backlog/archive/<id>.md`), or
+/// `None` when the path is not one.
 fn apg_root_from_backlog_file(path: &Path) -> Option<PathBuf> {
-    let backlog = path.parent()?;
+    let mut backlog = path.parent()?;
+    if backlog.file_name()? == "archive" {
+        backlog = backlog.parent()?;
+    }
     if backlog.file_name()? != "backlog" {
         return None;
     }
