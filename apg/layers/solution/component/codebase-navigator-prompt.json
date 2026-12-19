@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "codebase-navigator-prompt",
-  "body": "The navigator prompt states per-task cadence, context check/handover, Feedback routing, single-active queue with block/unblock, defect filing into now/next without duplicates, tool grants, task-size cut, intake split, scratch-only writes.",
+  "body": "The navigator prompt states the six staged-flow write/review cycles, per-task cadence, context check/handover, Feedback routing, queue block/unblock, defect filing, tool grants, task-size cut, intake split and scratch-only writes.",
   "properties": {},
   "out": [
     {
@@ -73,6 +73,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.main_e2e.e2e.graph_first_rule_stated_in_navigator_prompt_and_guide",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.staged-flow-definition",
       "properties": {}
     }
   ],

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "stage-sequence",
-  "body": "The ordered change-set stages from spec through plan and implementation reviews.",
+  "body": "The six canonical write/review stage cycles numbered 1..6: Requirements, Domain, Solution, Plan Skeleton, Plan Phases, Implementation, with the delta-triggered constraints tier as the spec stage's unnumbered first tier.",
   "properties": {},
   "out": [],
   "in": [

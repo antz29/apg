@@ -1,0 +1,66 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "project-data-read",
+  "body": "The capability that derives a project worktree's staged-flow stage from its existing review stamps and plan state and reports it, with the canonical stage number and name, in the project-data read the status sidebar consumes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.project-data",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-data-stage-is-derived-by-the-binary",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-data-carries-the-staged-flow-stage",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.no-change-set-data-reports-no-stage",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.spec-reviewed-no-plan-reads-write-plan-skeleton",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.project-data-stage-format-is-pinned-by-suite-tests",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.project-data",
+      "properties": {}
+    },
+    {
+      "kind": "calls",
+      "source": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.project-data-read",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.opencode-tool-plugin",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.worktree-boundary-tests",
+      "properties": {}
+    }
+  ]
+}

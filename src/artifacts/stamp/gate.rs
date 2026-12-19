@@ -594,6 +594,90 @@ pub fn implementation_phase_stamps(apg_root: &Path) -> anyhow::Result<BTreeMap<u
     Ok(stamps)
 }
 
+/// The log's current review stamps: every distinct `review:` name the log
+/// records whose effective `stamp-issued` sha still matches a fresh
+/// recomputation of that name's content sha.
+///
+/// The log is opened read-only through [`StampStore::open`], so an absent log
+/// is the empty list, as is a log recording no review name — nothing is hashed
+/// in either case. `lint:` names and non-`stamp-issued` events are ignored: a
+/// review stamp is the evidence the change-set's staged-flow stage is derived
+/// from. Each name is matched through [`effective_stamp`] (the highest-`seq`
+/// log entry denoting it under [`relevant_set::parse_name`], every accepted
+/// spelling alike) and kept only when its recorded `sha` equals
+/// [`relevant_set::stamp_sha`]'s fresh recomputation over the same
+/// [`WorktreeContent`] the issuer built — one `RepoStatusSource::scan` capture
+/// over the repository discovered at `apg_root`; a plan review name
+/// ([`StampName::PlanSkeleton`], [`StampName::PlanPhase`],
+/// [`StampName::PhasePreStart`], [`StampName::PlanHolistic`]) also needs the
+/// branch database's FQN → path map through
+/// [`relevant_set::branch_code_paths`], opened read-only only when the log
+/// records a plan review name. A recorded name whose sha differs is stale and
+/// dropped: the evidence is the current content, never a recorded claim.
+///
+/// Returned once per distinct [`StampName`] in the log's `seq` order of first
+/// appearance. Read-only: this issues no stamp, appends no event and takes no
+/// write lock.
+pub fn current_review_stamps(apg_root: &Path, project: &str) -> anyhow::Result<Vec<StampName>> {
+    let Some(store) = StampStore::open(apg_root)? else {
+        return Ok(Vec::new());
+    };
+    let events: Vec<(u64, StampEvent)> = store.events()?;
+
+    let mut names: Vec<StampName> = Vec::new();
+    for (_, event) in &events {
+        if let StampEvent::StampIssued { name, .. } = event
+            && let Ok((stamp, "review")) = relevant_set::parse_name(name)
+            && !names.contains(&stamp)
+        {
+            names.push(stamp);
+        }
+    }
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let repo = git2::Repository::discover(apg_root).with_context(|| {
+        format!(
+            "stamp: discovering the repository for `{}`",
+            apg_root.display()
+        )
+    })?;
+    let status = RepoStatusSource::scan(&repo)
+        .capture()
+        .context("stamp: capturing the worktree status")?;
+    let content = WorktreeContent {
+        repo: &repo,
+        status: &status,
+    };
+    let code_paths = if names.iter().any(|name| {
+        matches!(
+            name,
+            StampName::PlanSkeleton
+                | StampName::PlanPhase(_)
+                | StampName::PhasePreStart(_)
+                | StampName::PlanHolistic
+        )
+    }) {
+        let db = ArtifactDb::open_read_only(apg_root)?;
+        relevant_set::branch_code_paths(&db)?
+    } else {
+        BTreeMap::new()
+    };
+
+    let mut current = Vec::new();
+    for name in names {
+        let Some(sha) = effective_stamp(&events, (name, "review")) else {
+            continue;
+        };
+        let expected = relevant_set::stamp_sha(name, apg_root, project, &content, &code_paths)?;
+        if sha == expected {
+            current.push(name);
+        }
+    }
+    Ok(current)
+}
+
 /// Collect every `*.json` file under `dir` into `out`, keyed by its path
 /// relative to `checkout_root`. A missing directory is an empty layer; any
 /// other read failure is an error, never a silent absence.

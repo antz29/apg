@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "staged-flow-numbering-follows-the-tiered-law",
+  "body": "A stage's number stays fixed from its write through its review, the six cycles take numbers 1..6 in order, and the delta-triggered constraints tier is the spec stage's unnumbered first tier when the delta touches `apg/layers/global/**`.",
+  "properties": {
+    "feature": "stage-in-project-data"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.staged-flow-definition",
+      "properties": {}
+    }
+  ]
+}

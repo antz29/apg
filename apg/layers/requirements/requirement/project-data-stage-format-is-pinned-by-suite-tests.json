@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-data-stage-format-is-pinned-by-suite-tests",
+  "body": "The suite's project-data read format contract and its tests pin the stage field's number and name, and a format or header change updates that pin and the boundary e2e in the same change-set.",
+  "properties": {
+    "feature": "stage-in-project-data"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.project-data-read",
+      "properties": {}
+    }
+  ]
+}

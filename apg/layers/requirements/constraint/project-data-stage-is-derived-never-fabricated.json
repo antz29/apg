@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "project-data-stage-is-derived-never-fabricated",
+  "body": "The staged-flow stage the project-data read reports is derived from the branch's existing stamps and plan state on every read, with no stored or authored stage field, and a project with no change-set data carries no stage.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

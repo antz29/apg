@@ -397,6 +397,11 @@
       "kind": "is-role",
       "source": "solution.component.release-migration-guard",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.project-data-read",
+      "properties": {}
     }
   ]
 }

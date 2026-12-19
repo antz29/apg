@@ -1,0 +1,36 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "project-data-read",
+  "body": "The binary's `apg project data <project>` read derives the worktree's staged-flow stage from its review stamps and plan state and reports the number 1..6 and canonical name in one TSV row, empty where no change-set data exists.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.project-data-read",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/plan_cmd/render.rs",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.staged-flow-definition",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

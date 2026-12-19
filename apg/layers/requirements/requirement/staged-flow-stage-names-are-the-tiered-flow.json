@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "staged-flow-stage-names-are-the-tiered-flow",
+  "body": "The canonical stages are six write/review cycles numbered 1..6: Requirements, Domain, Solution, Plan Skeleton, Plan Phases (tasks and holistic review) and Implementation (code and phase review).",
+  "properties": {
+    "feature": "stage-in-project-data"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.staged-flow-definition",
+      "properties": {}
+    }
+  ]
+}

@@ -249,6 +249,16 @@
       "kind": "requires",
       "target": "requirements.requirement.defect-deferral-is-an-explicit-user-act",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-data-carries-the-staged-flow-stage",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.no-change-set-data-reports-no-stage",
+      "properties": {}
     }
   ],
   "in": []

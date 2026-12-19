@@ -13,7 +13,7 @@
 mod common;
 
 use apg::artifacts::ArtifactDb;
-use apg::artifacts::stamp::event::StampEvent;
+use apg::artifacts::stamp::event::{StampEvent, record_event};
 use apg::artifacts::stamp::store::{StampStore, store_path};
 use apg::artifacts::stamp::{gate, grant, issue, relevant_set};
 use apg::git::StatusSource;
@@ -1600,5 +1600,86 @@ mod e2e {
             }
             other => panic!("expected a stamp-issued event, got {other:?}"),
         }
+    }
+
+    // --- current_review_stamps: the derived stage's evidence from the log. ---
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn current_review_stamps_reports_the_current_review_stamps_from_the_log() {
+        let (wt_apg, _repo, wt) = stamp_fixture("stamp-current-review");
+
+        // No log at all: no review names to report.
+        assert!(
+            gate::current_review_stamps(&wt_apg, PROJECT)
+                .unwrap()
+                .is_empty(),
+            "an absent log reports no current review stamps"
+        );
+
+        // An empty log (created, no events) answers the same empty list.
+        drop(StampStore::create(&wt_apg).unwrap());
+        assert!(
+            gate::current_review_stamps(&wt_apg, PROJECT)
+                .unwrap()
+                .is_empty(),
+            "an empty log reports no current review stamps"
+        );
+
+        // A feedback event is not a review stamp name: still empty.
+        {
+            let store = StampStore::create(&wt_apg).unwrap();
+            record_event(
+                &store,
+                &StampEvent::FeedbackOpened {
+                    sha: "0".repeat(64),
+                    feedback: format!("{PROJECT}/feedback-1"),
+                },
+            )
+            .unwrap();
+        }
+        assert!(
+            gate::current_review_stamps(&wt_apg, PROJECT)
+                .unwrap()
+                .is_empty(),
+            "a feedback event is not a review stamp"
+        );
+
+        // A `lint:` stamp is ignored too.
+        stamp_issued(&wt, "lint:requirements", "requirements-reviewer");
+        assert!(
+            gate::current_review_stamps(&wt_apg, PROJECT)
+                .unwrap()
+                .is_empty(),
+            "a lint stamp is not a review stamp"
+        );
+
+        // Two current review names come back in log first-appearance order.
+        stamp_issued(&wt, "review:domain", "domain-reviewer");
+        stamp_issued(&wt, "review:requirements", "requirements-reviewer");
+        assert_eq!(
+            gate::current_review_stamps(&wt_apg, PROJECT).unwrap(),
+            vec![
+                relevant_set::StampName::Domain,
+                relevant_set::StampName::Requirements,
+            ],
+            "current review stamps come back in log first-appearance order"
+        );
+
+        // A new domain node moves the domain review's relevant set, staling the
+        // recorded `review:domain`; the requirements review folds no domain
+        // path, so it stays current and only it is reported.
+        write_requirement(
+            &wt_apg,
+            &wt,
+            apg::layers::Layer::Domain,
+            "service",
+            "demo-svc-2",
+        );
+        assert_eq!(
+            gate::current_review_stamps(&wt_apg, PROJECT).unwrap(),
+            vec![relevant_set::StampName::Requirements],
+            "a stale recorded review name is dropped"
+        );
     }
 }

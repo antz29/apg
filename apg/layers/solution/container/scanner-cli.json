@@ -451,6 +451,11 @@
       "kind": "contains",
       "target": "solution.component.backlog-retention",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.project-data-read",
+      "properties": {}
     }
   ],
   "in": [

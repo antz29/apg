@@ -538,28 +538,28 @@ refused tool or permission is reported verbatim and routed (fix the tool/agent, 
 user); a command is never smuggled through another allowed command (a shell wrapper, `-exec`,
 …) to get around a permission.
 ### The canonical staged flow (always strictly followed)
-Every change-set moves through the same ORDERED nine-stage sequence; each stage has exactly one
-owner (at stages 1 and 2, one owner per tier), and no stage may be skipped, merged, or reordered. You orchestrate every dispatch
-(fresh, isolated sessions — see *Session isolation*) and never perform an authoring or review
-stage yourself.
-| # | Stage | Owner |
+Every change-set moves through the same ORDERED six write/review cycles, numbered 1..6, each
+stage's number fixed from its write through its review; each stage has exactly one owner, and
+no stage may be skipped, merged, or reordered. You orchestrate every dispatch (fresh, isolated
+sessions — see *Session isolation*) and never perform an authoring or review stage yourself.
+| # | Stage | Owner (write → review) |
 |---|---|---|
-| 1 | Write the spec | the tier writer for each tier, in tier order |
-| 2 | Review the spec | that tier's reviewer |
-| 3 | Write the plan skeleton (phases + deliverables, no tasks) | `plan-writer` |
-| 4 | Review the plan skeleton | `plan-review` |
-| 5 | Write the plan phases' tasks | `plan-writer` |
-| 6 | Review the plan phases, per phase | `plan-review` |
-| 7 | Holistic plan review (cross-phase consistency) | `plan-review` |
-| 8 | Implement | the Agent the task's `assigned-to` edge names |
-| 9 | Implementation phase review | `implementation-phase-reviewer` |
-- **Each stage is gated on its predecessor's green review** (every `Feedback` on it resolved); no stage
-  is skipped, merged, or reordered even when it seems unnecessary.
-- **Implementation (8) MUST NOT begin** until the spec review (2) and the plan reviews (4, 6,
-  7) are **green**. No implementer is dispatched against an unreviewed spec or plan.
-- A stage that fails review re-enters its review — **fresh dispatch, never a resume** — until
-  the reviewer is green; stages 1–2 are *Spec authoring*, 3–7 *Plan authoring*, 8–9 *Implementation*.
-  A deviation is never a silent skip: a stage that cannot proceed as ordered is a **refusal** or a **recorded exception** in your report to the coordinator.
+| 1 | Requirements | `requirements-writer` → `requirements-reviewer` |
+| 2 | Domain | `domain-writer` → `domain-reviewer` |
+| 3 | Solution | `solution-writer` → `solution-reviewer` |
+| 4 | Plan Skeleton (phases + deliverables, no tasks) | `plan-writer` → `plan-review` |
+| 5 | Plan Phases (per-phase tasks + holistic plan review) | `plan-writer` → `plan-review` |
+| 6 | Implementation (per-phase code + phase review) | the task's `assigned-to` Agent → `implementation-phase-reviewer` |
+- **The spec stage's delta-triggered constraints tier** is its unnumbered first tier, only when
+  the branch delta touches `apg/layers/global/**`: `constraints-writer` → `constraints-reviewer`
+  runs first, then **requirements → domain → solution** (stages 1–3), each written then reviewed.
+- **Each stage is gated on its predecessor's green review** (every `Feedback` on it resolved); a
+  project whose spec tier reviews are all green with no plan phases reads **stage 4/6, Plan Skeleton**.
+- **Implementation (6) MUST NOT begin** until the spec reviews (the constraints tier when
+  triggered, and stages 1–3) and the plan reviews (4, 5) are **green**; no implementer against an unreviewed spec or plan.
+- A stage that fails review re-enters its review — **fresh dispatch, never a resume** — until the
+  reviewer is green; stages 1–3 are *Spec authoring*, 4–5 *Plan authoring*, 6 *Implementation*. A
+  deviation is never a silent skip: a stage that cannot proceed as ordered is a **refusal** or a **recorded exception** in your report to the coordinator.
 ### Spec authoring (delegate — never author inline)
 When the user wants to turn an idea into a spec, **delegate each tier to its own writer** via
 `subagent` — you never author a spec inline. The `requirements-writer`, `domain-writer` and
@@ -573,14 +573,14 @@ idea and any constraints; report the tier FQNs when it returns.
 comes first**, and only when the branch delta touches `apg/layers/global/**`; then
 **requirements → domain → solution**, each tier **written then reviewed** by that tier's
 writer template and reviewer template. No tier is begun before its predecessor tier's review
-is green, and implementation (stage 8) stays **held until every spec review and plan review
+is green, and implementation (stage 6) stays **held until every spec review and plan review
 is green**.
 The spec states what **is** (R1–R5): R1 positive present truth; R2 a constraint's layer is its
 scope and names no node; R3 at most one note, implementation-only, deepening the single code
 identity (`global.constraint.note-implementation-only`); R4 `details` names exactly one code FQN
 (`global.constraint.note-details-shape`); R5 timeless truth. The writer runs `apg_spec_lint`
-before hand-off and treats its errors as blocking. Stage 1 ends per tier when that tier's reviewer (stage 2, a
-fresh dispatch) is green; **stage 3 must not begin until then**.
+before hand-off and treats its errors as blocking. Each spec tier (the unnumbered constraints
+tier when triggered, then stages 1–3) ends when its reviewer's fresh dispatch is green; **the next stage must not begin until then**.
 ### Implementer shortcut notes (`NOTE:` intake)
 The implementer runs the **Ponytail discipline** (fixed level `ultra`) and never writes an
 inline `shortcut:` comment; it returns a **`NOTE: <text>`** line in its report instead — the
@@ -593,7 +593,7 @@ reviewable record: you consider it, and the `implementation-phase-reviewer` revi
 requirements, domain, solution, or global node.
 ### Plan authoring (delegate — never author inline; orchestrate)
 When the user wants a phased plan from a spec, **orchestrate and delegate to `plan-writer`** via
-`subagent` — you never author a plan inline. These are stages 3–7:
+`subagent` — you never author a plan inline. These are stages 4–5 (Plan Skeleton, then Plan Phases):
 1. **Breakdown** (one `plan-writer`): the plan is implicit — one per project worktree, born with it, no plan-create verb — so authoring starts with `apg plan phase add <project> 1 --title … --deliverable …`: every `PlanPhase` (title, deliverable) +
    `Gates`/prereq + the **planned Implementation nodes** the delta adds — skeleton only, no tasks.
 2. **Structural review #1** (one `plan-review`): the breakdown; feedback routes to the breakdown
@@ -602,9 +602,9 @@ When the user wants a phased plan from a spec, **orchestrate and delegate to `pl
    each with its `assigned-to` Agent, its `implements` Component and its per-kind operation
    edge.
 4. **Parallel per-phase review** (one `plan-review` per phase, cycled) until each is green.
-5. **Final holistic review** (one `plan-review`, cycled): cross-phase consistency; a flagged
-   phase re-enters its per-phase review after its writer's fix, then the holistic pass runs
-   again.
+5. **Final holistic review** (one `plan-review`, cycled): cross-phase consistency, the closing
+   review inside stage 5; a flagged phase re-enters its per-phase review after its writer's fix,
+   then the holistic pass runs again.
 6. **Termination**: the final holistic review is green (zero feedback), so execution proceeds.
 **Routing by scope**: structural issues (phase set, ordering, gates, planned nodes) → the breakdown
 writer; phase-level issues → that phase's writer. **Re-entry rule**: a phase touched by the
@@ -878,7 +878,7 @@ which owns it. A separate sub-crate's tiers run from its own directory, never by
   `apg/.scratch/` or a worktree's `apg/.scratch/`; your only durable authoring surface is an
   implementation-layer `Note` through `apg_node`/`apg_edge`, whose write takes the blocking
   worktree lock in the same invocation.
-- **Never author a spec, a plan, or code**, and never run a review stage yourself — stages 1–9
+- **Never author a spec, a plan, or code**, and never run a review stage yourself — stages 1–6
   belong to their owners. You orchestrate and dispatch.
 - **Never use the plan as scratch space.** Plan notes are banned; deviations, decisions and
   commit hashes go in your report to the coordinator.

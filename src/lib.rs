@@ -138,7 +138,14 @@ USAGE:
                               start claims a row, merge/delete remove it;
                               resolve <name> — print the registered worktree
                               path; reconstruct — rebuild the registry from
-                              git worktree list
+                              git worktree list;
+                              data <project> — print the project-data read:
+                              a fixed TSV header project, stage_number,
+                              stage_name and one row with the worktree's
+                              derived staged-flow stage (number 1..6 and
+                              canonical name, from review stamps and plan
+                              state; empty stage cells where the worktree
+                              carries no change-set data)
   apg review <sub> …          Writer↔reviewer feedback cycle:
                               add/action/resolve/reject/list
   apg spec <sub> …            Durable-spec lint and git merge tooling:

@@ -2954,3 +2954,129 @@ test.skipIf(!enabled || !binary)(
   derived_completion_is_one_verdict_for_both_plan_surfaces,
   120000,
 )
+
+// The `apg project data <project>` read is the suite's staged-flow stage
+// source: the exact TSV header `project`, `stage_number`, `stage_name` and one
+// data row. A fresh worktree carries no change-set data, so both stage cells
+// are empty; once the spec tier's review stamps are current, with no plan
+// phases, the derived stage is 4/6, Plan Skeleton. The `apg_project` tool's
+// `data` action parses the same live read through `parseProjectData` into
+// `{ project, stageNumber, stageName }`. Real I/O (scratch /tmp git repo,
+// spawned candidate binary), so opt-in suite e2e and never a real project
+// (`global.constraint.no-real-project-test`).
+async function project_data_pins_the_staged_flow_stage_format(): Promise<void> {
+  const bin = binary as string
+  const previousBinary = process.env.APG_BINARY
+  process.env.APG_BINARY = bin
+
+  const repo = scratchRepo()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-project-data-home-"))
+  // Keep `apg init` hermetic: pre-create the plugin dir so it never shells out
+  // to `bun install`.
+  fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+    recursive: true,
+  })
+  const env = { ...process.env, HOME: home, APG_CALLER_SESSION: "s1" }
+  const project = "suite-project-data"
+  try {
+    const run = (args: string[], cwd: string = repo) =>
+      Bun.spawnSync({ cmd: [bin, ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+    const ok = (result: ReturnType<typeof run>, what: string): string => {
+      if (result.exitCode !== 0) throw new Error(`${what} failed: ${result.stderr.toString()}`)
+      return result.stdout.toString()
+    }
+    const git = (args: string[], cwd: string = repo): string => {
+      const out = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" })
+      if (out.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${out.stderr.toString()}`)
+      return out.stdout.toString().trim()
+    }
+
+    ok(run(["init", "."]), "init")
+    // One node per spec tier: the CLI stamp issuer's artifact guard demands the
+    // reviewed tier's layer holds at least one node.
+    writeSpecNode(path.join(repo, "apg"), {
+      layer: "requirements",
+      type: "requirement",
+      name: "data-req",
+      body: "The project-data read reports the staged-flow stage.",
+    })
+    writeSpecNode(path.join(repo, "apg"), {
+      layer: "domain",
+      type: "value",
+      name: "data-value",
+      body: "The staged-flow stage format contract.",
+    })
+    writeSpecNode(path.join(repo, "apg"), {
+      layer: "solution",
+      type: "component",
+      name: "data-cmp",
+      body: "The component the project-data read realises.",
+    })
+    seedBacklogType(repo)
+    // Commit the scaffold so the recorded scan matches the checkout state and
+    // `project start`'s clean-default gate passes.
+    git(["add", "-A"])
+    git(["commit", "-q", "-m", "apg init"])
+    ok(run(["scan", "."]), "scan")
+    ok(
+      run(["backlog", "add", project, "--kind", "feature", "--body", "claim me", "--state", "now"]),
+      "backlog add",
+    )
+    ok(run(["project", "start", project]), "project start")
+    const worktree = fs.realpathSync(path.join(repo, "apg", ".worktrees", project))
+
+    // No change-set data in the fresh worktree: the fixed header and one data
+    // row with both stage cells empty — never a fabricated stage.
+    expect(ok(run(["project", "data", project]), "project data")).toBe(
+      `project\tstage_number\tstage_name\n${project}\t\t\n`,
+    )
+
+    // The suite tool's `data` action parses the same live read through
+    // `parseProjectData`: the empty stage cells are null fields, never a
+    // fabricated default.
+    type AddedTool = {
+      name?: string
+      execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+    }
+    const added: AddedTool[] = []
+    const editor = { add: (tool: AddedTool) => added.push(tool) }
+    await apgProject.setup({
+      location: { directory: repo },
+      permission: { assert: async () => {} },
+      tool: { transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor) },
+    } as never)
+    expect(added).toHaveLength(1)
+    expect(added[0].name).toBe("apg_project")
+
+    const empty = await added[0].execute!({ project, action: "data" }, v2Context(repo))
+    expect(empty.content).toBe(JSON.stringify({ project, stageNumber: null, stageName: null }))
+
+    // The spec tier's current review stamps — all green, with no plan phases —
+    // derive stage 4/6, Plan Skeleton.
+    issueStamp(bin, worktree, env, project, "lint:requirements", "requirements-reviewer")
+    issueStamp(bin, worktree, env, project, "review:requirements", "requirements-reviewer")
+    issueStamp(bin, worktree, env, project, "lint:domain", "domain-reviewer")
+    issueStamp(bin, worktree, env, project, "review:domain", "domain-reviewer")
+    issueStamp(bin, worktree, env, project, "lint:solution", "solution-reviewer")
+    issueStamp(bin, worktree, env, project, "review:solution", "solution-reviewer")
+
+    expect(ok(run(["project", "data", project]), "project data")).toBe(
+      `project\tstage_number\tstage_name\n${project}\t4\tPlan Skeleton\n`,
+    )
+
+    // The same derived stage through the tool: the parsed stage row.
+    const derived = await added[0].execute!({ project, action: "data" }, v2Context(repo))
+    expect(derived.content).toBe(JSON.stringify({ project, stageNumber: 4, stageName: "Plan Skeleton" }))
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled || !binary)(
+  "e2e: apg project data pins the project-data staged-flow stage format",
+  project_data_pins_the_staged_flow_stage_format,
+  60000,
+)

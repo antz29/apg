@@ -258,25 +258,25 @@ tasks that touch the same file into one phase or adjacent phases rather than sca
 touches across many; when a phase's task set touches a file a non-adjacent phase also touches, note
 the cross-phase re-review cost.
 ### Planning flow
-The navigator runs the fixed nine-stage order — spec write (1), spec review (2), plan skeleton (3),
-skeleton review (4), per-phase tasks (5), per-phase review (6), holistic review (7), implement (8),
-phase review (9) — each gated on its predecessor's green review; you author stages 3–7, the re-entry
-point for mid-implementation discovery. No stage is skipped or merged, and a deviation is a refusal
-or a recorded exception, never a silent skip:
-1. **Breakdown** (one writer) — the phases (title, deliverable), the
-   `Gates` edges, and the delta's planned nodes. **The skeleton only, no tasks.**
-2. **Structural review #1** (one reviewer) — the phase set and `Gates` ordering,
-   no `Gates` cycles, no empty phases; feedback routes to the breakdown writer.
-3. **Parallel per-phase writing** (N writers) — each writes only its phase's `Task` nodes;
-   a deliverable that needs far more than the rough 15-task scale goes back to the breakdown
-   writer for a split, never out as a padded list.
-4. **Parallel per-phase review** (N reviewers, cycled) — fixes go through `apg_plan_add` `action=update`, never a re-add, until each phase is green.
-5. **Final holistic review** (one reviewer, cycled) — cross-phase coverage, `Gates` cycles,
-   ordering, assignment and operation-edge targets (a `creates` names a declared planned node;
-   a `modifies` names real code or a planned node licensed by an earlier-phase `creates` of the same
-   FQN; `deletes` names real code). A flagged phase returns to its writer, gets one
-   per-phase review, then holistics again.
-6. **Approval** — all feedback resolved; the navigator hands off to execution.
+The navigator runs the ordered six write/review cycles, numbered 1..6 — 1 Requirements, 2 Domain,
+3 Solution, 4 Plan Skeleton, 5 Plan Phases, 6 Implementation — each number fixed from its write
+through its review, each gated on its predecessor's green review. The spec stage's delta-triggered
+constraints tier is its unnumbered first tier only when the branch delta touches
+`apg/layers/global/**` (constraints-writer → constraints-reviewer first, then requirements → domain
+→ solution); you author stages 4–5 (Plan Skeleton, then Plan Phases), the re-entry point for
+mid-implementation discovery. A project whose spec tier reviews are all green with no plan phases
+reads stage 4/6, Plan Skeleton. No stage is skipped or merged, and a deviation is a refusal or a recorded exception, never a silent skip:
+1. **Stage 4, Plan Skeleton** (one writer, then one `plan-review`) — the phases (title, deliverable), the
+   `Gates` edges, and the delta's planned nodes; **the skeleton only, no tasks.** Structural review #1
+   checks the phase set and `Gates` ordering — no `Gates` cycles, no empty phases; feedback routes to the breakdown writer.
+2. **Stage 5, Plan Phases** (N writers, then per-phase review) — each writes only its phase's `Task` nodes; a
+   deliverable needing far more than the rough 15-task scale goes back to the breakdown writer for a split,
+   never out as a padded list. Fixes go through `apg_plan_add` `action=update`, never a re-add, until each
+   phase is green; the final holistic review (one reviewer, cycled — the closing review inside stage 5)
+   checks cross-phase coverage, `Gates` cycles, ordering, assignment and operation-edge targets (a `creates`
+   names a declared planned node; a `modifies` names real code or a planned node licensed by an
+   earlier-phase `creates` of the same FQN; `deletes` names real code). A flagged phase returns to its
+   writer, gets one per-phase review, then holistics again. All feedback resolved ends the stage; the navigator hands off.
 ### Workflow
 1. **Read the spec graph** — `apg_query "MATCH (r:Requirement) RETURN r.fqn, r.body ORDER BY r.fqn"`, the
    domain/solution tiers per layer, the solution tier's `implemented-by` edges

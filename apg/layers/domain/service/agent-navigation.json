@@ -304,6 +304,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.defect-deferral-is-an-explicit-user-act",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.staged-flow-prompts-state-the-tiered-stages",
+      "properties": {}
     }
   ],
   "in": [
@@ -325,6 +330,11 @@
     {
       "kind": "realises",
       "source": "solution.component.repo-agent-guide",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.spec-principles-prompts",
       "properties": {}
     }
   ]

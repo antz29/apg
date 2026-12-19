@@ -1,0 +1,22 @@
+{
+  "layer": "domain",
+  "type": "group",
+  "name": "project-data",
+  "body": "The project-data read of the current worktree: the derived staged-flow stage as its canonical number and name, the format contract its tests pin, and the absence of a stage outside a change-set.",
+  "properties": {
+    "attribute": "supporting"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.entity.project-data",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.project-data-read",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

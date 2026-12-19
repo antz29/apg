@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "staged-flow-prompts-state-the-tiered-stages",
+  "body": "The `codebase-navigator.md` and `plan-writer.md` prompts state the six write/review cycle stages rather than a nine-stage sequence, and their pinned tests in `tests/main_e2e.rs` move with the template body caps in `src/install/tests.rs`.",
+  "properties": {
+    "feature": "stage-in-project-data"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

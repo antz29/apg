@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "opencode-tool-plugin",
-  "body": "The suite's opencode-2.x tool plugins register one tool per file with a name, description, schema and executor, and the context-budget plugin registers its measurement, compaction and hard-stop idle hooks from its shipped library.",
+  "body": "The suite's opencode-2.x tool plugins register one tool per file with a name, description, schema and executor, the project-data read among them, and the context-budget plugin registers its measurement, compaction and hard-stop idle hooks.",
   "properties": {},
   "out": [
     {
@@ -213,6 +213,11 @@
     {
       "kind": "implemented-by",
       "target": "opencode-suite/tests/context_budget.test.ts",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.project-data-read",
       "properties": {}
     }
   ],

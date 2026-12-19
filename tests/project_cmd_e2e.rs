@@ -12131,4 +12131,66 @@ mod e2e {
         let _ = std::fs::remove_file(&non_canonical);
         testutil::remove(&repo);
     }
+
+    // ------------------------------------------------------------------
+    // phase-01 task-8 (e2e): `apg project data <project>` prints the fixed TSV
+    // header and exactly one data row — both stage cells empty where the
+    // worktree carries no change-set data, then the derived stage row once the
+    // worktree's spec reviews are current.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/registry/stamp log); run via cargo test-e2e"]
+    fn project_data_prints_the_exact_tsv_header_and_one_stage_row() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("project-data");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "demo");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "demo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // No change-set data in the fresh worktree: the fixed header and one
+        // data row with both stage cells empty — never a fabricated stage.
+        let empty = testutil::ApgCommand::new(&["project", "data", "demo"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            empty.status.success(),
+            "project data: {}",
+            String::from_utf8_lossy(&empty.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&empty.stdout),
+            "project\tstage_number\tstage_name\ndemo\t\t\n",
+            "the read prints the fixed TSV header and one empty-stage row"
+        );
+
+        // Change-set data: the spec tier's current review stamps, all green,
+        // with no plan phases — the derived stage is 4/6, Plan Skeleton.
+        testutil::issue_plan_stamps(&wt_apg, "demo").unwrap();
+        let derived = testutil::ApgCommand::new(&["project", "data", "demo"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            derived.status.success(),
+            "project data: {}",
+            String::from_utf8_lossy(&derived.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&derived.stdout),
+            "project\tstage_number\tstage_name\ndemo\t4\tPlan Skeleton\n",
+            "the read prints one row carrying the derived stage number and canonical name"
+        );
+
+        testutil::remove(&repo);
+    }
 }

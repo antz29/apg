@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parse-project-data-accepts-trimmed-empty-cells",
+  "body": "`parseProjectData` also accepts a no-stage data row whose trailing empty stage cells were trimmed to just the project cell, because the shared `runInProject` trims stdout; upgrade to an untrimmed raw-stdout path if the shared lib ever exposes one. `opencode-suite/tests/project_data.test.ts` pins the header literal independently of the helper's private header constant; upgrade to a shared exported constant if a third consumer of the project-data header appears.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.tools.apg_project.parseProjectData",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

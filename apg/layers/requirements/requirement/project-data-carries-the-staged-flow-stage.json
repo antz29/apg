@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-data-carries-the-staged-flow-stage",
+  "body": "The project-data read the suite exposes for the current worktree and the status sidebar consumes carries the change-set's canonical staged-flow stage as a number 1..6 and its name.",
+  "properties": {
+    "feature": "stage-in-project-data"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.project-data-read",
+      "properties": {}
+    }
+  ]
+}

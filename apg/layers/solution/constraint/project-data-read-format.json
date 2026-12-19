@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "project-data-read-format",
+  "body": "The `apg project data` read emits one fixed TSV header row naming project, stage_number and stage_name, then one data row carrying the stage's number 1..6 and canonical name, both cells empty where the worktree carries no change-set data.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

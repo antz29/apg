@@ -2,8 +2,10 @@
 //! each phase's tasks as a checkable list.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::artifacts::parse_args;
+use crate::artifacts::stamp::relevant_set::StampName;
 use crate::schema::Record;
 use crate::specs;
 
@@ -114,6 +116,36 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The `apg project data <project>` read: the fixed TSV header `project`,
+/// `stage_number`, `stage_name` followed by one data row carrying the project
+/// name and the worktree's derived staged-flow stage (the number 1..6 and its
+/// canonical name from [`staged_flow_stage`]). Both stage cells are empty where
+/// the worktree carries no change-set data (no current review stamp and no plan
+/// data — e.g. `main`), a stage is never fabricated.
+///
+/// Derivation runs on every read from the named project's branch review stamps
+/// ([`crate::artifacts::stamp::gate::current_review_stamps`]), its plan store
+/// ([`super::store::load_store`]) and the branch delta's `apg/layers/global/**`
+/// flag ([`crate::artifacts::stamp::gate::global_delta_touched`]). `apg_root` is
+/// the layout root the named project is resolved from, like [`plan_render`].
+///
+/// Impure: resolves the project registry, opens the stamp log and the plan
+/// store, and reads the repository.
+pub fn project_data(apg_root: &Path, project: &str) -> anyhow::Result<String> {
+    let worktree_root = project_apg_root(apg_root, project)?;
+    let review_stamps =
+        crate::artifacts::stamp::gate::current_review_stamps(&worktree_root, project)?;
+    let records = super::store::load_store(&worktree_root, project)?;
+    let global_touched = crate::artifacts::stamp::gate::global_delta_touched(&worktree_root)?;
+    let (number, name) = match staged_flow_stage(&review_stamps, &records, global_touched) {
+        Some((number, name)) => (number.to_string(), name.to_string()),
+        None => (String::new(), String::new()),
+    };
+    Ok(format!(
+        "project\tstage_number\tstage_name\n{project}\t{number}\t{name}\n"
+    ))
 }
 
 /// The markdown task list for one phase, grouped by the Agent each task is
@@ -336,6 +368,104 @@ fn phase_stage_position(reviewed: bool, done: usize, total: usize) -> &'static s
     } else {
         "implementation review"
     }
+}
+
+/// The worktree's canonical staged-flow stage: `None` when the worktree
+/// carries no change-set data — no current review stamp and no plan phase,
+/// task or planned node in `records` — otherwise `Some((number, name))` with
+/// the fixed stage number 1..6 and its canonical name: `1 Requirements`,
+/// `2 Domain`, `3 Solution`, `4 Plan Skeleton`, `5 Plan Phases` and
+/// `6 Implementation`.
+///
+/// `review_stamps` is the branch's current review stamp set (as
+/// [`crate::artifacts::stamp::gate::current_review_stamps`] returns it),
+/// treated as unordered; `records` is the plan store's record set; and
+/// `global_touched` is whether the branch delta touches `apg/layers/global/**`.
+///
+/// A stage's number stays fixed from its write through its review, so the
+/// stage is the cycle the work stands in: the next cycle once its
+/// predecessor's review is current. The review stamp of a stage's predecessor
+/// therefore advances the stage past it — `review:requirements` to stage 2,
+/// `review:domain` to 3, `review:solution` to 4 (the spec tier reviews all
+/// current, with no plan data, read `4 Plan Skeleton`), `review:plan-skeleton`
+/// to 5, and `review:plan-holistic` to 6; a per-phase review stands in stage 5
+/// and a phase pre-start or implementation-phase review in stage 6. The
+/// delta-triggered constraints tier is the spec stage's unnumbered first tier:
+/// while `global_touched` and `review:global` is not current, the work stands
+/// at the first numbered spec cycle, `1 Requirements`. Plan state is a floor
+/// beside the stamps: a phase or planned node puts the work at least at stage
+/// 4, a task at least at 5, and a `started` or `done` task or a latched phase
+/// at 6.
+///
+/// Pure: no stamp log, no plan store, no database, no filesystem.
+pub fn staged_flow_stage(
+    review_stamps: &[StampName],
+    records: &[Record],
+    global_touched: bool,
+) -> Option<(u8, &'static str)> {
+    const STAGES: [(u8, &str); 6] = [
+        (1, "Requirements"),
+        (2, "Domain"),
+        (3, "Solution"),
+        (4, "Plan Skeleton"),
+        (5, "Plan Phases"),
+        (6, "Implementation"),
+    ];
+    let mut plan_data = false;
+    for record in records {
+        if matches!(
+            record,
+            Record::PlanPhase { .. } | Record::Task { .. } | Record::PlannedNode { .. }
+        ) {
+            plan_data = true;
+            break;
+        }
+    }
+    if review_stamps.is_empty() && !plan_data {
+        return None;
+    }
+
+    // The delta-triggered constraints tier is the spec stage's unnumbered
+    // first tier: while it is open, the work stands at the first numbered
+    // spec cycle, `1 Requirements`.
+    if global_touched && !review_stamps.contains(&StampName::Global) {
+        return Some(STAGES[0]);
+    }
+
+    let mut stage: u8 = 1;
+    for stamp in review_stamps {
+        let reached = match stamp {
+            StampName::Global => 1,
+            StampName::Requirements => 2,
+            StampName::Domain => 3,
+            StampName::Solution => 4,
+            StampName::PlanSkeleton | StampName::PlanPhase(_) => 5,
+            StampName::PlanHolistic
+            | StampName::PhasePreStart(_)
+            | StampName::Implementation
+            | StampName::ImplementationPhase(_) => 6,
+        };
+        stage = stage.max(reached);
+    }
+    for record in records {
+        match record {
+            Record::PlanPhase { completion, .. } => {
+                stage = stage.max(4);
+                if *completion == Some(true) {
+                    stage = stage.max(6);
+                }
+            }
+            Record::PlannedNode { .. } => stage = stage.max(4),
+            Record::Task { status, .. } => {
+                stage = stage.max(5);
+                if matches!(task_status_or_planned(status), "started" | "done") {
+                    stage = stage.max(6);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(STAGES[usize::from(stage - 1)])
 }
 
 /// A task's operation edge as `(implementation kind, operation, from, to)`; the

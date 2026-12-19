@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "stage-format-contract",
+  "body": "The project-data read's stage field: its number 1..6 and canonical name, pinned by the suite tests and the boundary e2e that move with any format or header change.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.project-data",
+      "properties": {}
+    }
+  ]
+}

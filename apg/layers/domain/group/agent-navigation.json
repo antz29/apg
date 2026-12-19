@@ -36,6 +36,11 @@
       "kind": "contains",
       "target": "domain.service.agent-navigation",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.staged-flow-definition",
+      "properties": {}
     }
   ],
   "in": []

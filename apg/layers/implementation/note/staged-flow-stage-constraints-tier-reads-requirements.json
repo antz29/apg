@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "staged-flow-stage-constraints-tier-reads-requirements",
+  "body": "When the delta-triggered constraints tier is open, `staged_flow_stage` reports stage 1 (Requirements) because the constraints tier is unnumbered and the project-data `stage_number` cell is constrained to 1..6. Upgrade by adding an explicit unnumbered-tier representation to the project-data format contract if the constraints tier must read distinctly.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.render.staged_flow_stage",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

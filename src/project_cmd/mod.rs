@@ -92,10 +92,12 @@ pub(crate) use merge::project_merge;
 pub(crate) use start::project_start;
 pub(crate) use sync::project_sync;
 
-/// `apg project <start|merge|delete|sync|resolve|reconstruct|claim> …`.
+/// `apg project <start|merge|delete|sync|resolve|reconstruct|claim|data> …`.
 pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
-        anyhow::bail!("usage: apg project <start|merge|delete|sync|resolve|reconstruct|claim> …");
+        anyhow::bail!(
+            "usage: apg project <start|merge|delete|sync|resolve|reconstruct|claim|data> …"
+        );
     };
     match sub {
         "start" => project_start(&args[1..]),
@@ -105,6 +107,17 @@ pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
         "resolve" => project_resolve(&args[1..]),
         "reconstruct" => project_reconstruct(&args[1..]),
         "claim" => project_claim(&args[1..]),
+        "data" => {
+            let Some(project) = args.get(1) else {
+                anyhow::bail!("usage: apg project data <project>");
+            };
+            let apg_root = require_apg_root()?;
+            print!(
+                "{}",
+                crate::plan_cmd::render::project_data(&apg_root, project)?
+            );
+            Ok(())
+        }
         other => anyhow::bail!("unknown apg project subcommand: {other}"),
     }
 }

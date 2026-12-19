@@ -6031,14 +6031,16 @@ mod e2e {
         }
     }
 
-    /// The embedded `codebase-navigator.md` prompt states the four staged-flow
-    /// invariants the nine-stage order enforces: the fixed nine-stage sequence
-    /// (spec write through phase review) with each stage gated on its
-    /// predecessor's green review; discovered work re-entering authoring as a
-    /// planned Implementation node plus a `creates` task before its code; a
-    /// `deletes` of claimed code reconciling or repointing its `implemented-by`
-    /// claim in the same change-set; and a deviation being a refusal or a
-    /// recorded exception, never a silent skip. Beside those it pins the
+    /// The embedded `codebase-navigator.md` prompt states the staged-flow
+    /// invariants the six numbered write/review cycles enforce: the fixed
+    /// six-cycle sequence (Requirements through Implementation) with each stage
+    /// gated on its predecessor's green review and the delta-triggered
+    /// constraints tier as the spec stage's unnumbered first tier; discovered
+    /// work re-entering authoring as a planned Implementation node plus a
+    /// `creates` task before its code; a `deletes` of claimed code reconciling
+    /// or repointing its `implemented-by` claim in the same change-set; and a
+    /// deviation being a refusal or a recorded exception, never a silent skip.
+    /// Beside those it pins the
     /// defect-filing staging invariants: one durable backlog item per distinct
     /// defect (no duplicates, filed through the existing backlog grants), a
     /// blocking defect filed in `now` with the active item's `depends-on` and
@@ -6057,13 +6059,25 @@ mod e2e {
 
         for (invariant, needles) in [
             (
-                "fixed nine-stage order gated on each predecessor's green review",
+                "fixed six-cycle order gated on each predecessor's green review",
                 &[
-                    "ORDERED nine-stage sequence",
+                    "ORDERED six write/review cycles, numbered 1..6",
                     "no stage may be skipped, merged, or reordered",
-                    "| 1 | Write the spec | the tier writer for each tier, in tier order |",
-                    "| 9 | Implementation phase review | `implementation-phase-reviewer` |",
+                    "| 1 | Requirements | `requirements-writer` → `requirements-reviewer` |",
+                    "| 2 | Domain | `domain-writer` → `domain-reviewer` |",
+                    "| 3 | Solution | `solution-writer` → `solution-reviewer` |",
+                    "| 4 | Plan Skeleton (phases + deliverables, no tasks) | `plan-writer` → `plan-review` |",
+                    "| 5 | Plan Phases (per-phase tasks + holistic plan review) | `plan-writer` → `plan-review` |",
+                    "| 6 | Implementation (per-phase code + phase review) | the task's `assigned-to` Agent → `implementation-phase-reviewer` |",
                     "Each stage is gated on its predecessor's green review",
+                ][..],
+            ),
+            (
+                "the delta-triggered constraints tier is the spec stage's unnumbered first tier",
+                &[
+                    "**The spec stage's delta-triggered constraints tier** is its unnumbered first tier, only when",
+                    "the branch delta touches `apg/layers/global/**`: `constraints-writer` → `constraints-reviewer`",
+                    "then **requirements → domain → solution** (stages 1–3), each written then reviewed.",
                 ][..],
             ),
             (
@@ -6086,7 +6100,7 @@ mod e2e {
             (
                 "deviation is a refusal or a recorded exception",
                 &[
-                    "A deviation is never a silent skip",
+                    "deviation is never a silent skip",
                     "is a **refusal** or a **recorded exception**",
                 ][..],
             ),
@@ -6209,15 +6223,19 @@ mod e2e {
         }
     }
 
-    /// The embedded `plan-writer.md` prompt states the same four staged-flow
-    /// invariants from the authoring side: the fixed nine-stage order (its
-    /// Planning flow) with each stage gated on its predecessor's green review;
-    /// mid-implementation discovery re-entering as a planned Implementation node
-    /// plus a `creates` task declared before the code exists; a `deletes` of
-    /// claimed code reconciling or repointing its `implemented-by` claim in the
-    /// same change-set; and a deviation being a refusal or a recorded exception,
-    /// never a silent skip. The needles are pinned as literals against the
-    /// current template text, not read back from it.
+    /// The embedded `plan-writer.md` prompt states the staged-flow invariants
+    /// from the authoring side: the ordered six write/review cycles numbered
+    /// 1..6 (Requirements through Implementation) with each number fixed from
+    /// its write through its review and each gated on its predecessor's green
+    /// review, the delta-triggered constraints tier as the spec stage's
+    /// unnumbered first tier, and stages 4–5 authored here (the
+    /// mid-implementation re-entry point); mid-implementation discovery
+    /// re-entering as a planned Implementation node plus a `creates` task
+    /// declared before the code exists; a `deletes` of claimed code reconciling
+    /// or repointing its `implemented-by` claim in the same change-set; and a
+    /// deviation being a refusal or a recorded exception, never a silent skip.
+    /// The needles are pinned as literals against the current template text,
+    /// not read back from it.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn e2e_plan_writer_prompt_states_the_staged_flow_invariants() {
@@ -6229,11 +6247,33 @@ mod e2e {
 
         for (invariant, needles) in [
             (
-                "fixed nine-stage order gated on each predecessor's green review",
+                "fixed six-cycle order gated on each predecessor's green review",
                 &[
-                    "The navigator runs the fixed nine-stage order",
-                    "each gated on its predecessor's green review",
+                    "The navigator runs the ordered six write/review cycles, numbered 1..6",
+                    "1 Requirements, 2 Domain,",
+                    "3 Solution, 4 Plan Skeleton, 5 Plan Phases, 6 Implementation",
+                    "each number fixed from its write",
+                    "through its review, each gated on its predecessor's green review",
                     "No stage is skipped or merged",
+                ][..],
+            ),
+            (
+                "the delta-triggered constraints tier is the spec stage's unnumbered first tier",
+                &[
+                    "The spec stage's delta-triggered",
+                    "constraints tier is its unnumbered first tier only when the branch delta touches",
+                    "`apg/layers/global/**` (constraints-writer → constraints-reviewer first, then requirements → domain",
+                    "→ solution); you author stages 4–5 (Plan Skeleton, then Plan Phases), the re-entry point for",
+                ][..],
+            ),
+            (
+                "stages 4–5 are authored here with Plan Skeleton before Plan Phases",
+                &[
+                    "A project whose spec tier reviews are all green with no plan phases",
+                    "reads stage 4/6, Plan Skeleton.",
+                    "**Stage 4, Plan Skeleton**",
+                    "**Stage 5, Plan Phases**",
+                    "the closing review inside stage 5",
                 ][..],
             ),
             (

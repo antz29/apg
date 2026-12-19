@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "staged-flow-stage",
+  "body": "The change-set's canonical staged-flow stage: its fixed number 1..6 and name, derived on every read from the branch's review stamps and plan state, absent where the worktree carries no change-set data.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.project-data",
+      "properties": {}
+    }
+  ]
+}

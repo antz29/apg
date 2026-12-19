@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "staged-delivery-process",
-  "body": "The ordered, gated lifecycle a change-set follows end to end in the navigator's process: spec, spec review, plan skeleton and its review, plan phases and their reviews, implementation, then implementation review.",
+  "body": "The ordered, gated lifecycle a change-set follows through six numbered write/review cycles: Requirements, Domain, Solution, Plan Skeleton, Plan Phases, and Implementation, each numbered from write through review.",
   "properties": {
     "kind": "entity"
   },
@@ -17,6 +17,11 @@
     {
       "kind": "contains",
       "source": "domain.group.agent-navigation",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.staged-flow-definition",
       "properties": {}
     }
   ]

@@ -6,6 +6,8 @@ use crate::testutil::{nf, task_recs};
 /// rendering, edge linking, coverage semantics).
 mod unit {
     use super::*;
+    use crate::artifacts::stamp::relevant_set::StampName;
+    use crate::plan_cmd::render::staged_flow_stage;
     use crate::plan_cmd::store::{
         ProgressRecord, bucket_records, fold_progress, task_status_or_planned,
     };
@@ -2147,5 +2149,138 @@ mod unit {
         let kept = latch_completed_phases(&records, &BTreeMap::new());
         assert_eq!(completion_of(&kept, 1), Some(None));
         assert_eq!(completion_of(&kept, 2), Some(Some(true)));
+    }
+
+    /// `staged_flow_stage` derives the canonical staged-flow stage from the
+    /// branch's review stamps, the plan store's records and the
+    /// `apg/layers/global/**` delta flag: no change-set data is `None`; the
+    /// spec tier reviews progress 1 Requirements → 2 Domain → 3 Solution →
+    /// 4 Plan Skeleton (all spec reviews current with no plan data); plan
+    /// state floors the stage at 4 (phase or planned node), 5 (task) or 6
+    /// (started/done task or latched phase); and an open delta-triggered
+    /// constraints tier (`global_touched` with no current `review:global`)
+    /// reads the unnumbered first tier as 1 Requirements.
+    #[test]
+    fn staged_flow_stage_derives_the_cycle_stages_and_delta_triggered_constraints() {
+        let phase = |completion: Option<bool>| Record::PlanPhase {
+            fqn: "demo/plan.phase-01".into(),
+            number: 1,
+            title: "P1".into(),
+            deliverable: "D".into(),
+            status: "pending".into(),
+            completion,
+        };
+        let task = |status: &str| Record::Task {
+            fqn: "demo/plan.phase-01.task-1".into(),
+            title: "T1".into(),
+            status: status.into(),
+        };
+        let planned = Record::PlannedNode {
+            fqn: "demo.Store".into(),
+            kind: "struct".into(),
+            name: "Store".into(),
+            parent: "demo".into(),
+        };
+
+        // No review stamp and no plan data: no stage at all.
+        assert_eq!(staged_flow_stage(&[], &[], false), None);
+
+        // Spec progression: a predecessor's current review advances the stage
+        // past it; stamp order is irrelevant.
+        assert_eq!(
+            staged_flow_stage(&[StampName::Global], &[], false),
+            Some((1, "Requirements"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[StampName::Requirements], &[], false),
+            Some((2, "Domain"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[StampName::Requirements, StampName::Domain], &[], false),
+            Some((3, "Solution"))
+        );
+        assert_eq!(
+            staged_flow_stage(
+                &[
+                    StampName::Solution,
+                    StampName::Global,
+                    StampName::Domain,
+                    StampName::Requirements,
+                ],
+                &[],
+                false,
+            ),
+            Some((4, "Plan Skeleton"))
+        );
+
+        // Delta-triggered constraints tier: with `apg/layers/global/**`
+        // touched and `review:global` not current, the work stands at 1
+        // Requirements; a current `review:global` closes it.
+        assert_eq!(
+            staged_flow_stage(&[StampName::Requirements, StampName::Solution], &[], true),
+            Some((1, "Requirements"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[], &[phase(None)], true),
+            Some((1, "Requirements"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[StampName::Global, StampName::Requirements], &[], true),
+            Some((2, "Domain"))
+        );
+
+        // Plan state floors: phase or planned node → 4, task → 5,
+        // started/done task or latched phase → 6.
+        assert_eq!(
+            staged_flow_stage(&[], &[phase(None)], false),
+            Some((4, "Plan Skeleton"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[], std::slice::from_ref(&planned), false),
+            Some((4, "Plan Skeleton"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[], &[task("planned")], false),
+            Some((5, "Plan Phases"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[], &[task("started")], false),
+            Some((6, "Implementation"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[], &[task("done")], false),
+            Some((6, "Implementation"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[], &[phase(Some(true))], false),
+            Some((6, "Implementation"))
+        );
+
+        // Plan-cycle review stamps: plan skeleton and per-phase → 5;
+        // plan-holistic, phase pre-start and implementation-phase → 6.
+        assert_eq!(
+            staged_flow_stage(&[StampName::PlanSkeleton], &[], false),
+            Some((5, "Plan Phases"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[StampName::PlanPhase(1)], &[], false),
+            Some((5, "Plan Phases"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[StampName::PlanHolistic], &[], false),
+            Some((6, "Implementation"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[StampName::PhasePreStart(1)], &[], false),
+            Some((6, "Implementation"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[StampName::Implementation], &[], false),
+            Some((6, "Implementation"))
+        );
+        assert_eq!(
+            staged_flow_stage(&[StampName::ImplementationPhase(1)], &[], false),
+            Some((6, "Implementation"))
+        );
     }
 }

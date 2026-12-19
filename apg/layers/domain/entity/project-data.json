@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "project-data",
+  "body": "The project-data read for the current worktree: the change-set's derived staged-flow stage as its number 1..6 and name, absent where the worktree carries no change-set data.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.staged-flow-stage",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.stage-format-contract",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.project-data",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.project-data-read",
+      "properties": {}
+    }
+  ]
+}

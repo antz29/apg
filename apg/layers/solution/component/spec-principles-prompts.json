@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "spec-principles-prompts",
-  "body": "Spec and plan writer and reviewer prompts carry R1 through R5 and research-escalation stop-and-report; the plan writer prompt states phase-stamp sha coupling to touched files and concentrates same-file work into one or adjacent phases.",
+  "body": "Spec and plan writer and reviewer prompts carry R1 through R5, the six write/review stages and research-escalation stop-and-report; the plan writer states phase-stamp sha coupling and concentrates same-file work into one or adjacent phases.",
   "properties": {},
   "out": [
     {
@@ -63,6 +63,21 @@
     {
       "kind": "implemented-by",
       "target": "opencode-suite/agents/constraints-reviewer.md",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.e2e_plan_writer_prompt_states_the_staged_flow_invariants",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.agent-navigation",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.staged-flow-definition",
       "properties": {}
     }
   ],

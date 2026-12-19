@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "worktree-boundary-tests",
-  "body": "Opt-in suite e2e tests pin the worktree write boundary (a code-writer path into the main checkout refused, the matching worktree path allowed, escapes refused) and the context-budget handover write and hook registration.",
+  "body": "Opt-in suite e2e tests pin the worktree write boundary, the context-budget handover write and hook registration, and the project-data read's staged-flow stage format.",
   "properties": {},
   "out": [
     {
@@ -28,6 +28,11 @@
     {
       "kind": "realises",
       "target": "domain.service.context-budget-guard",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.project-data-read",
       "properties": {}
     }
   ],

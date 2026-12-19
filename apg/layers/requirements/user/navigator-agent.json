@@ -994,6 +994,26 @@
       "kind": "requires",
       "target": "requirements.requirement.navigator-blocking-defect-report-states-why",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-data-stage-is-derived-by-the-binary",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.staged-flow-numbering-follows-the-tiered-law",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.staged-flow-stage-names-are-the-tiered-flow",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.spec-reviewed-no-plan-reads-write-plan-skeleton",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "no-change-set-data-reports-no-stage",
+  "body": "A project with no plan data and no change-set review stamps, such as the main checkout, reports no stage — an absent value distinct from every 1..6 stage, never a fabricated default.",
+  "properties": {
+    "feature": "stage-in-project-data"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.project-data-read",
+      "properties": {}
+    }
+  ]
+}

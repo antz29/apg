@@ -299,6 +299,16 @@
       "kind": "requires",
       "target": "requirements.requirement.generated-agents-refresh-after-release",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-data-stage-format-is-pinned-by-suite-tests",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.staged-flow-prompts-state-the-tiered-stages",
+      "properties": {}
     }
   ],
   "in": []

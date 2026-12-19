@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-data-stage-is-derived-by-the-binary",
+  "body": "The binary derives a project's stage from the branch's existing stamps and plan state, and the project-data read reports that derived stage so its consumer, the status sidebar, never derives or guesses it.",
+  "properties": {
+    "feature": "stage-in-project-data"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.project-data-read",
+      "properties": {}
+    }
+  ]
+}

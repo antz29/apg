@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "spec-reviewed-no-plan-reads-write-plan-skeleton",
+  "body": "A project whose spec tier reviews are all green with no plan phases reads stage 4/6, Plan Skeleton, from the project-data read.",
+  "properties": {
+    "feature": "stage-in-project-data"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.project-data-read",
+      "properties": {}
+    }
+  ]
+}
