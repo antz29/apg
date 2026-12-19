@@ -19,7 +19,7 @@ use std::path::Path;
 
 use crate::artifacts::db::ArtifactDb;
 use crate::git::state::StatusCollection;
-use crate::layers::{LAYERS_DIR, Layer};
+use crate::layers::{LAYERS_DIR, Layer, NodeFile, OutEdge};
 use crate::schema::Record;
 use crate::specs::LAYOUT;
 
@@ -236,7 +236,9 @@ pub fn relevant_prefixes(name: StampName) -> Vec<String> {
 /// The tracked paths under `name`'s prefixes: the status collection's index
 /// paths unioned with its entry paths — so a staged addition and a working-tree
 /// change are both covered — kept when equal to a prefix or under it, sorted
-/// and deduplicated.
+/// and deduplicated. The selected paths fold through the node-aware
+/// [`entry_for_path`], so durable node files contribute structured node
+/// content.
 pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String> {
     let prefixes = relevant_prefixes(name);
     let mut paths: Vec<String> = status
@@ -278,8 +280,12 @@ pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String>
 ///   [`crate::layers::parse_fqn`]) is its own node file under
 ///   `apg/layers/<layer>/<type>/<name>.json` — the reviewed node alone, never
 ///   its neighbours — only when `<type>` is one of that layer's declared node
-///   types; that node file folds through [`entry_for_path`]. The mapping is
-///   shape-only; [`feedback_target_sha`] classifies the
+///   types. The path selection is unchanged; the node file itself folds as
+///   canonical structured node content through the node-aware
+///   [`entry_for_path`] — body, properties and sorted out-edges, in-edges
+///   excluded — so a later-tier edge write's in-half into the reviewed node
+///   leaves the requirements content sha and the feedback filing sha unchanged.
+///   The mapping is shape-only; [`feedback_target_sha`] classifies the
 ///   target from the branch DB before folding, so a foreign symbol shaped like
 ///   an authored FQN (an `UnresolvedTarget`) is refused rather than filed
 ///   against a phantom node file;
@@ -384,14 +390,19 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 /// I/O-bearing twin of [`feedback_target_paths`]: the target's relevant path
 /// set, refused when empty, folded into one content sha.
 ///
-/// A **code or durable-node** target folds its selected paths once through
-/// [`entry_for_path`] and [`content_sha`], exactly as a stamp's content identity
-/// is. **An empty path set is refused**, never folded to a defined constant: a
-/// target outside the four classes [`feedback_target_paths`] serves — not
-/// scanned code, not a durable node, not a plan-family node, not an Agent
-/// definition — cannot be filed against, and a silent constant would file an
-/// item that can never go stale. `apg review add` surfaces the refusal as its
-/// own error.
+/// A **code or durable-node** target folds its selected paths once through the
+/// node-aware [`entry_for_path`] and [`content_sha`], exactly as a stamp's
+/// content identity is. A durable authored-node target's node file folds as its
+/// canonical structured node content through [`node_entry_for_path`] →
+/// [`node_content_bytes`] — its `body`, its `properties` and its sorted `out`
+/// edges, with `in_edges` excluded — so a later tier's edge write into the
+/// reviewed node (which lands in that node's in-edge half) leaves the filing
+/// sha unchanged, while a body or property edit moves it. **An empty path set
+/// is refused**, never folded to a defined constant: a target outside the four
+/// classes [`feedback_target_paths`] serves — not scanned code, not a durable
+/// node, not a plan-family node, not an Agent definition — cannot be filed
+/// against, and a silent constant would file an item that can never go stale.
+/// `apg review add` surfaces the refusal as its own error.
 ///
 /// A **plan-family** target never folds the store's raw bytes. The store lives
 /// under gitignored `apg/.trans`, where [`entry_for_path`] sees neither a HEAD
@@ -499,10 +510,109 @@ pub fn feedback_target_sha(
     Ok(content_sha(&entries))
 }
 
-/// The canonical per-path content entry: `path`'s committed and working-tree
-/// content under the one encoding every stamp name folds.
+/// The canonical structured bytes of one durable node file — its `body`, its
+/// `properties`, and its `out` edges sorted by `(kind, target, properties)`,
+/// with `in_edges` excluded: a later tier's edge write into this node lands in
+/// its `in_edges` half, so the node's bytes do not move.
 ///
-/// `bytes` is built from [`WorktreeContent::head_entry`] and then
+/// Every string is its byte length as a fixed-width little-endian `u64`
+/// followed by its UTF-8 bytes, and every sequence (the properties map, the
+/// out-edge list) is a `u64` count followed by its elements, so distinct nodes
+/// cannot collide. The properties map is a `BTreeMap` (sorted key order); the
+/// out-edge list is sorted by `(kind, target, properties)`, normalising input
+/// order. Pure: nothing is read.
+pub fn node_content_bytes(node: &NodeFile) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&(node.body.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(node.body.as_bytes());
+    bytes.extend_from_slice(&(node.properties.len() as u64).to_le_bytes());
+    for (key, value) in &node.properties {
+        bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(key.as_bytes());
+        bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+    let mut out: Vec<&OutEdge> = node.out.iter().collect();
+    out.sort_by(|a, b| {
+        (a.kind.as_str(), a.target.as_str(), &a.properties).cmp(&(
+            b.kind.as_str(),
+            b.target.as_str(),
+            &b.properties,
+        ))
+    });
+    bytes.extend_from_slice(&(out.len() as u64).to_le_bytes());
+    for edge in out {
+        bytes.extend_from_slice(&(edge.kind.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(edge.kind.as_bytes());
+        bytes.extend_from_slice(&(edge.target.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(edge.target.as_bytes());
+        bytes.extend_from_slice(&(edge.properties.len() as u64).to_le_bytes());
+        for (key, value) in &edge.properties {
+            bytes.extend_from_slice(&(key.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(key.as_bytes());
+            bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(value.as_bytes());
+        }
+    }
+    bytes
+}
+
+/// The structured content entry for a durable node file at `path`, or `None`
+/// when `path` is not a real durable node file.
+///
+/// `path` must be a repo-relative `apg/layers/<layer dir>/<declared node type>/<name>.json`
+/// with a durable layer and a node type that layer declares; its working-tree
+/// bytes (read through [`WorktreeContent::working_tree_bytes`]) must parse as
+/// a [`NodeFile`] whose `layer`/`type`/`name` identity matches the path
+/// segments. The yielded entry folds [`node_content_bytes`], so a later tier's
+/// in-edge half written into the node does not move its bytes; every wrong
+/// shape, undeclared type, absent/unparsable content or identity mismatch
+/// yields `None`.
+pub fn node_entry_for_path(path: &str, content: &WorktreeContent<'_>) -> Option<ResolvedEntry> {
+    let rest = path.strip_prefix(&format!("{LAYOUT}/{LAYERS_DIR}/"))?;
+    let mut segments = rest.split('/');
+    let (layer_dir, node_type, file) = match (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) {
+        (Some(layer_dir), Some(node_type), Some(file), None) => (layer_dir, node_type, file),
+        _ => return None,
+    };
+    let name = file.strip_suffix(".json")?;
+    if name.is_empty() {
+        return None;
+    }
+    let layer = Layer::ALL
+        .iter()
+        .copied()
+        .find(|layer| *layer != Layer::Plans && layer.layer_dir() == layer_dir)?;
+    if !layer.node_types().contains(&node_type) {
+        return None;
+    }
+    let bytes = content.working_tree_bytes(path).ok()??;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let node: NodeFile = serde_json::from_str(text).ok()?;
+    if node.layer != layer_dir || node.node_type != node_type || node.name != name {
+        return None;
+    }
+    Some(ResolvedEntry {
+        path: path.to_owned(),
+        bytes: node_content_bytes(&node),
+    })
+}
+
+/// The canonical per-path content entry: `path`'s content under the one
+/// encoding every stamp name folds.
+///
+/// A real durable node file — a path [`node_entry_for_path`] accepts — folds as
+/// its canonical structured node bytes ([`node_content_bytes`]: body,
+/// properties and sorted out-edges, with in-edges excluded), so a later tier's
+/// edge write into the node does not move its entry.
+///
+/// Every other path (including raw `.md` fixtures) keeps the HEAD-work raw
+/// encoding. `bytes` is built from [`WorktreeContent::head_entry`] and then
 /// [`WorktreeContent::working_tree_bytes`] on `path`, head first:
 ///
 /// - head half: `0x00` when nothing is committed at the path; else `0x01`, the
@@ -522,6 +632,9 @@ pub fn feedback_target_sha(
 /// `working_tree_bytes` panic propagates: a corruption is never folded into
 /// the absent tag.
 pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> anyhow::Result<ResolvedEntry> {
+    if let Some(entry) = node_entry_for_path(path, content) {
+        return Ok(entry);
+    }
     let mut bytes = Vec::new();
     match content.head_entry(path)? {
         None => bytes.push(0x00),
@@ -547,14 +660,17 @@ pub fn entry_for_path(path: &str, content: &WorktreeContent<'_>) -> anyhow::Resu
     })
 }
 
-/// `name`'s content entries: every relevant path folded through
+/// `name`'s content entries: every relevant path folded through the node-aware
 /// [`entry_for_path`], sorted by path.
 ///
-/// The encoding is [`entry_for_path`]'s alone; this resolver chooses the paths
-/// and nothing else. Only the specification names — the tier names and
-/// [`StampName::Global`] — are served; a plan name is the plan resolver's and
-/// an implementation name is [`resolve_implementation_set`]'s, and reaching
-/// here with either is a caller bug.
+/// A relevant durable node file folds as its canonical structured node content
+/// (body, properties and sorted out-edges, with in-edges excluded); every
+/// non-node path keeps the raw HEAD-work encoding. The encoding is
+/// [`entry_for_path`]'s alone; this resolver chooses the paths and nothing else.
+/// Only the specification names — the tier names and [`StampName::Global`] —
+/// are served; a plan name is the plan resolver's and an implementation name is
+/// [`resolve_implementation_set`]'s, and reaching here with either is a caller
+/// bug.
 pub fn resolve_relevant_set(
     name: StampName,
     content: &WorktreeContent<'_>,
@@ -582,7 +698,13 @@ pub fn resolve_relevant_set(
 }
 
 /// The implementation name's content entries: every path in the worktree's
-/// tracked set folded once through [`entry_for_path`], sorted by path.
+/// tracked set folded once through the node-aware [`entry_for_path`], sorted by
+/// path.
+///
+/// A durable node file in the tracked set folds as its canonical structured
+/// node content (body, properties and sorted out-edges, with in-edges excluded);
+/// every non-node path keeps the raw HEAD-work encoding. The encoding is
+/// [`entry_for_path`]'s alone; this resolver chooses the paths and nothing else.
 ///
 /// The implementation name's relevant set is the whole non-excluded tracked
 /// tree, not a layer-prefix set, so this resolver does not consult [`layers`]
@@ -602,8 +724,14 @@ pub fn resolve_implementation_set(
 
 /// A plan name's content entries: the full-spec paths — a plan name covers the
 /// [`StampName::Solution`] layer set, so [`relevant_paths`] already yields it —
-/// unioned with [`plan_touched_files`]' files, each folded once through
-/// [`entry_for_path`], plus one definition entry for the plan itself.
+/// unioned with [`plan_touched_files`]' files, each folded once through the
+/// node-aware [`entry_for_path`], plus one definition entry for the plan itself.
+///
+/// A durable node file in either path list folds as its canonical structured
+/// node content (body, properties and sorted out-edges, with in-edges excluded);
+/// every non-node path keeps the raw HEAD-work encoding. The encoding is
+/// [`entry_for_path`]'s alone; this resolver chooses the paths and the
+/// definition entry and nothing else.
 ///
 /// The definition entry is not a file: its path is the name's plan FQN in the
 /// plan namespace — `<project>/plan.skeleton`, `<project>/plan.phase-<nn>` (the
@@ -1090,6 +1218,11 @@ pub fn branch_code_paths(db: &ArtifactDb) -> anyhow::Result<BTreeMap<String, Vec
 ///   [`resolve_plan_relevant_set`] — so no caller supplies a record slice it
 ///   cannot verify came from that store, and [`parse_plan_records`] stays the
 ///   only parse into [`Record`].
+///
+/// The spec and implementation resolvers fold durable node files as structured
+/// node content (body, properties and sorted out-edges; in-edges excluded),
+/// through the node-aware [`entry_for_path`]; non-node paths keep the raw
+/// HEAD-work encoding.
 ///
 /// An absent plan store is a named error, never a silent empty relevant set: a
 /// plan name would otherwise stamp against nothing. A store that is not UTF-8

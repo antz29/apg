@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "content-sha-computation",
-  "body": "Code, durable-node and Agent paths fold through `entry_for_path` into a deterministic blake3 sha; a plan-family target's path set is its classification and non-empty predicate, and its folded identity is the plan definition via `stamp_sha`.",
+  "body": "The capability that folds a stamp name's relevant content — each durable node's body and properties plus the edges the name's tiers own, with code, Agent and plan targets taken from their files — into one deterministic blake3 sha.",
   "properties": {},
   "out": [
     {
@@ -88,6 +88,16 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.feedback-target-paths-doc-states-the-classes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cross-tier-edge-write-keeps-predecessor-stamp",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.requirements-body-edit-stales-the-requirements-stamps",
       "properties": {}
     }
   ],

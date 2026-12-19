@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "cross-tier-edge-write-keeps-predecessor-stamp",
+  "body": "Adding a domain `driven-by` edge to a reviewed Requirement leaves the requirements tier's `review:requirements` and `lint:requirements` stamps current because the requirement's body and properties are unchanged.",
+  "properties": {
+    "feature": "stamp-sha"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.stamp-signer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

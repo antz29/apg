@@ -89,6 +89,16 @@
       "kind": "requires",
       "target": "requirements.requirement.head-entry-refuses-an-unsupported-path",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cross-tier-edge-write-keeps-predecessor-stamp",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.requirements-body-edit-stales-the-requirements-stamps",
+      "properties": {}
     }
   ],
   "in": []

@@ -180,6 +180,32 @@ fn db_cells(apg_root: &Path, sql: &str) -> Vec<Vec<String>> {
     query_cells(&db, sql)
 }
 
+/// The requirements content sha over the fixture checkout's live worktree —
+/// the same `WorktreeContent` capture the stamp issuer and the verify gate
+/// build, folded through the node-aware resolver.
+fn requirements_stamp_sha(apg_root: &Path, project: &str) -> String {
+    use apg::artifacts::stamp::identity::WorktreeContent;
+    use apg::artifacts::stamp::relevant_set::{self, StampName};
+    use apg::git::{RepoStatusSource, StatusSource};
+
+    let git = git2::Repository::discover(apg_root).unwrap();
+    let status = RepoStatusSource::scan(&git)
+        .capture()
+        .expect("the fixture checkout captures a worktree status");
+    let content = WorktreeContent {
+        repo: &git,
+        status: &status,
+    };
+    relevant_set::stamp_sha(
+        StampName::Requirements,
+        apg_root,
+        project,
+        &content,
+        &BTreeMap::new(),
+    )
+    .unwrap()
+}
+
 /// The worktree state a refused write must leave byte-identical: the durable
 /// `apg/layers/**` tree, the branch's commit count, and the checkout's HEAD and
 /// cleanliness.
@@ -2557,6 +2583,193 @@ mod e2e {
             vec![vec!["domain.service.checkout".to_string()]],
             "the landed edge must project the domain endpoint"
         );
+
+        testutil::remove(&repo);
+    }
+
+    // --- Cross-tier edge acceptance (phase-02 task-3) ---
+
+    /// The cross-tier edge acceptance: over the seeded reviewed model, a fresh
+    /// domain writer adds a service node with no `driven-by` out-edge and then
+    /// two `driven-by` edges into the reviewed requirements — with no re-stamp
+    /// between them. Both land (the requirements node files change only in
+    /// their in-edge lists), the requirements content sha does not move, the
+    /// verify gate reports neither `review:requirements` nor
+    /// `lint:requirements` missing or stale, and `apg spec lint --tier
+    /// requirements` exits 0.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git/process); run via cargo test-e2e"]
+    fn cross_tier_edge_write_leaves_predecessor_tier_stamps_current() {
+        use apg::artifacts::stamp::gate;
+
+        let (wt_apg, repo, wt) = gated_fixture("cross-tier-edge-stamps");
+        // Seed the reviewed model, then stamp its seeded content so
+        // `review:requirements` and `lint:requirements` are current over it.
+        testutil::seed_valid_model(&wt_apg, "foo");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+
+        let requirements_sha = || requirements_stamp_sha(&wt_apg, "foo");
+
+        // A fresh domain service with no `driven-by` out-edge.
+        let before = requirements_sha();
+        write_project(&wt_apg, &[node("domain", "service", "shipping")], &[]).unwrap();
+        assert_eq!(
+            requirements_sha(),
+            before,
+            "adding a domain service must not move the requirements content sha"
+        );
+
+        // Two driven-by edges into the reviewed requirements, no re-stamp
+        // between them. Each edge pairs the service's out half with the
+        // requirement's in half in one write.
+        let add_driven_by = |requirement: &str| {
+            let target = format!("requirements.requirement.{requirement}");
+            let mut svc = read_node_file(&wt_apg, "domain", "service", "shipping");
+            svc.out.push(out_edge("driven-by", &target));
+            let mut req = read_node_file(&wt_apg, "requirements", "requirement", requirement);
+            req.in_edges
+                .push(in_edge("driven-by", "domain.service.shipping"));
+            write_project(&wt_apg, &[svc, req], &[]).unwrap();
+        };
+        for requirement in ["place-order", "refund"] {
+            add_driven_by(requirement);
+            assert_eq!(
+                requirements_sha(),
+                before,
+                "a driven-by edge into `{requirement}` must not move the requirements content sha"
+            );
+        }
+
+        // Both edges landed: the service's out halves and both requirements'
+        // in halves.
+        let svc = read_node_file(&wt_apg, "domain", "service", "shipping");
+        for requirement in ["place-order", "refund"] {
+            let target = format!("requirements.requirement.{requirement}");
+            assert!(
+                svc.out
+                    .iter()
+                    .any(|e| e.kind == "driven-by" && e.target == target),
+                "the service must carry its driven-by out half to `{requirement}`"
+            );
+            let req = read_node_file(&wt_apg, "requirements", "requirement", requirement);
+            assert!(
+                req.in_edges
+                    .iter()
+                    .any(|e| e.kind == "driven-by" && e.source == "domain.service.shipping"),
+                "the requirement `{requirement}` must carry the driven-by in half"
+            );
+        }
+
+        // The gate reads both requirement stamps as current: neither missing
+        // nor stale.
+        let records = apg::plan_cmd::store::load_store(&wt_apg, "foo").unwrap();
+        let db = artifacts::ArtifactDb::open_read_only(&wt_apg).unwrap();
+        let refusal = gate::gate_refusal(&wt_apg, "foo", &records, &db).unwrap();
+        for name in ["review:requirements", "lint:requirements"] {
+            assert!(
+                !refusal.missing.iter().any(|n| n == name),
+                "`{name}` must not be missing after the edge writes: {refusal:?}"
+            );
+            assert!(
+                !refusal.stale.iter().any(|n| n == name),
+                "`{name}` must not be stale after the edge writes: {refusal:?}"
+            );
+        }
+        drop(db);
+
+        let out = testutil::spawn_apg(&["spec", "lint", "--tier", "requirements"], &wt);
+        assert!(
+            out.status.success(),
+            "`apg spec lint --tier requirements` must exit 0: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        testutil::remove(&repo);
+    }
+
+    // --- Requirements body-edit staleness acceptance (phase-02 task-4) ---
+
+    /// The requirements body-edit staleness acceptance: over the reviewed
+    /// model, a later-tier `driven-by` edge write into a reviewed requirement
+    /// leaves the requirements content sha and `review:requirements` /
+    /// `lint:requirements` current (the structured-fold control); a durable
+    /// requirements body edit on `requirements.requirement.place-order` (with
+    /// `review:global` current) then moves the requirements content sha and
+    /// makes the verify gate report both `review:requirements` and
+    /// `lint:requirements` stale.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git/process); run via cargo test-e2e"]
+    fn requirements_body_edit_stales_predecessor_tier_stamps() {
+        use apg::artifacts::stamp::gate;
+
+        let (wt_apg, repo, _wt) = gated_fixture("requirements-body-edit-staleness");
+        testutil::seed_valid_model(&wt_apg, "foo");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+
+        let requirements_sha = || requirements_stamp_sha(&wt_apg, "foo");
+        let gate_now = || -> gate::GateRefusal {
+            let records = apg::plan_cmd::store::load_store(&wt_apg, "foo").unwrap();
+            let db = artifacts::ArtifactDb::open_read_only(&wt_apg).unwrap();
+            gate::gate_refusal(&wt_apg, "foo", &records, &db).unwrap()
+        };
+
+        // Control: a later-tier driven-by edge into the reviewed requirement
+        // is a structured in-edge write, so the requirements content sha and
+        // its review/lint stamps stay current.
+        let before = requirements_sha();
+        write_project(&wt_apg, &[node("domain", "service", "shipping")], &[]).unwrap();
+        let mut svc = read_node_file(&wt_apg, "domain", "service", "shipping");
+        svc.out.push(out_edge(
+            "driven-by",
+            "requirements.requirement.place-order",
+        ));
+        let mut req = read_node_file(&wt_apg, "requirements", "requirement", "place-order");
+        req.in_edges
+            .push(in_edge("driven-by", "domain.service.shipping"));
+        write_project(&wt_apg, &[svc, req], &[]).unwrap();
+        assert_eq!(
+            requirements_sha(),
+            before,
+            "a driven-by edge into a reviewed requirement must not move the requirements content sha"
+        );
+        let refusal = gate_now();
+        for name in ["review:requirements", "lint:requirements", "review:global"] {
+            assert!(
+                !refusal.missing.iter().any(|n| n == name),
+                "`{name}` must not be missing after the edge write: {refusal:?}"
+            );
+            assert!(
+                !refusal.stale.iter().any(|n| n == name),
+                "`{name}` must not be stale after the edge write: {refusal:?}"
+            );
+        }
+
+        // The durable requirements body edit (review:global current) moves the
+        // requirements content sha and the predecessor stamps go stale.
+        let mut req = read_node_file(&wt_apg, "requirements", "requirement", "place-order");
+        req.body = "A customer can place an order.".to_string();
+        write_project(&wt_apg, &[req], &[]).unwrap();
+        assert_eq!(
+            read_node_file(&wt_apg, "requirements", "requirement", "place-order").body,
+            "A customer can place an order.",
+            "the durable write must land the new requirement body"
+        );
+        assert_ne!(
+            requirements_sha(),
+            before,
+            "a requirements body edit must move the requirements content sha"
+        );
+        let refusal = gate_now();
+        for name in ["review:requirements", "lint:requirements"] {
+            assert!(
+                !refusal.missing.iter().any(|n| n == name),
+                "`{name}` must not be missing after the body edit: {refusal:?}"
+            );
+            assert!(
+                refusal.stale.iter().any(|n| n == name),
+                "`{name}` must be stale after the body edit: {refusal:?}"
+            );
+        }
 
         testutil::remove(&repo);
     }

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "domain-writer-adds-driven-by-edges-without-restamp",
+  "body": "A fresh domain writer adds two or more `driven-by` edges to reviewed requirements with no requirements-reviewer re-stamp between them, and `apg spec lint --tier requirements` stays green.",
+  "properties": {
+    "feature": "stamp-sha"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.spec-authoring",
+      "properties": {}
+    }
+  ]
+}

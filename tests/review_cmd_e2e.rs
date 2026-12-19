@@ -313,6 +313,35 @@ fn feedback_target_sha_at(repo: &Repo, apg_root: &Path, target: &str) -> String 
     .expect("the fixture plan target resolves")
 }
 
+/// The filing sha of a durable authored-node `target` over a fresh status walk
+/// of the project worktree that holds its node file — the probe the
+/// durable-node feedback-target test compares across cross-tier node-file
+/// writes. A durable node target folds its node file under the worktree that
+/// owns it, so the status walk and `feedback_target_sha` both run against that
+/// worktree.
+fn feedback_node_target_sha_in_worktree(apg_root: &Path, wt: &Path, target: &str) -> String {
+    use apg::artifacts::stamp::identity::WorktreeContent;
+    use apg::artifacts::stamp::relevant_set::feedback_target_sha;
+    use apg::git::{RepoStatusSource, StatusSource};
+
+    let git = git2::Repository::open(wt).expect("the fixture worktree opens");
+    let status = RepoStatusSource::scan(&git)
+        .capture()
+        .expect("the fixture's one status walk must succeed");
+    let content = WorktreeContent {
+        repo: &git,
+        status: &status,
+    };
+    feedback_target_sha(
+        target,
+        apg_root,
+        "foo",
+        &content,
+        &std::collections::BTreeMap::new(),
+    )
+    .expect("the fixture durable node target resolves")
+}
+
 /// e2e tier -- real I/O: every test here writes/reads the transient tier
 /// mirrors on disk and opens `db.lbug`. Each is `#[ignore]`d, so a plain
 /// `cargo test` never runs one; the only entry point is the named guard
@@ -416,6 +445,105 @@ mod e2e {
         assert_eq!(
             reviewed, flipped,
             "an issued implementation-phase review stamp must move no plan target"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// A durable authored-node feedback target folds its node file through
+    /// `feedback_target_sha`'s structured node entry (`entry_for_path` →
+    /// `node_entry_for_path` → the node's canonical bytes: body, properties and
+    /// out-edges, in-edges excluded). A later-tier edge write into the reviewed
+    /// predecessor node — the domain service's `driven-by` out half paired with
+    /// the matching in half written into the requirement's node file — leaves
+    /// the filing sha unchanged, while a body edit and a property edit each move
+    /// it.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git/db.lbug); run via cargo test-e2e"]
+    fn feedback_durable_node_target_sha_ignores_a_later_tier_edge_and_moves_on_own_edits() {
+        use apg::artifacts::stamp::identity::WorktreeContent;
+        use apg::artifacts::stamp::relevant_set::entry_for_path;
+        use apg::artifacts::stamp::sha::content_sha;
+        use apg::git::{RepoStatusSource, StatusSource};
+
+        let (apg_root, repo, wt) = fixture("feedback-node-fold");
+        let target = "requirements.requirement.timer";
+        let req_rel = "apg/layers/requirements/requirement/timer.json";
+        let req_file = apg::layers::node_file_path(
+            &apg_root,
+            apg::layers::Layer::Requirements,
+            "requirement",
+            "timer",
+        );
+        let filing_sha = || feedback_node_target_sha_in_worktree(&apg_root, &wt, target);
+        let initial = filing_sha();
+
+        // The target's filing sha is exactly the content sha of its node file's
+        // structured entry — `entry_for_path` over the reviewed requirement's
+        // node file, never the raw node-file bytes.
+        let git = git2::Repository::open(&wt).unwrap();
+        let status = RepoStatusSource::scan(&git).capture().unwrap();
+        let content = WorktreeContent {
+            repo: &git,
+            status: &status,
+        };
+        let entry = entry_for_path(req_rel, &content).unwrap();
+        assert_eq!(
+            initial,
+            content_sha(&[entry]),
+            "a durable node feedback target folds its entry_for_path entry"
+        );
+
+        let parse = || -> apg::layers::NodeFile {
+            serde_json::from_str(
+                &std::fs::read_to_string(&req_file).expect("the requirement node file is on disk"),
+            )
+            .expect("the requirement node file parses as a NodeFile")
+        };
+        let mut req = parse();
+        let raw_before = std::fs::read_to_string(&req_file).unwrap();
+
+        // A later-tier edge write: the domain service's `driven-by` out half
+        // paired with the matching in half written into the reviewed
+        // requirement's node file. The node file on disk changes, but only its
+        // excluded `in` half, so the structured node entry — and the filing
+        // sha — do not move.
+        let mut svc = testutil::node("domain", "service", "order-service");
+        svc.body = "take orders".to_string();
+        svc.out.push(testutil::out_edge("driven-by", target));
+        req.in_edges.push(testutil::in_edge(
+            "driven-by",
+            "domain.service.order-service",
+        ));
+        apg::layers::write_node(&apg_root, &svc).unwrap();
+        apg::layers::write_node(&apg_root, &req).unwrap();
+        let raw_after = std::fs::read_to_string(&req_file).unwrap();
+        assert_ne!(
+            raw_before, raw_after,
+            "the later-tier edge's in half lands in the reviewed requirement node file"
+        );
+        assert_eq!(
+            filing_sha(),
+            initial,
+            "a later-tier edge write into the reviewed requirement leaves the filing sha unchanged"
+        );
+
+        // A body edit on the reviewed requirement moves the filing sha.
+        req.body = "timer, revised".to_string();
+        apg::layers::write_node(&apg_root, &req).unwrap();
+        let after_body = filing_sha();
+        assert_ne!(
+            after_body, initial,
+            "a body edit on the reviewed requirement moves the filing sha"
+        );
+
+        // A property edit on the reviewed requirement moves the filing sha again.
+        req.properties.insert("short".to_string(), "T".to_string());
+        apg::layers::write_node(&apg_root, &req).unwrap();
+        let after_property = filing_sha();
+        assert_ne!(
+            after_property, after_body,
+            "a property edit on the reviewed requirement moves the filing sha"
         );
 
         testutil::remove(&repo);

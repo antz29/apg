@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stamp-sha-is-the-relevant-set-digest",
-  "body": "A stamp name's content sha is the digest of exactly that name's relevant file set, so a change inside the set moves the sha and a change outside it leaves the sha unchanged.",
+  "body": "A stamp name's content sha is the digest of that name's relevant content — each node's body and properties plus the edges the name's tiers own — so a cross-tier edge into a predecessor node leaves the predecessor tier's sha unchanged.",
   "properties": {
     "feature": "stamp-sha"
   },

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "content-sha",
-  "body": "The blake3 digest of a stamp name's relevant file set at one worktree state, the sha a stamp is issued against and the gate recomputes.",
+  "body": "The blake3 digest of a stamp name's relevant set at one worktree state: each node's body and properties, the edges the name's tiers own, and each file's committed and working-tree content — the sha a stamp asserts and the gate recomputes.",
   "properties": {},
   "out": [],
   "in": [

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "relevant-file-set",
-  "body": "The repository-relative paths a stamp name hashes, spanning the cumulative spec layers, the plan store and its tasks' touched files, or every tracked path, minus the inert `apg/backlog/**` and `apg/logs/**` stores and plan progress records.",
+  "body": "The repository-relative paths a stamp name selects: the cumulative spec layers, the plan store and its tasks' touched files, or every tracked path, minus the inert `apg/backlog/**` and `apg/logs/**` stores and plan progress records.",
   "properties": {
     "kind": "entity"
   },

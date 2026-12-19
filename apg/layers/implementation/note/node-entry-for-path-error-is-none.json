@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "node-entry-for-path-error-is-none",
+  "body": "node_entry_for_path returns Option and maps a WorktreeContent read error to None (panics still propagate); revisit if callers need the error surfaced.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.node_entry_for_path",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

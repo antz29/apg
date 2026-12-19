@@ -6,7 +6,9 @@
 //! exercised through serde alone, and `content_sha` is handed its bytes.
 
 use crate::git::state::{IndexEntry, StatusCollection};
+use crate::layers::NodeFile;
 use crate::schema::Record;
+use crate::testutil::{in_edge, node, out_edge};
 
 use super::event::StampEvent;
 use super::gate::{Stage, predecessor_requirements};
@@ -62,6 +64,28 @@ fn entries(spec: &[(&str, &[u8])]) -> Vec<ResolvedEntry> {
 /// The owned form of `paths` — the slices [`merge_tracked_paths`] takes.
 fn strings(paths: &[&str]) -> Vec<String> {
     paths.iter().map(|path| (*path).into()).collect()
+}
+
+/// A `NodeFile` fixture carrying body, two properties, two out-edges (one
+/// with edge properties) and one in-edge — the in-memory subject
+/// [`node_content_bytes`] folds.
+fn node_fixture() -> NodeFile {
+    let mut fixture = node("requirements", "requirement", "place-order");
+    fixture.body = "Place orders".into();
+    fixture
+        .properties
+        .insert("feature".into(), "ordering".into());
+    fixture.properties.insert("short-id".into(), "REQ-1".into());
+    let mut parent = out_edge("requires", "requirements.requirement.parent");
+    parent.properties.insert("kind".into(), "core".into());
+    fixture.out = vec![
+        parent,
+        out_edge("contains", "requirements.requirement.child"),
+    ];
+    fixture
+        .in_edges
+        .push(in_edge("driven-by", "domain.service.orders"));
+    fixture
 }
 
 /// A status collection whose index carries one entry per path — the in-memory
@@ -200,8 +224,8 @@ mod unit {
     use super::super::gate::{effective_stamp, required_stamp_names};
     use super::super::identity::merge_tracked_paths;
     use super::super::relevant_set::{
-        StampName, feedback_target_paths, layers, parse_name, plan_definition_text,
-        plan_touched_files, relevant_paths, relevant_prefixes,
+        StampName, feedback_target_paths, layers, node_content_bytes, parse_name,
+        plan_definition_text, plan_touched_files, relevant_paths, relevant_prefixes,
     };
     use super::super::sha::content_sha;
     use super::*;
@@ -1129,6 +1153,128 @@ mod unit {
             None,
             "an event under another kind satisfied the requirement"
         );
+    }
+
+    /// A node file in, its canonical structured bytes out: the body, the
+    /// sorted properties map and the out-edges sorted by
+    /// `(kind, target, properties)` — each string behind a fixed-width
+    /// little-endian `u64` length prefix and each sequence behind its count;
+    /// the in-edges are not encoded.
+    #[test]
+    fn node_content_bytes_encodes_the_canonical_structured_form() {
+        let fixture = node_fixture();
+        let mut expected = Vec::new();
+        let push_str = |bytes: &mut Vec<u8>, s: &str| {
+            bytes.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(s.as_bytes());
+        };
+        push_str(&mut expected, "Place orders");
+        expected.extend_from_slice(&2u64.to_le_bytes());
+        for (key, value) in [("feature", "ordering"), ("short-id", "REQ-1")] {
+            push_str(&mut expected, key);
+            push_str(&mut expected, value);
+        }
+        expected.extend_from_slice(&2u64.to_le_bytes());
+        let no_properties: &[(&str, &str)] = &[];
+        let core: &[(&str, &str)] = &[("kind", "core")];
+        for (kind, target, properties) in [
+            ("contains", "requirements.requirement.child", no_properties),
+            ("requires", "requirements.requirement.parent", core),
+        ] {
+            push_str(&mut expected, kind);
+            push_str(&mut expected, target);
+            expected.extend_from_slice(&(properties.len() as u64).to_le_bytes());
+            for (key, value) in properties {
+                push_str(&mut expected, key);
+                push_str(&mut expected, value);
+            }
+        }
+
+        assert_eq!(node_content_bytes(&fixture), expected);
+    }
+
+    /// Every field the canonical bytes fold moves them — the body, a property
+    /// value, and an out-edge's kind, target or properties — while an in-edge
+    /// change (a later tier writing into this node's `in` half) leaves them
+    /// byte-identical.
+    #[test]
+    fn node_content_bytes_track_body_properties_and_out_edges_not_in_edges() {
+        let reference = node_content_bytes(&node_fixture());
+
+        let mut body = node_fixture();
+        body.body = "Place orders quickly".into();
+        assert_ne!(
+            node_content_bytes(&body),
+            reference,
+            "a body change must move the bytes"
+        );
+
+        let mut property = node_fixture();
+        property
+            .properties
+            .insert("feature".into(), "billing".into());
+        assert_ne!(
+            node_content_bytes(&property),
+            reference,
+            "a property change must move the bytes"
+        );
+
+        let mut edge_kind = node_fixture();
+        edge_kind.out[0].kind = "contains".into();
+        assert_ne!(
+            node_content_bytes(&edge_kind),
+            reference,
+            "an out-edge kind change must move the bytes"
+        );
+
+        let mut edge_target = node_fixture();
+        edge_target.out[0].target = "requirements.requirement.other".into();
+        assert_ne!(
+            node_content_bytes(&edge_target),
+            reference,
+            "an out-edge target change must move the bytes"
+        );
+
+        let mut edge_properties = node_fixture();
+        edge_properties.out[0]
+            .properties
+            .insert("kind".into(), "extended".into());
+        assert_ne!(
+            node_content_bytes(&edge_properties),
+            reference,
+            "an out-edge property change must move the bytes"
+        );
+
+        let mut added_in_edge = node_fixture();
+        added_in_edge
+            .in_edges
+            .push(in_edge("driven-by", "domain.service.refunds"));
+        assert_eq!(
+            node_content_bytes(&added_in_edge),
+            reference,
+            "an added in-edge must not move the bytes"
+        );
+
+        let mut changed_in_edge = node_fixture();
+        changed_in_edge.in_edges[0]
+            .properties
+            .insert("kind".into(), "core".into());
+        assert_eq!(
+            node_content_bytes(&changed_in_edge),
+            reference,
+            "an in-edge property change must not move the bytes"
+        );
+    }
+
+    /// Out-edge order is normalised: the same out-edges inserted in any order
+    /// yield the same canonical bytes.
+    #[test]
+    fn node_content_bytes_normalise_out_edge_order() {
+        let forward = node_fixture();
+        let mut reversed = node_fixture();
+        reversed.out.reverse();
+
+        assert_eq!(node_content_bytes(&forward), node_content_bytes(&reversed));
     }
 }
 

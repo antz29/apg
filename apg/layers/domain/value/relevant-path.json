@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "relevant-path",
-  "body": "One repository-relative path in a stamp name's relevant set, hashed by its committed entry and its working-tree content.",
+  "body": "One repository-relative path in a stamp name's relevant set, which the name digests — a file by its committed and working-tree content, a durable node by its body, properties and the edges the name's tiers own.",
   "properties": {},
   "out": [],
   "in": [

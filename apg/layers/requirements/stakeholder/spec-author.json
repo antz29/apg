@@ -139,6 +139,11 @@
       "kind": "requires",
       "target": "requirements.requirement.code-target-tolerance-requires-existence",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.domain-writer-adds-driven-by-edges-without-restamp",
+      "properties": {}
     }
   ],
   "in": []

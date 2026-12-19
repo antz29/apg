@@ -124,6 +124,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.code-target-write-refusal",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.domain-writer-adds-driven-by-edges-without-restamp",
+      "properties": {}
     }
   ],
   "in": [
