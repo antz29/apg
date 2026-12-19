@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-defect-item-id-and-body",
+  "body": "Each filed defect item carries a stem id naming the defect and a body with evidence (an FQN, `path:line`, observed tool output or the review's finding), the required behaviour and the acceptance.",
+  "properties": {
+    "feature": "navigator-files-found-defects-to-next"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

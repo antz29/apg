@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-defect-filing-uses-existing-grants",
+  "body": "Defect filing and the blocking dependency use the navigator's existing `apg_backlog_add` and `apg_backlog_update` grants, with no new tool grant.",
+  "properties": {
+    "feature": "navigator-files-found-defects-to-next"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

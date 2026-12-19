@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-defect-filing-duty",
+  "body": "The distributed navigator template `opencode-suite/agents/codebase-navigator.md` states the defect-filing duty beside its existing backlog grants, so the duty ships through `apg init` and `apg upgrade`.",
+  "properties": {
+    "feature": "navigator-files-found-defects-to-next"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-blocking-defect-records-the-dependency",
+  "body": "The active project's queue item gains a `depends-on` on the filed blocking defect through `apg_backlog_update <project> --depends-on <defect-id>`, so the board renders the project blocked by that defect.",
+  "properties": {
+    "feature": "navigator-files-found-defects-to-next"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

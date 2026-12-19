@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "agent-navigation",
-  "body": "The capability that carries graph-first navigation, per-call scan consent, isolated dispatches, staged delivery, and the single-active queue rule with block and unblock into every distributed and generated agent.",
+  "body": "The capability that carries graph-first navigation, per-call scan consent, isolated dispatches, staged delivery, defect filing, and the single-active queue rule with block and unblock into every distributed and generated agent.",
   "properties": {},
   "out": [
     {
@@ -203,6 +203,101 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.navigator-oversized-programme-needs-human-decomposition",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-filing-scope",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-filing-duty",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-blocking-defect-filed-in-now",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-blocking-defect-fixed-in-own-change-set",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-blocking-defect-never-worked-around",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-blocking-defect-records-the-dependency",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-blocking-defect-report-states-why",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-filing-changes-no-item-state",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-filing-no-duplicate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-filing-uses-existing-grants",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-from-implementer-filed-by-navigator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-item-id-and-body",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-item-kind",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-defect-record-lands-in-queue",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-files-defects-not-features",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-files-one-defect-item",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-non-blocking-defect-filed-in-next",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-report-lists-filed-defects",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-report-lists-unfiled-candidates",
       "properties": {}
     }
   ],

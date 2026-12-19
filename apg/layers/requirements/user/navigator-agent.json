@@ -899,6 +899,101 @@
       "kind": "requires",
       "target": "requirements.requirement.navigator-oversized-programme-needs-human-decomposition",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-filing-duty",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-record-lands-in-queue",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-filing-scope",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-item-kind",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-item-id-and-body",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-blocking-defect-filed-in-now",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-files-one-defect-item",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-non-blocking-defect-filed-in-next",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-blocking-defect-records-the-dependency",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-blocking-defect-never-worked-around",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-blocking-defect-fixed-in-own-change-set",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-files-defects-not-features",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-filing-changes-no-item-state",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-filing-no-duplicate",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-from-implementer-filed-by-navigator",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-report-lists-unfiled-candidates",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-report-lists-filed-defects",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-filing-uses-existing-grants",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-blocking-defect-report-states-why",
+      "properties": {}
     }
   ],
   "in": []

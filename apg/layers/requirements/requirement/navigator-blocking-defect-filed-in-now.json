@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "navigator-blocking-defect-filed-in-now",
+  "body": "A defect blocking the active change-set — the work cannot proceed correctly without its fix — is filed in `now`.",
+  "properties": {
+    "feature": "navigator-files-found-defects-to-next"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-navigation",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "agent-navigation",
-  "body": "The agent-navigation subdomain of the distributed agent prompts: graph-first navigation, per-call scan authorization, isolated subagent sessions, the per-task cadence, and the staged delivery flow.",
+  "body": "The agent-navigation subdomain of the distributed agent prompts: graph-first navigation, per-call scan authorization, isolated subagent sessions, the per-task cadence, defect filing in the backlog queue, and the staged delivery flow.",
   "properties": {
     "attribute": "supporting"
   },

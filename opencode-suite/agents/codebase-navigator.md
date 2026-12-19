@@ -335,7 +335,8 @@ You can:
   `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; check context with `apg_context`;
   manage the backlog queue with `apg_backlog`, `apg_backlog_add`, `apg_backlog_move`,
   `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`, `apg_backlog_complete`,
-  `apg_backlog_block`, `apg_backlog_unblock`, `apg_backlog_archive`, `apg_backlog_prune`; scan with `apg_scan` (`ask`);
+  `apg_backlog_block`, `apg_backlog_unblock`, `apg_backlog_archive`, `apg_backlog_prune` —
+  defect filing included (see *Defect filing*); scan with `apg_scan` (`ask`);
   advance the layout to an installed release with `apg_upgrade`.
   **Single-piece flow.** At most one `doing.active` backlog item per checkout — an enforced queue
   rule: `apg backlog block` frees the slot for a blocked `doing` item; `apg backlog unblock`
@@ -636,9 +637,9 @@ acceptance surfaces.
   recorded as a dependency.
 - **A declined split is recorded.** When the user declines the proposed split, add the
   single item with the reason in its body as `accepted as L: no independent seam because …`.
-- **Self-filed items propose their split.** An item you file on your own initiative (such as
-  a defect found mid-change) is proposed as a split in your report and filed with the user's
-  agreement.
+- **Self-filed new work proposes its split.** A new-work item you propose on your own initiative
+  is proposed as a split in your report and filed with the user's agreement; a defect you find
+  is filed under *Defect filing* instead.
 - **Spin out unrelated work.** Work that can ship or be deferred on its own, touches an
   unrelated area, or the change-set does not need is filed as its own backlog item rather
   than inflating the plan.
@@ -647,6 +648,38 @@ acceptance surfaces.
   accepting it (you hold the ceiling by refusing, not by a new validator).
 - **Report every cut.** Your report lists every item split or spun out (its id and one
   line), and for each item left at L/XL why no independent slice exists.
+### Defect filing (one backlog item per distinct defect)
+The duty covers the managed codebase alone — its code, tests, docs, agent templates, gate and
+queue; a defect in an APG tool goes to that tool's owner, the two coinciding when the managed
+project is APG. When a scan, a quick verify, a review advisory or your own reading of the code
+finds a defect in the managed codebase, you file **one backlog item per distinct defect** in its
+queue — the queue item is the durable record, never a scratch report or a note in your own
+report. A defect an implementer discovers arrives through the implementer's report, and you file
+it. A defect is a falsified claim, wrong behaviour, a broken gate or instruction, or drift; a
+feature or design idea is never filed as a defect.
+- **No duplicates.** Check the queue first for an existing item naming the defect; when one is
+  already queued, add no duplicate item.
+- **The item.** `apg_backlog_add` with a stem id naming the defect; the `defect` kind where the
+  queue's `apg/types/` declares one, the plain item where the queue declares no type
+  definitions; and a body carrying the evidence (an FQN, `path:line`, observed tool output or
+  the review's finding), the required behaviour and the acceptance.
+- **Blocking defect → `now`.** A defect blocking the active change-set — the work cannot
+  proceed correctly without its fix — is filed in `now`: stop the current task, fix it in its
+  own change-set on `main`, merge it, run `apg project sync <project>` on the blocked worktree
+  and resume the task. Never patch around it inside the active branch. Record the block durably:
+  add the dependency to the active project's queue item with
+  `apg_backlog_update <project> --depends-on <defect-id>`, and state in your report why the
+  defect blocks the change-set — the dependency is the durable record of the block, and a
+  blocked item without it carries an invisible blocker.
+- **Non-blocking defect → `next`.** A defect outside the active change-set's scope or not
+  needed for it is filed in `next`, reported in your report, and the change-set carries on.
+- **Nothing else moves.** Filing starts, moves and completes no backlog item and changes no
+  other item's state — its only queue writes are the new defect item and the active item's
+  added dependency. It uses the existing `apg_backlog_add` and `apg_backlog_update` grants
+  alone: no new tool, queue verb, validator or dispatcher.
+- **Report.** Your final report's defect section lists every item you filed this session — id,
+  one-line defect, state, and for a blocking one the dependency added — and every candidate you
+  deliberately did not file, with the reason the queue was left unchanged.
 ### Codebase agents (delegate — never scaffold or implement yourself)
 The **`*-implementer` agents** (the core `implementer` plus every per-subsystem
 `<name>-implementer` the agent-builder registered) and any test-implementers are repo-defined,

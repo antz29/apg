@@ -4963,7 +4963,10 @@ mod e2e {
     /// with no Module/Struct/Function facts, and only the config-scope /
     /// standard-exclusion paths have no node at all. `agent-builder.md` rule 5
     /// makes every generated agent inherit the ordering aligned to that
-    /// boundary.
+    /// boundary. Alongside those it pins the navigator's defect-filing duty:
+    /// one durable backlog item per distinct defect over the managed codebase
+    /// alone, filed through the existing `apg_backlog_add`/`apg_backlog_update`
+    /// grants with no new tool, queue verb, validator or dispatcher.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn graph_first_rule_stated_in_navigator_prompt_and_guide() {
@@ -5042,6 +5045,22 @@ mod e2e {
             "the navigator's not-in-graph class must state that the residual \
                  `misc` File nodes carry no Module/Struct/Function facts"
         );
+
+        // The defect-filing duty sits beside the graph-first rule in the same
+        // prompt: one durable backlog item per distinct defect over the managed
+        // codebase alone, through the existing backlog grants alone.
+        for needle in [
+            "### Defect filing (one backlog item per distinct defect)",
+            "The duty covers the managed codebase alone",
+            "the queue item is the durable record",
+            "It uses the existing `apg_backlog_add` and `apg_backlog_update` grants",
+            "no new tool, queue verb, validator or dispatcher.",
+        ] {
+            assert!(
+                navigator.contains(needle),
+                "the navigator prompt must carry the defect-filing duty `{needle}` beside the graph-first rule"
+            );
+        }
 
         // AGENTS.md carries the same qualifier in the file-tool guidance
         // ("Other tools" and the "Read those files with read, grep, or bash"
@@ -6019,8 +6038,14 @@ mod e2e {
     /// planned Implementation node plus a `creates` task before its code; a
     /// `deletes` of claimed code reconciling or repointing its `implemented-by`
     /// claim in the same change-set; and a deviation being a refusal or a
-    /// recorded exception, never a silent skip. The needles are pinned as
-    /// literals against the current template text, not read back from it.
+    /// recorded exception, never a silent skip. Beside those it pins the
+    /// defect-filing staging invariants: one durable backlog item per distinct
+    /// defect (no duplicates, filed through the existing backlog grants), a
+    /// blocking defect filed in `now` with the active item's `depends-on` and
+    /// fixed on main in its own change-set (never patched around on the
+    /// branch), a non-blocking defect in `next`, nothing else moved, and the
+    /// report's filed/unfiled sections. The needles are pinned as literals
+    /// against the current template text, not read back from it.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn e2e_navigator_prompt_states_the_staged_flow_invariants() {
@@ -6063,6 +6088,115 @@ mod e2e {
                 &[
                     "A deviation is never a silent skip",
                     "is a **refusal** or a **recorded exception**",
+                ][..],
+            ),
+            (
+                "defect filing lands one durable backlog item per distinct defect",
+                &[
+                    "### Defect filing (one backlog item per distinct defect)",
+                    "the queue item is the durable record, never a scratch report or a note in your own",
+                    "add no duplicate item.",
+                    "`apg_backlog_add` with a stem id naming the defect",
+                ][..],
+            ),
+            (
+                "defect staging: blocking in now with a recorded dependency, non-blocking in next, nothing else moves",
+                &[
+                    "A defect blocking the active change-set",
+                    "is filed in `now`: stop the current task, fix it in its",
+                    "Never patch around it inside the active branch.",
+                    "`apg_backlog_update <project> --depends-on <defect-id>`",
+                    "**Non-blocking defect → `next`.**",
+                    "is filed in `next`, reported in your report, and the change-set carries on.",
+                    "Filing starts, moves and completes no backlog item and changes no",
+                    "no new tool, queue verb, validator or dispatcher",
+                ][..],
+            ),
+            (
+                "filing report names filed items and deliberately-unfiled candidates",
+                &[
+                    "Your final report's defect section lists every item you filed this session",
+                    "deliberately did not file, with the reason the queue was left unchanged.",
+                ][..],
+            ),
+        ] {
+            for &needle in needles {
+                assert!(
+                    prompt.contains(needle),
+                    "codebase-navigator.md must carry the {invariant} prose {needle:?}"
+                );
+            }
+        }
+    }
+
+    /// The embedded `codebase-navigator.md` prompt states the defect-filing
+    /// duty: one durable backlog item per distinct defect in the managed
+    /// codebase's queue (no duplicates, through the existing
+    /// `apg_backlog_add` / `apg_backlog_update` grants alone — no new tool,
+    /// queue verb, validator or dispatcher), a blocking defect filed in `now`
+    /// and fixed on main in its own change-set with the active item's
+    /// `--depends-on` record, a non-blocking defect in `next`, nothing else
+    /// moved, and a report naming filed items and deliberately-unfiled
+    /// candidates. The needles are literals against the current template text.
+    #[test]
+    #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn e2e_navigator_prompt_states_the_defect_filing_duty() {
+        let prompt = AGENTS
+            .iter()
+            .find(|(n, _)| *n == "codebase-navigator.md")
+            .map(|(_, c)| *c)
+            .unwrap_or_else(|| panic!("codebase-navigator.md is in the embedded AGENTS set"));
+
+        for (invariant, needles) in [
+            (
+                "the duty covers the managed codebase and the queue item is the durable record",
+                &[
+                    "### Defect filing (one backlog item per distinct defect)",
+                    "The duty covers the managed codebase alone",
+                    "you file **one backlog item per distinct defect**",
+                    "the queue item is the durable record, never a scratch report or a note in your own",
+                    "A defect is a falsified claim, wrong behaviour, a broken gate or instruction, or drift;",
+                ][..],
+            ),
+            (
+                "one item per distinct defect, through the existing backlog-add grant, with no duplicates",
+                &[
+                    "**No duplicates.** Check the queue first for an existing item naming the defect",
+                    "add no duplicate item.",
+                    "`apg_backlog_add` with a stem id naming the defect",
+                ][..],
+            ),
+            (
+                "a blocking defect is filed in now and fixed on main with a recorded dependency",
+                &[
+                    "**Blocking defect → `now`.**",
+                    "is filed in `now`: stop the current task, fix it in its",
+                    "own change-set on `main`, merge it, run `apg project sync <project>` on the blocked worktree",
+                    "Never patch around it inside the active branch.",
+                    "`apg_backlog_update <project> --depends-on <defect-id>`",
+                    "the dependency is the durable record of the block",
+                ][..],
+            ),
+            (
+                "a non-blocking defect is filed in next and the change-set carries on",
+                &[
+                    "**Non-blocking defect → `next`.**",
+                    "is filed in `next`, reported in your report, and the change-set carries on.",
+                ][..],
+            ),
+            (
+                "only the existing backlog grants are used and nothing else moves",
+                &[
+                    "Filing starts, moves and completes no backlog item and changes no",
+                    "It uses the existing `apg_backlog_add` and `apg_backlog_update` grants",
+                    "no new tool, queue verb, validator or dispatcher.",
+                ][..],
+            ),
+            (
+                "the report lists filed items and deliberately-unfiled candidates",
+                &[
+                    "Your final report's defect section lists every item you filed this session",
+                    "deliberately did not file, with the reason the queue was left unchanged.",
                 ][..],
             ),
         ] {

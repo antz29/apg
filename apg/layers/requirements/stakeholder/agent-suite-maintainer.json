@@ -269,6 +269,16 @@
       "kind": "requires",
       "target": "requirements.requirement.navigator-task-size-template-stated",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-filing-duty",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-defect-filing-uses-existing-grants",
+      "properties": {}
     }
   ],
   "in": []

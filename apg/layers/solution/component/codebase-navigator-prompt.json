@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "codebase-navigator-prompt",
-  "body": "The prompt states per-task cadence, context-budget check/handover, Feedback routing, single-active queue with block/unblock, tool grants, task-size independence cut, intake split, S/M/L/XL sizing and spin-out rule, markdown-only scratch write.",
+  "body": "The navigator prompt states per-task cadence, context check/handover, Feedback routing, single-active queue with block/unblock, defect filing into now/next without duplicates, tool grants, task-size cut, intake split, scratch-only writes.",
   "properties": {},
   "out": [
     {
@@ -58,6 +58,21 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.install.tests.unit.navigator_template_grants_every_suite_tool_its_instructions_invoke",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.e2e_navigator_prompt_states_the_staged_flow_invariants",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.install.tests.unit.query_dialect_prose_is_pinned_in_the_navigator_and_the_query_tool",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.graph_first_rule_stated_in_navigator_prompt_and_guide",
       "properties": {}
     }
   ],

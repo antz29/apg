@@ -292,7 +292,7 @@ Patch only.
         // template's cap and forces a deliberate re-pin rather than silently
         // eating the slack; the corpus cap is the exact sum of the sixteen caps.
         const CAPS: [(&str, usize); 16] = [
-            ("codebase-navigator.md", 577),
+            ("codebase-navigator.md", 610),
             ("requirements-writer.md", 163),
             ("domain-writer.md", 179),
             ("solution-writer.md", 187),
@@ -309,7 +309,7 @@ Patch only.
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 3_110;
+        const CORPUS_CAP: usize = 3_143;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -770,7 +770,10 @@ Patch only.
     /// inclusive 1-based slices, and a non-positional `ORDER BY`. The navigator
     /// must not restore the stale "no joins, subqueries, or `CALL`" line. Each
     /// needle stays on one wrapped line, so a reflow — and the two files'
-    /// different wrap widths — cannot fail the pin.
+    /// different wrap widths — cannot fail the pin. The navigator's defect-filing
+    /// section is pinned to the existing backlog tool surface: its two
+    /// `apg_backlog_add`/`apg_backlog_update` grants, the active item's
+    /// `--depends-on` dependency and the no-new-tool boundary.
     #[test]
     fn query_dialect_prose_is_pinned_in_the_navigator_and_the_query_tool() {
         fn shipped<'a>(corpus: &'a [(&'static str, &'static str)], name: &str) -> &'a str {
@@ -811,6 +814,19 @@ Patch only.
             assert!(
                 query_tool.contains(needle),
                 "the `apg_query` description must carry the pinned dialect prose {needle:?}"
+            );
+        }
+        // The defect-filing duty uses only the existing backlog grants: no new
+        // tool, queue verb, validator or dispatcher.
+        const DEFECT: [&str; 3] = [
+            "`apg_backlog_add` and `apg_backlog_update` grants",
+            "`apg_backlog_update <project> --depends-on <defect-id>`",
+            "no new tool, queue verb, validator or dispatcher",
+        ];
+        for needle in DEFECT {
+            assert!(
+                navigator.contains(needle),
+                "the navigator prompt must carry the defect-filing tool-surface prose {needle:?}"
             );
         }
         // The retired wording: joins via shared variables, `EXISTS`/`COUNT`
@@ -1112,7 +1128,9 @@ Patch only.
     /// `apg_plan_start`/`apg_plan_done` status assertions are excluded. The D18
     /// case (`apg_context`, named in the body and granted in the frontmatter)
     /// and the eleven `apg_backlog*` tools are asserted present on both sides so
-    /// the pin cannot pass vacuously.
+    /// the pin cannot pass vacuously. The defect-filing section is pinned to the
+    /// existing `apg_backlog_add`/`apg_backlog_update` grants alone, so it names
+    /// no new tool, queue verb, validator or dispatcher.
     #[test]
     fn navigator_template_grants_every_suite_tool_its_instructions_invoke() {
         const NAME: &str = "codebase-navigator.md";
@@ -1234,6 +1252,37 @@ Patch only.
                 "{NAME}: the body names `{tool}`, but the frontmatter does not grant it"
             );
         }
+
+        // The defect-filing duty uses only the existing `apg_backlog_add`/
+        // `apg_backlog_update` grants: no new tool, queue verb, validator or
+        // dispatcher.
+        let defect_at = body
+            .iter()
+            .position(|line| line.starts_with("### Defect filing"))
+            .unwrap_or_else(|| panic!("{NAME}: the body declares no Defect filing section"));
+        let defect_section: Vec<&str> = body[defect_at + 1..]
+            .iter()
+            .copied()
+            .take_while(|line| !line.starts_with("### ") && !line.starts_with("## "))
+            .collect();
+        let mut defect_tools: Vec<&str> = defect_section
+            .iter()
+            .flat_map(|line| line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
+            .filter(|token| token.starts_with("apg_"))
+            .collect();
+        defect_tools.sort_unstable();
+        defect_tools.dedup();
+        assert_eq!(
+            defect_tools,
+            vec!["apg_backlog_add", "apg_backlog_update"],
+            "{NAME}: the defect-filing section must use only the existing apg_backlog_add/apg_backlog_update grants"
+        );
+        assert!(
+            defect_section
+                .join("\n")
+                .contains("no new tool, queue verb, validator or dispatcher"),
+            "{NAME}: the defect-filing section must state it introduces no new tool, queue verb, validator or dispatcher"
+        );
     }
 
     /// The apg-repository-specific markers the genericity rewrite stripped from

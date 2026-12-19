@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "navigator-intake-split-proposal",
-  "body": "Before adding any backlog item, the navigator proposes the independent-slice split as a table of ids, one-line scope and S/M/L/XL size ordered by rank, states what it folds together and why, and waits for the user's decision.",
+  "body": "Before adding any new-work backlog item, the navigator proposes the independent-slice split as a table of ids, one-line scope and S/M/L/XL size ordered by rank, states what it folds together and why, and waits for the user's decision.",
   "properties": {
     "feature": "task-size-and-decomposition"
   },

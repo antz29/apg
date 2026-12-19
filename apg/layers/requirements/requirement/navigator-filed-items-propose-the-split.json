@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "navigator-filed-items-propose-the-split",
-  "body": "An item the navigator files on its own initiative, such as a defect found mid-change, is proposed as a split in the report and filed with the user's agreement.",
+  "body": "An item of new work the navigator proposes on its own initiative is proposed as a split in the report and filed with the user's agreement, while a defect it finds is filed under the defect-filing duty.",
   "properties": {
     "feature": "task-size-and-decomposition"
   },

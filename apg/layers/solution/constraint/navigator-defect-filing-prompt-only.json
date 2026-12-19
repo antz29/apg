@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "navigator-defect-filing-prompt-only",
+  "body": "The navigator's defect-filing capability lives in the prompt template alone, over the existing backlog suite tools and `depends-on`, and introduces no new queue verb, tool, validator or dispatcher.",
+  "properties": {},
+  "out": [],
+  "in": []
+}
