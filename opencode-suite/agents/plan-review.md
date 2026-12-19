@@ -264,6 +264,12 @@ pair is structural — the linter reports it, the write refuses
   phase running into the dozens or hundreds is a decomposition finding (too coarse a
   deliverable, or one-task-per-file busywork) — attach to the phase and name the split, never a
   count-only finding.
+- **Shared-file overlap (advisory)** — compare each phase's touched-file set (the files
+  its tasks' operation edges name) against every other phase's set; heavy cross-phase
+  overlap on shared files implies avoidable re-review churn — a later commit re-stales the
+  earlier phase's `review:plan-phase-<n>` stamp and the feedback resolved against it — so
+  flag it as an observation naming the shared files, never a blocker where the phase split
+  is driven by other constraints.
 - **Operation edges** — checked against the task's title: `creates` names a **declared planned
   node** (never auto-created); `modifies` names existing branch-graph code, or a planned node
   licensed by a `creates` of the same FQN in an earlier plan phase; `deletes` names existing

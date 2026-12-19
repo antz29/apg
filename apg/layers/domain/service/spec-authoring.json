@@ -129,6 +129,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.domain-writer-adds-driven-by-edges-without-restamp",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-shared-file-touch-guidance",
+      "properties": {}
     }
   ],
   "in": [

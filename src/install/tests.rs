@@ -297,19 +297,19 @@ Patch only.
             ("domain-writer.md", 179),
             ("solution-writer.md", 187),
             ("constraints-writer.md", 166),
-            ("plan-writer.md", 189),
+            ("plan-writer.md", 197),
             ("requirements-reviewer.md", 110),
             ("domain-reviewer.md", 117),
             ("solution-reviewer.md", 121),
             ("constraints-reviewer.md", 129),
-            ("plan-review.md", 148),
+            ("plan-review.md", 154),
             ("implementation-phase-reviewer.md", 272),
             ("agent-builder.md", 485),
             ("migration-agent.md", 100),
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 3_056;
+        const CORPUS_CAP: usize = 3_070;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).

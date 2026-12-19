@@ -124,6 +124,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.phase-pre-start-review",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.plan-review-shared-file-overlap",
+      "properties": {}
     }
   ],
   "in": [

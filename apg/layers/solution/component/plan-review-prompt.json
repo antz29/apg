@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "plan-review-prompt",
-  "body": "The plan-review prompt carries a coverage pass over the verify refusal, a semantic per-node plan pass against the change-set delta, a phase-scale decomposition check, phase pre-start revalidation, and research-escalation stop-and-report.",
+  "body": "The plan-review prompt carries verify-refusal coverage, per-node and phase-scale passes, pre-start revalidation, research-escalation stop-and-report, and non-blocking cross-phase touched-file overlap advisory naming avoidable re-review churn.",
   "properties": {},
   "out": [
     {

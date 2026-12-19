@@ -49,6 +49,11 @@
       "kind": "requires",
       "target": "requirements.requirement.plan-authoring-requires-the-spec-review",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-shared-file-touch-guidance",
+      "properties": {}
     }
   ],
   "in": []

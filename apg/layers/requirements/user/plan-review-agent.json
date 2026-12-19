@@ -79,6 +79,11 @@
       "kind": "requires",
       "target": "requirements.requirement.phase-pre-start-stamp-preconditions",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-review-shared-file-overlap",
+      "properties": {}
     }
   ],
   "in": []

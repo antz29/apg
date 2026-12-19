@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "spec-principles-prompts",
-  "body": "Spec and plan writer and reviewer prompts carry R1 through R5 and the research-escalation stop-and-report rule, each inside its body-line cap with the shared permissions section; the plan writer prompt adds a phase's rough fifteen-task scale.",
+  "body": "Spec and plan writer and reviewer prompts carry R1 through R5 and research-escalation stop-and-report; the plan writer prompt states phase-stamp sha coupling to touched files and concentrates same-file work into one or adjacent phases.",
   "properties": {},
   "out": [
     {

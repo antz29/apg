@@ -249,6 +249,14 @@ work (the implementer, or the test agent the repo defines). **A create targets o
 node**; a **rename/move carries the source plus the destination**; a target-less activity
 carries an **empty** edge set. Every task is workable by its assigned Agent: the human's
 decision point is plan end, never a phase task.
+### Shared-file touches
+A phase's `review:plan-phase-<n>` stamp content sha folds the phase definition and every repository
+file its tasks touch through their operation edges; a plan-family feedback target's content sha is
+that phase's stamp sha. A later commit that changes a file a phase's tasks touch therefore moves
+that phase's sha, staling its stamp and any feedback resolved against it. When practical, concentrate
+tasks that touch the same file into one phase or adjacent phases rather than scattering small
+touches across many; when a phase's task set touches a file a non-adjacent phase also touches, note
+the cross-phase re-review cost.
 ### Planning flow
 The navigator runs the fixed nine-stage order — spec write (1), spec review (2), plan skeleton (3),
 skeleton review (4), per-phase tasks (5), per-phase review (6), holistic review (7), implement (8),
