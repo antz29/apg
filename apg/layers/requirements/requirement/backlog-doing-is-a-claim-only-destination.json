@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-doing-is-a-claim-only-destination",
-  "body": "An item enters `doing` only through `apg project start`'s claim: `add --state doing`, `move … doing`, `update --state doing`, and a `promote` crossing into `doing` each refuse and name `apg project start <id>`.",
+  "body": "An item enters `doing` as `active` only through `apg project start`'s claim: `add --state doing`, `move … doing`, `update --state doing`, and a `promote` crossing into `doing` each refuse and name `apg project start <id>`.",
   "properties": {
     "feature": "backlog-board"
   },

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-cli-exposes-the-queue-verbs",
-  "body": "`apg backlog` exposes `add`, `move`, `update`, `rm`, `list`, `board`, `promote`, `complete`, `sync`, `rebuild` and `lint` over the queue, `update` editing an existing item's body and metadata.",
+  "body": "`apg backlog` exposes `add`, `move`, `update`, `rm`, `list`, `board`, `promote`, `complete`, `block`, `unblock`, `sync`, `rebuild` and `lint` over the queue, `update` editing an existing item's body and metadata.",
   "properties": {
     "feature": "backlog-board"
   },

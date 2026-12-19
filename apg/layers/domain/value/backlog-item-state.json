@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "backlog-item-state",
+  "body": "The state of a backlog item — `later`, `next`, `now`, `doing`, or `done` — one ordinal position across the five states, with `doing` carrying a sub-state and `done` terminal.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.backlog-item",
+      "properties": {}
+    }
+  ]
+}

@@ -73,6 +73,8 @@ import apgBacklogUpdate from "../tools/apg_backlog_update.ts"
 import apgBacklogRm from "../tools/apg_backlog_rm.ts"
 import apgBacklogPromote from "../tools/apg_backlog_promote.ts"
 import apgBacklogComplete from "../tools/apg_backlog_complete.ts"
+import apgBacklogBlock from "../tools/apg_backlog_block.ts"
+import apgBacklogUnblock from "../tools/apg_backlog_unblock.ts"
 
 test("lit single-quotes and escapes \\ ' \" and newlines", () => {
   expect(lit("plain")).toBe("'plain'")
@@ -898,6 +900,8 @@ const SUITE_TOOLS: Record<string, RegisteredPlugin> = {
   apg_backlog_rm: apgBacklogRm,
   apg_backlog_promote: apgBacklogPromote,
   apg_backlog_complete: apgBacklogComplete,
+  apg_backlog_block: apgBacklogBlock,
+  apg_backlog_unblock: apgBacklogUnblock,
 }
 
 // The whole registered roster — the code-graph reads, the durable mutations,
@@ -905,7 +909,7 @@ const SUITE_TOOLS: Record<string, RegisteredPlugin> = {
 // REQUIRED registered `project` name, resolves it to that project's worktree,
 // and exposes no `directory` input at all.
 test("every registered suite tool declares a required project and no directory selector", async () => {
-  expect(Object.keys(SUITE_TOOLS)).toHaveLength(44)
+  expect(Object.keys(SUITE_TOOLS)).toHaveLength(46)
   for (const [name, plugin] of Object.entries(SUITE_TOOLS)) {
     const tool = await registeredTool(plugin)
     expect(tool.name).toBe(name)

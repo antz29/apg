@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-non-merging-kind-completes-dropped",
+  "body": "`apg backlog complete --dropped` completes an item of a `merge: false` kind as `done` with reason `dropped`; `apg backlog complete --merged` refuses it naming the non-merging kind and the `--dropped` path, and `apg project merge` refuses it.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ]
+}

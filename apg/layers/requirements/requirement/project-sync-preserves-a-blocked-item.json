@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "project-sync-preserves-a-blocked-item",
+  "body": "`apg project sync` on a project whose linked item is `doing.blocked` leaves the item `doing.blocked` and changes no queue state.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.project-integration",
+      "properties": {}
+    }
+  ]
+}

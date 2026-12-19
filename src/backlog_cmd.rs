@@ -13,9 +13,10 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::artifacts::parse_args;
 use crate::backlog::{
-    BacklogIndex, BacklogItem, BacklogReason, BacklogState, LintFinding, complete, dependents_of,
-    index_path, lint_from_disk, load_dir, move_item, open_fresh, ordered, parse_depends_on,
-    promote, sparse_rank_between, types, unfinished_depends_on, validate_depends_on,
+    BacklogIndex, BacklogItem, BacklogReason, BacklogState, BlockedReason, DoingStatus,
+    LintFinding, complete, dependents_of, index_path, legacy_doing_ids, lint_from_disk, load_dir,
+    move_item, open_fresh, ordered, parse_depends_on, promote, sparse_rank_between, types,
+    unfinished_depends_on, validate_depends_on,
 };
 
 /// The five queue states in board order: the local decoding set for the wire
@@ -32,7 +33,7 @@ const STATES: [BacklogState; 5] = [
 pub fn cmd_backlog(args: &[String]) -> Result<()> {
     let Some(sub) = args.first().map(String::as_str) else {
         bail!(
-            "usage: apg backlog <add|move|rm|update|list|board|promote|complete|sync|rebuild|lint> …"
+            "usage: apg backlog <add|move|rm|update|list|board|promote|complete|block|unblock|sync|rebuild|lint> …"
         );
     };
     let rest = &args[1..];
@@ -45,6 +46,8 @@ pub fn cmd_backlog(args: &[String]) -> Result<()> {
         "board" => backlog_board(rest),
         "promote" => backlog_promote(rest),
         "complete" => backlog_complete(rest),
+        "block" => backlog_block(rest),
+        "unblock" => backlog_unblock(rest),
         "sync" => backlog_sync(rest),
         "rebuild" => backlog_rebuild(rest),
         "lint" => backlog_lint(rest),
@@ -217,10 +220,10 @@ fn backlog_add(args: &[String]) -> Result<()> {
         state,
         rank,
         body,
-        bucket: None,
         reason: None,
         depends_on,
         kind: Some(kind),
+        ..Default::default()
     };
     write_item(&queue.dir, &item)?;
     refresh_index(&queue)?;
@@ -458,18 +461,42 @@ pub fn done_reason_label(reason: Option<BacklogReason>) -> &'static str {
     reason.map_or("", BacklogReason::as_str)
 }
 
+/// The sub-state label for a `doing` item: `active` for `doing.active`;
+/// `blocked by <ids>` naming each unfinished dependency in the item's own
+/// `depends_on` order; `blocked (resolved, awaiting the slot)` for a
+/// dependency-blocked item whose dependencies are all `done`;
+/// `blocked (<reason>)` for an explicit reason; and `blocked` for a
+/// `doing.blocked` item carrying no blocked record.
+pub fn doing_substate_label(item: &BacklogItem, all: &[BacklogItem]) -> String {
+    if item.effective_doing_status() != DoingStatus::Blocked {
+        return DoingStatus::Active.as_str().to_string();
+    }
+    match &item.blocked_reason {
+        Some(BlockedReason::Explicit(text)) => format!("blocked ({text})"),
+        Some(BlockedReason::Dependency) => {
+            let unfinished = unfinished_depends_on(item, all);
+            if unfinished.is_empty() {
+                "blocked (resolved, awaiting the slot)".to_string()
+            } else {
+                format!("blocked by {}", unfinished.join(", "))
+            }
+        }
+        None => "blocked".to_string(),
+    }
+}
+
 /// `apg backlog list` — serve the queue through the derived index (rebuilding
 /// it first when the item files moved on). One tab-separated row per item, in
 /// queue order, under the six-column header `id`, `kind`, `state`, `blocked`,
 /// `reason`, `body`: `kind` is the item's type stem (empty on a legacy item
-/// with no kind) and `blocked` is `blocked` when any dependency is unfinished,
-/// empty otherwise. A `done` item renders compactly by default: its completion
-/// reason (`merged`/`dropped`, empty for a reason-less legacy item) in
-/// `reason`, an empty body cell, and no `blocked by <ids>` text. `--full`
-/// renders the full item instead — the body's newlines escaped and `reason`
-/// reading `blocked by <ids>` naming each unfinished dependency in the item's
-/// own `depends_on` order. Non-`done` rows are unchanged: the body escaped and
-/// `reason` empty unless the item is blocked.
+/// with no kind). A `doing` item renders its sub-state label in `blocked` and
+/// leaves `reason` empty. An unstarted (`later`/`next`/`now`) item renders no
+/// `blocked` marker, even with unfinished dependencies. A `done` item renders
+/// compactly by default: its completion reason (`merged`/`dropped`, empty for
+/// a reason-less legacy item) in `reason`, an empty body cell, and no
+/// `blocked by <ids>` text. `--full` renders the full item instead — the
+/// body's newlines escaped and `reason` reading `blocked by <ids>` naming each
+/// unfinished dependency in the item's own `depends_on` order.
 fn backlog_list(args: &[String]) -> Result<()> {
     let full = parse_read_flags(args)?;
     let queue = Queue::resolve()?;
@@ -477,18 +504,33 @@ fn backlog_list(args: &[String]) -> Result<()> {
     let items = index.list()?;
     println!("id\tkind\tstate\tblocked\treason\tbody");
     for item in &items {
-        let unfinished = unfinished_depends_on(item, &items);
-        let blocked = if unfinished.is_empty() { "" } else { "blocked" };
-        let compact_done = item.state == BacklogState::Done && !full;
-        let (reason, body) = if compact_done {
-            (done_reason_label(item.reason).to_string(), String::new())
-        } else {
-            let reason = if unfinished.is_empty() {
-                String::new()
-            } else {
-                format!("blocked by {}", unfinished.join(", "))
-            };
-            (reason, escape(&item.body))
+        let (blocked, reason, body) = match item.state {
+            BacklogState::Doing => (
+                doing_substate_label(item, &items),
+                String::new(),
+                escape(&item.body),
+            ),
+            BacklogState::Done => {
+                let unfinished = unfinished_depends_on(item, &items);
+                let blocked = if unfinished.is_empty() { "" } else { "blocked" };
+                if !full {
+                    (
+                        blocked.to_string(),
+                        done_reason_label(item.reason).to_string(),
+                        String::new(),
+                    )
+                } else {
+                    let reason = if unfinished.is_empty() {
+                        String::new()
+                    } else {
+                        format!("blocked by {}", unfinished.join(", "))
+                    };
+                    (blocked.to_string(), reason, escape(&item.body))
+                }
+            }
+            BacklogState::Later | BacklogState::Next | BacklogState::Now => {
+                (String::new(), String::new(), escape(&item.body))
+            }
         };
         println!(
             "{}\t{}\t{}\t{}\t{}\t{}",
@@ -509,9 +551,12 @@ fn backlog_list(args: &[String]) -> Result<()> {
 /// `done` item renders compactly by default: its completion reason
 /// (`merged`/`dropped`, empty for a reason-less legacy item) in place of the
 /// body. `--full` renders the full item instead, with the body's newlines
-/// escaped. Non-`done` rows are unchanged. A blocked row keeps its shape and
-/// appends one `blocked by <ids>` cell naming each unfinished dependency in
-/// the item's own `depends_on` order.
+/// escaped. A `doing` row appends one trailing `doing_substate_label` cell
+/// (the label appears once, never beside a legacy `blocked by <ids>` suffix).
+/// A `done` row keeps its legacy trailing `blocked by <ids>` cell naming each
+/// unfinished dependency in the item's own `depends_on` order. An unstarted
+/// (`later`/`next`/`now`) row renders no `blocked` marker, even with
+/// unfinished dependencies.
 fn backlog_board(args: &[String]) -> Result<()> {
     let full = parse_read_flags(args)?;
     let queue = Queue::resolve()?;
@@ -520,11 +565,17 @@ fn backlog_board(args: &[String]) -> Result<()> {
     for (state, bucket) in index.board()? {
         println!("{}", state.as_str());
         for item in bucket {
-            let unfinished = unfinished_depends_on(&item, &items);
-            let suffix = if unfinished.is_empty() {
-                String::new()
-            } else {
-                format!("\tblocked by {}", unfinished.join(", "))
+            let suffix = match item.state {
+                BacklogState::Doing => format!("\t{}", doing_substate_label(&item, &items)),
+                BacklogState::Done => {
+                    let unfinished = unfinished_depends_on(&item, &items);
+                    if unfinished.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\tblocked by {}", unfinished.join(", "))
+                    }
+                }
+                BacklogState::Later | BacklogState::Next | BacklogState::Now => String::new(),
             };
             let cell = if item.state == BacklogState::Done && !full {
                 done_reason_label(item.reason).to_string()
@@ -578,6 +629,9 @@ fn backlog_promote(args: &[String]) -> Result<()> {
 /// `--dropped` records `reason: dropped`. A bare, both-flag, or unknown
 /// completion refuses before any file is written, so a reason-less terminal
 /// item is reachable only by a hand-edited queue (which the lint flags).
+/// `--merged` refuses an item whose loaded `apg/types/<kind>.md` definition is
+/// `merge: false`, naming the kind and the `--dropped` path; an absent kind or
+/// one with no loaded definition keeps its `--merged` result.
 fn backlog_complete(args: &[String]) -> Result<()> {
     let p = parse_args(args);
     let Some(id) = p.positional.first() else {
@@ -593,11 +647,141 @@ fn backlog_complete(args: &[String]) -> Result<()> {
     validate_id(id)?;
     let queue = Queue::resolve()?;
     let item = load_item(&queue.dir, id)?;
+    if reason == BacklogReason::Merged
+        && let Some(kind) = item.kind.as_deref()
+        && types::load_type(queue.checkout_root(), kind).is_ok_and(|definition| !definition.merge)
+    {
+        bail!(
+            "refused: backlog item `{id}` is kind `{kind}`, whose definition (`apg/types/{kind}.md`) is `merge: false` — complete it with `apg backlog complete {id} --dropped` instead of `--merged`."
+        );
+    }
     let done = complete(&item, Some(reason));
     write_item(&queue.dir, &done)?;
     refresh_index(&queue)?;
     println!("Completed backlog item `{id}`");
     Ok(())
+}
+
+/// `apg backlog block <id> [--reason <text>]` — mark a `doing` item
+/// `doing.blocked`, keeping its `doing` state, claim, stored bucket and
+/// worktree untouched. An explicit `--reason <text>` records that text;
+/// without one the item must have an unfinished `depends-on` and records the
+/// dependency-blocked marker. Refuses an item not in `doing` and a `doing`
+/// item with neither a `--reason` nor an unfinished dependency. The read,
+/// check and write run inside [`crate::project_cmd::backlog::with_doing_slot`]
+/// — the shared doing-slot critical section.
+fn backlog_block(args: &[String]) -> Result<()> {
+    let p = parse_args(args);
+    let Some(id) = p.positional.first() else {
+        bail!("usage: apg backlog block <id> [--reason <text>]");
+    };
+    validate_id(id)?;
+    let queue = Queue::resolve()?;
+    crate::project_cmd::backlog::with_doing_slot(&queue.apg_root, || {
+        let item = load_item(&queue.dir, id)?;
+        if item.state != BacklogState::Doing {
+            bail!(
+                "refused: backlog item `{id}` is {}, not `doing` — only a `doing` item can be blocked",
+                item.state.as_str()
+            );
+        }
+        let reason = match p.get("reason") {
+            Some(text) if !text.is_empty() && !text.contains('\n') => Some(text),
+            _ => None,
+        };
+        if p.has("reason") && reason.is_none() {
+            bail!("--reason requires a non-empty single-line text");
+        }
+        let blocked_reason = match reason {
+            Some(text) => BlockedReason::Explicit(text),
+            None => {
+                let items = load_dir(&queue.dir)?;
+                if unfinished_depends_on(&item, &items).is_empty() {
+                    bail!(
+                        "refused: backlog item `{id}` has no unfinished `depends-on` and no `--reason <text>` — pass --reason <text> to block it explicitly"
+                    );
+                }
+                BlockedReason::Dependency
+            }
+        };
+        let blocked = BacklogItem {
+            substate: Some(DoingStatus::Blocked),
+            blocked_reason: Some(blocked_reason),
+            ..item
+        };
+        write_item(&queue.dir, &blocked)?;
+        refresh_index(&queue)?;
+        println!("Blocked backlog item `{id}`");
+        Ok(())
+    })
+}
+
+/// `apg backlog unblock <id>` — refuse first when the queue has two or more
+/// legacy sub-state-less `doing` items (naming each id and the fix), then
+/// return a `doing.blocked` item to `doing.active` only when no other item is
+/// `doing.active` and every `depends-on` item is `done`, refusing otherwise
+/// and naming the active blocker (with its owning session and worktree) or
+/// the unfinished dependency ids. It changes only the
+/// sub-state inside `doing`: the item's state, claim, stored bucket and worktree
+/// stay untouched, and on success it records `substate: active` and clears the
+/// blocked record. The read, check and write run inside
+/// [`crate::project_cmd::backlog::with_doing_slot`] — the shared doing-slot
+/// critical section — and the active-slot guard is
+/// [`crate::project_cmd::backlog::refuse_other_active`].
+fn backlog_unblock(args: &[String]) -> Result<()> {
+    let p = parse_args(args);
+    let Some(id) = p.positional.first() else {
+        bail!("usage: apg backlog unblock <id>");
+    };
+    validate_id(id)?;
+    let queue = Queue::resolve()?;
+    crate::project_cmd::backlog::with_doing_slot(&queue.apg_root, || {
+        // Legacy two-doing queue: two or more sub-state-less `doing` items each
+        // read as `doing.active`, so this refuses before any target or slot
+        // check and names every legacy id and the fix.
+        let items = load_dir(&queue.dir)?;
+        let legacy = legacy_doing_ids(&items);
+        if legacy.len() >= 2 {
+            let named: Vec<String> = legacy
+                .iter()
+                .map(|id| format!("`{id}` (`apg/backlog/{id}.md`)"))
+                .collect();
+            bail!(
+                "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or release the extra project with `apg project delete <id>`, then re-run `apg backlog unblock {id}`.",
+                named.join(", ")
+            );
+        }
+        let item = load_item(&queue.dir, id)?;
+        if item.state != BacklogState::Doing
+            || item.effective_doing_status() != DoingStatus::Blocked
+        {
+            bail!(
+                "refused: backlog item `{id}` is {}, not `doing.blocked` — only a `doing.blocked` item can be unblocked",
+                if item.state == BacklogState::Doing {
+                    "doing.active"
+                } else {
+                    item.state.as_str()
+                }
+            );
+        }
+        crate::project_cmd::backlog::refuse_other_active(&queue.apg_root, id)?;
+        let unfinished = unfinished_depends_on(&item, &items);
+        if !unfinished.is_empty() {
+            bail!(
+                "refused: backlog item `{id}` has unfinished dependencies: {}",
+                unfinished.join(", ")
+            );
+        }
+        let unblocked = BacklogItem {
+            substate: Some(DoingStatus::Active),
+            blocked_reason: None,
+            ..item
+        };
+        write_item(&queue.dir, &unblocked)?;
+        refresh_index(&queue)?;
+        println!("Unblocked backlog item `{id}`");
+        Ok(())
+    })
 }
 
 /// `apg backlog sync` — bring the derived index in line with the item files,
@@ -678,6 +862,17 @@ fn describe(finding: &LintFinding) -> String {
         }
         LintFinding::NotDoneWithReason { item_id } => {
             format!("`{item_id}` is not done but records a completion reason")
+        }
+        LintFinding::MultipleActiveDoing { item_id } => {
+            format!("`{item_id}` is doing.active while another item is doing.active")
+        }
+        LintFinding::BlockedWithoutReason { item_id } => {
+            format!(
+                "`{item_id}` is doing.blocked with neither a recorded reason nor a dependency-blocked marker"
+            )
+        }
+        LintFinding::LegacyDoingWithoutSubstate { item_id } => {
+            format!("`{item_id}` is doing with no recorded sub-state in a legacy two-doing queue")
         }
     }
 }

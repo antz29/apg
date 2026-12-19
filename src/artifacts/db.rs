@@ -98,14 +98,15 @@ impl Drop for SpecLockGuard {
 pub fn acquire_spec_lock(apg_root: &Path) -> anyhow::Result<SpecLockGuard> {
     let holder = SPEC_LOCK.get_or_init(|| Mutex::new(SpecLockState::default()));
     let mut state = holder.lock().unwrap_or_else(|e| e.into_inner());
-    let lock_path = apg_root.join(".trans").join("specs.lock");
+    let dir = apg_root.join(".trans");
+    std::fs::create_dir_all(&dir)?;
+    // Canonicalize the parent so two spellings of the same lock file share one
+    // `held` entry (and one fd) instead of deadlocking on a second `flock`.
+    let lock_path = std::fs::canonicalize(&dir)?.join("specs.lock");
     if let Some((_, depth)) = state.held.get_mut(&lock_path) {
         // Reentrant: share the existing fd, just add a nesting level.
         *depth += 1;
         return Ok(SpecLockGuard { lock_path });
-    }
-    if let Some(parent) = lock_path.parent() {
-        std::fs::create_dir_all(parent)?;
     }
     let f = File::create(&lock_path)?;
     #[cfg(unix)]

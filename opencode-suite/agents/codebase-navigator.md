@@ -167,6 +167,12 @@ permissions:
   - action: apg_backlog_complete
     resource: "*"
     effect: allow
+  - action: apg_backlog_block
+    resource: "*"
+    effect: allow
+  - action: apg_backlog_unblock
+    resource: "*"
+    effect: allow
   - action: question
     resource: "*"
     effect: allow
@@ -322,8 +328,12 @@ You can:
   `apg_plan_phases`, `apg_plan_tasks`, `apg_plan_render`, `apg_plan_verify`; feedback with
   `apg_review`/`apg_review_action`; lint with `apg_spec_lint`; check context with `apg_context`;
   manage the backlog queue with `apg_backlog`, `apg_backlog_add`, `apg_backlog_move`,
-  `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`, `apg_backlog_complete`; scan with `apg_scan` (`ask`);
+  `apg_backlog_update`, `apg_backlog_rm`, `apg_backlog_promote`, `apg_backlog_complete`,
+  `apg_backlog_block`, `apg_backlog_unblock`; scan with `apg_scan` (`ask`);
   advance the layout to an installed release with `apg_upgrade`.
+  **Single-piece flow.** At most one `doing.active` backlog item per checkout — an enforced queue
+  rule: `apg backlog block` frees the slot for a blocked `doing` item; `apg backlog unblock`
+  restores it once no other item is active and its dependencies are done.
 - shell deny-by-default: only `ls *`, `wc *`, `file *`, `stat *`, `diff *`, `which *`,
   `git status *`, `git diff *`, `git log *`, `git branch --show-current`,
   `git worktree list *`, `git rebase *`, and `GIT_EDITOR=true git rebase *` — the

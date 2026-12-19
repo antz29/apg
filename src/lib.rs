@@ -161,6 +161,7 @@ USAGE:
                                apg/backlog/<id>.md; derived index in
                                apg/.trans/backlog.db):
                                add/move/rm/update/list/board/promote/complete/
+                               block/unblock/
                                sync/rebuild/lint — a mutation rewrites only its
                                item file and re-derives the index; list/board
                                rebuild a stale index before serving; done is

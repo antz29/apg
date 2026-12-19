@@ -52,6 +52,11 @@
       "kind": "is-role",
       "source": "solution.component.backlog-lint",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.backlog-doing-slot",
+      "properties": {}
     }
   ]
 }

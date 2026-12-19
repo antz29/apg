@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "codebase-navigator-prompt",
-  "body": "The prompt states the per-task cadence and git-granted quick-verify commands, context-budget check and handover, Feedback ownership, the migration-agent's one-commit contract, research triage and re-dispatch, and markdown-only scratch write.",
+  "body": "The prompt states the per-task cadence and quick-verify commands, context-budget check and handover, Feedback ownership, research triage, the single-active queue rule with block and unblock, its tool grants, and markdown-only scratch write.",
   "properties": {},
   "out": [
     {
@@ -53,6 +53,11 @@
     {
       "kind": "realises",
       "target": "domain.service.context-budget-guard",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.install.tests.unit.navigator_template_grants_every_suite_tool_its_instructions_invoke",
       "properties": {}
     }
   ],

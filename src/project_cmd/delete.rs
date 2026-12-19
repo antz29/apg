@@ -155,33 +155,40 @@ pub fn project_delete_at_with(
         print!("{}", serialise_log(&store.events()?));
     }
 
-    // The branch may be unmerged — delete is the explicit abandon path and
-    // discarding the branch's commits is its purpose (delete-subcommand AC-c).
-    // Release the item linked to the project first: it returns to its stored
-    // pre-claim bucket with the project link cleared, so a deleted project
-    // leaves no item `doing`. Durable mode commits the item on the default
-    // branch; local mode writes the gitignored item with no commit. No linked
-    // item is a no-op, and a release failure refuses the delete rather than
-    // orphaning the item.
-    super::backlog::release(main_apg_root, name)?;
-    // Worktree first, then the branch: libgit2 refuses to delete a branch
-    // that is still a linked worktree's HEAD. delete_branch hard-refuses the
-    // default branch again (the safety law's last line of defense).
-    git::remove_worktree(&identity.main_root, name)?;
-    git::delete_branch(&identity.main_root, name)?;
-    // The project is gone, so its registry row goes too — after the worktree
-    // and branch were removed, never before. Best-effort by design: the delete
-    // has completed, so a failure on this disposable index must not turn a
-    // completed delete red. An absent row is a no-op (`Registry::remove`);
-    // anything else gets one repair warning.
-    let registry_path = crate::registry::registry_path(&identity.main_root);
-    if let Err(err) =
-        crate::registry::Registry::open(&registry_path).and_then(|registry| registry.remove(name))
-    {
-        eprintln!(
-            "apg: warning: project `{name}` was deleted but its registry row could not be removed from {} ({err:#}); run `apg project reconstruct` to rebuild the registry from the worktree list.",
-            registry_path.display()
-        );
-    }
+    // The queue release and the registry-row removal run inside the main
+    // checkout's blocking doing-slot critical section — the same spec lock
+    // `apg project start`, `apg backlog block` and `apg backlog unblock` hold —
+    // so a concurrent transition waits here and reads a consistent queue.
+    super::backlog::with_doing_slot(main_apg_root, || {
+        // The branch may be unmerged — delete is the explicit abandon path and
+        // discarding the branch's commits is its purpose (delete-subcommand AC-c).
+        // Release the item linked to the project first: it returns to its stored
+        // pre-claim bucket with the project link cleared, so a deleted project
+        // leaves no item `doing`. Durable mode commits the item on the default
+        // branch; local mode writes the gitignored item with no commit. No linked
+        // item is a no-op, and a release failure refuses the delete rather than
+        // orphaning the item.
+        super::backlog::release(main_apg_root, name)?;
+        // Worktree first, then the branch: libgit2 refuses to delete a branch
+        // that is still a linked worktree's HEAD. delete_branch hard-refuses the
+        // default branch again (the safety law's last line of defense).
+        git::remove_worktree(&identity.main_root, name)?;
+        git::delete_branch(&identity.main_root, name)?;
+        // The project is gone, so its registry row goes too — after the worktree
+        // and branch were removed, never before. Best-effort by design: the delete
+        // has completed, so a failure on this disposable index must not turn a
+        // completed delete red. An absent row is a no-op (`Registry::remove`);
+        // anything else gets one repair warning.
+        let registry_path = crate::registry::registry_path(&identity.main_root);
+        if let Err(err) = crate::registry::Registry::open(&registry_path)
+            .and_then(|registry| registry.remove(name))
+        {
+            eprintln!(
+                "apg: warning: project `{name}` was deleted but its registry row could not be removed from {} ({err:#}); run `apg project reconstruct` to rebuild the registry from the worktree list.",
+                registry_path.display()
+            );
+        }
+        Ok(())
+    })?;
     Ok(())
 }

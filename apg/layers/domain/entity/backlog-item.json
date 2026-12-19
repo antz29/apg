@@ -1,0 +1,38 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "backlog-item",
+  "body": "One backlog work item: a markdown file at `apg/backlog/<id>.md` whose file stem is its id and project name, carrying its state, kind, rank, depends-on, doing sub-state and body.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-depends-on-set",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-kind",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-item-state",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-completion-reason",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    }
+  ]
+}

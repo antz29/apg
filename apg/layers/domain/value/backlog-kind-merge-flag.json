@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "backlog-kind-merge-flag",
+  "body": "The boolean `merge` front-matter of a backlog type definition, deciding whether an item of that kind may land through `apg project merge` or completes as `done` only with `--dropped`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.backlog-type-definition",
+      "properties": {}
+    }
+  ]
+}

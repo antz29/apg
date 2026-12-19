@@ -1,0 +1,9 @@
+{
+  "layer": "solution",
+  "type": "constraint",
+  "name": "backlog-slot-transitions-share-one-critical-section",
+  "body": "The `doing.active` count read and the queue or registry write of `apg project start`, `apg project delete`, `apg backlog block` and `apg backlog unblock` sit inside one critical section, so two slot transitions never both win.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

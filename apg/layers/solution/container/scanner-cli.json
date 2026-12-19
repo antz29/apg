@@ -441,6 +441,11 @@
       "kind": "contains",
       "target": "solution.component.release-migration-section",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.backlog-doing-slot",
+      "properties": {}
     }
   ],
   "in": [

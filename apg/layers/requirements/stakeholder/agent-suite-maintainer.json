@@ -249,6 +249,16 @@
       "kind": "requires",
       "target": "requirements.requirement.phase-completion-predicate-stated-across-surfaces",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-single-active-prose-stated",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-grant-pin-covers-backlog-tools",
+      "properties": {}
     }
   ],
   "in": []

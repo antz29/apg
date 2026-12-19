@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-cli",
-  "body": "The `apg backlog` commands over the item store: `add`/`update` take a validated `kind`; `list` and `board` print a `done` row compactly unless `--full` prints the full form, keep non-`done` rows and positional order, never the internal rank.",
+  "body": "The `apg backlog` commands over the item store: `add`/`update` take a valid `kind`, `block`/`unblock` set the doing sub-state, `list`/`board` render it and keep `done` rows compact, and `complete` refuses `--merged` for a non-merging kind.",
   "properties": {},
   "out": [
     {
@@ -53,6 +53,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.backlog_cmd.backlog_board",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "tests/backlog_e2e.rs",
       "properties": {}
     }
   ],

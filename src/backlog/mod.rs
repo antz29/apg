@@ -28,9 +28,10 @@ use redb::{Database, DatabaseError, ReadableDatabase, ReadableTable, TableDefini
 use crate::registry;
 
 /// The five queue states, in board order from coldest to terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BacklogState {
     /// Parked, not yet scheduled.
+    #[default]
     Later,
     /// Scheduled next.
     Next,
@@ -108,8 +109,67 @@ impl BacklogReason {
     }
 }
 
-/// One queue item, read from or written to `apg/backlog/<id>.md`.
+/// The sub-state of a `doing` item: actively being worked, or blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoingStatus {
+    /// Actively being worked: the one doing slot is held.
+    Active,
+    /// In `doing`, but blocked rather than actively worked.
+    Blocked,
+}
+
+impl DoingStatus {
+    /// The stable wire word written to and read from the item markdown.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DoingStatus::Active => "active",
+            DoingStatus::Blocked => "blocked",
+        }
+    }
+
+    /// Parses a wire word back into a doing sub-state, refusing an unknown one.
+    pub fn parse(word: &str) -> Result<DoingStatus> {
+        Ok(match word {
+            "active" => DoingStatus::Active,
+            "blocked" => DoingStatus::Blocked,
+            other => bail!("unknown backlog sub-state `{other}`"),
+        })
+    }
+}
+
+/// Why a `doing` item is blocked: a dependency-blocked marker or an explicit reason text.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockedReason {
+    /// Blocked on an unfinished `depends-on` item.
+    Dependency,
+    /// Blocked with an explicit reason text.
+    Explicit(String),
+}
+
+impl BlockedReason {
+    /// The wire encoding written to and read from the item markdown:
+    /// `dependency` or `reason <text>`.
+    pub fn render(&self) -> String {
+        match self {
+            BlockedReason::Dependency => "dependency".to_string(),
+            BlockedReason::Explicit(text) => format!("reason {text}"),
+        }
+    }
+
+    /// Parses a wire encoding back into a blocked reason, refusing any other value.
+    pub fn parse(value: &str) -> Result<BlockedReason> {
+        if value == "dependency" {
+            return Ok(BlockedReason::Dependency);
+        }
+        match value.strip_prefix("reason ") {
+            Some(text) if !text.is_empty() => Ok(BlockedReason::Explicit(text.to_string())),
+            _ => bail!("unknown backlog blocked reason `{value}`"),
+        }
+    }
+}
+
+/// One queue item, read from or written to `apg/backlog/<id>.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BacklogItem {
     /// The item identity: the file stem of the item file.
     pub id: String,
@@ -129,6 +189,10 @@ pub struct BacklogItem {
     /// The type definition stem (`apg/types/<kind>.md`) naming the item's kind.
     /// `None` for a legacy item with no `kind:` line.
     pub kind: Option<String>,
+    /// The `doing` sub-state when recorded; `None` reads as active.
+    pub substate: Option<DoingStatus>,
+    /// Why a `doing` item is blocked, when recorded.
+    pub blocked_reason: Option<BlockedReason>,
 }
 
 impl BacklogItem {
@@ -161,6 +225,8 @@ impl BacklogItem {
         let mut bucket = None;
         let mut reason = None;
         let mut kind = None;
+        let mut substate = None;
+        let mut blocked_reason = None;
         let mut depends_on = Vec::new();
         let mut body_started = false;
         let mut body_lines = Vec::new();
@@ -196,6 +262,8 @@ impl BacklogItem {
                 }
                 "reason" => reason = Some(BacklogReason::parse(value)?),
                 "kind" => kind = Some(value.to_string()),
+                "substate" => substate = Some(DoingStatus::parse(value)?),
+                "blocked" => blocked_reason = Some(BlockedReason::parse(value)?),
                 "bucket" => bucket = Some(BacklogState::parse(value)?),
                 "depends-on" => depends_on = parse_depends_on(path, value)?,
                 // A legacy `project:` line is tolerated and ignored: the item id
@@ -231,13 +299,22 @@ impl BacklogItem {
             reason,
             depends_on,
             kind,
+            substate,
+            blocked_reason,
         })
     }
 
+    /// The item's effective `doing` sub-state: an absent `substate` reads as
+    /// active.
+    pub fn effective_doing_status(&self) -> DoingStatus {
+        self.substate.unwrap_or(DoingStatus::Active)
+    }
+
     /// Renders the item to its canonical markdown: the metadata block (state,
-    /// rank, then `kind` when set, then bucket and reason only when set, then
-    /// `depends-on` only when the list is non-empty) fenced by two `---` lines,
-    /// the body verbatim, and one trailing newline.
+    /// rank, then `kind` when set, then `substate` and `blocked` only when
+    /// set, then bucket and reason only when set, then `depends-on` only when
+    /// the list is non-empty) fenced by two `---` lines, the body verbatim,
+    /// and one trailing newline.
     pub fn render(&self) -> String {
         let mut out = String::new();
         out.push_str("---\n");
@@ -248,6 +325,16 @@ impl BacklogItem {
         if let Some(kind) = &self.kind {
             out.push_str("kind: ");
             out.push_str(kind);
+            out.push('\n');
+        }
+        if let Some(substate) = self.substate {
+            out.push_str("substate: ");
+            out.push_str(substate.as_str());
+            out.push('\n');
+        }
+        if let Some(blocked) = &self.blocked_reason {
+            out.push_str("blocked: ");
+            out.push_str(&blocked.render());
             out.push('\n');
         }
         if let Some(bucket) = self.bucket {
@@ -294,6 +381,9 @@ pub fn parse_depends_on(path: &Path, value: &str) -> Result<Vec<String>> {
 /// Returns the ids from `item.depends_on` whose named item is not in state
 /// [`BacklogState::Done`], in the `depends_on` order and repeats included.
 ///
+/// The `done` check is reason-agnostic: a dependency is satisfied whatever its
+/// completion reason (`merged` or `dropped` alike).
+///
 /// An id naming no item in `all` counts as unfinished — a dangling dependency
 /// blocks the item — so only a dependency whose item is present and `done`
 /// clears. The caller renders the blocked reason; [`lint`] reports the
@@ -318,6 +408,20 @@ pub fn unfinished_depends_on(item: &BacklogItem, all: &[BacklogItem]) -> Vec<Str
 pub fn dependents_of(id: &str, all: &[BacklogItem]) -> Vec<String> {
     all.iter()
         .filter(|item| item.depends_on.iter().any(|dep| dep == id))
+        .map(|item| item.id.clone())
+        .collect()
+}
+
+/// The ids of the `doing` items whose item file carries no explicit `substate:`
+/// line, in queue order (the order of `all`).
+///
+/// Reads the raw `substate` presence (`None` on the item model), not the
+/// absent-reads-active default, so lint, `apg project start` and
+/// `apg backlog unblock` share one legacy two-doing test. Purely in-memory.
+pub fn legacy_doing_ids(items: &[BacklogItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter(|item| item.state == BacklogState::Doing && item.substate.is_none())
         .map(|item| item.id.clone())
         .collect()
 }
@@ -558,13 +662,16 @@ pub fn promote(item: &BacklogItem) -> BacklogItem {
 /// `dropped` one. Any previously recorded reason is replaced by `reason`.
 ///
 /// The item keeps its rank, so it holds its numeric position within the
-/// `done` bucket and only its state and reason change. As with [`promote`],
-/// the caller can re-place it with [`move_item`] and [`sparse_rank_between`]
-/// when an exact destination position matters.
+/// `done` bucket and only its state, reason, doing sub-state and blocked
+/// record change: `done` carries no doing sub-state or blocked record. As with
+/// [`promote`], the caller can re-place it with [`move_item`] and
+/// [`sparse_rank_between`] when an exact destination position matters.
 pub fn complete(item: &BacklogItem, reason: Option<BacklogReason>) -> BacklogItem {
     BacklogItem {
         state: BacklogState::Done,
         reason,
+        substate: None,
+        blocked_reason: None,
         ..item.clone()
     }
 }
@@ -626,6 +733,22 @@ pub enum LintFinding {
         /// The offending item.
         item_id: String,
     },
+    /// A `doing.active` item shares the active slot with at least one other.
+    MultipleActiveDoing {
+        /// The offending item.
+        item_id: String,
+    },
+    /// A `doing.blocked` item records neither a reason nor a dependency-blocked
+    /// marker.
+    BlockedWithoutReason {
+        /// The offending item.
+        item_id: String,
+    },
+    /// A sub-state-less `doing` item in a legacy two-doing queue.
+    LegacyDoingWithoutSubstate {
+        /// The offending item.
+        item_id: String,
+    },
 }
 
 impl LintFinding {
@@ -641,6 +764,9 @@ impl LintFinding {
             LintFinding::DependsOnDangling { .. } => 5,
             LintFinding::UnknownKind { .. } => 6,
             LintFinding::NotDoneWithReason { .. } => 7,
+            LintFinding::MultipleActiveDoing { .. } => 8,
+            LintFinding::BlockedWithoutReason { .. } => 9,
+            LintFinding::LegacyDoingWithoutSubstate { .. } => 10,
         }
     }
 
@@ -654,7 +780,10 @@ impl LintFinding {
             | LintFinding::DependsOnCycle { item_id, .. }
             | LintFinding::DependsOnDangling { item_id, .. }
             | LintFinding::UnknownKind { item_id, .. }
-            | LintFinding::NotDoneWithReason { item_id } => item_id,
+            | LintFinding::NotDoneWithReason { item_id }
+            | LintFinding::MultipleActiveDoing { item_id }
+            | LintFinding::BlockedWithoutReason { item_id }
+            | LintFinding::LegacyDoingWithoutSubstate { item_id } => item_id,
         }
     }
 }
@@ -680,7 +809,18 @@ impl LintFinding {
 ///   item over the rest of the queue, reported verbatim;
 /// - **dangling `depends-on` id** — an id no item in `items` carries;
 /// - **absent or undefined kind** — an item whose `kind` is `None`, or names a
-///   stem not in `defined_kinds` (the stems defined under `apg/types/`).
+///   stem not in `defined_kinds` (the stems defined under `apg/types/`);
+/// - **multiple `doing.active` items** — more than one `doing` item whose
+///   effective sub-state is `active` (an absent `substate:` reads as active);
+///   each active item is reported;
+/// - **`doing.blocked` without a recorded reason** — a `doing` item whose
+///   effective sub-state is `blocked` and whose `blocked_reason` is `None`
+///   (neither an explicit reason nor the dependency-blocked marker); a
+///   dependency-blocked item keeping its marker after its dependencies are
+///   `done` is not reported;
+/// - **legacy two-doing queue without sub-state** — two or more `doing` items
+///   whose item file carries no explicit `substate:` line (via
+///   [`legacy_doing_ids`]); each is reported, and no item is rewritten.
 ///
 /// Purely in-memory: the caller supplies the item set, the live project names
 /// and the defined kind set, and nothing here reads a file, registry or
@@ -690,6 +830,13 @@ pub fn lint(
     live_projects: &HashSet<String>,
     defined_kinds: &HashSet<String>,
 ) -> Vec<LintFinding> {
+    let active_doing = items
+        .iter()
+        .filter(|item| {
+            item.state == BacklogState::Doing
+                && item.effective_doing_status() == DoingStatus::Active
+        })
+        .count();
     let mut findings = Vec::new();
     for (i, item) in items.iter().enumerate() {
         // A rank collision only counts within one state; the same rank in two
@@ -707,6 +854,22 @@ pub fn lint(
         }
         if item.state == BacklogState::Doing && !live_projects.contains(&item.id) {
             findings.push(LintFinding::DoingWithoutLiveProject {
+                item_id: item.id.clone(),
+            });
+        }
+        if item.state == BacklogState::Doing
+            && item.effective_doing_status() == DoingStatus::Active
+            && active_doing > 1
+        {
+            findings.push(LintFinding::MultipleActiveDoing {
+                item_id: item.id.clone(),
+            });
+        }
+        if item.state == BacklogState::Doing
+            && item.effective_doing_status() == DoingStatus::Blocked
+            && item.blocked_reason.is_none()
+        {
+            findings.push(LintFinding::BlockedWithoutReason {
                 item_id: item.id.clone(),
             });
         }
@@ -753,6 +916,12 @@ pub fn lint(
                     missing: missing.clone(),
                 });
             }
+        }
+    }
+    let legacy = legacy_doing_ids(items);
+    if legacy.len() > 1 {
+        for item_id in legacy {
+            findings.push(LintFinding::LegacyDoingWithoutSubstate { item_id });
         }
     }
     findings.sort_by(|a, b| {

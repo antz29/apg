@@ -1,0 +1,51 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "backlog-doing-slot",
+  "body": "The capability that keeps at most one `doing.active` item per checkout: block marks a started item blocked while keeping its claim and worktree, and unblock takes the slot only with every dependency resolved.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-one-active-doing-per-checkout",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-zero-active-is-legal",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-blocked-only-for-started-work",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-blocking-keeps-claim-and-worktree",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-unblock-requires-slot-and-dependencies",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-slot-critical-section",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.backlog-doing-slot",
+      "properties": {}
+    }
+  ]
+}

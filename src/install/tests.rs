@@ -292,7 +292,7 @@ Patch only.
         // template's cap and forces a deliberate re-pin rather than silently
         // eating the slack; the corpus cap is the exact sum of the sixteen caps.
         const CAPS: [(&str, usize); 16] = [
-            ("codebase-navigator.md", 533),
+            ("codebase-navigator.md", 537),
             ("requirements-writer.md", 163),
             ("domain-writer.md", 179),
             ("solution-writer.md", 187),
@@ -309,7 +309,7 @@ Patch only.
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 3_052;
+        const CORPUS_CAP: usize = 3_056;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).
@@ -1111,7 +1111,7 @@ Patch only.
     /// forbidden filesystem mutators and the resumed implementer's
     /// `apg_plan_start`/`apg_plan_done` status assertions are excluded. The D18
     /// case (`apg_context`, named in the body and granted in the frontmatter)
-    /// and the seven `apg_backlog*` tools are asserted present on both sides so
+    /// and the nine `apg_backlog*` tools are asserted present on both sides so
     /// the pin cannot pass vacuously.
     #[test]
     fn navigator_template_grants_every_suite_tool_its_instructions_invoke() {
@@ -1210,7 +1210,7 @@ Patch only.
             "{NAME}: the body names `apg_context`, but the frontmatter does not grant it"
         );
 
-        // The seven backlog tools the navigator's instructions invoke must each
+        // The nine backlog tools the navigator's instructions invoke must each
         // be genuinely exercised on both sides for the same reason.
         for tool in [
             "apg_backlog",
@@ -1220,6 +1220,8 @@ Patch only.
             "apg_backlog_rm",
             "apg_backlog_promote",
             "apg_backlog_complete",
+            "apg_backlog_block",
+            "apg_backlog_unblock",
         ] {
             assert!(
                 invoked.contains(&tool),

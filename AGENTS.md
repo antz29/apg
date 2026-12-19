@@ -226,7 +226,16 @@ whose fenced front-matter carries `merge: true|false`; `apg init` and
 `apg upgrade` seed `feature`, `defect` and `chore` with `merge: true` and
 `spike` with `merge: false`. The item files are the source
 of truth; the index is derived and disposable. The queue is authored through
-`apg backlog add|move|rm|update|promote|complete` (beside `sync`/`rebuild`/`lint`).
+`apg backlog add|move|rm|update|promote|complete|block|unblock` (beside
+`sync`/`rebuild`/`lint`).
+
+**Single-piece flow.** A checkout holds at most one `doing.active` backlog
+item — an enforced queue rule: `apg project start` claims an item `doing.active`
+and refuses while another item is already `doing.active`. `apg backlog
+block <id> [--reason <text>]` moves a `doing` item to `doing.blocked` (freeing
+the single active slot without leaving `doing`), and `apg backlog unblock <id>`
+returns a `doing.blocked` item to `doing.active` only when no other item is
+active and every `depends-on` item is `done`.
 
 **`done` is terminal.** `apg backlog move` and `apg backlog promote` refuse a
 `done` source state — naming the item, that `done` is terminal, and the two
@@ -263,7 +272,7 @@ no rescan. **Any** non-backlog commit or edit — untracked non-backlog files
 included — still moves the key and reads stale. Only the `apg/backlog/**` prefix
 is excluded.
 
-**Which writes commit.** The plain `apg backlog add|move|rm|update|promote|complete`
+**Which writes commit.** The plain `apg backlog add|move|rm|update|promote|complete|block|unblock`
 verbs write the item file and re-derive the index but **never auto-commit** — in
 durable mode the queue is tracked, but committing queue edits is the user's act.
 The project lifecycle commits in durable mode:
@@ -606,7 +615,8 @@ lint), `apg_plan_add`
 authoring surface), `apg_plan` (+ phases/tasks/verify/start/done/cancel/note/
 render), `apg_review` (+ add/action/resolve/reject), the backlog queue's
 `apg_backlog` (board/list) plus `apg_backlog_add` / `apg_backlog_move` /
-`apg_backlog_update` / `apg_backlog_rm` / `apg_backlog_promote` / `apg_backlog_complete`, `apg_context`
+`apg_backlog_update` / `apg_backlog_rm` / `apg_backlog_promote` / `apg_backlog_complete` /
+`apg_backlog_block` / `apg_backlog_unblock`, `apg_context`
 (context-budget status/policy/handover), and the path-scoped
 filesystem tools `apg_rm` / `apg_mv` / `apg_cp` (remove/move/copy that
 self-enforce the acting agent's granted path scope and the project/worktree

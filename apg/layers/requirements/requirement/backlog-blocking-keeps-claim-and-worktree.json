@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-blocking-keeps-claim-and-worktree",
+  "body": "Blocking a `doing` item keeps its `doing` state, its live project row and its worktree, changing only its sub-state and its blocked reason or dependency-blocked marker.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-doing-slot",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "backlog-kind",
+  "body": "The type-definition stem an item carries as its `kind`, governing its rendering, merge eligibility, and whether `--merged` completion is allowed.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.backlog-item",
+      "properties": {}
+    }
+  ]
+}

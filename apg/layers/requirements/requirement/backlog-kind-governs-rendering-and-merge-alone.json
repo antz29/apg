@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-kind-governs-rendering-and-merge-alone",
-  "body": "An item's kind governs its rendering and the merge gate alone, so a `defect`, `chore` or `spike` item's spec, plan and state transitions match every other item's.",
+  "body": "An item's kind governs its rendering, the merge gate and whether `--merged` completion is allowed; a `defect`, `chore` or `spike` item's spec, plan and every state transition other than the completion reason match every other item's.",
   "properties": {
     "feature": "backlog-board"
   },

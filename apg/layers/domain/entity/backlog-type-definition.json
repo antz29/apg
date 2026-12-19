@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "backlog-type-definition",
+  "body": "A backlog kind definition: a committed file at `apg/types/<stem>.md` whose front-matter `merge` boolean governs whether an item of that kind may land through the project merge and may complete with `--merged`.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-kind-merge-flag",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "agent-navigation",
-  "body": "The capability that carries the navigator's operating discipline into every distributed and generated agent: graph-first navigation, per-call scan consent, isolated dispatches, and the staged delivery flow.",
+  "body": "The capability that carries graph-first navigation, per-call scan consent, isolated dispatches, staged delivery, and the single-active queue rule with block and unblock into every distributed and generated agent.",
   "properties": {},
   "out": [
     {
@@ -98,6 +98,21 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.navigator-quick-verify-commands",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-backlog-block-unblock-granted",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.navigator-grant-pin-covers-backlog-tools",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-single-active-prose-stated",
       "properties": {}
     }
   ],

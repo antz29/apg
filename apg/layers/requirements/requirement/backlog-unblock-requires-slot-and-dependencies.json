@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-unblock-requires-slot-and-dependencies",
+  "body": "`apg backlog unblock <id>` returns a `doing.blocked` item to `doing.active` only when no other item is active and every dependency is resolved, and otherwise refuses naming the blocker.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-doing-slot",
+      "properties": {}
+    }
+  ]
+}

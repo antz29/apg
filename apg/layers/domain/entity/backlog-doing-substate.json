@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "backlog-doing-substate",
+  "body": "The sub-state of a `doing` backlog item: `active` when work proceeds, or `blocked` when started work has stopped on an unfinished dependency or a recorded reason, with an absent sub-state read as `active`.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-blocked-reason",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    }
+  ]
+}

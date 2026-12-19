@@ -25,10 +25,10 @@ fn item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
         state,
         rank,
         body: format!("body of {id}"),
-        bucket: None,
         reason: None,
         depends_on: Vec::new(),
         kind: Some("feature".into()),
+        ..Default::default()
     }
 }
 
@@ -142,7 +142,7 @@ mod unit {
             bucket: Some(BacklogState::Now),
             reason: None,
             depends_on: Vec::new(),
-            kind: None,
+            ..Default::default()
         };
         assert_eq!(
             item.render(),
@@ -173,10 +173,10 @@ mod unit {
             state: BacklogState::Now,
             rank: 5,
             body: "Ship it".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         assert_eq!(item.render(), "---\nstate: now\nrank: 5\n---\nShip it\n");
     }
@@ -188,10 +188,10 @@ mod unit {
             state: BacklogState::Done,
             rank: 9,
             body: "Finished".into(),
-            bucket: None,
             reason: Some(BacklogReason::Dropped),
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         assert_eq!(
             item.render(),
@@ -325,10 +325,10 @@ mod unit {
             state: BacklogState::Done,
             rank: 3,
             body: "done".into(),
-            bucket: None,
             reason: Some(BacklogReason::Merged),
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         let dropped = complete(&already_done, Some(BacklogReason::Dropped));
         assert_eq!(dropped.state, BacklogState::Done);
@@ -391,8 +391,11 @@ mod unit {
     fn flags_doing_without_a_live_project() {
         // A `doing` item whose id is not a live project is flagged; the one
         // whose id names a live project is not.
-        let absent = item("gone", BacklogState::Doing, 1);
-        let live = item("backlog-board", BacklogState::Doing, 2);
+        let mut absent = item("gone", BacklogState::Doing, 1);
+        absent.substate = Some(DoingStatus::Active);
+        let mut live = item("backlog-board", BacklogState::Doing, 2);
+        live.substate = Some(DoingStatus::Blocked);
+        live.blocked_reason = Some(BlockedReason::Explicit("reprioritised".into()));
 
         let live_projects: HashSet<String> = ["backlog-board".to_string()].into_iter().collect();
         assert_eq!(
@@ -507,20 +510,20 @@ mod unit {
             state: BacklogState::Later,
             rank: 2,
             body: "body of absent".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         let undefined = BacklogItem {
             id: "undefined".into(),
             state: BacklogState::Later,
             rank: 3,
             body: "body of undefined".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: Some("unlisted".into()),
+            ..Default::default()
         };
 
         assert_eq!(
@@ -585,10 +588,10 @@ mod unit {
             state: BacklogState::Now,
             rank: 1,
             body: "Body".into(),
-            bucket: None,
             reason: None,
             depends_on: vec!["a".into(), "b".into()],
             kind: None,
+            ..Default::default()
         };
         let rendered = item.render();
         assert_eq!(rendered.matches("depends-on:").count(), 1);
@@ -778,6 +781,316 @@ mod unit {
         // The clean item contributes nothing.
         assert!(findings.iter().all(|finding| finding.item_id() != "clean"));
     }
+
+    #[test]
+    fn done_satisfies_dependency_whatever_its_reason() {
+        // One target per shape: `merged`/`dropped` are done and satisfied,
+        // `open` is not done, `ghost` names no item.
+        let mut merged = item("merged", BacklogState::Done, 1);
+        merged.reason = Some(BacklogReason::Merged);
+        let mut dropped = item("dropped", BacklogState::Done, 2);
+        dropped.reason = Some(BacklogReason::Dropped);
+        let open = item("open", BacklogState::Doing, 3);
+        let all = vec![merged, dropped, open];
+
+        let mut dependent = item("dependent", BacklogState::Now, 4);
+        dependent.depends_on = vec![
+            "merged".into(),
+            "dropped".into(),
+            "open".into(),
+            "ghost".into(),
+        ];
+        assert_eq!(unfinished_depends_on(&dependent, &all), ["open", "ghost"]);
+
+        // Each done target clears its own dependency on its own.
+        let mut on_merged = item("on-merged", BacklogState::Now, 5);
+        on_merged.depends_on = vec!["merged".into()];
+        assert!(unfinished_depends_on(&on_merged, &all).is_empty());
+
+        let mut on_dropped = item("on-dropped", BacklogState::Now, 6);
+        on_dropped.depends_on = vec!["dropped".into()];
+        assert!(unfinished_depends_on(&on_dropped, &all).is_empty());
+    }
+
+    #[test]
+    fn parses_doing_substate_and_blocked_reason() {
+        // A `doing` item with no `substate:` line parses to `None` and reads active.
+        let content = "---\nstate: doing\nrank: 1\n---\nbody\n";
+        let item = BacklogItem::parse(Path::new("item.md"), content).unwrap();
+        assert_eq!(item.substate, None);
+        assert_eq!(item.effective_doing_status(), DoingStatus::Active);
+        assert_eq!(item.blocked_reason, None);
+
+        // An explicit `substate: active`.
+        let content = "---\nstate: doing\nrank: 1\nsubstate: active\n---\nbody\n";
+        let item = BacklogItem::parse(Path::new("item.md"), content).unwrap();
+        assert_eq!(item.substate, Some(DoingStatus::Active));
+        assert_eq!(item.effective_doing_status(), DoingStatus::Active);
+
+        // `substate: blocked` with the dependency marker.
+        let content =
+            "---\nstate: doing\nrank: 1\nsubstate: blocked\nblocked: dependency\n---\nbody\n";
+        let item = BacklogItem::parse(Path::new("item.md"), content).unwrap();
+        assert_eq!(item.substate, Some(DoingStatus::Blocked));
+        assert_eq!(item.blocked_reason, Some(BlockedReason::Dependency));
+        assert_eq!(item.effective_doing_status(), DoingStatus::Blocked);
+
+        // `substate: blocked` with an explicit reason text.
+        let content = "---\nstate: doing\nrank: 1\nsubstate: blocked\nblocked: reason reprioritised\n---\nbody\n";
+        let item = BacklogItem::parse(Path::new("item.md"), content).unwrap();
+        assert_eq!(item.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            item.blocked_reason,
+            Some(BlockedReason::Explicit("reprioritised".into()))
+        );
+
+        // An unknown `substate:` word is refused.
+        let content = "---\nstate: doing\nrank: 1\nsubstate: paused\n---\nbody\n";
+        assert!(BacklogItem::parse(Path::new("item.md"), content).is_err());
+
+        // An unknown `blocked:` record is refused.
+        let content =
+            "---\nstate: doing\nrank: 1\nsubstate: blocked\nblocked: waiting\n---\nbody\n";
+        assert!(BacklogItem::parse(Path::new("item.md"), content).is_err());
+    }
+
+    #[test]
+    fn reports_a_legacy_two_doing_queue_without_coercing() {
+        // Two parsed `doing` files with no `substate:` line form a legacy
+        // two-doing queue: `legacy_doing_ids` reports both ids in queue order,
+        // and `lint` flags each as a legacy doing item with no sub-state.
+        // An absent sub-state reads as active, so each item is also a
+        // multiple-active doing finding (kind rank 8 before legacy rank 10,
+        // item id sorted within each rank).
+        let zeta_content = "---\nstate: doing\nrank: 1\nkind: feature\n---\nbody of zeta\n";
+        let alpha_content = "---\nstate: doing\nrank: 2\nkind: feature\n---\nbody of alpha\n";
+        let legacy = vec![
+            BacklogItem::parse(Path::new("zeta.md"), zeta_content).unwrap(),
+            BacklogItem::parse(Path::new("alpha.md"), alpha_content).unwrap(),
+        ];
+
+        assert_eq!(legacy_doing_ids(&legacy), ["zeta", "alpha"]);
+
+        let live_projects: HashSet<String> = ["zeta".to_string(), "alpha".to_string()]
+            .into_iter()
+            .collect();
+        let findings = lint(&legacy, &live_projects, &defined_kinds());
+        assert_eq!(
+            findings,
+            vec![
+                LintFinding::MultipleActiveDoing {
+                    item_id: "alpha".into(),
+                },
+                LintFinding::MultipleActiveDoing {
+                    item_id: "zeta".into(),
+                },
+                LintFinding::LegacyDoingWithoutSubstate {
+                    item_id: "alpha".into(),
+                },
+                LintFinding::LegacyDoingWithoutSubstate {
+                    item_id: "zeta".into(),
+                },
+            ]
+        );
+
+        // `lint` neither coerces nor writes a sub-state: the parsed items keep
+        // their raw absent sub-state and still read as active.
+        for item in &legacy {
+            assert_eq!(item.substate, None);
+            assert_eq!(item.effective_doing_status(), DoingStatus::Active);
+        }
+
+        // A single sub-state-less `doing` item is threshold-free in
+        // `legacy_doing_ids` but below the two-item threshold `lint` applies,
+        // so `lint` emits no legacy finding (nor a multiple-active one).
+        let solo_content = "---\nstate: doing\nrank: 1\nkind: feature\n---\nbody of solo\n";
+        let solo = vec![BacklogItem::parse(Path::new("solo.md"), solo_content).unwrap()];
+
+        assert_eq!(legacy_doing_ids(&solo), ["solo"]);
+
+        let live_projects: HashSet<String> = ["solo".to_string()].into_iter().collect();
+        let findings = lint(&solo, &live_projects, &defined_kinds());
+        assert!(findings.is_empty(), "findings: {findings:?}");
+        assert_eq!(solo[0].substate, None);
+        assert_eq!(solo[0].effective_doing_status(), DoingStatus::Active);
+    }
+
+    #[test]
+    fn flags_multiple_active_and_unrecorded_blocked_doing() {
+        // Two explicit `doing.active` items: each gets a `MultipleActiveDoing`
+        // finding, and neither is legacy because both record a sub-state.
+        let active_a = BacklogItem::parse(
+            Path::new("active-a.md"),
+            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: active\n---\nbody of active-a\n",
+        )
+        .unwrap();
+        let active_b = BacklogItem::parse(
+            Path::new("active-b.md"),
+            "---\nstate: doing\nrank: 2\nkind: feature\nsubstate: active\n---\nbody of active-b\n",
+        )
+        .unwrap();
+        let live_projects: HashSet<String> = ["active-a".to_string(), "active-b".to_string()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            lint(&[active_a, active_b], &live_projects, &defined_kinds()),
+            vec![
+                LintFinding::MultipleActiveDoing {
+                    item_id: "active-a".into(),
+                },
+                LintFinding::MultipleActiveDoing {
+                    item_id: "active-b".into(),
+                },
+            ]
+        );
+
+        // The same pair with no `substate:` line reads as active and is also
+        // legacy: each gets a `LegacyDoingWithoutSubstate` beside its
+        // `MultipleActiveDoing` finding.
+        let legacy_a = BacklogItem::parse(
+            Path::new("legacy-a.md"),
+            "---\nstate: doing\nrank: 1\nkind: feature\n---\nbody of legacy-a\n",
+        )
+        .unwrap();
+        let legacy_b = BacklogItem::parse(
+            Path::new("legacy-b.md"),
+            "---\nstate: doing\nrank: 2\nkind: feature\n---\nbody of legacy-b\n",
+        )
+        .unwrap();
+        let live_projects: HashSet<String> = ["legacy-a".to_string(), "legacy-b".to_string()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            lint(&[legacy_a, legacy_b], &live_projects, &defined_kinds()),
+            vec![
+                LintFinding::MultipleActiveDoing {
+                    item_id: "legacy-a".into(),
+                },
+                LintFinding::MultipleActiveDoing {
+                    item_id: "legacy-b".into(),
+                },
+                LintFinding::LegacyDoingWithoutSubstate {
+                    item_id: "legacy-a".into(),
+                },
+                LintFinding::LegacyDoingWithoutSubstate {
+                    item_id: "legacy-b".into(),
+                },
+            ]
+        );
+
+        // A single `doing.active` item yields no finding.
+        let solo = BacklogItem::parse(
+            Path::new("solo.md"),
+            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: active\n---\nbody of solo\n",
+        )
+        .unwrap();
+        let live_projects: HashSet<String> = ["solo".to_string()].into_iter().collect();
+        assert!(lint(&[solo], &live_projects, &defined_kinds()).is_empty());
+
+        // A `doing.blocked` item with neither a recorded reason nor a
+        // dependency-blocked marker is flagged.
+        let unrecorded = BacklogItem::parse(
+            Path::new("unrecorded.md"),
+            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: blocked\n---\nbody of unrecorded\n",
+        )
+        .unwrap();
+        let live_projects: HashSet<String> = ["unrecorded".to_string()].into_iter().collect();
+        assert_eq!(
+            lint(&[unrecorded], &live_projects, &defined_kinds()),
+            vec![LintFinding::BlockedWithoutReason {
+                item_id: "unrecorded".into(),
+            }]
+        );
+
+        // A recorded explicit reason makes the blocked item valid.
+        let reasoned = BacklogItem::parse(
+            Path::new("reasoned.md"),
+            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: blocked\nblocked: reason reprioritised\n---\nbody of reasoned\n",
+        )
+        .unwrap();
+        let live_projects: HashSet<String> = ["reasoned".to_string()].into_iter().collect();
+        assert!(lint(&[reasoned], &live_projects, &defined_kinds()).is_empty());
+
+        // A dependency-blocked marker makes the blocked item valid with an
+        // unfinished dependency and with every dependency done.
+        let next_dep = BacklogItem::parse(
+            Path::new("next-dep.md"),
+            "---\nstate: next\nrank: 1\nkind: feature\n---\nbody of next-dep\n",
+        )
+        .unwrap();
+        let waiting = BacklogItem::parse(
+            Path::new("waiting.md"),
+            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: blocked\nblocked: dependency\ndepends-on: next-dep\n---\nbody of waiting\n",
+        )
+        .unwrap();
+        let live_projects: HashSet<String> = ["waiting".to_string()].into_iter().collect();
+        assert!(lint(&[waiting, next_dep], &live_projects, &defined_kinds()).is_empty());
+
+        let finished = BacklogItem::parse(
+            Path::new("finished.md"),
+            "---\nstate: done\nrank: 1\nkind: feature\nreason: merged\n---\nbody of finished\n",
+        )
+        .unwrap();
+        let resolved = BacklogItem::parse(
+            Path::new("resolved.md"),
+            "---\nstate: doing\nrank: 2\nkind: feature\nsubstate: blocked\nblocked: dependency\ndepends-on: finished\n---\nbody of resolved\n",
+        )
+        .unwrap();
+        let live_projects: HashSet<String> = ["resolved".to_string()].into_iter().collect();
+        assert!(lint(&[resolved, finished], &live_projects, &defined_kinds()).is_empty());
+
+        // Existing lint findings still appear beside the new ones: two `now`
+        // items sharing a rank report `DuplicateRank` (kind rank 0) ahead of
+        // the two `MultipleActiveDoing` findings (kind rank 8).
+        let active_a = BacklogItem::parse(
+            Path::new("active-a.md"),
+            "---\nstate: doing\nrank: 1\nkind: feature\nsubstate: active\n---\nbody of active-a\n",
+        )
+        .unwrap();
+        let active_b = BacklogItem::parse(
+            Path::new("active-b.md"),
+            "---\nstate: doing\nrank: 2\nkind: feature\nsubstate: active\n---\nbody of active-b\n",
+        )
+        .unwrap();
+        let now_a = BacklogItem::parse(
+            Path::new("now-a.md"),
+            "---\nstate: now\nrank: 7\nkind: feature\n---\nbody of now-a\n",
+        )
+        .unwrap();
+        let now_b = BacklogItem::parse(
+            Path::new("now-b.md"),
+            "---\nstate: now\nrank: 7\nkind: feature\n---\nbody of now-b\n",
+        )
+        .unwrap();
+        let live_projects: HashSet<String> = ["active-a".to_string(), "active-b".to_string()]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            lint(
+                &[active_a, active_b, now_a, now_b],
+                &live_projects,
+                &defined_kinds()
+            ),
+            vec![
+                LintFinding::DuplicateRank {
+                    item_id: "now-a".into(),
+                    state: BacklogState::Now,
+                    rank: 7,
+                },
+                LintFinding::DuplicateRank {
+                    item_id: "now-b".into(),
+                    state: BacklogState::Now,
+                    rank: 7,
+                },
+                LintFinding::MultipleActiveDoing {
+                    item_id: "active-a".into(),
+                },
+                LintFinding::MultipleActiveDoing {
+                    item_id: "active-b".into(),
+                },
+            ]
+        );
+    }
 }
 
 /// Two-or-more-unit wiring: the renderer feeding the parser, asserted as an
@@ -792,10 +1105,10 @@ mod int {
             state: BacklogState::Later,
             rank: 0,
             body: "A minimal item".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         });
     }
 
@@ -806,10 +1119,10 @@ mod int {
             state: BacklogState::Next,
             rank: 9,
             body: "A spike to investigate".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: Some("spike".to_string()),
+            ..Default::default()
         });
     }
 
@@ -820,10 +1133,10 @@ mod int {
             state: BacklogState::Done,
             rank: 100,
             body: "Completed".into(),
-            bucket: None,
             reason: Some(BacklogReason::Merged),
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         });
     }
 
@@ -837,7 +1150,7 @@ mod int {
             bucket: Some(BacklogState::Next),
             reason: None,
             depends_on: Vec::new(),
-            kind: None,
+            ..Default::default()
         });
     }
 
@@ -848,10 +1161,10 @@ mod int {
             state: BacklogState::Done,
             rank: 7,
             body: "Dropped after a project link".into(),
-            bucket: None,
             reason: Some(BacklogReason::Dropped),
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         });
     }
 
@@ -862,10 +1175,10 @@ mod int {
             state: BacklogState::Next,
             rank: 3,
             body: "First line\nSecond line\nThird line".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         });
     }
 
@@ -883,10 +1196,10 @@ mod int {
                 state,
                 rank: 11,
                 body: "Body".into(),
-                bucket: None,
                 reason: None,
                 depends_on: Vec::new(),
                 kind: None,
+                ..Default::default()
             });
         }
     }
@@ -933,10 +1246,10 @@ mod int {
             state: BacklogState::Later,
             rank: 1,
             body: "Move me".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         let moved = move_item(&source, BacklogState::Now, Some(100), Some(200));
         assert_eq!(moved.state, BacklogState::Now);
@@ -967,10 +1280,10 @@ mod int {
             state: BacklogState::Now,
             rank: 1,
             body: "Waits on a and b".into(),
-            bucket: None,
             reason: None,
             depends_on: vec!["a".into(), "b".into()],
             kind: None,
+            ..Default::default()
         };
         let reparsed = BacklogItem::parse(Path::new("dependent.md"), &dependent.render()).unwrap();
         assert_eq!(reparsed.depends_on, ["a", "b"]);
@@ -996,5 +1309,68 @@ mod int {
         let queue = vec![a_done, b_done, reparsed.clone()];
         assert_eq!(reparsed.depends_on, ["a", "b"]);
         assert!(unfinished_depends_on(&reparsed, &queue).is_empty());
+    }
+
+    #[test]
+    fn round_trips_doing_substate_and_blocked_reason() {
+        // An explicitly active doing item.
+        assert_round_trip(BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Doing,
+            rank: 1,
+            body: "Active".into(),
+            reason: None,
+            depends_on: Vec::new(),
+            kind: None,
+            substate: Some(DoingStatus::Active),
+            blocked_reason: None,
+            ..Default::default()
+        });
+
+        // A dependency-marker blocked doing item.
+        assert_round_trip(BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Doing,
+            rank: 2,
+            body: "Blocked on a dependency".into(),
+            reason: None,
+            depends_on: Vec::new(),
+            kind: None,
+            substate: Some(DoingStatus::Blocked),
+            blocked_reason: Some(BlockedReason::Dependency),
+            ..Default::default()
+        });
+
+        // A blocked doing item carrying an explicit reason.
+        assert_round_trip(BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Doing,
+            rank: 3,
+            body: "Blocked explicitly".into(),
+            reason: None,
+            depends_on: Vec::new(),
+            kind: None,
+            substate: Some(DoingStatus::Blocked),
+            blocked_reason: Some(BlockedReason::Explicit("reprioritised".into())),
+            ..Default::default()
+        });
+
+        // A sub-state-less doing item keeps `substate: None` through
+        // render→parse.
+        let legacy = BacklogItem {
+            id: "round-trip".into(),
+            state: BacklogState::Doing,
+            rank: 4,
+            body: "Legacy doing".into(),
+            reason: None,
+            depends_on: Vec::new(),
+            kind: None,
+            substate: None,
+            blocked_reason: None,
+            ..Default::default()
+        };
+        let parsed = BacklogItem::parse(Path::new("round-trip.md"), &legacy.render()).unwrap();
+        assert_eq!(parsed.substate, None);
+        assert_eq!(parsed, legacy);
     }
 }

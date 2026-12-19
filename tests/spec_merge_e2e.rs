@@ -21,7 +21,7 @@ mod common;
 use std::path::Path;
 use std::process::Output;
 
-use apg::backlog::{BacklogItem, BacklogState};
+use apg::backlog::{BacklogItem, BacklogState, BlockedReason, DoingStatus};
 use apg::layers::{LAYERS_DIR, NodeFile, write_node};
 use apg::specs;
 use apg::testutil::{
@@ -87,10 +87,10 @@ fn backlog_item(state: BacklogState, rank: i64, body: &str) -> BacklogItem {
         state,
         rank,
         body: body.to_string(),
-        bucket: None,
         reason: None,
         depends_on: Vec::new(),
         kind: None,
+        ..Default::default()
     }
 }
 
@@ -805,6 +805,168 @@ mod e2e {
         let merged = BacklogItem::parse(&ours_path, &text).unwrap();
         assert_eq!(merged.depends_on, ["a", "b"]);
         assert_eq!(text, ours.render(), "the agreed list must land unchanged");
+    }
+
+    /// `substate` and the `blocked` record merge per field through the shipped
+    /// merge driver on a `doing` item: a one-sided edit on either lands into
+    /// the canonical rendered item, two sides differing differently on either
+    /// conflict (naming the field and leaving `%A` byte-identical), and
+    /// identical edits on both sides agree.
+    #[test]
+    #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
+    fn backlog_doing_substate_and_blocked_record_fields_merge_per_field() {
+        // One-sided `substate`: only theirs marks the item blocked; the
+        // unchanged side's other fields survive and the canonical item lands.
+        let repo = Repo::new("backlog-merge-substate-one-sided");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+        let base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
+        let ours = base.clone();
+        let mut theirs = base.clone();
+        theirs.substate = Some(DoingStatus::Blocked);
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            out.status.success(),
+            "a one-sided substate edit must merge: {}",
+            stderr(&out)
+        );
+        let mut expected = ours.clone();
+        expected.substate = Some(DoingStatus::Blocked);
+        let text = std::fs::read_to_string(&ours_path).unwrap();
+        let written = BacklogItem::parse(&ours_path, &text).unwrap();
+        assert_eq!(written, expected);
+        assert_eq!(
+            text,
+            expected.render(),
+            "the driver must write the canonical rendered item"
+        );
+
+        // One-sided blocked record: only theirs records an explicit reason on
+        // an already-blocked item.
+        let repo = Repo::new("backlog-merge-blocked-one-sided");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+        let mut base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
+        base.substate = Some(DoingStatus::Blocked);
+        let ours = base.clone();
+        let mut theirs = base.clone();
+        theirs.blocked_reason = Some(BlockedReason::Explicit("waiting on review".into()));
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            out.status.success(),
+            "a one-sided blocked-record edit must merge: {}",
+            stderr(&out)
+        );
+        let mut expected = ours.clone();
+        expected.blocked_reason = Some(BlockedReason::Explicit("waiting on review".into()));
+        let text = std::fs::read_to_string(&ours_path).unwrap();
+        let written = BacklogItem::parse(&ours_path, &text).unwrap();
+        assert_eq!(written, expected);
+        assert_eq!(
+            text,
+            expected.render(),
+            "the driver must write the canonical rendered item"
+        );
+
+        // Both sides change `substate` differently: conflict naming `substate`,
+        // `%A` byte-identical.
+        let repo = Repo::new("backlog-merge-substate-conflict");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+        let base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
+        let mut ours = base.clone();
+        ours.substate = Some(DoingStatus::Active);
+        let mut theirs = base.clone();
+        theirs.substate = Some(DoingStatus::Blocked);
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+        let before = std::fs::read(&ours_path).unwrap();
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            !out.status.success(),
+            "two different substate edits must exit non-zero"
+        );
+        let err = stderr(&out);
+        assert!(
+            err.contains("substate") && err.contains("conflict"),
+            "the refusal must name the conflicting field and the conflict: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&ours_path).unwrap(),
+            before,
+            "a refused merge must not land a chosen side into %A"
+        );
+
+        // Both sides change the blocked record differently: conflict naming
+        // `blocked`, `%A` byte-identical.
+        let repo = Repo::new("backlog-merge-blocked-conflict");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+        let mut base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
+        base.substate = Some(DoingStatus::Blocked);
+        base.blocked_reason = Some(BlockedReason::Dependency);
+        let mut ours = base.clone();
+        ours.blocked_reason = Some(BlockedReason::Explicit("a".into()));
+        let mut theirs = base.clone();
+        theirs.blocked_reason = Some(BlockedReason::Explicit("b".into()));
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+        let before = std::fs::read(&ours_path).unwrap();
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            !out.status.success(),
+            "two different blocked-record edits must exit non-zero"
+        );
+        let err = stderr(&out);
+        assert!(
+            err.contains("blocked") && err.contains("conflict"),
+            "the refusal must name the conflicting field and the conflict: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&ours_path).unwrap(),
+            before,
+            "a refused merge must not land a chosen side into %A"
+        );
+
+        // Identical edits to both on both sides agree and land.
+        let repo = Repo::new("backlog-merge-substate-blocked-agreement");
+        let ours_path = repo.apg_root().join("backlog/demo.md");
+        let base = backlog_item(BacklogState::Doing, 10, "alpha\nbravo");
+        let mut ours = base.clone();
+        ours.substate = Some(DoingStatus::Blocked);
+        ours.blocked_reason = Some(BlockedReason::Explicit("same".into()));
+        let theirs = ours.clone();
+        write_item(&ours_path, &ours);
+        let base_path = repo.root.join("base.md");
+        let theirs_path = repo.root.join("theirs.md");
+        write_item(&base_path, &base);
+        write_item(&theirs_path, &theirs);
+        let out = run_driver(&repo, &base_path, &ours_path, &theirs_path);
+        assert!(
+            out.status.success(),
+            "identical substate and blocked edits must agree: {}",
+            stderr(&out)
+        );
+        let text = std::fs::read_to_string(&ours_path).unwrap();
+        let written = BacklogItem::parse(&ours_path, &text).unwrap();
+        assert_eq!(written, ours);
+        assert_eq!(
+            text,
+            ours.render(),
+            "the agreed item must land unchanged in canonical form"
+        );
     }
 
     /// `apg init` binds `apg/backlog/**` to the same durable merge driver,

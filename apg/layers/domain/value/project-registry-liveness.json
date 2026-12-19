@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "project-registry-liveness",
+  "body": "The liveness a registry row holds for its project: the worktree path and owning session stay recorded while the linked backlog item is `doing` in either sub-state.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.project-registry-row",
+      "properties": {}
+    }
+  ]
+}

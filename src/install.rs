@@ -207,6 +207,14 @@ pub const SUITE_TOOLS: &[(&str, &str)] = &[
         "apg_backlog_complete.ts",
         include_str!("../opencode-suite/tools/apg_backlog_complete.ts"),
     ),
+    (
+        "apg_backlog_block.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_block.ts"),
+    ),
+    (
+        "apg_backlog_unblock.ts",
+        include_str!("../opencode-suite/tools/apg_backlog_unblock.ts"),
+    ),
     // Filesystem scope tools.
     (
         "apg_rm.ts",

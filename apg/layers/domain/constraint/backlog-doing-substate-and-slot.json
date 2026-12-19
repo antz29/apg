@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "backlog-doing-substate-and-slot",
+  "body": "A checkout holds at most one `doing.active` backlog item; a blocked item exists only for started work and keeps its claim and worktree, and an unblock takes the slot with every dependency resolved.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

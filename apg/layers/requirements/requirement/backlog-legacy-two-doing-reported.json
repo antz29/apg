@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-legacy-two-doing-reported",
+  "body": "A legacy queue with two sub-state-less `doing` items is reported by `apg backlog lint`, and `apg project start` and `apg backlog unblock` refuse with the fix rather than coercing a sub-state.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ]
+}

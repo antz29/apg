@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-blocked-only-for-started-work",
+  "body": "An unstarted item with unresolved dependencies is unclaimable and never rendered `blocked`, and the `blocked` sub-state exists only for an item claimed in `doing`.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-doing-slot",
+      "properties": {}
+    }
+  ]
+}

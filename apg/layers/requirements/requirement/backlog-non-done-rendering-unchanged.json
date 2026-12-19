@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-non-done-rendering-unchanged",
-  "body": "Non-`done` buckets keep their existing `apg backlog list` and `apg backlog board` columns, rows and positional order.",
+  "body": "Non-`done` buckets keep their `apg backlog list` and `apg backlog board` header, column set and positional order, showing the `doing` sub-state as `active`, `blocked by <ids>`, `blocked (resolved, awaiting the slot)`, or `blocked (<reason>)`.",
   "properties": {
     "feature": "backlog-board"
   },

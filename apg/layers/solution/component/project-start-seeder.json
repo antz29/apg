@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "project-start-seeder",
-  "body": "The project-start seeder: it takes the spec lock before its freshness gate, copies main's transient database into the new worktree in place of a frontend scan, and materialises the worktree toolchain cache by the selected policy.",
+  "body": "The project-start seeder: it takes the spec lock before its freshness gate, refuses while another item is `doing.active`, copies main's transient database into the new worktree, and materialises the toolchain cache by the selected policy.",
   "properties": {},
   "out": [
     {

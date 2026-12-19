@@ -43,6 +43,8 @@ import apgProject from "../tools/apg_project.ts"
 import apgUpgrade from "../tools/apg_upgrade.ts"
 import apgBacklog from "../tools/apg_backlog.ts"
 import apgBacklogComplete from "../tools/apg_backlog_complete.ts"
+import apgBacklogBlock from "../tools/apg_backlog_block.ts"
+import apgBacklogUnblock from "../tools/apg_backlog_unblock.ts"
 import apgPlanPhases from "../tools/apg_plan_phases.ts"
 import apgContext, { contextHandover, type ContextSurface } from "../tools/apg_context.ts"
 // The apg.status TUI part: `Plugin.define` runs at module scope, so the returned
@@ -459,6 +461,21 @@ test.skipIf(!enabled || !binary)(
       expect(refused).toContain("registered with no owner")
       expect(refused).toContain("until it is claimed")
       expect(refused).toContain(`Fix: take ownership with \`apg project claim ${project}\``)
+
+      // Free the single-active `doing` slot before the second `start` below
+      // claims `suite-claim`: `project start` refuses while another item is
+      // `doing.active`. Blocking keeps the claim and worktree, and in local
+      // mode writes only the gitignored item file.
+      const blocked = run([
+        "backlog",
+        "block",
+        project,
+        "--reason",
+        "free the single-active slot for the suite-claim start",
+      ])
+      if (blocked.exitCode !== 0) {
+        throw new Error(`backlog block failed: ${blocked.stderr.toString()}`)
+      }
 
       // The same `start` action claims the positional backlog item: the
       // project name IS the item id, so start forwards it with no `--claim`
@@ -2543,6 +2560,111 @@ async function backlog_suite_tool_returns_compact_done_rows_unchanged(): Promise
 test.skipIf(!enabled || !binary)(
   "e2e: apg_backlog's board and list return the same compact done rows the CLI verbs print",
   backlog_suite_tool_returns_compact_done_rows_unchanged,
+  60000,
+)
+
+// `apg_backlog_block` and `apg_backlog_unblock` are MAIN-checkout queue writes:
+// each resolves the registered project to its worktree (here the `main` row
+// `apg init` records, whose worktree IS the scratch repo), derives the main
+// checkout root, and runs `apg backlog block <id> --reason <text>` /
+// `apg backlog unblock <id>` there, returning the CLI verb's stdout verbatim.
+// The scratch repo's queue holds one `doing` item seeded directly (`doing` is
+// claim-only through the CLI); the CLI verbs are run first to capture their
+// stdout, then the tools drive the same block/unblock transitions and the item
+// file is read back after each. Real I/O (scratch /tmp repo, spawned binary,
+// item files), so opt-in suite e2e against a candidate binary
+// (`global.constraint.no-real-project-test`).
+async function backlog_suite_block_unblock_tools_forward_to_the_main_queue(): Promise<void> {
+  const bin = binary as string
+  const previousBinary = process.env.APG_BINARY
+  process.env.APG_BINARY = bin
+
+  const repo = scratchRepo()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-block-unblock-home-"))
+  // Keep `apg init` hermetic: pre-create the plugin dir so it never shells out
+  // to `bun install`.
+  fs.mkdirSync(path.join(home, ".config", "opencode", "node_modules", "@opencode", "plugin"), {
+    recursive: true,
+  })
+  const env = { ...process.env, HOME: home, APG_CALLER_SESSION: "s1" }
+  try {
+    const run = (args: string[], cwd: string = repo) =>
+      Bun.spawnSync({ cmd: [bin, ...args], cwd, env, stdout: "pipe", stderr: "pipe" })
+    const ok = (result: ReturnType<typeof run>, what: string): string => {
+      if (result.exitCode !== 0) throw new Error(`${what} failed: ${result.stderr.toString()}`)
+      return result.stdout.toString()
+    }
+
+    ok(run(["init", "."]), "init")
+    seedBacklogType(repo)
+
+    const id = "suite-block-unblock"
+    const reason = "waiting on design"
+    const file = path.join(repo, "apg", "backlog", `${id}.md`)
+    // A `doing` item is claim-only through the CLI, so seed the item file
+    // directly. It is the queue's only `doing` item, so `unblock` passes the
+    // single-active and dependency checks.
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, "---\nstate: doing\nrank: 10\nkind: feature\n---\nblock/unblock body\n")
+
+    // The CLI verbs' stdout, trimmed exactly as `runCli` returns it.
+    const cliBlock = ok(
+      run(["backlog", "block", id, "--reason", reason]),
+      "backlog block",
+    ).trim()
+    expect(fs.readFileSync(file, "utf8")).toContain(`blocked: reason ${reason}`)
+    const cliUnblock = ok(run(["backlog", "unblock", id]), "backlog unblock").trim()
+    expect(fs.readFileSync(file, "utf8")).not.toContain("blocked:")
+
+    // A faked plugin context: capture each tool added through `editor.add`.
+    type AddedTool = {
+      name?: string
+      execute?: (input: unknown, context: ToolContext) => Promise<{ content: string }>
+    }
+    const capture = async (
+      setup: (ctx: never) => unknown,
+      name: string,
+    ): Promise<AddedTool> => {
+      const added: AddedTool[] = []
+      const editor = { add: (tool: AddedTool) => added.push(tool) }
+      await setup({
+        location: { directory: repo },
+        permission: { assert: async () => {} },
+        tool: {
+          transform: async (fn: (e: { add: (tool: AddedTool) => void }) => void) => void fn(editor),
+        },
+      } as never)
+      expect(added).toHaveLength(1)
+      expect(added[0].name).toBe(name)
+      return added[0]
+    }
+    const blockTool = await capture(apgBacklogBlock.setup, "apg_backlog_block")
+    const unblockTool = await capture(apgBacklogUnblock.setup, "apg_backlog_unblock")
+
+    const blocked = await blockTool.execute!({ project: "main", id, reason }, v2Context(repo))
+    expect(blocked.content).toBe(cliBlock)
+    const blockedFile = fs.readFileSync(file, "utf8")
+    expect(blockedFile).toContain("state: doing")
+    expect(blockedFile).toContain("substate: blocked")
+    expect(blockedFile).toContain(`blocked: reason ${reason}`)
+
+    const unblocked = await unblockTool.execute!({ project: "main", id }, v2Context(repo))
+    expect(unblocked.content).toBe(cliUnblock)
+    const activeFile = fs.readFileSync(file, "utf8")
+    expect(activeFile).toContain("state: doing")
+    expect(activeFile).toContain("substate: active")
+    expect(activeFile).not.toContain("blocked:")
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled || !binary)(
+  "e2e: apg_backlog_block and apg_backlog_unblock forward to the main checkout's queue",
+  backlog_suite_block_unblock_tools_forward_to_the_main_queue,
   60000,
 )
 

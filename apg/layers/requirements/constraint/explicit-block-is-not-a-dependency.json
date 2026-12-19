@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "explicit-block-is-not-a-dependency",
+  "body": "An explicit block adds no `depends-on` line, takes no part in dependency cycles, gates no claim, and has no effect on any item it names.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -188,7 +188,8 @@ fn apg_root_from_backlog_file(path: &Path) -> Option<PathBuf> {
 ///
 /// Git passes `%O` (base), `%A` (ours — the file git expects the result in) and
 /// `%B` (theirs). The metadata fields (`state`, `rank`, `bucket`, `reason`,
-/// `kind`, `depends-on`) merge per field, and the body merges line by line, diff3-style:
+/// `kind`, `depends-on`, `substate`, `blocked`) merge per field via
+/// [`merge_backlog_fields`], and the body merges line by line, diff3-style:
 /// disjoint changed regions combine into one canonical body, overlapping
 /// changed regions conflict. It is never a text union. On any conflict it
 /// returns an error, leaving `%A` untouched; on success it writes the canonical
@@ -202,6 +203,44 @@ pub fn merge_backlog_item(
     let theirs = read_backlog_item(theirs_path)?;
     let base = read_backlog_base(base_path, &ours)?;
 
+    let (mut merged, mut conflicts) = merge_backlog_fields(&base, &ours, &theirs);
+
+    if ours.body == theirs.body {
+        merged.body = ours.body.clone();
+    } else if ours.body == base.body {
+        merged.body = theirs.body.clone();
+    } else if theirs.body == base.body {
+        merged.body = ours.body.clone();
+    } else {
+        match merge_body_lines(&base.body, &ours.body, &theirs.body) {
+            Ok(body) => merged.body = body,
+            Err(()) => conflicts.push("body".to_string()),
+        }
+    }
+
+    if !conflicts.is_empty() {
+        conflicts.sort();
+        anyhow::bail!(
+            "`{}`: conflicting backlog field(s) {} — leaving the path conflicted",
+            ours_path.display(),
+            conflicts.join(", ")
+        );
+    }
+
+    std::fs::write(ours_path, merged.render())
+        .map_err(|e| anyhow::anyhow!("{}: writing the merged item: {e}", ours_path.display()))?;
+    Ok(())
+}
+
+/// Three-way merge one backlog item's metadata fields, starting from a clone of
+/// `ours`. Each field resolves with [`three_way`]; conflicting field names are
+/// collected in `conflicts` (`substate` for the doing sub-state, `blocked` for
+/// the blocked record).
+pub fn merge_backlog_fields(
+    base: &BacklogItem,
+    ours: &BacklogItem,
+    theirs: &BacklogItem,
+) -> (BacklogItem, Vec<String>) {
     let mut conflicts = Vec::new();
     let mut merged = ours.clone();
     merged.state = three_way(
@@ -237,32 +276,21 @@ pub fn merge_backlog_item(
         &theirs.depends_on,
         &mut conflicts,
     );
-
-    if ours.body == theirs.body {
-        merged.body = ours.body.clone();
-    } else if ours.body == base.body {
-        merged.body = theirs.body.clone();
-    } else if theirs.body == base.body {
-        merged.body = ours.body.clone();
-    } else {
-        match merge_body_lines(&base.body, &ours.body, &theirs.body) {
-            Ok(body) => merged.body = body,
-            Err(()) => conflicts.push("body".to_string()),
-        }
-    }
-
-    if !conflicts.is_empty() {
-        conflicts.sort();
-        anyhow::bail!(
-            "`{}`: conflicting backlog field(s) {} — leaving the path conflicted",
-            ours_path.display(),
-            conflicts.join(", ")
-        );
-    }
-
-    std::fs::write(ours_path, merged.render())
-        .map_err(|e| anyhow::anyhow!("{}: writing the merged item: {e}", ours_path.display()))?;
-    Ok(())
+    merged.substate = three_way(
+        "substate",
+        &base.substate,
+        &ours.substate,
+        &theirs.substate,
+        &mut conflicts,
+    );
+    merged.blocked_reason = three_way(
+        "blocked",
+        &base.blocked_reason,
+        &ours.blocked_reason,
+        &theirs.blocked_reason,
+        &mut conflicts,
+    );
+    (merged, conflicts)
 }
 
 /// Read one backlog item file.
@@ -285,10 +313,10 @@ fn read_backlog_base(path: &Path, ours: &BacklogItem) -> anyhow::Result<BacklogI
             state: BacklogState::Later,
             rank: 0,
             body: String::new(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         });
     }
     let mut item = BacklogItem::parse(path, &text)
@@ -457,3 +485,6 @@ fn diff_hunks(base: &[&str], side: &[&str]) -> Vec<Hunk> {
     }
     hunks
 }
+
+#[cfg(test)]
+mod tests;

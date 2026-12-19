@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-zero-active-is-legal",
+  "body": "A checkout with zero `doing.active` items is valid, and no transition automatically starts a blocked item or moves another item into `doing`.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-doing-slot",
+      "properties": {}
+    }
+  ]
+}

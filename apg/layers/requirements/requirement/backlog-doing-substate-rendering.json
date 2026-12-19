@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-doing-substate-rendering",
+  "body": "`apg backlog list` and `apg backlog board` render a `doing` item's sub-state as `active`, `blocked by <ids>`, `blocked (resolved, awaiting the slot)`, or `blocked (<reason>)`.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ]
+}

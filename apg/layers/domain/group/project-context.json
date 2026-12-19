@@ -32,6 +32,11 @@
       "kind": "contains",
       "target": "domain.service.project-registry",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.project-registry-row",
+      "properties": {}
     }
   ],
   "in": []

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "backlog-tooling",
-  "body": "The capability that reads and edits the queue through the CLI verbs, the main-root suite tools, and the lint checks.",
+  "body": "The capability that reads and edits the queue through the CLI verbs and main-root suite tools — block, unblock, list and board rendering of doing sub-states — and the lint checks over them.",
   "properties": {},
   "out": [
     {
@@ -123,6 +123,41 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-sidebar-counts-from-compact-list",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-blocked-substate-is-marked",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-dependency-block-rendering",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-doing-substate-rendering",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-legacy-two-doing-reported",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-lint-doing-substate-findings",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-non-merging-kind-completes-dropped",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-suite-block-unblock-tools",
       "properties": {}
     }
   ],

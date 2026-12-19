@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-blocked-substate-is-marked",
+  "body": "`apg backlog block` marks a `doing` item `doing.blocked`, recording a dependency-blocked marker for an unfinished `depends-on` or a `--reason <text>` value for an explicit block, and refuses an item not in `doing`.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ]
+}

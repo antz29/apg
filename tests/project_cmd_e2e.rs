@@ -3722,6 +3722,14 @@ mod e2e {
             "a refused merge must leave the project branch in place"
         );
 
+        // Free the single-active `doing` slot before starting the next
+        // project: the refused merge left item `fail` `doing.active`, and
+        // `apg project start` refuses while another item holds the slot.
+        // Deleting the failed project releases `fail` back to its pre-claim
+        // `now` bucket (local mode: a gitignored write, no commit) and drops
+        // its worktree and branch.
+        project_delete_at(&repo.apg_root(), "fail").unwrap();
+
         // Success path (AC-a): a project with durable content + a minimal
         // plan (no planned nodes, no feedback) passes the verify gate, merges,
         // rebuilds main, and then cleans up after itself. Re-scan main first:
@@ -9673,6 +9681,105 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_delete_returns_a_doing_blocked_item_to_its_stored_bucket() {
+        let (base, repo_dir, home) = durable_scratch("delete-doing-blocked", "foo", "now");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(&repo_dir, &home, &["project", "start", "foo"]);
+        assert!(
+            start.status.success(),
+            "project start: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        // Mark the linked item `doing.blocked` with a recorded reason (the
+        // durable queue is tracked, so commit the blocked item on main).
+        let item_path = repo_dir.join(specs::LAYOUT).join("backlog").join("foo.md");
+        std::fs::write(
+            &item_path,
+            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\nbucket: now\n---\nfoo body\n",
+        )
+        .unwrap();
+        warm_commit_all(&repo_dir, "block backlog item foo");
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let blocked_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let blocked = item_at(&repo, &blocked_commit, "foo");
+        assert_eq!(blocked.state, apg::backlog::BacklogState::Doing);
+        assert_eq!(blocked.substate, Some(apg::backlog::DoingStatus::Blocked));
+        assert_eq!(
+            blocked.blocked_reason,
+            Some(apg::backlog::BlockedReason::Explicit(
+                "waiting on review".to_string()
+            ))
+        );
+
+        let delete = warm_run(&repo_dir, &home, &["project", "delete", "foo"]);
+        assert!(
+            delete.status.success(),
+            "project delete: {}{}",
+            String::from_utf8_lossy(&delete.stdout),
+            String::from_utf8_lossy(&delete.stderr)
+        );
+
+        // The release is exactly one local commit on the default branch whose
+        // tree returns the blocked `doing` item to its stored bucket with the
+        // blocked record cleared.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let released_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            commits_between(&repo, released_commit.id(), blocked_commit.id()),
+            vec![released_commit.id()],
+            "delete release adds exactly one commit to the default branch"
+        );
+        assert_eq!(released_commit.parent_count(), 1);
+        assert_eq!(released_commit.parent(0).unwrap().id(), blocked_commit.id());
+        let released = item_at(&repo, &released_commit, "foo");
+        assert_eq!(released.state, apg::backlog::BacklogState::Now);
+        assert_eq!(
+            released.bucket, None,
+            "the release bucket is consumed, not carried"
+        );
+        assert_eq!(released.substate, None);
+        assert_eq!(released.blocked_reason, None);
+        let rendered = released.render();
+        assert!(
+            !rendered.contains("substate:") && !rendered.contains("blocked:"),
+            "the released item carries no substate/blocked line: {rendered}"
+        );
+
+        assert!(
+            repo.find_branch("foo", git2::BranchType::Local).is_err(),
+            "the deleted project's branch is removed"
+        );
+        assert!(
+            !repo_dir
+                .join(specs::LAYOUT)
+                .join(".worktrees")
+                .join("foo")
+                .exists(),
+            "the deleted project's worktree is removed"
+        );
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+        assert_eq!(
+            registry::Registry::open(&reg_path)
+                .unwrap()
+                .get("foo")
+                .unwrap(),
+            None,
+            "the deleted project's registry row is gone"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
     fn project_merge_lands_the_completed_item_inside_the_single_squash_commit() {
         let (base, repo_dir, home) = durable_scratch("merge-life", "blife", "next");
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
@@ -10604,6 +10711,416 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
+    // phase-04 task 2 (e2e): the merge gate refuses a linked `doing.blocked`
+    // item naming the project, the item, sub-state `doing.blocked` and the
+    // `apg backlog unblock <id>` fix before the default branch is touched,
+    // leaving the main tip, cleanliness, worktree, branch DB and item file
+    // untouched; once `apg backlog unblock` returns the item to `doing.active`
+    // the merge lands and completes it `done` with `reason: merged`.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (worktree/branch/merge/rebuild/CLI); run via cargo test-e2e"]
+    fn merge_refuses_a_doing_blocked_item_naming_the_substate_and_unblock_fix() {
+        let _guard = testutil::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fn start_scan_locked(dir: &Path) -> anyhow::Result<()> {
+            testutil::scan_checkout_locked(dir)
+        }
+        let repo = Repo::new("merge-doing-blocked");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        seed_start_item(&repo, "foo");
+        start_scan_locked(&repo.root).unwrap();
+
+        let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // A merge-strength-valid spec plus a verify-passing plan: every gate
+        // above the backlog completion passes, so the sub-state gate is the
+        // refusal reached below.
+        write_spec_node(&wt_apg, "foo", "go.fixture.mod.Store");
+        write_plan(
+            &wt_apg,
+            "foo",
+            &[
+                Record::PlanPhase {
+                    fqn: "foo/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the doing sub-state gate".into(),
+                    status: "pending".into(),
+                    completion: None,
+                },
+                Record::Task {
+                    fqn: "foo/plan.phase-01.task-1".into(),
+                    title: "touch go.fixture.mod.Store".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "foo/plan.phase-01.task-1".into(),
+                    to: "go.fixture.mod.Store".into(),
+                },
+                Record::Contains {
+                    from: "foo/plan.phase-01".into(),
+                    to: "foo/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
+
+        // Local mode: the claimed item is gitignored, so rewriting it blocked
+        // leaves the main checkout clean.
+        let item_path = repo.apg_root().join("backlog").join("foo.md");
+        std::fs::write(
+            &item_path,
+            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\nbucket: now\n---\nfoo body\n",
+        )
+        .unwrap();
+        let blocked_before = std::fs::read_to_string(&item_path).unwrap();
+        let main_tip = repo.head_sha();
+        let assert_untouched = |tip: &str| {
+            assert_eq!(
+                repo.head_sha(),
+                tip,
+                "a refused merge must not move the default branch"
+            );
+            assert!(repo.is_clean(), "the main checkout must stay clean");
+            assert_project_present(&repo, "foo");
+            assert!(
+                wt_apg.join(specs::TRANS).join("db.lbug").exists(),
+                "the branch DB must remain for the retry"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&item_path).unwrap(),
+                blocked_before,
+                "the blocked item file must stay untouched"
+            );
+        };
+
+        let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("project `foo`"), "{msg}");
+        assert!(msg.contains("backlog item `foo`"), "{msg}");
+        assert!(msg.contains("doing.blocked"), "{msg}");
+        assert!(msg.contains("apg backlog unblock foo"), "{msg}");
+        assert_untouched(&main_tip);
+
+        // `apg backlog unblock foo` returns the item to `doing.active`.
+        let unblock = testutil::ApgCommand::new(&["backlog", "unblock", "foo"])
+            .cwd(&repo.root)
+            .output();
+        assert!(
+            unblock.status.success(),
+            "backlog unblock: {}{}",
+            String::from_utf8_lossy(&unblock.stdout),
+            String::from_utf8_lossy(&unblock.stderr)
+        );
+        let unblocked = apg::backlog::BacklogItem::parse(
+            &item_path,
+            &std::fs::read_to_string(&item_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unblocked.state, apg::backlog::BacklogState::Doing);
+        assert_eq!(unblocked.substate, Some(apg::backlog::DoingStatus::Active));
+        assert!(
+            repo.is_clean(),
+            "the unblocked local item stays gitignored, leaving main clean"
+        );
+
+        // The merge now lands: one squashed commit on the default branch whose
+        // single parent is the pre-merge tip, and the item `done` with
+        // `reason: merged` in the main working tree (local mode adds no commit).
+        project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        let landed = main_repo.head().unwrap().peel_to_commit().unwrap();
+        assert_ne!(
+            landed.id().to_string(),
+            main_tip,
+            "the passing merge advances the default branch one commit"
+        );
+        assert_eq!(
+            landed.parent_count(),
+            1,
+            "the squashed landing has exactly one parent"
+        );
+        assert_eq!(
+            landed.parent(0).unwrap().id().to_string(),
+            main_tip,
+            "its single parent is the pre-merge tip"
+        );
+        let completed = apg::backlog::BacklogItem::parse(
+            &item_path,
+            &std::fs::read_to_string(&item_path).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(completed.state, apg::backlog::BacklogState::Done);
+        assert_eq!(completed.reason, Some(apg::backlog::BacklogReason::Merged));
+        assert_eq!(completed.substate, None);
+        assert_eq!(completed.blocked_reason, None);
+        assert_eq!(completed.bucket, None);
+        assert!(
+            repo.is_clean(),
+            "the completed local item stays gitignored, leaving main clean"
+        );
+        assert_project_gone(&repo, "foo");
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // phase-04 task 3 (e2e): `apg project sync` never touches the backlog
+    // queue — a linked item marked `doing.blocked` (with a recorded reason)
+    // stays `doing.blocked` with its blocked record, the item file bytes, the
+    // queue directory, the main checkout's HEAD and commit count stay
+    // identical, and the worktree, branch and registry row stay — for a
+    // current branch (no-op) and for a behind branch rebased, rescanned and
+    // re-verified.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/worktree/rebase/scan/spawned apg); run via cargo test-e2e"]
+    fn project_sync_preserves_a_doing_blocked_item() {
+        let (base, repo_dir, home) = warm_scratch("sync-doing-blocked");
+        seed_start_item_at(&repo_dir, "mini");
+
+        // Main must carry a fresh scan: `project start` seeds the branch graph
+        // from it.
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(&repo_dir, &home, &["project", "start", "mini"]);
+        assert!(
+            start.status.success(),
+            "project start: {}",
+            String::from_utf8_lossy(&start.stderr)
+        );
+        let wt = repo_dir.join(specs::LAYOUT).join(".worktrees").join("mini");
+        let wt_apg = wt.join(specs::LAYOUT);
+
+        // A verify-passing branch change-set so the behind-branch sync's
+        // post-rebase re-verify passes: a durable spec spine whose Component
+        // claims a real scanned-code target, plus the minimal plan covering it.
+        // The spec node files commit on the branch; the plan lives in the
+        // branch's transient store.
+        write_spec_node(&wt_apg, "mini", "go.scratch/a.A");
+        write_plan(
+            &wt_apg,
+            "mini",
+            &[
+                Record::PlanPhase {
+                    fqn: "mini/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "the synced change-set".into(),
+                    status: "pending".into(),
+                    completion: None,
+                },
+                Record::Task {
+                    fqn: "mini/plan.phase-01.task-1".into(),
+                    title: "touch go.scratch/a.A".into(),
+                    status: "pending".into(),
+                },
+                Record::StructModify {
+                    from: "mini/plan.phase-01.task-1".into(),
+                    to: "go.scratch/a.A".into(),
+                },
+                Record::Contains {
+                    from: "mini/plan.phase-01".into(),
+                    to: "mini/plan.phase-01.task-1".into(),
+                    properties: layers::NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        testutil::issue_plan_stamps(&wt_apg, "mini").unwrap();
+
+        // Mark the linked item `doing.blocked` with a recorded reason in the
+        // main checkout's gitignored local-mode queue.
+        let backlog_dir = repo_dir.join(specs::LAYOUT).join("backlog");
+        let item_path = backlog_dir.join("mini.md");
+        std::fs::write(
+            &item_path,
+            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\nbucket: now\n---\nmini body\n",
+        )
+        .unwrap();
+        let blocked_before = std::fs::read_to_string(&item_path).unwrap();
+        let queue_before = tree_contents(&backlog_dir);
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+
+        let count_commits = |repo: &git2::Repository| -> usize {
+            let mut walk = repo.revwalk().unwrap();
+            walk.push(repo.head().unwrap().peel_to_commit().unwrap().id())
+                .unwrap();
+            walk.count()
+        };
+        let assert_untouched = |expected_tip: git2::Oid, expected_count: usize| {
+            // The item stays `doing.blocked` with its recorded reason.
+            assert_eq!(
+                std::fs::read_to_string(&item_path).unwrap(),
+                blocked_before,
+                "sync must leave the blocked item file byte-identical"
+            );
+            let item = apg::backlog::BacklogItem::parse(&item_path, &blocked_before).unwrap();
+            assert_eq!(item.state, apg::backlog::BacklogState::Doing);
+            assert_eq!(
+                item.substate,
+                Some(apg::backlog::DoingStatus::Blocked),
+                "the item must stay `doing.blocked`"
+            );
+            assert_eq!(
+                item.blocked_reason,
+                Some(apg::backlog::BlockedReason::Explicit(
+                    "waiting on review".into()
+                )),
+                "the blocked record must stay"
+            );
+            // No queue file was written.
+            assert_eq!(
+                tree_contents(&backlog_dir),
+                queue_before,
+                "sync must write no queue file"
+            );
+            // No commit landed on the default branch: same HEAD, same count.
+            let repo_now = git2::Repository::open(&repo_dir).unwrap();
+            let head = repo_now.head().unwrap().peel_to_commit().unwrap();
+            assert_eq!(
+                head.id(),
+                expected_tip,
+                "sync must not move the default branch"
+            );
+            assert_eq!(
+                count_commits(&repo_now),
+                expected_count,
+                "sync must add no commit to the default branch"
+            );
+            // The worktree, branch and registry row stay.
+            assert!(wt.is_dir(), "the project worktree must stay");
+            assert!(
+                repo_now
+                    .find_branch("mini", git2::BranchType::Local)
+                    .is_ok(),
+                "the project branch must stay"
+            );
+            assert!(
+                repo_now.find_worktree("mini").is_ok(),
+                "the project worktree must stay registered"
+            );
+            let reg = registry::Registry::open_read_only(&reg_path).unwrap();
+            let row = reg
+                .get("mini")
+                .unwrap()
+                .expect("the project registry row must stay");
+            assert_eq!(row.branch.as_deref(), Some("mini"));
+            assert_eq!(row.worktree, wt.canonicalize().unwrap());
+        };
+
+        // Current branch (merge-base equals the default tip): a no-op sync
+        // touches neither the queue nor the project.
+        let main_repo = git2::Repository::open(&repo_dir).unwrap();
+        let current_tip = main_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let current_count = count_commits(&main_repo);
+        let current_sync = warm_run(&repo_dir, &home, &["project", "sync", "mini"]);
+        assert!(
+            current_sync.status.success(),
+            "project sync (current): {}",
+            String::from_utf8_lossy(&current_sync.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&current_sync.stdout)
+                .contains("is already current with the default branch"),
+            "a current-branch sync must report the no-op line: {}",
+            String::from_utf8_lossy(&current_sync.stdout)
+        );
+        assert_untouched(current_tip, current_count);
+
+        // One main-only commit advances the default branch so the project
+        // branch becomes behind it (it is already ahead by the spec delta).
+        std::fs::write(repo_dir.join("main-only.txt"), "main change\n").unwrap();
+        wt_commit(&repo_dir, &["main-only.txt"], "main-only change");
+        let behind_repo = git2::Repository::open(&repo_dir).unwrap();
+        let behind_tip = behind_repo.head().unwrap().peel_to_commit().unwrap().id();
+        let behind_count = count_commits(&behind_repo);
+        assert_ne!(
+            behind_tip, current_tip,
+            "the main-only commit must advance the default branch"
+        );
+        let branch_before = behind_repo
+            .find_branch("mini", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+
+        // Behind branch: sync rebases it onto the default tip, re-scans the
+        // branch graph and re-verifies the plan — the queue still stays put.
+        let sync = warm_run(&repo_dir, &home, &["project", "sync", "mini"]);
+        assert!(
+            sync.status.success(),
+            "project sync (behind): {}",
+            String::from_utf8_lossy(&sync.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&sync.stdout).contains("synced with the default branch"),
+            "a rebased sync must print the rebased success line: {}",
+            String::from_utf8_lossy(&sync.stdout)
+        );
+        let after = git2::Repository::open(&repo_dir).unwrap();
+        let branch_after = after
+            .find_branch("mini", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+        assert_ne!(
+            branch_after, branch_before,
+            "the rebase must rewrite the branch history"
+        );
+        assert_eq!(
+            after.merge_base(branch_after, behind_tip).unwrap(),
+            behind_tip,
+            "the rebased branch must sit on the default tip"
+        );
+        let branch_after_sha = branch_after.to_string();
+        let branch_scan = warm_run(&wt, &home, &["query", "MATCH (s:Scan) RETURN s.git_sha"]);
+        assert!(
+            branch_scan.status.success(),
+            "read the branch Scan row: {}",
+            String::from_utf8_lossy(&branch_scan.stderr)
+        );
+        let scanned_sha = String::from_utf8_lossy(&branch_scan.stdout)
+            .lines()
+            .last()
+            .map(|l| l.trim().to_string())
+            .unwrap_or_default();
+        assert_eq!(
+            scanned_sha, branch_after_sha,
+            "the sync must re-scan the branch graph onto the rebased head"
+        );
+        let verify = warm_run(&wt, &home, &["plan", "verify", "mini"]);
+        assert!(
+            verify.status.success()
+                && String::from_utf8_lossy(&verify.stdout).contains("Verify gate passed for mini"),
+            "the synced branch's plan must verify: {}{}",
+            String::from_utf8_lossy(&verify.stdout),
+            String::from_utf8_lossy(&verify.stderr)
+        );
+        assert_untouched(behind_tip, behind_count);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ------------------------------------------------------------------
     // plan-store lifecycle (e2e): the plan is implicit — born with the
     // worktree, dying with its branch. `apg project start` creates no store,
     // authoring writes it in the worktree alone, a mutation from the default
@@ -10847,6 +11364,67 @@ mod e2e {
         assert!(!landed_apg.join(specs::TRANS).join("plan").exists());
         assert_project_gone(&repo, "landed");
 
+        testutil::remove(&repo);
+    }
+
+    /// Two spellings of one repo's lock path — a non-canonical temp alias and
+    /// the canonical path it resolves to — must share one in-process guard:
+    /// the nested acquire re-enters the already-held entry rather than opening
+    /// a second fd and blocking forever on `flock` of the same inode, and both
+    /// guards release cleanly without deadlock.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spec flock); run via cargo test-e2e"]
+    fn reentrant_spec_lock_through_two_spellings_of_one_repo_does_not_deadlock() {
+        let repo = Repo::new("spec-lock-two-spellings");
+        let canonical = repo.apg_root().canonicalize().unwrap();
+        let non_canonical = std::env::temp_dir().join(format!(
+            "apg-spec-lock-alias-{}-two-spellings",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&non_canonical);
+        std::os::unix::fs::symlink(repo.apg_root(), &non_canonical).unwrap();
+        assert_ne!(
+            non_canonical, canonical,
+            "the alias must be a distinct spelling of the repo's apg directory"
+        );
+
+        let mut first = Some(artifacts::acquire_spec_lock(&non_canonical).unwrap());
+
+        // A nested acquire through the canonical spelling must re-enter the
+        // shared in-process guard. Bound the wait so a regression (two `held`
+        // entries, a second fd blocking on `flock`) fails instead of hanging.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let canonical_path = canonical.clone();
+        let nested = std::thread::spawn(move || {
+            let second = artifacts::acquire_spec_lock(&canonical_path).unwrap();
+            tx.send(()).unwrap();
+            drop(second);
+        });
+        if rx.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
+            // A regression leaves the nested acquirer holding the process-wide
+            // mutex while blocked in `flock`; releasing the outer guard would
+            // block the test thread too, so leak it and fail.
+            std::mem::forget(first.take());
+            panic!("the nested acquire through the canonical spelling blocked on a second flock");
+        }
+        nested.join().unwrap();
+
+        // The nested guard dropped in the worker; dropping the outer guard
+        // releases the flock, so a fresh acquire from another thread succeeds.
+        drop(first.take());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let canonical_path = canonical.clone();
+        let fresh = std::thread::spawn(move || {
+            let guard = artifacts::acquire_spec_lock(&canonical_path).unwrap();
+            drop(guard);
+            tx.send(()).unwrap();
+        });
+        if rx.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
+            panic!("the flock must be released after both guards drop");
+        }
+        fresh.join().unwrap();
+
+        let _ = std::fs::remove_file(&non_canonical);
         testutil::remove(&repo);
     }
 }

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-depends-on-blocks-until-done",
-  "body": "An item's `depends-on` names one or more item ids written on that item alone, the ids stay after a target completes, and the item reads blocked with a reason naming each unfinished id until every named item is `done`.",
+  "body": "An item's `depends-on` names one or more item ids written on that item alone, the ids stay after a target completes, and an unfinished id keeps the item unclaimable until every named item is `done`.",
   "properties": {
     "feature": "backlog-board"
   },

@@ -749,6 +749,31 @@
       "kind": "requires",
       "target": "requirements.requirement.phase-completion-predicate-stated-across-surfaces",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-blocking-keeps-claim-and-worktree",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-slot-critical-section",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-start-refuses-while-another-item-is-active",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-sync-preserves-a-blocked-item",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.navigator-backlog-block-unblock-granted",
+      "properties": {}
     }
   ],
   "in": []

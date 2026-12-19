@@ -12,7 +12,8 @@ use anyhow::{Context, Result, bail};
 
 use crate::backlog::types::BacklogType;
 use crate::backlog::{
-    BacklogItem, BacklogReason, BacklogState, complete, load_dir, unfinished_depends_on,
+    BacklogItem, BacklogReason, BacklogState, DoingStatus, complete, legacy_doing_ids, load_dir,
+    unfinished_depends_on,
 };
 use crate::git;
 use crate::specs;
@@ -73,12 +74,70 @@ fn write_item(main_apg_root: &Path, item: &BacklogItem, msg: &str) -> Result<()>
     Ok(())
 }
 
+/// Runs `action` inside the main checkout's blocking exclusive spec lock — the
+/// shared doing-slot critical section that holds the `doing.active` count read
+/// and the queue/registry write of `apg project start`, `apg project delete`,
+/// `apg backlog block` and `apg backlog unblock`. The lock is reentrant
+/// in-process, so a caller that already holds it re-enters via the shared guard.
+pub fn with_doing_slot<T>(main_apg_root: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _lock = crate::artifacts::acquire_spec_lock(main_apg_root)?;
+    action()
+}
+
+/// Refuses while another item is `doing.active`: the single-active slot guard
+/// `apg project start`, `apg project delete`, `apg backlog block` and
+/// `apg backlog unblock` call inside [`with_doing_slot`]. Loads the main
+/// checkout's `apg/backlog/` item files; an item other than `except_id` that is
+/// `doing.active` refuses naming its id, its owning session and its worktree
+/// from the main checkout's registry row (`none` when the owner is unrecorded,
+/// an unregistered note when the registry or row is absent). Zero
+/// `doing.active` items (or only `except_id`) returns `Ok`.
+pub fn refuse_other_active(main_apg_root: &Path, except_id: &str) -> Result<()> {
+    let items = load_dir(&backlog_dir(main_apg_root))?;
+    let Some(active) = items.iter().find(|item| {
+        item.id.as_str() != except_id
+            && item.state == BacklogState::Doing
+            && item.effective_doing_status() == DoingStatus::Active
+    }) else {
+        return Ok(());
+    };
+    let main_root = main_apg_root.parent().unwrap_or(main_apg_root);
+    let registry_path = crate::registry::registry_path(main_root);
+    let exists = registry_path
+        .try_exists()
+        .with_context(|| format!("reading the project registry `{}`", registry_path.display()))?;
+    let row = if exists {
+        crate::registry::Registry::open_read_only(&registry_path)?.get(&active.id)?
+    } else {
+        None
+    };
+    let (owner, worktree) = match &row {
+        Some(entry) => (
+            entry.owner.clone().unwrap_or_else(|| "none".to_string()),
+            entry.worktree.display().to_string(),
+        ),
+        None => ("none".to_string(), "unregistered".to_string()),
+    };
+    bail!(
+        "refused: backlog item `{}` is `doing.active` — a checkout holds at most one `doing.active` item (owning session: {owner}, worktree: {worktree}). Fix: wait for it to finish, or `apg backlog block {}` to free the slot, then re-run.",
+        active.id,
+        active.id
+    );
+}
+
 /// Claims item `id` — whose id is the project name — recording its pre-claim
-/// state as its release bucket and moving it to `doing`. Refuses an item in
-/// `done` (`done` is terminal) and an item already `doing` (already claimed),
-/// so a live project never claims a second time, and an item whose `depends-on`
-/// list names an item not in state `done`, so a blocked item is never claimed
+/// state as its release bucket and moving it to `doing` with the
+/// `doing.active` sub-state (clearing any blocked record). Runs inside
+/// [`with_doing_slot`] and refuses via [`refuse_other_active`] while another
+/// item is `doing.active`, before any write. Refuses an item in `done` (`done`
+/// is terminal) and an item already `doing` (already claimed), so a live
+/// project never claims a second time, and an item whose `depends-on` list
+/// names an item not in state `done`, so a blocked item is never claimed
 /// before what it waits on finishes.
+/// A legacy two-doing queue — two or more `doing` items with no explicit
+/// sub-state — refuses first, before the `done`/already-claimed/dependency/
+/// other-active checks and before any write, naming every legacy id and the
+/// fix.
 /// Durable mode commits the item; local mode writes it only.
 ///
 /// `apg project start <id>` calls this with the positional name, so a missing
@@ -86,36 +145,53 @@ fn write_item(main_apg_root: &Path, item: &BacklogItem, msg: &str) -> Result<()>
 /// names the `apg/backlog/` queue and the `now` bucket the item should come
 /// from, without changing `load_item`'s message for release/complete.
 pub fn claim(main_apg_root: &Path, id: &str) -> Result<()> {
-    let mut item = load_item(main_apg_root, id).with_context(|| {
-        format!(
-            "`apg project start {id}` claims backlog item `{id}` — the item id is the project name, read from the queue at `apg/backlog/{id}.md`. Fix: add it to the `now` bucket first (`apg backlog add {id} --kind <stem> --state now`), then re-run `apg project start {id}`."
+    with_doing_slot(main_apg_root, || {
+        let mut item = load_item(main_apg_root, id).with_context(|| {
+            format!(
+                "`apg project start {id}` claims backlog item `{id}` — the item id is the project name, read from the queue at `apg/backlog/{id}.md`. Fix: add it to the `now` bucket first (`apg backlog add {id} --kind <stem> --state now`), then re-run `apg project start {id}`."
+            )
+        })?;
+        let main_items = load_dir(&backlog_dir(main_apg_root))?;
+        let legacy = legacy_doing_ids(&main_items);
+        if legacy.len() >= 2 {
+            let named: Vec<String> = legacy
+                .iter()
+                .map(|legacy_id| format!("`{legacy_id}` (`apg/backlog/{legacy_id}.md`)"))
+                .collect();
+            bail!(
+                "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or release the extra project with `apg project delete <id>`, then re-run `apg project start {id}`.",
+                named.join(", ")
+            );
+        }
+        if item.state == BacklogState::Done {
+            bail!(
+                "refused: backlog item `{id}` is in `done`, and `done` is terminal — keep it finished, or add a new item with `apg backlog add <new-id> --kind <stem> --body <text>`."
+            );
+        }
+        if item.state == BacklogState::Doing {
+            bail!(
+                "refused: backlog item `{id}` is already claimed (state doing) at `apg/backlog/{id}.md`, so `apg project start {id}` would claim it twice. If project `{id}` is live, release it (`apg project delete {id}`); if its `apg project start` never cut a worktree, restore the item from its recorded `bucket:` line (`apg backlog move {id} <bucket>`, or to the `now` bucket with `apg backlog move {id} now`), then re-run `apg project start {id}`."
+            );
+        }
+        let unfinished = unfinished_depends_on(&item, &main_items);
+        if !unfinished.is_empty() {
+            let named: Vec<String> = unfinished.iter().map(|dep| format!("`{dep}`")).collect();
+            bail!(
+                "refused: backlog item `{id}` is blocked — its `depends-on` names {} still unfinished at `apg/backlog/{id}.md`, so `apg project start {id}` would claim it too early. Fix: complete those items (`apg backlog complete <id>`), or drop the edge from its `depends-on` line (`apg backlog update {id} --no-depends-on`), then re-run `apg project start {id}`.",
+                named.join(", ")
+            );
+        }
+        refuse_other_active(main_apg_root, id)?;
+        item.bucket = Some(item.state);
+        item.state = BacklogState::Doing;
+        item.substate = Some(DoingStatus::Active);
+        item.blocked_reason = None;
+        write_item(
+            main_apg_root,
+            &item,
+            &format!("apg: claim backlog item `{id}`"),
         )
-    })?;
-    if item.state == BacklogState::Done {
-        bail!(
-            "refused: backlog item `{id}` is in `done`, and `done` is terminal — keep it finished, or add a new item with `apg backlog add <new-id> --kind <stem> --body <text>`."
-        );
-    }
-    if item.state == BacklogState::Doing {
-        bail!(
-            "refused: backlog item `{id}` is already claimed (state doing) at `apg/backlog/{id}.md`, so `apg project start {id}` would claim it twice. If project `{id}` is live, release it (`apg project delete {id}`); if its `apg project start` never cut a worktree, restore the item from its recorded `bucket:` line (`apg backlog move {id} <bucket>`, or to the `now` bucket with `apg backlog move {id} now`), then re-run `apg project start {id}`."
-        );
-    }
-    let unfinished = unfinished_depends_on(&item, &load_dir(&backlog_dir(main_apg_root))?);
-    if !unfinished.is_empty() {
-        let named: Vec<String> = unfinished.iter().map(|dep| format!("`{dep}`")).collect();
-        bail!(
-            "refused: backlog item `{id}` is blocked — its `depends-on` names {} still unfinished at `apg/backlog/{id}.md`, so `apg project start {id}` would claim it too early. Fix: complete those items (`apg backlog complete <id>`), or drop the edge from its `depends-on` line (`apg backlog update {id} --no-depends-on`), then re-run `apg project start {id}`.",
-            named.join(", ")
-        );
-    }
-    item.bucket = Some(item.state);
-    item.state = BacklogState::Doing;
-    write_item(
-        main_apg_root,
-        &item,
-        &format!("apg: claim backlog item `{id}`"),
-    )
+    })
 }
 
 /// The id of the `doing` item whose id is the project name, or `None` when no
@@ -129,11 +205,14 @@ pub fn find_linked(main_apg_root: &Path, project: &str) -> Result<Option<String>
 }
 
 /// The merge gate: refuses a project whose linked `doing` item may not land by
-/// `apg project merge`. The item's `kind` must name a definition in `types`
-/// whose `merge` is `true`; an absent kind, a kind with no definition, and a
-/// `merge: false` definition (a spike) are each refused with the project, item,
-/// kind and fix. Reads nothing from `apg/types/` — the definition set is the
-/// caller's, built from the main checkout — so this stays a resolve-and-check.
+/// `apg project merge`. The item's sub-state must be `doing.active` (an absent
+/// sub-state reads as active) — a `doing.blocked` item is refused with the
+/// project, item, sub-state and `apg backlog unblock <id>` fix. The item's
+/// `kind` must name a definition in `types` whose `merge` is `true`; an absent
+/// kind, a kind with no definition, and a `merge: false` definition (a spike)
+/// are each refused with the project, item, kind and fix. Reads nothing from
+/// `apg/types/` — the definition set is the caller's, built from the main
+/// checkout — so this stays a resolve-and-check.
 /// `project_merge_at` refuses a missing or other-state linked item before
 /// calling this, so the `None` arm is unreachable in the merge path and returns
 /// `Ok` rather than duplicating that refusal.
@@ -146,6 +225,11 @@ pub fn merging_kind(
         return Ok(());
     };
     let item = load_item(main_apg_root, &id)?;
+    if item.effective_doing_status() == DoingStatus::Blocked {
+        bail!(
+            "refused: backlog item `{id}` (project `{project}`) is `doing.blocked` — only a `doing.active` item may land through `apg project merge {project}`. Fix: unblock it (`apg backlog unblock {id}`), then re-run `apg project merge {project}`."
+        );
+    }
     let Some(kind) = item.kind.as_deref() else {
         bail!(
             "refused: backlog item `{id}` (project `{project}`) names no kind — `apg/backlog/{id}.md` has no `kind:` line, and every item must name a type definition before `apg project merge {project}` can land it. Fix: set one (`apg backlog update {id} --kind <stem>`), then re-run `apg project merge {project}`."
@@ -165,9 +249,10 @@ pub fn merging_kind(
 }
 
 /// Releases the item whose id is the project name back to its stored release
-/// bucket. A project with no claimed item is a no-op. Refuses when the item
-/// records no bucket, rather than guessing a destination state. Durable mode
-/// commits the item; local mode writes it only.
+/// bucket, clearing the doing sub-state and blocked record (`substate: None`,
+/// `blocked_reason: None`). A project with no claimed item is a no-op. Refuses
+/// when the item records no bucket, rather than guessing a destination state.
+/// Durable mode commits the item; local mode writes it only.
 pub fn release(main_apg_root: &Path, project: &str) -> Result<()> {
     let Some(id) = find_linked(main_apg_root, project)? else {
         return Ok(());
@@ -180,6 +265,8 @@ pub fn release(main_apg_root: &Path, project: &str) -> Result<()> {
         );
     };
     item.state = bucket;
+    item.substate = None;
+    item.blocked_reason = None;
     write_item(
         main_apg_root,
         &item,

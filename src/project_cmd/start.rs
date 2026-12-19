@@ -69,7 +69,13 @@ pub fn project_start_at(apg_root: &Path, name: &str) -> anyhow::Result<PathBuf> 
 /// stale-or-missing refusal asking for `apg scan` in the main checkout. The
 /// refusals and the version gate run first, then the spec lock, then this
 /// gate, then the gitignore self-heal — so a refusal creates no branch/worktree
-/// and never mutates main.
+/// and never mutates main. Inside the spec lock, before the freshness gate,
+/// the legacy two-doing check refuses first when two or more `doing` items
+/// carry no explicit sub-state (`legacy_doing_ids`, each reading as
+/// `doing.active`), naming every such id and the fix; then
+/// `super::backlog::refuse_other_active` refuses while another backlog item
+/// is `doing.active`, naming that item, its owning session and its worktree;
+/// the lock spans that read through the claim and the registry write.
 pub fn project_start_at_with(
     apg_root: &Path,
     name: &str,
@@ -143,6 +149,32 @@ pub fn project_start_at_with(
     // flock, so start waits it out instead of reading a half-written scan as
     // stale and refusing.
     let _lock = crate::artifacts::acquire_spec_lock(apg_root)?;
+
+    let main_apg_root = identity.main_root.join(specs::LAYOUT);
+
+    // Legacy two-doing queue: two or more `doing` items with no explicit
+    // sub-state each read as `doing.active`, so this refuses before the
+    // single-active slot guard and names every legacy id and the fix.
+    let main_items = crate::backlog::load_dir(&main_apg_root.join("backlog"))?;
+    let legacy = crate::backlog::legacy_doing_ids(&main_items);
+    if legacy.len() >= 2 {
+        let named: Vec<String> = legacy
+            .iter()
+            .map(|id| format!("`{id}` (`apg/backlog/{id}.md`)"))
+            .collect();
+        anyhow::bail!(
+            "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or release the extra project with `apg project delete <id>`, then re-run `apg project start {name}`.",
+            named.join(", ")
+        );
+    }
+
+    // Single-active doing slot: inside the same spec lock (reentrant for the
+    // claim's own `with_doing_slot` below) so the active-count read, the claim
+    // and the registry write sit in one critical section — two concurrent
+    // starts cannot both win. Refuses naming the other active item, its owner
+    // and its worktree, before any branch, worktree, registry row or main
+    // mutation.
+    super::backlog::refuse_other_active(&main_apg_root, name)?;
 
     // Freshness gate: start seeds the branch DB by copying main's scan, so
     // main must have a CURRENT scan for main's HEAD. One snapshot decides the

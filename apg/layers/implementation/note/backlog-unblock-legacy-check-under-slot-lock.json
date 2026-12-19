@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "backlog-unblock-legacy-check-under-slot-lock",
+  "body": "The legacy two-doing refusal in `backlog_unblock` runs inside `with_doing_slot`, so it takes the doing-slot lock before reading the queue and ahead of the target-item `doing.blocked` check. Limit: the legacy refusal is not lock-free. Upgrade: move the check ahead of `with_doing_slot` if the design later wants a lock-free legacy refusal.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.backlog_cmd.backlog_unblock",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

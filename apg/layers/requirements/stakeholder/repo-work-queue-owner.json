@@ -89,6 +89,26 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-index-contention-is-waited-and-named",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-doing-substate-storage",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-one-active-doing-per-checkout",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-zero-active-is-legal",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-done-satisfies-dependency",
+      "properties": {}
     }
   ],
   "in": []

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "backlog-active-count",
+  "body": "The count of `doing.active` items a checkout holds, at most one, which start, delete, block and unblock read and write inside one critical section.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.backlog-active-slot",
+      "properties": {}
+    }
+  ]
+}

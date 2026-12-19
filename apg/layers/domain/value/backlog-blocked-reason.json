@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "backlog-blocked-reason",
+  "body": "The block record a `doing.blocked` item carries: a dependency-blocked marker for an unfinished `depends-on`, or the explicit `--reason <text>` text of a deliberate block.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.backlog-doing-substate",
+      "properties": {}
+    }
+  ]
+}

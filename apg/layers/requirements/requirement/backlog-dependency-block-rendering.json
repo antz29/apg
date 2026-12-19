@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-dependency-block-rendering",
+  "body": "A dependency-blocked `doing.blocked` item renders `blocked by <ids>` naming each unfinished dependency, renders `blocked (resolved, awaiting the slot)` when every dependency is `done`, and stays blocked through both.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-tooling",
+      "properties": {}
+    }
+  ]
+}

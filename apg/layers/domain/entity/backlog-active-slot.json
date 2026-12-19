@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "backlog-active-slot",
+  "body": "The checkout's single active-work slot: the at-most-one `doing.active` item, whose count `apg project start`, `apg project delete`, `apg backlog block` and `apg backlog unblock` read and write in one critical section.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.backlog-active-count",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.backlog-board",
+      "properties": {}
+    }
+  ]
+}

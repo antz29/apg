@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "merge-refuses-without-a-linked-doing-item",
-  "body": "A project merge lands only a project whose linked backlog item is `doing`, and otherwise refuses with a message naming the project, the item it expected in `doing`, and the fix.",
+  "body": "A project merge lands only a project whose linked backlog item is `doing` in the `active` sub-state, and otherwise refuses naming the project, the item, its sub-state or absence, and the fix.",
   "properties": {
     "feature": "backlog-board"
   },

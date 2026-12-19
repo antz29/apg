@@ -1,8 +1,9 @@
 mod common;
 
 use apg::backlog::{
-    self, BacklogIndex, BacklogItem, BacklogLock, BacklogReason, BacklogState, LintFinding,
-    index_path, lint_from_disk, load_dir, move_item, open_fresh, ordered, unfinished_depends_on,
+    self, BacklogIndex, BacklogItem, BacklogLock, BacklogReason, BacklogState, BlockedReason,
+    DoingStatus, LintFinding, index_path, lint_from_disk, load_dir, move_item, open_fresh, ordered,
+    unfinished_depends_on,
 };
 use apg::layers::{self, InEdge, NodeFile, OutEdge};
 use apg::project_cmd::project_start_at;
@@ -48,10 +49,10 @@ fn fixture_item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
         state,
         rank,
         body: format!("{id} body"),
-        bucket: None,
         reason: None,
         depends_on: Vec::new(),
         kind: None,
+        ..Default::default()
     }
 }
 
@@ -134,10 +135,10 @@ fn lint_item(
         state,
         rank,
         body: format!("{id} body"),
-        bucket: None,
         reason,
         depends_on: Vec::new(),
         kind: Some("feature".into()),
+        ..Default::default()
     }
 }
 
@@ -607,10 +608,10 @@ fn merge_item(body: &str) -> BacklogItem {
         state: BacklogState::Next,
         rank: 10,
         body: body.to_string(),
-        bucket: None,
         reason: None,
         depends_on: Vec::new(),
         kind: None,
+        ..Default::default()
     }
 }
 
@@ -888,10 +889,10 @@ mod e2e {
             state: BacklogState::Doing,
             rank: 5,
             body: "edited on disk".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
@@ -1254,6 +1255,11 @@ mod e2e {
             );
         }
 
+        // Release the first claimed project: the single-active guard would
+        // otherwise refuse the mode-switch start while `to-durable` is still
+        // `doing.active`.
+        apg_ok(&repo, &["project", "delete", "to-durable"]);
+
         // durable -> local: flip back, the whole directory drops out together
         // through `apg project start`'s self-heal.
         set_durable(&repo, false);
@@ -1474,17 +1480,151 @@ mod e2e {
         seed_live_projects(&repo, &["alpha"]);
 
         // A `doing` item whose id is the live project is consistent; one whose
-        // id is not registered is a finding.
-        write_backlog_item(&dir, &lint_item("alpha", BacklogState::Doing, 10, None));
-        write_backlog_item(&dir, &lint_item("ghost", BacklogState::Doing, 20, None));
+        // id is not registered is a finding. Both carry an explicit active
+        // sub-state (so no legacy finding fires); two active items still
+        // report MultipleActiveDoing.
+        let mut alpha = lint_item("alpha", BacklogState::Doing, 10, None);
+        alpha.substate = Some(DoingStatus::Active);
+        write_backlog_item(&dir, &alpha);
+        let mut ghost = lint_item("ghost", BacklogState::Doing, 20, None);
+        ghost.substate = Some(DoingStatus::Active);
+        write_backlog_item(&dir, &ghost);
 
         let findings = lint_from_disk(&dir, &repo.root).unwrap();
         assert_eq!(
             findings,
-            vec![LintFinding::DoingWithoutLiveProject {
-                item_id: "ghost".into(),
-            }],
-            "a doing item's id must name the live project; an absent one is reported"
+            vec![
+                LintFinding::DoingWithoutLiveProject {
+                    item_id: "ghost".into(),
+                },
+                LintFinding::MultipleActiveDoing {
+                    item_id: "alpha".into(),
+                },
+                LintFinding::MultipleActiveDoing {
+                    item_id: "ghost".into(),
+                },
+            ],
+            "a doing item's id must name the live project; an absent one is reported, and two active doing items are both reported"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + real redb registry + spawned apg backlog lint; run via cargo test-e2e"]
+    fn lint_reports_doing_substate_findings() {
+        let (repo, dir) = scratch_backlog("lint-doing-substate");
+        seed_live_projects(
+            &repo,
+            &["active-a", "active-b", "bare-blocked", "reason-blocked"],
+        );
+
+        write_item(
+            &dir,
+            "active-a",
+            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: active\n---\nactive-a body\n",
+        );
+        write_item(
+            &dir,
+            "active-b",
+            "---\nstate: doing\nrank: 20\nkind: feature\nsubstate: active\n---\nactive-b body\n",
+        );
+        write_item(
+            &dir,
+            "bare-blocked",
+            "---\nstate: doing\nrank: 30\nkind: feature\nsubstate: blocked\n---\nbare-blocked body\n",
+        );
+        write_item(
+            &dir,
+            "reason-blocked",
+            "---\nstate: doing\nrank: 40\nkind: feature\nsubstate: blocked\nblocked: reason reprioritised\n---\nreason-blocked body\n",
+        );
+        write_item(
+            &dir,
+            "now-a",
+            "---\nstate: now\nrank: 10\nkind: feature\n---\nnow-a body\n",
+        );
+        write_item(
+            &dir,
+            "now-b",
+            "---\nstate: now\nrank: 10\nkind: feature\n---\nnow-b body\n",
+        );
+
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(
+            !out.status.success(),
+            "doing sub-state findings exit non-zero"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`active-a` is doing.active while another item is doing.active"),
+            "the first active item is reported: {err}"
+        );
+        assert!(
+            err.contains("`active-b` is doing.active while another item is doing.active"),
+            "the second active item is reported: {err}"
+        );
+        assert!(
+            err.contains(
+                "`bare-blocked` is doing.blocked with neither a recorded reason nor a dependency-blocked marker"
+            ),
+            "the unrecorded blocked item is reported: {err}"
+        );
+        assert!(
+            !err.contains("reason-blocked"),
+            "the recorded blocked item is not named: {err}"
+        );
+        assert!(
+            err.contains("duplicate rank 10 in `now` (item `now-a`)"),
+            "the duplicate rank is still reported: {err}"
+        );
+        assert!(
+            err.contains("duplicate rank 10 in `now` (item `now-b`)"),
+            "each item in the shared rank is still reported: {err}"
+        );
+        assert!(err.contains("found 5 inconsistency(ies)"), "{err}");
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + real redb registry + spawned apg backlog lint; run via cargo test-e2e"]
+    fn lint_reports_a_legacy_two_doing_queue() {
+        let (repo, dir) = scratch_backlog("lint-legacy-two-doing");
+        let ids = ["legacy-a", "legacy-b"];
+        seed_live_projects(&repo, &ids);
+
+        write_item(
+            &dir,
+            "legacy-a",
+            "---\nstate: doing\nrank: 10\nkind: feature\n---\nlegacy-a body\n",
+        );
+        write_item(
+            &dir,
+            "legacy-b",
+            "---\nstate: doing\nrank: 20\nkind: feature\n---\nlegacy-b body\n",
+        );
+        let bytes = |id: &str| std::fs::read(dir.join(format!("{id}.md"))).unwrap();
+        let before: Vec<Vec<u8>> = ids.iter().map(|id| bytes(id)).collect();
+
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(
+            !out.status.success(),
+            "a legacy two-doing queue exits non-zero"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        for id in ids {
+            assert!(
+                err.contains(&format!(
+                    "`{id}` is doing with no recorded sub-state in a legacy two-doing queue"
+                )),
+                "the legacy sub-state-less doing item `{id}` is reported: {err}"
+            );
+        }
+        let after: Vec<Vec<u8>> = ids.iter().map(|id| bytes(id)).collect();
+        assert_eq!(
+            before, after,
+            "lint leaves both item files byte-identical: no sub-state is coerced or written"
         );
 
         testutil::remove(&repo);
@@ -1794,10 +1934,10 @@ mod e2e {
             state: BacklogState::Now,
             rank: 1024,
             body: "pulled body".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         write_backlog_item(&dir, &item);
 
@@ -2310,7 +2450,8 @@ mod e2e {
             ],
         );
 
-        // Both reads derive the blocked marker from the dependency edges alone.
+        // Both reads render an unstarted item with an unfinished dependency
+        // without any blocked marker.
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
@@ -2322,8 +2463,8 @@ mod e2e {
             .find(|line| line.starts_with("blocked\t"))
             .unwrap_or_else(|| panic!("list serves the blocked item: {list}"));
         assert_eq!(
-            blocked_row, "blocked\tfeature\tnow\tblocked\tblocked by dep\tblocked body",
-            "the list marks the unfinished dependency: {blocked_row}"
+            blocked_row, "blocked\tfeature\tnow\t\t\tblocked body",
+            "an unstarted item with an unfinished dependency leaves both middle cells empty: {blocked_row}"
         );
         let free_row = list
             .lines()
@@ -2338,8 +2479,8 @@ mod e2e {
         assert!(
             board
                 .lines()
-                .any(|line| line == "  blocked\t[feature]\tblocked body\tblocked by dep"),
-            "the board appends the blocked reason cell: {board}"
+                .any(|line| line == "  blocked\t[feature]\tblocked body"),
+            "the board renders no blocked suffix on an unstarted item: {board}"
         );
         assert!(
             board
@@ -2348,8 +2489,8 @@ mod e2e {
             "an unblocked board row has no blocked cell: {board}"
         );
 
-        // Completing the dependency clears both markers on the next read,
-        // rewriting only the dependency's own file.
+        // Completing the dependency leaves the unstarted item's cells empty on
+        // the next read, rewriting only the dependency's own file.
         let blocked_before = std::fs::read_to_string(backlog_item_path(&repo, "blocked")).unwrap();
         backlog_ok(&repo, &["complete", "dep", "--merged"]);
         assert_eq!(reread_item(&repo, "dep").state, BacklogState::Done);
@@ -3057,7 +3198,7 @@ mod e2e {
         let expected_list = concat!(
             "id\tkind\tstate\tblocked\treason\tbody\n",
             "open-next\tfeature\tnext\t\t\tnext body line one\\nnext body line two\n",
-            "blocked-next\tfeature\tnext\tblocked\tblocked by open-next\tblocked next body\n",
+            "blocked-next\tfeature\tnext\t\t\tblocked next body\n",
             "done-merged\tfeature\tdone\t\tmerged\t\n",
             "done-dropped\tfeature\tdone\t\tdropped\t\n",
             "bare-done\tfeature\tdone\t\t\t\n",
@@ -3079,7 +3220,7 @@ mod e2e {
         let expected_list_full = concat!(
             "id\tkind\tstate\tblocked\treason\tbody\n",
             "open-next\tfeature\tnext\t\t\tnext body line one\\nnext body line two\n",
-            "blocked-next\tfeature\tnext\tblocked\tblocked by open-next\tblocked next body\n",
+            "blocked-next\tfeature\tnext\t\t\tblocked next body\n",
             "done-merged\tfeature\tdone\t\t\tmerged body line one\\nsecond line\n",
             "done-dropped\tfeature\tdone\t\t\tdropped body\n",
             "bare-done\tfeature\tdone\t\t\tbare body\n",
@@ -3106,7 +3247,7 @@ mod e2e {
             "later\n",
             "next\n",
             "  open-next\t[feature]\tnext body line one\\nnext body line two\n",
-            "  blocked-next\t[feature]\tblocked next body\tblocked by open-next\n",
+            "  blocked-next\t[feature]\tblocked next body\n",
             "now\n",
             "doing\n",
             "done\n",
@@ -3125,7 +3266,7 @@ mod e2e {
             "later\n",
             "next\n",
             "  open-next\t[feature]\tnext body line one\\nnext body line two\n",
-            "  blocked-next\t[feature]\tblocked next body\tblocked by open-next\n",
+            "  blocked-next\t[feature]\tblocked next body\n",
             "now\n",
             "doing\n",
             "done\n",
@@ -3522,10 +3663,10 @@ mod e2e {
             state: BacklogState::Now,
             rank: 5,
             body: "after a pull".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         write_backlog_item(&dir, &edited);
         let file = std::fs::OpenOptions::new()
@@ -3970,6 +4111,11 @@ mod e2e {
             "durable mode tracks every item, none half-tracked"
         );
 
+        // Release the first claimed project: the single-active guard would
+        // otherwise refuse the mode-switch start while `to-durable` is still
+        // `doing.active`.
+        apg_ok(&repo, &["project", "delete", "to-durable"]);
+
         // durable -> local through `apg project start`'s self-heal. The mode
         // choice is committed first so the main checkout is clean for start.
         set_durable(&repo, false);
@@ -4039,10 +4185,10 @@ mod e2e {
             state: BacklogState::Now,
             rank: 5,
             body: "pulled body".into(),
-            bucket: None,
             reason: None,
             depends_on: Vec::new(),
             kind: None,
+            ..Default::default()
         };
         write_backlog_item(&dir, &pulled);
         let file = std::fs::OpenOptions::new()
@@ -4384,6 +4530,1669 @@ mod e2e {
             "a refused open neither corrupts nor drops the index"
         );
 
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree); run via cargo test-e2e"]
+    fn an_item_file_round_trips_the_doing_substate_and_blocked_record() {
+        let (repo, dir) = scratch_backlog("doing-substate");
+
+        write_item(
+            &dir,
+            "dep-blocked",
+            "---\nstate: doing\nrank: 1\nsubstate: blocked\nblocked: dependency\n---\ndep-blocked body\n",
+        );
+        write_item(
+            &dir,
+            "reason-blocked",
+            "---\nstate: doing\nrank: 2\nsubstate: blocked\nblocked: reason waiting on review\n---\nreason-blocked body\n",
+        );
+        write_item(
+            &dir,
+            "plain-doing",
+            "---\nstate: doing\nrank: 3\n---\nplain-doing body\n",
+        );
+
+        let loaded = load_dir(&dir).unwrap();
+        assert_eq!(loaded.len(), 3, "every item file loads");
+        let dep = loaded.iter().find(|item| item.id == "dep-blocked").unwrap();
+        let reason = loaded
+            .iter()
+            .find(|item| item.id == "reason-blocked")
+            .unwrap();
+        let plain = loaded.iter().find(|item| item.id == "plain-doing").unwrap();
+
+        assert_eq!(dep.state, BacklogState::Doing);
+        assert_eq!(dep.substate, Some(DoingStatus::Blocked));
+        assert_eq!(dep.blocked_reason, Some(BlockedReason::Dependency));
+        assert_eq!(reason.state, BacklogState::Doing);
+        assert_eq!(reason.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            reason.blocked_reason,
+            Some(BlockedReason::Explicit("waiting on review".into()))
+        );
+        assert_eq!(plain.state, BacklogState::Doing);
+        assert_eq!(plain.substate, None);
+        assert_eq!(plain.blocked_reason, None);
+        assert_eq!(plain.effective_doing_status(), DoingStatus::Active);
+
+        for item in [dep, reason, plain] {
+            let path = dir.join(format!("{}.md", item.id));
+            let rendered = item.render();
+            let reparsed = BacklogItem::parse(&path, &rendered).unwrap();
+            assert_eq!(
+                reparsed, *item,
+                "render→parse round-trips the sub-state and blocked record for {}",
+                item.id
+            );
+        }
+
+        let index = open_fresh(&index_path(&repo.root), &dir).unwrap();
+        let listed = index.list().unwrap();
+        let listed_dep = listed.iter().find(|item| item.id == "dep-blocked").unwrap();
+        assert_eq!(listed_dep.substate, Some(DoingStatus::Blocked));
+        assert_eq!(listed_dep.blocked_reason, Some(BlockedReason::Dependency));
+        let listed_reason = listed
+            .iter()
+            .find(|item| item.id == "reason-blocked")
+            .unwrap();
+        assert_eq!(listed_reason.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            listed_reason.blocked_reason,
+            Some(BlockedReason::Explicit("waiting on review".into()))
+        );
+        let listed_plain = listed.iter().find(|item| item.id == "plain-doing").unwrap();
+        assert_eq!(listed_plain.substate, None);
+        assert_eq!(listed_plain.blocked_reason, None);
+        assert_eq!(listed_plain.effective_doing_status(), DoingStatus::Active);
+
+        drop(index);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree) + spawned apg; run via cargo test-e2e"]
+    fn block_and_unblock_verbs_toggle_doing_substate() {
+        let (repo, dir) = scratch_backlog("doing-block-unblock");
+
+        write_item(
+            &dir,
+            "dep",
+            "---\nstate: now\nrank: 10\nkind: feature\n---\ndep body\n",
+        );
+        write_item(
+            &dir,
+            "free",
+            "---\nstate: next\nrank: 10\nkind: feature\n---\nfree body\n",
+        );
+        write_item(
+            &dir,
+            "blocked-dep",
+            "---\nstate: doing\nrank: 10\nbucket: now\ndepends-on: dep\n---\nblocked-dep body\n",
+        );
+        write_item(
+            &dir,
+            "blocked-reason",
+            "---\nstate: doing\nrank: 20\nbucket: now\n---\nblocked-reason body\n",
+        );
+
+        let assert_only_changed =
+            |before: &BTreeMap<String, String>, after: &BTreeMap<String, String>, changed: &str| {
+                assert_ne!(
+                    before.get(changed),
+                    after.get(changed),
+                    "{changed} must be rewritten"
+                );
+                let mut expected = before.clone();
+                expected.insert(changed.to_string(), after.get(changed).cloned().unwrap());
+                assert_eq!(
+                    after, &expected,
+                    "only {changed} may change; every other item file stays byte-identical"
+                );
+            };
+
+        // `block` refuses an item not in `doing` and writes nothing.
+        let before = snapshot(&dir);
+        let out = run_backlog(&repo, &["block", "free"]);
+        assert!(
+            !out.status.success(),
+            "blocking a non-doing item must be refused"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("`free`") && stderr.contains("not `doing`"),
+            "the refusal names the item and its state: {stderr}"
+        );
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "a refused block leaves every item file unchanged"
+        );
+
+        // A `doing` item with an unfinished `depends-on` records the dependency marker.
+        let before = snapshot(&dir);
+        let out = backlog_ok(&repo, &["block", "blocked-dep"]);
+        assert!(
+            out.contains("Blocked backlog item `blocked-dep`"),
+            "block confirmation names the item: {out}"
+        );
+        let after = snapshot(&dir);
+        assert_only_changed(&before, &after, "blocked-dep.md");
+        let blocked = reread_item(&repo, "blocked-dep");
+        assert_eq!(blocked.state, BacklogState::Doing);
+        assert_eq!(blocked.bucket, Some(BacklogState::Now));
+        assert_eq!(blocked.substate, Some(DoingStatus::Blocked));
+        assert_eq!(blocked.blocked_reason, Some(BlockedReason::Dependency));
+        assert_eq!(blocked.depends_on, vec!["dep".to_string()]);
+        let text = std::fs::read_to_string(backlog_item_path(&repo, "blocked-dep")).unwrap();
+        assert!(
+            text.lines().any(|line| line == "substate: blocked"),
+            "the file records the blocked sub-state: {text}"
+        );
+        assert!(
+            text.lines().any(|line| line == "blocked: dependency"),
+            "the file records the dependency-blocked marker: {text}"
+        );
+        assert!(
+            text.lines().any(|line| line == "bucket: now"),
+            "the stored bucket is kept: {text}"
+        );
+
+        // `--reason <text>` records that explicit reason, not the dependency marker.
+        let before = snapshot(&dir);
+        let out = backlog_ok(
+            &repo,
+            &["block", "blocked-reason", "--reason", "waiting on review"],
+        );
+        assert!(
+            out.contains("Blocked backlog item `blocked-reason`"),
+            "block confirmation names the item: {out}"
+        );
+        let after = snapshot(&dir);
+        assert_only_changed(&before, &after, "blocked-reason.md");
+        let explicit = reread_item(&repo, "blocked-reason");
+        assert_eq!(explicit.state, BacklogState::Doing);
+        assert_eq!(explicit.bucket, Some(BacklogState::Now));
+        assert_eq!(explicit.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            explicit.blocked_reason,
+            Some(BlockedReason::Explicit("waiting on review".into()))
+        );
+        let text = std::fs::read_to_string(backlog_item_path(&repo, "blocked-reason")).unwrap();
+        assert!(
+            text.lines()
+                .any(|line| line == "blocked: reason waiting on review"),
+            "the file records the explicit reason: {text}"
+        );
+        assert!(
+            text.lines().any(|line| line == "bucket: now"),
+            "the stored bucket is kept: {text}"
+        );
+
+        // `unblock` refuses an item that is not blocked.
+        let before = snapshot(&dir);
+        let out = run_backlog(&repo, &["unblock", "free"]);
+        assert!(
+            !out.status.success(),
+            "unblocking a non-blocked item must be refused"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("`free`") && stderr.contains("not `doing.blocked`"),
+            "the refusal names the item and its state: {stderr}"
+        );
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "a refused unblock leaves every item file unchanged"
+        );
+
+        // `unblock` refuses while a dependency is unfinished, naming it.
+        let out = run_backlog(&repo, &["unblock", "blocked-dep"]);
+        assert!(
+            !out.status.success(),
+            "unblocking with an unfinished dependency must be refused"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("unfinished dependencies: dep"),
+            "the refusal names the unfinished dependency: {stderr}"
+        );
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "a dependency refusal leaves every item file unchanged"
+        );
+
+        // `unblock` returns the blocked item to `doing.active`, rewriting only its own file.
+        let before = snapshot(&dir);
+        let out = backlog_ok(&repo, &["unblock", "blocked-reason"]);
+        assert!(
+            out.contains("Unblocked backlog item `blocked-reason`"),
+            "unblock confirmation names the item: {out}"
+        );
+        let after = snapshot(&dir);
+        assert_only_changed(&before, &after, "blocked-reason.md");
+        let unblocked = reread_item(&repo, "blocked-reason");
+        assert_eq!(unblocked.state, BacklogState::Doing);
+        assert_eq!(unblocked.bucket, Some(BacklogState::Now));
+        assert_eq!(unblocked.substate, Some(DoingStatus::Active));
+        assert_eq!(unblocked.blocked_reason, None);
+        assert_eq!(unblocked.effective_doing_status(), DoingStatus::Active);
+        let text = std::fs::read_to_string(backlog_item_path(&repo, "blocked-reason")).unwrap();
+        assert!(
+            !text.lines().any(|line| line.starts_with("blocked:")),
+            "a successful unblock leaves no `blocked:` line: {text}"
+        );
+        assert!(
+            text.lines().any(|line| line == "substate: active"),
+            "the file records the active sub-state: {text}"
+        );
+
+        // `unblock` refuses while another item is `doing.active`, naming it.
+        let before = snapshot(&dir);
+        let out = run_backlog(&repo, &["unblock", "blocked-dep"]);
+        assert!(
+            !out.status.success(),
+            "unblocking while another item is doing.active must be refused"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("`blocked-reason`") && stderr.contains("doing.active"),
+            "the refusal names the active blocker: {stderr}"
+        );
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "an active-blocker refusal leaves every item file unchanged"
+        );
+
+        // Re-block the active item, finish the dependency, then unblock `blocked-dep`.
+        let out = backlog_ok(
+            &repo,
+            &["block", "blocked-reason", "--reason", "waiting again"],
+        );
+        assert!(
+            out.contains("Blocked backlog item `blocked-reason`"),
+            "block confirmation names the item: {out}"
+        );
+        backlog_ok(&repo, &["complete", "dep", "--merged"]);
+        assert_eq!(reread_item(&repo, "dep").state, BacklogState::Done);
+
+        let before = snapshot(&dir);
+        let out = backlog_ok(&repo, &["unblock", "blocked-dep"]);
+        assert!(
+            out.contains("Unblocked backlog item `blocked-dep`"),
+            "unblock confirmation names the item: {out}"
+        );
+        let after = snapshot(&dir);
+        assert_only_changed(&before, &after, "blocked-dep.md");
+        let unblocked = reread_item(&repo, "blocked-dep");
+        assert_eq!(unblocked.state, BacklogState::Doing);
+        assert_eq!(unblocked.bucket, Some(BacklogState::Now));
+        assert_eq!(unblocked.substate, Some(DoingStatus::Active));
+        assert_eq!(unblocked.blocked_reason, None);
+        assert_eq!(
+            unblocked.depends_on,
+            vec!["dep".to_string()],
+            "the dependency edge stays recorded"
+        );
+        assert_eq!(unblocked.effective_doing_status(), DoingStatus::Active);
+        let text = std::fs::read_to_string(backlog_item_path(&repo, "blocked-dep")).unwrap();
+        assert!(
+            !text.lines().any(|line| line.starts_with("blocked:")),
+            "a successful unblock leaves no `blocked:` line: {text}"
+        );
+        assert!(
+            text.lines().any(|line| line == "substate: active"),
+            "the file records the active sub-state: {text}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree) + spawned apg backlog list/board; run via cargo test-e2e"]
+    fn doing_substate_rendering_covers_four_forms() {
+        let (repo, dir) = scratch_backlog("doing-substate-render");
+
+        // `dep-blocked` names its two unfinished dependencies in its own
+        // `depends_on` order (`dep-b` before `dep-a`).
+        write_item(
+            &dir,
+            "dep-a",
+            "---\nstate: later\nrank: 10\nkind: feature\n---\ndep-a body\n",
+        );
+        write_item(
+            &dir,
+            "dep-b",
+            "---\nstate: now\nrank: 10\nkind: feature\n---\ndep-b body\n",
+        );
+        write_item(
+            &dir,
+            "dep-blocked",
+            "---\nstate: doing\nrank: 20\nkind: feature\nsubstate: blocked\nblocked: dependency\ndepends-on: dep-b, dep-a\n---\ndep-blocked body\n",
+        );
+        write_item(
+            &dir,
+            "reason-blocked",
+            "---\nstate: doing\nrank: 30\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\n---\nreason-blocked body\n",
+        );
+        write_item(
+            &dir,
+            "bare-blocked",
+            "---\nstate: doing\nrank: 40\nkind: feature\nsubstate: blocked\n---\nbare-blocked body\n",
+        );
+        write_item(
+            &dir,
+            "active-item",
+            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: active\n---\nactive-item body\n",
+        );
+        write_item(
+            &dir,
+            "waiting",
+            "---\nstate: now\nrank: 20\nkind: feature\ndepends-on: dep-a\n---\nwaiting body\n",
+        );
+        write_item(
+            &dir,
+            "free",
+            "---\nstate: next\nrank: 10\nkind: feature\n---\nfree body\n",
+        );
+
+        let list_row = |list: &str, id: &str| -> String {
+            list.lines()
+                .find(|line| line.starts_with(&format!("{id}\t")))
+                .unwrap_or_else(|| panic!("list serves {id}: {list}"))
+                .to_string()
+        };
+        let board_row = |board: &str, id: &str| -> String {
+            board
+                .lines()
+                .find(|line| line.starts_with(&format!("  {id}\t")))
+                .unwrap_or_else(|| panic!("board serves {id}: {board}"))
+                .to_string()
+        };
+
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list.lines().next(),
+            Some("id\tkind\tstate\tblocked\treason\tbody"),
+            "list headers the six columns: {list}"
+        );
+        for (index, row) in list.lines().skip(1).enumerate() {
+            assert_eq!(
+                row.split('\t').count(),
+                6,
+                "list row {} has six columns: {row}",
+                index + 1
+            );
+        }
+
+        // The `active` doing form, with its reason cell empty.
+        assert_eq!(
+            list_row(&list, "active-item"),
+            "active-item\tfeature\tdoing\tactive\t\tactive-item body",
+            "list renders a doing item as active: {list}"
+        );
+        // The dependency-blocked form names each unfinished dependency in the
+        // item's own `depends_on` order.
+        assert_eq!(
+            list_row(&list, "dep-blocked"),
+            "dep-blocked\tfeature\tdoing\tblocked by dep-b, dep-a\t\tdep-blocked body",
+            "list names each unfinished dependency in order: {list}"
+        );
+        // The explicit-reason form.
+        assert_eq!(
+            list_row(&list, "reason-blocked"),
+            "reason-blocked\tfeature\tdoing\tblocked (waiting on review)\t\treason-blocked body",
+            "list renders the explicit blocked reason: {list}"
+        );
+        // The deterministic label for a `doing.blocked` item with no blocked record.
+        assert_eq!(
+            list_row(&list, "bare-blocked"),
+            "bare-blocked\tfeature\tdoing\tblocked\t\tbare-blocked body",
+            "list renders the bare blocked label: {list}"
+        );
+        // An unstarted item with an unfinished dependency renders no blocked marker.
+        assert_eq!(
+            list_row(&list, "waiting"),
+            "waiting\tfeature\tnow\t\t\twaiting body",
+            "an unstarted blocked-by-dependency item renders empty blocked and reason cells: {list}"
+        );
+        // Every other non-done row without unfinished dependencies is unchanged.
+        assert_eq!(
+            list_row(&list, "free"),
+            "free\tfeature\tnext\t\t\tfree body",
+            "an unstarted item without dependencies is unchanged: {list}"
+        );
+
+        let board = backlog_ok(&repo, &["board"]);
+        let headers: Vec<&str> = board
+            .lines()
+            .filter(|line| !line.starts_with("  "))
+            .collect();
+        assert_eq!(
+            headers,
+            vec!["later", "next", "now", "doing", "done"],
+            "board keeps its five bucket headers and order: {board}"
+        );
+
+        assert_eq!(
+            board_row(&board, "active-item"),
+            "  active-item\t[feature]\tactive-item body\tactive",
+            "board renders a doing item as active: {board}"
+        );
+
+        // The exact full board row for the dependency-blocked doing item: one
+        // label cell in place of the legacy suffix, never a duplicate.
+        let dep_board_row = board_row(&board, "dep-blocked");
+        assert_eq!(
+            dep_board_row, "  dep-blocked\t[feature]\tdep-blocked body\tblocked by dep-b, dep-a",
+            "board appends the dependency label once: {board}"
+        );
+        assert_eq!(
+            dep_board_row.matches("blocked by").count(),
+            1,
+            "the dependency label appears exactly once, never duplicated: {dep_board_row}"
+        );
+        assert_eq!(
+            dep_board_row.split('\t').count(),
+            4,
+            "the doing board row carries a single trailing label cell: {dep_board_row}"
+        );
+
+        assert_eq!(
+            board_row(&board, "reason-blocked"),
+            "  reason-blocked\t[feature]\treason-blocked body\tblocked (waiting on review)",
+            "board renders the explicit blocked reason: {board}"
+        );
+        assert_eq!(
+            board_row(&board, "bare-blocked"),
+            "  bare-blocked\t[feature]\tbare-blocked body\tblocked",
+            "board renders the bare blocked label: {board}"
+        );
+        assert_eq!(
+            board_row(&board, "waiting"),
+            "  waiting\t[feature]\twaiting body",
+            "an unstarted item with an unfinished dependency renders no blocked suffix: {board}"
+        );
+        assert_eq!(
+            board_row(&board, "free"),
+            "  free\t[feature]\tfree body",
+            "an unstarted item without dependencies is unchanged: {board}"
+        );
+
+        // One dependency finished: the label names only the still-unfinished one.
+        backlog_ok(&repo, &["complete", "dep-b", "--merged"]);
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list_row(&list, "dep-blocked"),
+            "dep-blocked\tfeature\tdoing\tblocked by dep-a\t\tdep-blocked body",
+            "the completed dependency leaves the label: {list}"
+        );
+        let board = backlog_ok(&repo, &["board"]);
+        assert_eq!(
+            board_row(&board, "dep-blocked"),
+            "  dep-blocked\t[feature]\tdep-blocked body\tblocked by dep-a",
+            "the board names only the unfinished dependency: {board}"
+        );
+
+        // Every dependency finished while still blocked: the resolved form.
+        backlog_ok(&repo, &["complete", "dep-a", "--merged"]);
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list_row(&list, "dep-blocked"),
+            "dep-blocked\tfeature\tdoing\tblocked (resolved, awaiting the slot)\t\tdep-blocked body",
+            "list renders the resolved form while the item stays blocked: {list}"
+        );
+        assert_eq!(
+            list_row(&list, "waiting"),
+            "waiting\tfeature\tnow\t\t\twaiting body",
+            "an unstarted item still renders no blocked marker once its dependency is done: {list}"
+        );
+        let board = backlog_ok(&repo, &["board"]);
+        assert_eq!(
+            board_row(&board, "dep-blocked"),
+            "  dep-blocked\t[feature]\tdep-blocked body\tblocked (resolved, awaiting the slot)",
+            "board renders the resolved form while the item stays blocked: {board}"
+        );
+        assert_eq!(
+            board_row(&board, "waiting"),
+            "  waiting\t[feature]\twaiting body",
+            "an unstarted item still has no blocked suffix once its dependency is done: {board}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree) + spawned apg; run via cargo test-e2e"]
+    fn complete_merged_refuses_non_merging_kind_naming_dropped_path() {
+        let (repo, dir) = scratch_backlog("complete-merged-kind-guard");
+        // `spike` is the seeded `merge: false` kind; `feature` is `merge: true`.
+        write_item(
+            &dir,
+            "spike-item",
+            "---\nstate: doing\nrank: 10\nkind: spike\n---\nspike body\n",
+        );
+        write_item(
+            &dir,
+            "legacy",
+            "---\nstate: doing\nrank: 20\n---\nlegacy body\n",
+        );
+        write_item(
+            &dir,
+            "ghost-item",
+            "---\nstate: doing\nrank: 30\nkind: ghost\n---\nghost body\n",
+        );
+        write_item(
+            &dir,
+            "feature-item",
+            "---\nstate: doing\nrank: 40\nkind: feature\n---\nfeature body\n",
+        );
+
+        // `--merged` on a `merge: false` kind refuses before writing, naming
+        // the kind and the `--dropped` path, and leaves the item `doing`.
+        let before = snapshot(&dir);
+        let out = run_backlog(&repo, &["complete", "spike-item", "--merged"]);
+        assert!(
+            !out.status.success(),
+            "--merged on a merge: false kind must refuse"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("`spike`"), "the refusal names the kind: {err}");
+        assert!(
+            err.contains("apg backlog complete spike-item --dropped"),
+            "the refusal names the --dropped path: {err}"
+        );
+        assert_eq!(
+            snapshot(&dir),
+            before,
+            "a refused --merged writes no item file"
+        );
+        let item = reread_item(&repo, "spike-item");
+        assert_eq!(item.state, BacklogState::Doing);
+        assert_eq!(item.reason, None);
+
+        // A merge: true kind's `--merged` still lands the item done/merged.
+        backlog_ok(&repo, &["complete", "feature-item", "--merged"]);
+        let item = reread_item(&repo, "feature-item");
+        assert_eq!(item.state, BacklogState::Done);
+        assert_eq!(item.reason, Some(BacklogReason::Merged));
+
+        // Absent kind or a kind with no definition is not `merge: false`:
+        // `--merged` keeps its existing result, never refused as non-merging.
+        backlog_ok(&repo, &["complete", "legacy", "--merged"]);
+        let item = reread_item(&repo, "legacy");
+        assert_eq!(item.state, BacklogState::Done);
+        assert_eq!(item.reason, Some(BacklogReason::Merged));
+        backlog_ok(&repo, &["complete", "ghost-item", "--merged"]);
+        let item = reread_item(&repo, "ghost-item");
+        assert_eq!(item.state, BacklogState::Done);
+        assert_eq!(item.reason, Some(BacklogReason::Merged));
+
+        // `--dropped` completes the `merge: false` kind as done/dropped.
+        backlog_ok(&repo, &["complete", "spike-item", "--dropped"]);
+        let item = reread_item(&repo, "spike-item");
+        assert_eq!(item.state, BacklogState::Done);
+        assert_eq!(item.reason, Some(BacklogReason::Dropped));
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan + spawned apg; run via cargo test-e2e"]
+    fn project_start_refuses_while_another_item_is_active() {
+        // Durable main checkout with the items seeded and committed; the seed
+        // commits are backlog-only (freshness-blind), so main's scan stays
+        // fresh for `project start`.
+        let repo = durable_scanned_repo("p3-single-active", "alpha", "now");
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "beta",
+                "--kind",
+                "feature",
+                "--body",
+                "beta body",
+                "--state",
+                "now",
+            ],
+        );
+        backlog_ok(
+            &repo,
+            &[
+                "add", "dep", "--kind", "feature", "--body", "dep body", "--state", "now",
+            ],
+        );
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "gamma",
+                "--kind",
+                "feature",
+                "--body",
+                "gamma body",
+                "--state",
+                "now",
+                "--depends-on",
+                "dep",
+            ],
+        );
+        repo.commit_all("seed beta and the dependency-gated gamma");
+        let git = testutil::git2_repo(&repo);
+        let list_row = |list: &str, id: &str| -> String {
+            list.lines()
+                .find(|line| line.starts_with(&format!("{id}\t")))
+                .unwrap_or_else(|| panic!("list serves {id}: {list}"))
+                .to_string()
+        };
+        let board_row = |board: &str, id: &str| -> String {
+            board
+                .lines()
+                .find(|line| line.starts_with(&format!("  {id}\t")))
+                .unwrap_or_else(|| panic!("board serves {id}: {board}"))
+                .to_string()
+        };
+
+        // An unstarted item with an unfinished `depends-on` is unclaimable:
+        // `project start` refuses naming the dependency id, creates nothing,
+        // and the item stays unclaimed with no `doing` sub-state.
+        let out = run_apg(&repo, &["project", "start", "gamma"]);
+        assert!(
+            !out.status.success(),
+            "claiming gamma before `dep` is refused"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`gamma`") && err.contains("`dep`") && err.contains("unfinished"),
+            "the refusal names the dependency id as unclaimable: {err}"
+        );
+        let gamma_wt = repo.project_worktree_dir("gamma");
+        assert!(
+            !gamma_wt.exists(),
+            "a refused start creates no gamma worktree: {}",
+            gamma_wt.display()
+        );
+        assert!(
+            git.find_branch("gamma", git2::BranchType::Local).is_err(),
+            "a refused start creates no gamma branch"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("gamma")
+                .unwrap()
+                .is_none(),
+            "a refused start registers no gamma row"
+        );
+        let gamma_item = reread_item(&repo, "gamma");
+        assert_eq!(gamma_item.state, BacklogState::Now);
+        assert_eq!(
+            gamma_item.substate, None,
+            "an unstarted item carries no doing sub-state"
+        );
+        assert_eq!(gamma_item.blocked_reason, None);
+        assert_eq!(gamma_item.bucket, None);
+        let gamma_text = std::fs::read_to_string(backlog_item_path(&repo, "gamma")).unwrap();
+        assert!(
+            !gamma_text.lines().any(|line| line.starts_with("substate:")),
+            "an unstarted item carries no substate line: {gamma_text}"
+        );
+        assert!(
+            !gamma_text.lines().any(|line| line.starts_with("blocked:")),
+            "an unstarted item carries no blocked line: {gamma_text}"
+        );
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list_row(&list, "gamma"),
+            "gamma\tfeature\tnow\t\t\tgamma body",
+            "an unstarted item with an unfinished dependency renders empty blocked and reason cells: {list}"
+        );
+        let board = backlog_ok(&repo, &["board"]);
+        let gamma_board = board_row(&board, "gamma");
+        assert_eq!(
+            gamma_board, "  gamma\t[feature]\tgamma body",
+            "an unstarted item with an unfinished dependency renders no blocked suffix: {board}"
+        );
+        assert!(!gamma_board.contains("blocked by"));
+
+        // `apg project start alpha` with the calling session named claims alpha
+        // into `doing.active`.
+        let started = ApgCommand::new(&["project", "start", "alpha"])
+            .cwd(&repo.root)
+            .env("APG_CALLER_SESSION", "session-alpha")
+            .output();
+        assert!(
+            started.status.success(),
+            "project start alpha: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let alpha_item = reread_item(&repo, "alpha");
+        assert_eq!(alpha_item.state, BacklogState::Doing);
+        assert_eq!(alpha_item.substate, Some(DoingStatus::Active));
+        assert_eq!(
+            alpha_item.bucket,
+            Some(BacklogState::Now),
+            "the pre-claim bucket is recorded"
+        );
+        let alpha_text = std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap();
+        assert!(
+            alpha_text.lines().any(|line| line == "substate: active"),
+            "the item file records the active sub-state: {alpha_text}"
+        );
+        let alpha_wt = repo.project_worktree_dir("alpha").canonicalize().unwrap();
+        let reg = registry::Registry::open(&registry::registry_path(&repo.root)).unwrap();
+        let alpha_row = reg
+            .get("alpha")
+            .unwrap()
+            .expect("the claim registers the project");
+        assert_eq!(
+            alpha_row.owner.as_deref(),
+            Some("session-alpha"),
+            "the registry row owner is the calling session"
+        );
+        assert_eq!(alpha_row.worktree, alpha_wt);
+        drop(reg);
+
+        // While alpha is `doing.active`, starting beta refuses naming alpha,
+        // its owning session and its worktree, creating nothing for beta.
+        let out = run_apg(&repo, &["project", "start", "beta"]);
+        assert!(
+            !out.status.success(),
+            "starting a second item while alpha is doing.active must refuse"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("`alpha`"),
+            "the refusal names the active item: {err}"
+        );
+        assert!(
+            err.contains("session-alpha"),
+            "the refusal names the owning session: {err}"
+        );
+        assert!(
+            err.contains(alpha_wt.to_str().unwrap()),
+            "the refusal names alpha's worktree path: {err}"
+        );
+        let beta_wt = repo.project_worktree_dir("beta");
+        assert!(
+            !beta_wt.exists(),
+            "a refused start creates no beta worktree: {}",
+            beta_wt.display()
+        );
+        assert!(
+            git.find_branch("beta", git2::BranchType::Local).is_err(),
+            "a refused start creates no beta branch"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("beta")
+                .unwrap()
+                .is_none(),
+            "a refused start registers no beta row"
+        );
+        let beta_item = reread_item(&repo, "beta");
+        assert_eq!(beta_item.state, BacklogState::Now, "beta stays unclaimed");
+        assert_ne!(beta_item.state, BacklogState::Doing);
+        assert_eq!(beta_item.substate, None, "beta carries no doing sub-state");
+        assert_eq!(beta_item.bucket, None);
+        let list = backlog_ok(&repo, &["list"]);
+        assert_eq!(
+            list_row(&list, "beta"),
+            "beta\tfeature\tnow\t\t\tbeta body",
+            "beta renders with empty blocked and reason cells: {list}"
+        );
+        let board = backlog_ok(&repo, &["board"]);
+        let beta_board = board_row(&board, "beta");
+        assert_eq!(
+            beta_board, "  beta\t[feature]\tbeta body",
+            "beta renders with no blocked suffix: {board}"
+        );
+        assert!(!beta_board.contains("blocked by"));
+
+        // Leave no registered project behind.
+        apg_ok(&repo, &["project", "delete", "alpha"]);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan + spawned apg; run via cargo test-e2e"]
+    fn project_start_allows_zero_active_and_keeps_blocked_items_blocked() {
+        // Durable main checkout with alpha seeded and scanned; beta is added
+        // and committed so the main checkout is clean for the second start.
+        let repo = durable_scanned_repo("p3-zero-active", "alpha", "now");
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "beta",
+                "--kind",
+                "feature",
+                "--body",
+                "beta body",
+                "--state",
+                "now",
+            ],
+        );
+        repo.commit_all("seed beta");
+        let git = testutil::git2_repo(&repo);
+        let backlog_dir = repo.apg_root().join("backlog");
+        let active_ids = || -> Vec<String> {
+            let mut ids: Vec<String> = load_dir(&backlog_dir)
+                .unwrap()
+                .into_iter()
+                .filter(|item| {
+                    item.state == BacklogState::Doing
+                        && item.effective_doing_status() == DoingStatus::Active
+                })
+                .map(|item| item.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        // Start alpha: the one active item, claimed into `doing.active`.
+        let started = ApgCommand::new(&["project", "start", "alpha"])
+            .cwd(&repo.root)
+            .env("APG_CALLER_SESSION", "session-alpha")
+            .output();
+        assert!(
+            started.status.success(),
+            "project start alpha: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let alpha = reread_item(&repo, "alpha");
+        assert_eq!(alpha.state, BacklogState::Doing);
+        assert_eq!(alpha.substate, Some(DoingStatus::Active));
+        assert_eq!(alpha.bucket, Some(BacklogState::Now));
+        assert_eq!(active_ids(), vec!["alpha".to_string()]);
+        let alpha_wt = repo.project_worktree_dir("alpha").canonicalize().unwrap();
+        assert!(
+            alpha_wt.is_dir(),
+            "alpha's worktree exists: {}",
+            alpha_wt.display()
+        );
+        let reg = registry::Registry::open(&registry::registry_path(&repo.root)).unwrap();
+        let alpha_row = reg
+            .get("alpha")
+            .unwrap()
+            .expect("the claim registers alpha");
+        assert_eq!(alpha_row.owner.as_deref(), Some("session-alpha"));
+        assert_eq!(alpha_row.worktree, alpha_wt);
+        drop(reg);
+
+        // Block alpha explicitly: zero `doing.active` items is legal. The
+        // durable queue edit is committed by the user (backlog verbs never
+        // auto-commit), keeping the main checkout clean for the next start.
+        let out = backlog_ok(&repo, &["block", "alpha", "--reason", "waiting"]);
+        assert!(
+            out.contains("Blocked backlog item `alpha`"),
+            "block confirmation names the item: {out}"
+        );
+        let alpha_blocked = reread_item(&repo, "alpha");
+        assert_eq!(alpha_blocked.state, BacklogState::Doing);
+        assert_eq!(alpha_blocked.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            alpha_blocked.blocked_reason,
+            Some(BlockedReason::Explicit("waiting".into()))
+        );
+        assert_eq!(
+            alpha_blocked.bucket,
+            Some(BacklogState::Now),
+            "blocking keeps the stored pre-claim bucket"
+        );
+        let alpha_text = std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap();
+        assert!(
+            alpha_text.lines().any(|line| line == "substate: blocked"),
+            "the file records the blocked sub-state: {alpha_text}"
+        );
+        assert!(
+            alpha_text
+                .lines()
+                .any(|line| line == "blocked: reason waiting"),
+            "the file records the explicit reason: {alpha_text}"
+        );
+        assert!(
+            alpha_text.lines().any(|line| line == "bucket: now"),
+            "the stored bucket is kept: {alpha_text}"
+        );
+        assert!(
+            active_ids().is_empty(),
+            "blocking the only active item leaves zero doing.active items: {:?}",
+            active_ids()
+        );
+        repo.commit_all("block alpha");
+
+        // With zero active items, starting beta succeeds and claims beta into
+        // `doing.active`; alpha is not auto-started and stays `doing.blocked`.
+        apg_ok(&repo, &["project", "start", "beta"]);
+        let beta = reread_item(&repo, "beta");
+        assert_eq!(beta.state, BacklogState::Doing);
+        assert_eq!(beta.substate, Some(DoingStatus::Active));
+        assert_eq!(beta.bucket, Some(BacklogState::Now));
+        assert_eq!(active_ids(), vec!["beta".to_string()]);
+        let beta_wt = repo.project_worktree_dir("beta");
+        assert!(
+            beta_wt.is_dir(),
+            "beta's worktree exists: {}",
+            beta_wt.display()
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("beta")
+                .unwrap()
+                .is_some(),
+            "starting beta registers a beta row"
+        );
+        let alpha_still = reread_item(&repo, "alpha");
+        assert_eq!(alpha_still.state, BacklogState::Doing);
+        assert_eq!(alpha_still.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            alpha_still.blocked_reason,
+            Some(BlockedReason::Explicit("waiting".into()))
+        );
+        assert_eq!(alpha_still.bucket, Some(BacklogState::Now));
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap(),
+            alpha_text,
+            "starting beta leaves alpha's item file byte-identical"
+        );
+        assert!(
+            alpha_wt.is_dir(),
+            "starting beta leaves alpha's worktree untouched: {}",
+            alpha_wt.display()
+        );
+        let reg = registry::Registry::open(&registry::registry_path(&repo.root)).unwrap();
+        let alpha_row = reg
+            .get("alpha")
+            .unwrap()
+            .expect("alpha keeps its registry row");
+        assert_eq!(alpha_row.owner.as_deref(), Some("session-alpha"));
+        assert_eq!(alpha_row.worktree, alpha_wt);
+        drop(reg);
+
+        // Deleting beta returns to zero active items without starting alpha,
+        // and releases beta to its pre-claim bucket.
+        apg_ok(&repo, &["project", "delete", "beta"]);
+        let beta_released = reread_item(&repo, "beta");
+        assert_eq!(
+            beta_released.state,
+            BacklogState::Now,
+            "deleting beta releases it to its pre-claim bucket"
+        );
+        assert_eq!(
+            beta_released.bucket, None,
+            "the stored bucket is consumed on release"
+        );
+        assert!(
+            active_ids().is_empty(),
+            "deleting beta returns to zero doing.active items without starting alpha: {:?}",
+            active_ids()
+        );
+        let alpha_after = reread_item(&repo, "alpha");
+        assert_eq!(alpha_after.state, BacklogState::Doing);
+        assert_eq!(alpha_after.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            alpha_after.blocked_reason,
+            Some(BlockedReason::Explicit("waiting".into()))
+        );
+        assert_eq!(alpha_after.bucket, Some(BacklogState::Now));
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap(),
+            alpha_text,
+            "deleting beta leaves alpha's item file byte-identical"
+        );
+        assert!(
+            alpha_wt.is_dir(),
+            "deleting beta leaves alpha's worktree untouched: {}",
+            alpha_wt.display()
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("alpha")
+                .unwrap()
+                .is_some(),
+            "deleting beta leaves alpha's registry row"
+        );
+        assert!(
+            !beta_wt.exists(),
+            "deleting beta removes its worktree: {}",
+            beta_wt.display()
+        );
+        assert!(
+            git.find_branch("beta", git2::BranchType::Local).is_err(),
+            "deleting beta deletes its branch"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("beta")
+                .unwrap()
+                .is_none(),
+            "deleting beta removes its registry row"
+        );
+
+        // Leave no registered project behind.
+        apg_ok(&repo, &["project", "delete", "alpha"]);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan + spawned apg project start; run via cargo test-e2e"]
+    fn two_concurrent_project_starts_cannot_both_win() {
+        // Durable main checkout with two claimable items, each in `now`, and a
+        // fresh main scan; the second item's commit is backlog-only, so main
+        // stays fresh for both starts.
+        let repo = durable_scanned_repo("p3-concurrent-start", "one", "now");
+        backlog_ok(
+            &repo,
+            &[
+                "add", "two", "--kind", "feature", "--body", "two body", "--state", "now",
+            ],
+        );
+        repo.commit_all("seed two");
+        let git = testutil::git2_repo(&repo);
+
+        // Hold the main checkout's spec lock in this process: both children are
+        // separate processes, so they block on the shared doing-slot critical
+        // section (the same extended flock `project start` takes before
+        // `refuse_other_active`).
+        let lock = apg::artifacts::acquire_spec_lock(&repo.apg_root()).unwrap();
+        let mut one = ApgCommand::new(&["project", "start", "one"])
+            .cwd(&repo.root)
+            .env("APG_CALLER_SESSION", "session-one")
+            .spawn();
+        let mut two = ApgCommand::new(&["project", "start", "two"])
+            .cwd(&repo.root)
+            .env("APG_CALLER_SESSION", "session-two")
+            .spawn();
+
+        // Rendezvous: a bounded poll proves neither child exits while the lock
+        // is held; a slow start also stays alive and proceeds on release.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            for (label, child) in [("one", &mut one), ("two", &mut two)] {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!(
+                        "`apg project start {label}` exited while the spec lock was held: {status}"
+                    );
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        drop(lock);
+
+        let out_one = one.wait_with_output().unwrap();
+        let out_two = two.wait_with_output().unwrap();
+        assert_ne!(
+            out_one.status.success(),
+            out_two.status.success(),
+            "exactly one concurrent start wins: one={} two={}",
+            String::from_utf8_lossy(&out_one.stderr),
+            String::from_utf8_lossy(&out_two.stderr)
+        );
+        let (winner, loser, _win_out, lose_out) = if out_one.status.success() {
+            ("one", "two", &out_one, &out_two)
+        } else {
+            ("two", "one", &out_two, &out_one)
+        };
+        let winner_session = format!("session-{winner}");
+
+        // The loser refuses naming the winner's item, its owning session and
+        // its worktree, and leaves no branch, worktree, registry row or claim.
+        let err = String::from_utf8_lossy(&lose_out.stderr);
+        let winner_wt = repo.project_worktree_dir(winner).canonicalize().unwrap();
+        assert!(
+            err.contains(&format!("`{winner}`")),
+            "the loser's refusal names the winning item: {err}"
+        );
+        assert!(
+            err.contains(&winner_session),
+            "the loser's refusal names the owning session: {err}"
+        );
+        assert!(
+            err.contains(winner_wt.to_str().unwrap()),
+            "the loser's refusal names the winner's worktree path: {err}"
+        );
+        let loser_wt = repo.project_worktree_dir(loser);
+        assert!(
+            !loser_wt.exists(),
+            "the loser creates no worktree: {}",
+            loser_wt.display()
+        );
+        assert!(
+            git.find_branch(loser, git2::BranchType::Local).is_err(),
+            "the loser creates no branch"
+        );
+        let reg = registry::Registry::open(&registry::registry_path(&repo.root)).unwrap();
+        assert!(
+            reg.get(loser).unwrap().is_none(),
+            "the loser registers no project row"
+        );
+        let loser_item = reread_item(&repo, loser);
+        assert_eq!(
+            loser_item.state,
+            BacklogState::Now,
+            "the loser stays unclaimed"
+        );
+        assert_eq!(loser_item.substate, None);
+        assert_eq!(loser_item.bucket, None);
+
+        // The winner's item, branch, worktree and registry row all exist.
+        let winner_item = reread_item(&repo, winner);
+        assert_eq!(winner_item.state, BacklogState::Doing);
+        assert_eq!(winner_item.substate, Some(DoingStatus::Active));
+        assert_eq!(winner_item.bucket, Some(BacklogState::Now));
+        assert!(
+            git.find_branch(winner, git2::BranchType::Local).is_ok(),
+            "the winner creates its branch"
+        );
+        assert!(
+            winner_wt.is_dir(),
+            "the winner's worktree exists: {}",
+            winner_wt.display()
+        );
+        let winner_row = reg
+            .get(winner)
+            .unwrap()
+            .expect("the winner registers its project row");
+        assert_eq!(winner_row.owner.as_deref(), Some(winner_session.as_str()));
+        assert_eq!(winner_row.worktree, winner_wt);
+        drop(reg);
+
+        // Exactly one item is doing.active in the queue.
+        let active: Vec<String> = load_dir(&repo.apg_root().join("backlog"))
+            .unwrap()
+            .into_iter()
+            .filter(|item| {
+                item.state == BacklogState::Doing
+                    && item.effective_doing_status() == DoingStatus::Active
+            })
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(active, vec![winner.to_string()]);
+
+        // Leave no registered project behind.
+        apg_ok(&repo, &["project", "delete", winner]);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan + spawned apg project start and backlog unblock; run via cargo test-e2e"]
+    fn concurrent_start_and_unblock_cannot_both_win() {
+        // Durable main checkout with item `one` claimable in `now` and a fresh
+        // main scan. Start `one` so its item is doing.active with a real
+        // project row, then block it with an explicit reason: the claim of
+        // `two` and the unblock of `one` now compete for the single active slot.
+        let repo = durable_scanned_repo("p3-concurrent-start-unblock", "one", "now");
+        let started = ApgCommand::new(&["project", "start", "one"])
+            .cwd(&repo.root)
+            .env("APG_CALLER_SESSION", "session-one")
+            .output();
+        assert!(
+            started.status.success(),
+            "`apg project start one` failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&started.stdout),
+            String::from_utf8_lossy(&started.stderr)
+        );
+        backlog_ok(&repo, &["block", "one", "--reason", "waiting on review"]);
+        backlog_ok(
+            &repo,
+            &[
+                "add", "two", "--kind", "feature", "--body", "two body", "--state", "now",
+            ],
+        );
+        repo.commit_all("seed two");
+
+        // Hold the main checkout's spec lock in this process: both children are
+        // separate processes, so they block on the shared doing-slot critical
+        // section (the same extended flock `project start` and `unblock` take).
+        let lock = apg::artifacts::acquire_spec_lock(&repo.apg_root()).unwrap();
+        let mut start = ApgCommand::new(&["project", "start", "two"])
+            .cwd(&repo.root)
+            .env("APG_CALLER_SESSION", "session-two")
+            .spawn();
+        let mut unblock = ApgCommand::new(&["backlog", "unblock", "one"])
+            .cwd(&repo.root)
+            .spawn();
+
+        // Rendezvous: a bounded poll proves neither child exits while the lock
+        // is held; a slow command also stays alive and proceeds on release.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            for (label, child) in [
+                ("project start two", &mut start),
+                ("backlog unblock one", &mut unblock),
+            ] {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("`apg {label}` exited while the spec lock was held: {status}");
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        drop(lock);
+
+        let out_start = start.wait_with_output().unwrap();
+        let out_unblock = unblock.wait_with_output().unwrap();
+        assert_ne!(
+            out_start.status.success(),
+            out_unblock.status.success(),
+            "exactly one concurrent transition wins: project start={} backlog unblock={}",
+            String::from_utf8_lossy(&out_start.stderr),
+            String::from_utf8_lossy(&out_unblock.stderr)
+        );
+
+        // Exactly one of the two items is doing.active; the winner is the
+        // active item the loser's refusal must name.
+        let active: Vec<String> = load_dir(&repo.apg_root().join("backlog"))
+            .unwrap()
+            .into_iter()
+            .filter(|item| {
+                item.state == BacklogState::Doing
+                    && item.effective_doing_status() == DoingStatus::Active
+            })
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(
+            active.len(),
+            1,
+            "exactly one item is doing.active: {active:?}"
+        );
+
+        if out_start.status.success() {
+            // `project start two` won the slot: `unblock one` refuses naming
+            // the active item `two`.
+            let err = String::from_utf8_lossy(&out_unblock.stderr);
+            assert!(
+                err.contains("`two`"),
+                "a refused unblock names the active item: {err}"
+            );
+            assert_eq!(active, vec!["two".to_string()]);
+            let two = reread_item(&repo, "two");
+            assert_eq!(two.state, BacklogState::Doing);
+            assert_eq!(two.substate, Some(DoingStatus::Active));
+            let one = reread_item(&repo, "one");
+            assert_eq!(one.state, BacklogState::Doing);
+            assert_eq!(one.substate, Some(DoingStatus::Blocked));
+            assert_eq!(
+                one.blocked_reason,
+                Some(BlockedReason::Explicit("waiting on review".into())),
+                "the lost unblock leaves `one` blocked"
+            );
+            apg_ok(&repo, &["project", "delete", "two"]);
+        } else {
+            // `backlog unblock one` won the slot: `project start two` refuses
+            // naming the active item `one`, its owning session and its worktree.
+            let err = String::from_utf8_lossy(&out_start.stderr);
+            assert!(
+                err.contains("`one`"),
+                "a refused start names the active item: {err}"
+            );
+            assert!(
+                err.contains("session-one"),
+                "a refused start names the active item's owning session: {err}"
+            );
+            let one_wt = repo.project_worktree_dir("one").canonicalize().unwrap();
+            assert!(
+                err.contains(one_wt.to_str().unwrap()),
+                "a refused start names the active item's worktree: {err}"
+            );
+            assert_eq!(active, vec!["one".to_string()]);
+            let one = reread_item(&repo, "one");
+            assert_eq!(one.state, BacklogState::Doing);
+            assert_eq!(one.substate, Some(DoingStatus::Active));
+            assert_eq!(one.blocked_reason, None);
+            let two = reread_item(&repo, "two");
+            assert_eq!(
+                two.state,
+                BacklogState::Now,
+                "the refused start leaves `two` unclaimed"
+            );
+            assert_eq!(two.substate, None);
+            assert_eq!(two.bucket, None);
+            let git = testutil::git2_repo(&repo);
+            assert!(
+                git.find_branch("two", git2::BranchType::Local).is_err(),
+                "the refused start creates no branch"
+            );
+            assert!(
+                !repo.project_worktree_dir("two").exists(),
+                "the refused start creates no worktree"
+            );
+            let reg = registry::Registry::open(&registry::registry_path(&repo.root)).unwrap();
+            assert!(
+                reg.get("two").unwrap().is_none(),
+                "the refused start registers no project row"
+            );
+        }
+
+        // Leave no registered project behind.
+        apg_ok(&repo, &["project", "delete", "one"]);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan + spawned apg backlog block and project delete; run via cargo test-e2e"]
+    fn block_and_delete_wait_on_the_slot_lock() {
+        // Durable main checkout holding one `doing.blocked` project (`blocked`)
+        // and one `doing.active` project (`active`) before the lock is taken.
+        let repo = durable_scanned_repo("p3-block-delete-slot", "blocked", "now");
+        let started = ApgCommand::new(&["project", "start", "blocked"])
+            .cwd(&repo.root)
+            .env("APG_CALLER_SESSION", "session-blocked")
+            .output();
+        assert!(
+            started.status.success(),
+            "`apg project start blocked` failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&started.stdout),
+            String::from_utf8_lossy(&started.stderr)
+        );
+        backlog_ok(
+            &repo,
+            &["block", "blocked", "--reason", "waiting on review"],
+        );
+        let blocked_item = reread_item(&repo, "blocked");
+        assert_eq!(blocked_item.state, BacklogState::Doing);
+        assert_eq!(blocked_item.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            blocked_item.blocked_reason,
+            Some(BlockedReason::Explicit("waiting on review".into()))
+        );
+        assert_eq!(blocked_item.bucket, Some(BacklogState::Now));
+
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "active",
+                "--kind",
+                "feature",
+                "--body",
+                "active body",
+                "--state",
+                "now",
+            ],
+        );
+        repo.commit_all("seed active and block blocked");
+        let started = ApgCommand::new(&["project", "start", "active"])
+            .cwd(&repo.root)
+            .env("APG_CALLER_SESSION", "session-active")
+            .output();
+        assert!(
+            started.status.success(),
+            "`apg project start active` failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&started.stdout),
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let active_item = reread_item(&repo, "active");
+        assert_eq!(active_item.state, BacklogState::Doing);
+        assert_eq!(active_item.substate, Some(DoingStatus::Active));
+        assert_eq!(active_item.bucket, Some(BacklogState::Now));
+        let blocked_wt = repo.project_worktree_dir("blocked");
+        assert!(
+            blocked_wt.is_dir(),
+            "blocked's worktree exists before delete: {}",
+            blocked_wt.display()
+        );
+
+        // Hold the main checkout's spec lock in this process: both children are
+        // separate processes, so they block on the shared doing-slot critical
+        // section (`backlog block` and `project delete` both take it).
+        let lock = apg::artifacts::acquire_spec_lock(&repo.apg_root()).unwrap();
+        let mut block = ApgCommand::new(&[
+            "backlog",
+            "block",
+            "active",
+            "--reason",
+            "waiting on the slot",
+        ])
+        .cwd(&repo.root)
+        .spawn();
+        let mut delete = ApgCommand::new(&["project", "delete", "blocked"])
+            .cwd(&repo.root)
+            .spawn();
+
+        // Rendezvous: a bounded poll proves neither child exits while the lock
+        // is held; a slow command also stays alive and proceeds on release.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            for (label, child) in [
+                ("backlog block active", &mut block),
+                ("project delete blocked", &mut delete),
+            ] {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("`apg {label}` exited while the spec lock was held: {status}");
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        drop(lock);
+
+        let out_block = block.wait_with_output().unwrap();
+        let out_delete = delete.wait_with_output().unwrap();
+        assert!(
+            out_block.status.success(),
+            "`apg backlog block active` failed after the lock released: stdout={} stderr={}",
+            String::from_utf8_lossy(&out_block.stdout),
+            String::from_utf8_lossy(&out_block.stderr)
+        );
+        assert!(
+            out_delete.status.success(),
+            "`apg project delete blocked` failed after the lock released: stdout={} stderr={}",
+            String::from_utf8_lossy(&out_delete.stdout),
+            String::from_utf8_lossy(&out_delete.stderr)
+        );
+
+        // The active item is now `doing.blocked` with the explicit reason and
+        // keeps its stored pre-claim bucket.
+        let active_blocked = reread_item(&repo, "active");
+        assert_eq!(active_blocked.state, BacklogState::Doing);
+        assert_eq!(active_blocked.substate, Some(DoingStatus::Blocked));
+        assert_eq!(
+            active_blocked.blocked_reason,
+            Some(BlockedReason::Explicit("waiting on the slot".into()))
+        );
+        assert_eq!(active_blocked.bucket, Some(BacklogState::Now));
+        let active_text = std::fs::read_to_string(backlog_item_path(&repo, "active")).unwrap();
+        assert!(
+            active_text.lines().any(|line| line == "substate: blocked"),
+            "the active item records the blocked sub-state: {active_text}"
+        );
+        assert!(
+            active_text
+                .lines()
+                .any(|line| line == "blocked: reason waiting on the slot"),
+            "the active item records the explicit reason: {active_text}"
+        );
+
+        // The blocked project's item returned to its stored pre-claim bucket
+        // and its worktree, branch and registry row are gone.
+        let blocked_released = reread_item(&repo, "blocked");
+        assert_eq!(
+            blocked_released.state,
+            BacklogState::Now,
+            "deleting blocked releases it to its stored pre-claim bucket"
+        );
+        assert_eq!(
+            blocked_released.bucket, None,
+            "the stored bucket is consumed on release"
+        );
+        let git = testutil::git2_repo(&repo);
+        assert!(
+            !blocked_wt.exists(),
+            "deleting blocked removes its worktree: {}",
+            blocked_wt.display()
+        );
+        assert!(
+            git.find_branch("blocked", git2::BranchType::Local).is_err(),
+            "deleting blocked deletes its branch"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("blocked")
+                .unwrap()
+                .is_none(),
+            "deleting blocked removes its registry row"
+        );
+        assert!(
+            repo.project_worktree_dir("active").is_dir(),
+            "deleting blocked leaves active's worktree untouched"
+        );
+
+        // Leave no registered project behind.
+        apg_ok(&repo, &["project", "delete", "active"]);
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real FS (scratch apg/backlog tree) + spawned apg backlog unblock; run via cargo test-e2e"]
+    fn unblock_refuses_a_legacy_two_doing_queue_with_the_fix() {
+        let (repo, dir) = scratch_backlog("unblock-legacy-two-doing");
+        let ids = ["legacy-a", "legacy-b"];
+
+        write_item(
+            &dir,
+            "legacy-a",
+            "---\nstate: doing\nrank: 10\nkind: feature\n---\nlegacy-a body\n",
+        );
+        write_item(
+            &dir,
+            "legacy-b",
+            "---\nstate: doing\nrank: 20\nkind: feature\n---\nlegacy-b body\n",
+        );
+        let bytes = |id: &str| std::fs::read(dir.join(format!("{id}.md"))).unwrap();
+        let before: Vec<Vec<u8>> = ids.iter().map(|id| bytes(id)).collect();
+
+        let out = run_backlog(&repo, &["unblock", "legacy-a"]);
+        assert!(
+            !out.status.success(),
+            "unblocking one of two legacy sub-state-less doing items exits non-zero"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        for id in ids {
+            assert!(
+                err.contains(&format!("`{id}` (`apg/backlog/{id}.md`)")),
+                "the legacy item `{id}` is named with its item file: {err}"
+            );
+        }
+        for fix in [
+            "declare each item's sub-state explicitly",
+            "apg project delete",
+        ] {
+            assert!(
+                err.contains(fix),
+                "the refusal names the fix `{fix}`: {err}"
+            );
+        }
+        let after: Vec<Vec<u8>> = ids.iter().map(|id| bytes(id)).collect();
+        assert_eq!(
+            before, after,
+            "every item file stays byte-identical: no sub-state is coerced or written"
+        );
+        for id in ids {
+            let item = reread_item(&repo, id);
+            assert_eq!(item.state, BacklogState::Doing, "`{id}` stays state doing");
+            let text = String::from_utf8(bytes(id)).unwrap();
+            assert!(
+                !text.lines().any(|line| line.starts_with("substate:")),
+                "no sub-state line is added to `{id}`: {text}"
+            );
+        }
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan + spawned apg; run via cargo test-e2e"]
+    fn project_start_refuses_a_legacy_two_doing_queue_with_the_fix() {
+        let repo = durable_scanned_repo("p5-start-legacy-two-doing", "legacy-a", "doing");
+        let dir = repo.apg_root().join("backlog");
+        write_item(
+            &dir,
+            "legacy-b",
+            "---\nstate: doing\nrank: 20\nkind: feature\n---\nlegacy-b body\n",
+        );
+        repo.commit_all("seed the second legacy doing item");
+        let git = testutil::git2_repo(&repo);
+        let ids = ["legacy-a", "legacy-b"];
+        let bytes = |id: &str| std::fs::read(dir.join(format!("{id}.md"))).unwrap();
+        let before: Vec<Vec<u8>> = ids.iter().map(|id| bytes(id)).collect();
+
+        let out = run_apg(&repo, &["project", "start", "legacy-a"]);
+        assert!(
+            !out.status.success(),
+            "starting a project from a legacy two-doing queue exits non-zero"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        for id in ids {
+            assert!(
+                err.contains(&format!("`{id}` (`apg/backlog/{id}.md`)")),
+                "the legacy item `{id}` is named with its item file: {err}"
+            );
+        }
+        for fix in [
+            "declare each item's sub-state explicitly",
+            "apg project delete",
+        ] {
+            assert!(
+                err.contains(fix),
+                "the refusal names the fix `{fix}`: {err}"
+            );
+        }
+        let wt = repo.project_worktree_dir("legacy-a");
+        assert!(
+            !wt.exists(),
+            "a refused start creates no legacy-a worktree: {}",
+            wt.display()
+        );
+        assert!(
+            git.find_branch("legacy-a", git2::BranchType::Local)
+                .is_err(),
+            "a refused start creates no legacy-a branch"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("legacy-a")
+                .unwrap()
+                .is_none(),
+            "a refused start registers no legacy-a row"
+        );
+        let after: Vec<Vec<u8>> = ids.iter().map(|id| bytes(id)).collect();
+        assert_eq!(
+            before, after,
+            "every item file stays byte-identical: no sub-state is coerced or written"
+        );
+        for id in ids {
+            let item = reread_item(&repo, id);
+            assert_eq!(item.state, BacklogState::Doing, "`{id}` stays state doing");
+            let text = String::from_utf8(bytes(id)).unwrap();
+            assert!(
+                !text.lines().any(|line| line.starts_with("substate:")),
+                "no sub-state line is added to `{id}`: {text}"
+            );
+        }
+        assert!(
+            repo.is_clean(),
+            "a legacy refusal leaves the main checkout clean"
+        );
         testutil::remove(&repo);
     }
 }

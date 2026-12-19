@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-lint",
-  "body": "The backlog lint: the duplicate-rank, live-project, completion-record, reopen-artifact, kind and dependency checks — a self-edge, a cycle and a dangling id — over items that link no graph node.",
+  "body": "The backlog lint: the duplicate-rank, live-project, completion-record, reopen-artifact, kind and dependency checks, the multi-active and unmarked-blocked doing findings, and the legacy two-doing report, over items that link no graph node.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,11 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.backlog.lint",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.backlog_cmd.describe",
       "properties": {}
     }
   ],

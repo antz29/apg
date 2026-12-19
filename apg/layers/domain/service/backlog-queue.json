@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "backlog-queue",
-  "body": "The capability that stores and orders the work queue: one item file per entry, one ordinal across five states, a sparse rank within each bucket, and a derived index rebuilt from the files.",
+  "body": "The capability that stores and orders the work queue: one item file per entry carrying its kind, state, rank, doing sub-state and depends-on, one ordinal across five states, and a derived index rebuilt from the files.",
   "properties": {},
   "out": [
     {
@@ -83,6 +83,16 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-done-is-terminal",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-doing-substate-storage",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-done-satisfies-dependency",
       "properties": {}
     }
   ],

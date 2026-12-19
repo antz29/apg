@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "project-registry-row",
+  "body": "The main registry's record of one project: its name and branch, worktree path, owning session and creation time, which stays live while its backlog item is `doing` in either sub-state.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.project-registry-liveness",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.project-context",
+      "properties": {}
+    }
+  ]
+}
