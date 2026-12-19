@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "backlog-completion-reason",
-  "body": "The reason a `done` backlog item records, `merged` or `dropped`: a merging kind records `merged` through the project merge, and a non-merging kind completes only as `dropped`.",
+  "body": "The reason a `done` backlog item records, `merged` or `dropped`: a merge records `merged` for a merging kind, a project delete records `dropped` for its abandoned item, and a non-merging kind completes only as `dropped`.",
   "properties": {},
   "out": [],
   "in": [

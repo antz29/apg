@@ -2775,8 +2775,8 @@ mod e2e {
         repo.commit_all("complete the dependency");
 
         // The same start now claims `blocked`: it prints the worktree path and
-        // records the claim in the item file. The item id is the project
-        // identity, so the recorded pre-claim bucket is the release link.
+        // records the claim in the item file — `doing.active`, with no bucket
+        // line written by the claim.
         let started = apg_ok(&repo, &["project", "start", "blocked"]);
         // `project start` prints the canonical main-checkout path; resolve the
         // fixture root the same way to compare.
@@ -2797,10 +2797,10 @@ mod e2e {
             BacklogState::Doing,
             "the item is claimed as doing"
         );
-        assert_eq!(
-            item.bucket,
-            Some(BacklogState::Now),
-            "the pre-claim bucket is recorded for release"
+        let claimed_text = std::fs::read_to_string(backlog_item_path(&repo, "blocked")).unwrap();
+        assert!(
+            !claimed_text.lines().any(|line| line.starts_with("bucket:")),
+            "the claim writes no bucket line: {claimed_text}"
         );
         assert_eq!(
             registry::Registry::open(&registry::registry_path(&repo.root))
@@ -3867,6 +3867,14 @@ mod e2e {
 
         apg_ok(&repo, &["project", "start", "life"]);
 
+        // A new claim writes `state: doing` and no `bucket:` line.
+        let claimed_text = std::fs::read_to_string(backlog_item_path(&repo, "life")).unwrap();
+        assert!(
+            claimed_text.lines().any(|line| line == "state: doing")
+                && !claimed_text.lines().any(|line| line.starts_with("bucket:")),
+            "the claim writes `state: doing` and no bucket line: {claimed_text}"
+        );
+
         // The claim is visible on the very next list/board read, with no
         // `apg backlog rebuild`/`sync` in between.
         let claimed_list = backlog_ok(&repo, &["list"]);
@@ -3895,14 +3903,14 @@ mod e2e {
         assert_eq!(claim.parent_count(), 1);
         assert_eq!(claim.parent(0).unwrap().id(), pre.id());
 
-        // The claim commit's TREE carries the item in `doing` with the
-        // pre-claim bucket recorded; the pre-claim tree still has it `next`.
+        // The claim commit's TREE carries the item in `doing` and no `bucket:`
+        // line; the pre-claim tree still has it `next`.
         let claimed = item_at(&git, &claim, "life");
         assert_eq!(claimed.state, BacklogState::Doing);
-        assert_eq!(
-            claimed.bucket,
-            Some(BacklogState::Next),
-            "the pre-claim bucket is recorded for release"
+        let claimed_render = claimed.render();
+        assert!(
+            !claimed_render.contains("bucket:"),
+            "the claimed item carries no bucket line: {claimed_render}"
         );
         assert_eq!(item_at(&git, &pre, "life").state, BacklogState::Next);
 
@@ -3986,7 +3994,7 @@ mod e2e {
         assert_eq!(landed.parent(0).unwrap().id(), pre_merge.id());
 
         // The merge commit's TREE carries the item done with `reason: merged`
-        // and no release bucket.
+        // and no bucket line.
         let completed = item_at(&git, &landed, "life");
         assert_eq!(completed.state, BacklogState::Done);
         assert_eq!(
@@ -3994,14 +4002,18 @@ mod e2e {
             Some(BacklogReason::Merged),
             "the merge records `reason: merged` inside the landing commit"
         );
-        assert_eq!(completed.bucket, None);
+        assert!(
+            !completed.render().contains("bucket:"),
+            "the completed item carries no bucket line: {}",
+            completed.render()
+        );
 
         testutil::remove(&repo);
     }
 
     #[test]
     #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
-    fn project_delete_releases_the_claimed_item_in_one_committed_tree() {
+    fn project_delete_abandons_the_claimed_item_in_one_committed_tree() {
         let repo = durable_scanned_repo("phase11-life-delete", "abandon", "now");
 
         // Materialise the derived index at the pre-claim state.
@@ -4029,40 +4041,258 @@ mod e2e {
 
         apg_ok(&repo, &["project", "delete", "abandon"]);
 
-        // The release is visible on the very next list/board read, with no
-        // `apg backlog rebuild`/`sync` in between.
-        let released_list = backlog_ok(&repo, &["list"]);
-        assert!(
-            released_list.contains("abandon\tfeature\tnow\t"),
-            "the release reaches the very next list read: {released_list}"
+        // The abandonment is visible on the very next list/board read, with no
+        // `apg backlog rebuild`/`sync` in between: the linked item lands `done`
+        // with reason `dropped`.
+        let abandoned_list = backlog_ok(&repo, &["list"]);
+        let abandoned_row = abandoned_list
+            .lines()
+            .find(|row| row.starts_with("abandon\t"))
+            .unwrap_or_else(|| {
+                panic!("the abandoned item is absent from the list: {abandoned_list}")
+            });
+        assert_eq!(
+            abandoned_row, "abandon\tfeature\tdone\t\tdropped\t",
+            "the abandonment reaches the very next list read: {abandoned_list}"
         );
         assert!(
-            !released_list.contains("abandon\tfeature\tdoing\t"),
-            "the released item no longer reads as `doing`: {released_list}"
+            !abandoned_list.contains("abandon\tfeature\tnow\t")
+                && !abandoned_list.contains("abandon\tfeature\tdoing\t"),
+            "the abandoned item leaves neither `now` nor `doing`: {abandoned_list}"
         );
-        let released_board = backlog_ok(&repo, &["board"]);
+        let abandoned_board = backlog_ok(&repo, &["board"]);
         assert!(
-            released_board.contains("now\n  abandon\t"),
-            "the released item sits in the board's now bucket on the next read: {released_board}"
+            abandoned_board.contains("done\n  abandon\t"),
+            "the abandoned item sits in the board's done bucket on the next read: {abandoned_board}"
         );
 
-        // The release is one local commit whose tree restores the item to its
-        // stored bucket with the link clear.
-        let released = git.head().unwrap().peel_to_commit().unwrap();
+        // The abandonment is one local commit whose tree carries the item done
+        // with `reason: dropped` and no bucket line.
+        let abandoned = git.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(
-            commits_between(&git, released.id(), claimed.id()),
-            vec![released.id()],
-            "delete release adds exactly one commit to the default branch"
+            commits_between(&git, abandoned.id(), claimed.id()),
+            vec![abandoned.id()],
+            "delete abandonment adds exactly one commit to the default branch"
         );
-        let restored = item_at(&git, &released, "abandon");
-        assert_eq!(restored.state, BacklogState::Now);
+        assert_eq!(abandoned.parent_count(), 1);
         assert_eq!(
-            restored.bucket, None,
-            "the release bucket is consumed, not carried"
+            abandoned.parent(0).unwrap().id(),
+            claimed.id(),
+            "the abandonment commit is parented on the claim commit"
         );
+        let done_item = item_at(&git, &abandoned, "abandon");
+        assert_eq!(done_item.state, BacklogState::Done);
+        assert_eq!(
+            done_item.reason,
+            Some(BacklogReason::Dropped),
+            "the abandonment records `reason: dropped` inside the commit"
+        );
+        let rendered = done_item.render();
+        assert!(
+            rendered.contains("reason: dropped") && !rendered.contains("bucket:"),
+            "the abandoned item carries `reason: dropped` and no bucket line: {rendered}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "abandon")).unwrap(),
+            rendered,
+            "the item file carries the abandoned markdown"
+        );
+
+        // The deleted project's worktree, branch and registry row are gone.
         assert!(
             !repo.project_worktree_dir("abandon").exists(),
             "the deleted project's worktree is removed"
+        );
+        assert!(
+            git.find_branch("abandon", git2::BranchType::Local).is_err(),
+            "the deleted project's branch is removed"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("abandon")
+                .unwrap()
+                .is_none(),
+            "the deleted project's registry row is removed"
+        );
+
+        // The item is terminal, so re-starting the abandoned project is refused
+        // with the keep-finished / add-a-new-item repair and changes nothing.
+        let restart = run_apg(&repo, &["project", "start", "abandon"]);
+        assert!(
+            !restart.status.success(),
+            "re-starting an abandoned project is refused: {}",
+            String::from_utf8_lossy(&restart.stderr)
+        );
+        let err = String::from_utf8_lossy(&restart.stderr);
+        assert!(
+            err.contains("`abandon`"),
+            "the refusal names the item: {err}"
+        );
+        assert!(
+            err.contains("`done` is terminal")
+                && err.contains("keep it finished")
+                && err.contains("add a new item"),
+            "the refusal names terminal done and the keep-finished/add-new paths: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "abandon")).unwrap(),
+            rendered,
+            "the refused re-start leaves the abandoned item byte-identical"
+        );
+        assert_eq!(
+            git.head().unwrap().peel_to_commit().unwrap().id(),
+            abandoned.id(),
+            "the refused re-start makes no commit on the default branch"
+        );
+        assert!(!repo.project_worktree_dir("abandon").exists());
+        assert!(git.find_branch("abandon", git2::BranchType::Local).is_err());
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
+    fn project_delete_leaves_the_queue_unchanged_for_unlinked_or_terminal_items() {
+        // No linked `doing` item — the item is absent — so delete removes the
+        // worktree, branch and row and changes no item and adds no commit.
+        let repo = durable_scanned_repo("phase11-life-unlinked", "ghost", "now");
+        apg_ok(&repo, &["project", "start", "ghost"]);
+        let git = testutil::git2_repo(&repo);
+        std::fs::remove_file(backlog_item_path(&repo, "ghost")).unwrap();
+        repo.commit_all("remove the linked backlog item");
+        let before = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        apg_ok(&repo, &["project", "delete", "ghost"]);
+        assert_eq!(
+            git.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "an unlinked delete adds no commit to the default branch"
+        );
+        assert!(
+            !backlog_item_path(&repo, "ghost").exists(),
+            "an absent item is not recreated by the delete"
+        );
+        assert!(
+            !repo.project_worktree_dir("ghost").exists(),
+            "an unlinked delete removes the project worktree"
+        );
+        assert!(
+            git.find_branch("ghost", git2::BranchType::Local).is_err(),
+            "an unlinked delete deletes the project branch"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("ghost")
+                .unwrap()
+                .is_none(),
+            "an unlinked delete removes the registry row"
+        );
+
+        // The linked item is already `done`, so delete leaves it byte-identical
+        // and adds no commit while removing the project.
+        backlog_ok(
+            &repo,
+            &[
+                "add",
+                "late",
+                "--kind",
+                "feature",
+                "--body",
+                "late body",
+                "--state",
+                "now",
+            ],
+        );
+        repo.commit_all("seed the late item");
+        apg_ok(&repo, &["project", "start", "late"]);
+        backlog_ok(&repo, &["complete", "late", "--dropped"]);
+        repo.commit_all("complete the linked item");
+        let before_item = std::fs::read_to_string(backlog_item_path(&repo, "late")).unwrap();
+        let parsed = reread_item(&repo, "late");
+        assert_eq!(parsed.state, BacklogState::Done);
+        assert_eq!(parsed.reason, Some(BacklogReason::Dropped));
+        let before = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        apg_ok(&repo, &["project", "delete", "late"]);
+        assert_eq!(
+            git.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "deleting an already-terminal project adds no commit"
+        );
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "late")).unwrap(),
+            before_item,
+            "the already-terminal item file is untouched"
+        );
+        assert!(
+            !repo.project_worktree_dir("late").exists(),
+            "deleting a terminal project removes its worktree"
+        );
+        assert!(
+            git.find_branch("late", git2::BranchType::Local).is_err(),
+            "deleting a terminal project deletes its branch"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("late")
+                .unwrap()
+                .is_none(),
+            "deleting a terminal project removes its registry row"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real filesystem + spawned apg backlog list/lint; run via cargo test-e2e"]
+    fn legacy_bucket_line_parses_and_passes_lint() {
+        let (repo, dir) = scratch_backlog("legacy-bucket");
+        write_item(
+            &dir,
+            "legacy-bucket",
+            "---\nstate: next\nrank: 10\nkind: feature\nbucket: next\n---\nlegacy bucket body\n",
+        );
+        // A legacy line with any value is tolerated: the parser ignores it.
+        write_item(
+            &dir,
+            "legacy-someday",
+            "---\nstate: next\nrank: 20\nkind: feature\nbucket: someday\n---\nlegacy someday body\n",
+        );
+
+        let item = reread_item(&repo, "legacy-bucket");
+        assert_eq!(item.state, BacklogState::Next);
+        assert_eq!(item.rank, 10);
+        assert_eq!(item.body, "legacy bucket body");
+        let parsed = reread_item(&repo, "legacy-someday");
+        assert_eq!(parsed.state, BacklogState::Next);
+
+        let list = backlog_ok(&repo, &["list"]);
+        assert!(
+            list.contains("legacy-bucket\tfeature\tnext\t\t\tlegacy bucket body"),
+            "list serves the legacy item with its state: {list}"
+        );
+
+        let out = run_backlog(&repo, &["lint"]);
+        assert!(
+            out.status.success(),
+            "lint passes a legacy bucket: item: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("no inconsistencies"),
+            "a sound queue lints clean: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+
+        // A render emits no bucket: line and drops the legacy field.
+        let rendered = item.render();
+        assert!(
+            !rendered.contains("bucket:"),
+            "render emits no bucket line: {rendered}"
         );
 
         testutil::remove(&repo);
@@ -4681,7 +4911,6 @@ mod e2e {
         assert_only_changed(&before, &after, "blocked-dep.md");
         let blocked = reread_item(&repo, "blocked-dep");
         assert_eq!(blocked.state, BacklogState::Doing);
-        assert_eq!(blocked.bucket, Some(BacklogState::Now));
         assert_eq!(blocked.substate, Some(DoingStatus::Blocked));
         assert_eq!(blocked.blocked_reason, Some(BlockedReason::Dependency));
         assert_eq!(blocked.depends_on, vec!["dep".to_string()]);
@@ -4695,8 +4924,8 @@ mod e2e {
             "the file records the dependency-blocked marker: {text}"
         );
         assert!(
-            text.lines().any(|line| line == "bucket: now"),
-            "the stored bucket is kept: {text}"
+            !text.lines().any(|line| line.starts_with("bucket:")),
+            "the rewritten file emits no bucket line: {text}"
         );
 
         // `--reason <text>` records that explicit reason, not the dependency marker.
@@ -4713,7 +4942,6 @@ mod e2e {
         assert_only_changed(&before, &after, "blocked-reason.md");
         let explicit = reread_item(&repo, "blocked-reason");
         assert_eq!(explicit.state, BacklogState::Doing);
-        assert_eq!(explicit.bucket, Some(BacklogState::Now));
         assert_eq!(explicit.substate, Some(DoingStatus::Blocked));
         assert_eq!(
             explicit.blocked_reason,
@@ -4726,8 +4954,8 @@ mod e2e {
             "the file records the explicit reason: {text}"
         );
         assert!(
-            text.lines().any(|line| line == "bucket: now"),
-            "the stored bucket is kept: {text}"
+            !text.lines().any(|line| line.starts_with("bucket:")),
+            "the rewritten file emits no bucket line: {text}"
         );
 
         // `unblock` refuses an item that is not blocked.
@@ -4776,7 +5004,6 @@ mod e2e {
         assert_only_changed(&before, &after, "blocked-reason.md");
         let unblocked = reread_item(&repo, "blocked-reason");
         assert_eq!(unblocked.state, BacklogState::Doing);
-        assert_eq!(unblocked.bucket, Some(BacklogState::Now));
         assert_eq!(unblocked.substate, Some(DoingStatus::Active));
         assert_eq!(unblocked.blocked_reason, None);
         assert_eq!(unblocked.effective_doing_status(), DoingStatus::Active);
@@ -4830,7 +5057,6 @@ mod e2e {
         assert_only_changed(&before, &after, "blocked-dep.md");
         let unblocked = reread_item(&repo, "blocked-dep");
         assert_eq!(unblocked.state, BacklogState::Doing);
-        assert_eq!(unblocked.bucket, Some(BacklogState::Now));
         assert_eq!(unblocked.substate, Some(DoingStatus::Active));
         assert_eq!(unblocked.blocked_reason, None);
         assert_eq!(
@@ -5236,8 +5462,11 @@ mod e2e {
             "an unstarted item carries no doing sub-state"
         );
         assert_eq!(gamma_item.blocked_reason, None);
-        assert_eq!(gamma_item.bucket, None);
         let gamma_text = std::fs::read_to_string(backlog_item_path(&repo, "gamma")).unwrap();
+        assert!(
+            !gamma_text.lines().any(|line| line.starts_with("bucket:")),
+            "an unstarted item carries no bucket line: {gamma_text}"
+        );
         assert!(
             !gamma_text.lines().any(|line| line.starts_with("substate:")),
             "an unstarted item carries no substate line: {gamma_text}"
@@ -5274,12 +5503,11 @@ mod e2e {
         let alpha_item = reread_item(&repo, "alpha");
         assert_eq!(alpha_item.state, BacklogState::Doing);
         assert_eq!(alpha_item.substate, Some(DoingStatus::Active));
-        assert_eq!(
-            alpha_item.bucket,
-            Some(BacklogState::Now),
-            "the pre-claim bucket is recorded"
-        );
         let alpha_text = std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap();
+        assert!(
+            !alpha_text.lines().any(|line| line.starts_with("bucket:")),
+            "the claim writes no bucket line: {alpha_text}"
+        );
         assert!(
             alpha_text.lines().any(|line| line == "substate: active"),
             "the item file records the active sub-state: {alpha_text}"
@@ -5340,7 +5568,11 @@ mod e2e {
         assert_eq!(beta_item.state, BacklogState::Now, "beta stays unclaimed");
         assert_ne!(beta_item.state, BacklogState::Doing);
         assert_eq!(beta_item.substate, None, "beta carries no doing sub-state");
-        assert_eq!(beta_item.bucket, None);
+        let beta_text = std::fs::read_to_string(backlog_item_path(&repo, "beta")).unwrap();
+        assert!(
+            !beta_text.lines().any(|line| line.starts_with("bucket:")),
+            "an unclaimed item carries no bucket line: {beta_text}"
+        );
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list_row(&list, "beta"),
@@ -5409,7 +5641,13 @@ mod e2e {
         let alpha = reread_item(&repo, "alpha");
         assert_eq!(alpha.state, BacklogState::Doing);
         assert_eq!(alpha.substate, Some(DoingStatus::Active));
-        assert_eq!(alpha.bucket, Some(BacklogState::Now));
+        let alpha_item_text = std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap();
+        assert!(
+            !alpha_item_text
+                .lines()
+                .any(|line| line.starts_with("bucket:")),
+            "the claim writes no bucket line: {alpha_item_text}"
+        );
         assert_eq!(active_ids(), vec!["alpha".to_string()]);
         let alpha_wt = repo.project_worktree_dir("alpha").canonicalize().unwrap();
         assert!(
@@ -5441,11 +5679,6 @@ mod e2e {
             alpha_blocked.blocked_reason,
             Some(BlockedReason::Explicit("waiting".into()))
         );
-        assert_eq!(
-            alpha_blocked.bucket,
-            Some(BacklogState::Now),
-            "blocking keeps the stored pre-claim bucket"
-        );
         let alpha_text = std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap();
         assert!(
             alpha_text.lines().any(|line| line == "substate: blocked"),
@@ -5458,8 +5691,8 @@ mod e2e {
             "the file records the explicit reason: {alpha_text}"
         );
         assert!(
-            alpha_text.lines().any(|line| line == "bucket: now"),
-            "the stored bucket is kept: {alpha_text}"
+            !alpha_text.lines().any(|line| line.starts_with("bucket:")),
+            "the rewritten file emits no bucket line: {alpha_text}"
         );
         assert!(
             active_ids().is_empty(),
@@ -5474,7 +5707,11 @@ mod e2e {
         let beta = reread_item(&repo, "beta");
         assert_eq!(beta.state, BacklogState::Doing);
         assert_eq!(beta.substate, Some(DoingStatus::Active));
-        assert_eq!(beta.bucket, Some(BacklogState::Now));
+        let beta_text = std::fs::read_to_string(backlog_item_path(&repo, "beta")).unwrap();
+        assert!(
+            !beta_text.lines().any(|line| line.starts_with("bucket:")),
+            "the claim writes no bucket line: {beta_text}"
+        );
         assert_eq!(active_ids(), vec!["beta".to_string()]);
         let beta_wt = repo.project_worktree_dir("beta");
         assert!(
@@ -5497,7 +5734,6 @@ mod e2e {
             alpha_still.blocked_reason,
             Some(BlockedReason::Explicit("waiting".into()))
         );
-        assert_eq!(alpha_still.bucket, Some(BacklogState::Now));
         assert_eq!(
             std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap(),
             alpha_text,
@@ -5517,18 +5753,24 @@ mod e2e {
         assert_eq!(alpha_row.worktree, alpha_wt);
         drop(reg);
 
-        // Deleting beta returns to zero active items without starting alpha,
-        // and releases beta to its pre-claim bucket.
+        // Deleting beta abandons it as `done` with reason `dropped` and returns
+        // to zero active items without starting alpha.
         apg_ok(&repo, &["project", "delete", "beta"]);
-        let beta_released = reread_item(&repo, "beta");
+        let beta_abandoned = reread_item(&repo, "beta");
         assert_eq!(
-            beta_released.state,
-            BacklogState::Now,
-            "deleting beta releases it to its pre-claim bucket"
+            beta_abandoned.state,
+            BacklogState::Done,
+            "deleting beta abandons it as `done`"
         );
         assert_eq!(
-            beta_released.bucket, None,
-            "the stored bucket is consumed on release"
+            beta_abandoned.reason,
+            Some(BacklogReason::Dropped),
+            "the abandoned beta records `reason: dropped`"
+        );
+        let beta_text = std::fs::read_to_string(backlog_item_path(&repo, "beta")).unwrap();
+        assert!(
+            !beta_text.lines().any(|line| line.starts_with("bucket:")),
+            "the abandoned item carries no bucket line: {beta_text}"
         );
         assert!(
             active_ids().is_empty(),
@@ -5542,7 +5784,6 @@ mod e2e {
             alpha_after.blocked_reason,
             Some(BlockedReason::Explicit("waiting".into()))
         );
-        assert_eq!(alpha_after.bucket, Some(BacklogState::Now));
         assert_eq!(
             std::fs::read_to_string(backlog_item_path(&repo, "alpha")).unwrap(),
             alpha_text,
@@ -5686,13 +5927,22 @@ mod e2e {
             "the loser stays unclaimed"
         );
         assert_eq!(loser_item.substate, None);
-        assert_eq!(loser_item.bucket, None);
+        let loser_text = std::fs::read_to_string(backlog_item_path(&repo, loser)).unwrap();
+        assert!(
+            !loser_text.lines().any(|line| line.starts_with("bucket:")),
+            "the loser's item carries no bucket line: {loser_text}"
+        );
 
-        // The winner's item, branch, worktree and registry row all exist.
+        // The winner's item, branch, worktree and registry row all exist; the
+        // claim writes no bucket line.
         let winner_item = reread_item(&repo, winner);
         assert_eq!(winner_item.state, BacklogState::Doing);
         assert_eq!(winner_item.substate, Some(DoingStatus::Active));
-        assert_eq!(winner_item.bucket, Some(BacklogState::Now));
+        let winner_text = std::fs::read_to_string(backlog_item_path(&repo, winner)).unwrap();
+        assert!(
+            !winner_text.lines().any(|line| line.starts_with("bucket:")),
+            "the winner's claim writes no bucket line: {winner_text}"
+        );
         assert!(
             git.find_branch(winner, git2::BranchType::Local).is_ok(),
             "the winner creates its branch"
@@ -5862,7 +6112,11 @@ mod e2e {
                 "the refused start leaves `two` unclaimed"
             );
             assert_eq!(two.substate, None);
-            assert_eq!(two.bucket, None);
+            let two_text = std::fs::read_to_string(backlog_item_path(&repo, "two")).unwrap();
+            assert!(
+                !two_text.lines().any(|line| line.starts_with("bucket:")),
+                "the refused item carries no bucket line: {two_text}"
+            );
             let git = testutil::git2_repo(&repo);
             assert!(
                 git.find_branch("two", git2::BranchType::Local).is_err(),
@@ -5911,7 +6165,11 @@ mod e2e {
             blocked_item.blocked_reason,
             Some(BlockedReason::Explicit("waiting on review".into()))
         );
-        assert_eq!(blocked_item.bucket, Some(BacklogState::Now));
+        let blocked_text = std::fs::read_to_string(backlog_item_path(&repo, "blocked")).unwrap();
+        assert!(
+            !blocked_text.lines().any(|line| line.starts_with("bucket:")),
+            "the blocked item carries no bucket line: {blocked_text}"
+        );
 
         backlog_ok(
             &repo,
@@ -5940,7 +6198,13 @@ mod e2e {
         let active_item = reread_item(&repo, "active");
         assert_eq!(active_item.state, BacklogState::Doing);
         assert_eq!(active_item.substate, Some(DoingStatus::Active));
-        assert_eq!(active_item.bucket, Some(BacklogState::Now));
+        let active_item_text = std::fs::read_to_string(backlog_item_path(&repo, "active")).unwrap();
+        assert!(
+            !active_item_text
+                .lines()
+                .any(|line| line.starts_with("bucket:")),
+            "the active claim writes no bucket line: {active_item_text}"
+        );
         let blocked_wt = repo.project_worktree_dir("blocked");
         assert!(
             blocked_wt.is_dir(),
@@ -6000,7 +6264,7 @@ mod e2e {
         );
 
         // The active item is now `doing.blocked` with the explicit reason and
-        // keeps its stored pre-claim bucket.
+        // no bucket line.
         let active_blocked = reread_item(&repo, "active");
         assert_eq!(active_blocked.state, BacklogState::Doing);
         assert_eq!(active_blocked.substate, Some(DoingStatus::Blocked));
@@ -6008,8 +6272,11 @@ mod e2e {
             active_blocked.blocked_reason,
             Some(BlockedReason::Explicit("waiting on the slot".into()))
         );
-        assert_eq!(active_blocked.bucket, Some(BacklogState::Now));
         let active_text = std::fs::read_to_string(backlog_item_path(&repo, "active")).unwrap();
+        assert!(
+            !active_text.lines().any(|line| line.starts_with("bucket:")),
+            "the rewritten file emits no bucket line: {active_text}"
+        );
         assert!(
             active_text.lines().any(|line| line == "substate: blocked"),
             "the active item records the blocked sub-state: {active_text}"
@@ -6021,17 +6288,23 @@ mod e2e {
             "the active item records the explicit reason: {active_text}"
         );
 
-        // The blocked project's item returned to its stored pre-claim bucket
-        // and its worktree, branch and registry row are gone.
-        let blocked_released = reread_item(&repo, "blocked");
+        // The blocked project's item is abandoned as `done` with reason
+        // `dropped` and its worktree, branch and registry row are gone.
+        let blocked_abandoned = reread_item(&repo, "blocked");
         assert_eq!(
-            blocked_released.state,
-            BacklogState::Now,
-            "deleting blocked releases it to its stored pre-claim bucket"
+            blocked_abandoned.state,
+            BacklogState::Done,
+            "deleting blocked abandons its item as `done`"
         );
         assert_eq!(
-            blocked_released.bucket, None,
-            "the stored bucket is consumed on release"
+            blocked_abandoned.reason,
+            Some(BacklogReason::Dropped),
+            "the abandoned blocked item records `reason: dropped`"
+        );
+        let blocked_text = std::fs::read_to_string(backlog_item_path(&repo, "blocked")).unwrap();
+        assert!(
+            !blocked_text.lines().any(|line| line.starts_with("bucket:")),
+            "the abandoned item carries no bucket line: {blocked_text}"
         );
         let git = testutil::git2_repo(&repo);
         assert!(

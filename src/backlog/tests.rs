@@ -18,7 +18,7 @@ fn assert_round_trip(item: BacklogItem) {
 
 /// Builds a minimal backlog item for the ordering and transition tests: the
 /// given id, state and rank, a body derived from the id, a defined `feature`
-/// kind, and no reason or release bucket.
+/// kind, and no reason.
 fn item(id: &str, state: BacklogState, rank: i64) -> BacklogItem {
     BacklogItem {
         id: id.into(),
@@ -87,7 +87,6 @@ mod unit {
     fn parses_optional_fields_as_absent() {
         let content = "---\nstate: next\nrank: 2\n---\nan idea\n";
         let item = BacklogItem::parse(Path::new("idea.md"), content).unwrap();
-        assert_eq!(item.bucket, None);
         assert_eq!(item.reason, None);
     }
 
@@ -120,34 +119,32 @@ mod unit {
     }
 
     #[test]
-    fn parses_the_optional_release_bucket() {
-        let content = "---\nstate: doing\nrank: 3\nbucket: next\n---\nbody\n";
-        let item = BacklogItem::parse(Path::new("claimed.md"), content).unwrap();
-        assert_eq!(item.bucket, Some(BacklogState::Next));
+    fn ignores_a_legacy_bucket_line() {
+        // A pre-existing item file may still carry a `bucket:` line; it is
+        // tolerated and ignored — an item carries no bucket.
+        for value in ["next", "someday"] {
+            let content = format!("---\nstate: doing\nrank: 3\nbucket: {value}\n---\nbody\n");
+            let item = BacklogItem::parse(Path::new("claimed.md"), &content).unwrap();
+            assert_eq!(item.state, BacklogState::Doing);
+            assert_eq!(item.rank, 3);
+            assert_eq!(item.body, "body");
+        }
     }
 
     #[test]
-    fn rejects_an_unknown_bucket_state() {
-        let content = "---\nstate: doing\nrank: 3\nbucket: someday\n---\nbody\n";
-        assert!(BacklogItem::parse(Path::new("claimed.md"), content).is_err());
-    }
-
-    #[test]
-    fn render_emits_the_bucket() {
+    fn render_emits_no_bucket_line() {
         let item = BacklogItem {
             id: "claimed".into(),
             state: BacklogState::Doing,
             rank: 4,
             body: "Claimed".into(),
-            bucket: Some(BacklogState::Now),
             reason: None,
             depends_on: Vec::new(),
             ..Default::default()
         };
-        assert_eq!(
-            item.render(),
-            "---\nstate: doing\nrank: 4\nbucket: now\n---\nClaimed\n"
-        );
+        let rendered = item.render();
+        assert_eq!(rendered, "---\nstate: doing\nrank: 4\n---\nClaimed\n");
+        assert!(!rendered.contains("bucket:"));
     }
 
     #[test]
@@ -1141,17 +1138,11 @@ mod int {
     }
 
     #[test]
-    fn round_trips_an_item_with_a_release_bucket() {
-        assert_round_trip(BacklogItem {
-            id: "round-trip".into(),
-            state: BacklogState::Doing,
-            rank: 42,
-            body: "Claimed by a project".into(),
-            bucket: Some(BacklogState::Next),
-            reason: None,
-            depends_on: Vec::new(),
-            ..Default::default()
-        });
+    fn legacy_bucket_line_does_not_round_trip() {
+        let content = "---\nstate: doing\nrank: 42\nbucket: next\n---\nClaimed by a project\n";
+        let item = BacklogItem::parse(Path::new("round-trip.md"), content).unwrap();
+        assert!(!item.render().contains("bucket:"));
+        assert_round_trip(item);
     }
 
     #[test]
@@ -1324,7 +1315,6 @@ mod int {
             kind: None,
             substate: Some(DoingStatus::Active),
             blocked_reason: None,
-            ..Default::default()
         });
 
         // A dependency-marker blocked doing item.
@@ -1338,7 +1328,6 @@ mod int {
             kind: None,
             substate: Some(DoingStatus::Blocked),
             blocked_reason: Some(BlockedReason::Dependency),
-            ..Default::default()
         });
 
         // A blocked doing item carrying an explicit reason.
@@ -1352,7 +1341,6 @@ mod int {
             kind: None,
             substate: Some(DoingStatus::Blocked),
             blocked_reason: Some(BlockedReason::Explicit("reprioritised".into())),
-            ..Default::default()
         });
 
         // A sub-state-less doing item keeps `substate: None` through
@@ -1367,7 +1355,6 @@ mod int {
             kind: None,
             substate: None,
             blocked_reason: None,
-            ..Default::default()
         };
         let parsed = BacklogItem::parse(Path::new("round-trip.md"), &legacy.render()).unwrap();
         assert_eq!(parsed.substate, None);

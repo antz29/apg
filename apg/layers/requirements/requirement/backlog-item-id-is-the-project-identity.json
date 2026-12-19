@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-item-id-is-the-project-identity",
-  "body": "The backlog item's file-stem id is the project identity: the claimed item is the `doing` item whose id equals the project name, and every claim, release and completion resolves the linked item by that id.",
+  "body": "The backlog item's file-stem id is the project identity: the claimed item is the `doing` item whose id equals the project name, and every claim, abandonment and completion resolves the linked item by that id.",
   "properties": {
     "feature": "backlog-board"
   },

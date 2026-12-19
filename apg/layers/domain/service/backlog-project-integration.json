@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "backlog-project-integration",
-  "body": "The capability that ties a queue item to the project its id names: start claims it into `doing`, sync preserves a blocked item, merge requires the `active` sub-state, and delete returns it to its stored bucket.",
+  "body": "The capability that ties a queue item to the project its id names: start claims it into `doing`, sync preserves a blocked item, merge requires the `active` sub-state, and delete abandons the linked `doing` item `done` with reason `dropped`.",
   "properties": {},
   "out": [
     {
@@ -53,6 +53,31 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-start-refuses-while-another-item-is-active",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-project-delete-abandons-item",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-project-delete-unlinked-leaves-queue",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-project-delete-refusals-preserved",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-no-release-to-pre-start-bucket",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-merge-linked-item-refusal-repair",
       "properties": {}
     }
   ],

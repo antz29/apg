@@ -210,23 +210,24 @@ pub fn project_merge_at(
             let path = super::backlog::item_path(main_apg_root, name);
             match std::fs::read_to_string(&path) {
                 // Present in another state: `doing` is claim-only (it records
-                // the live project), so the fix is to abandon and re-claim.
+                // the live project), so the fix is to abandon the project and
+                // start a fresh item for a fresh claim.
                 Ok(content) => {
                     let item =
                         crate::backlog::BacklogItem::parse(&path, &content).with_context(|| {
                             format!("parsing the backlog item `{}`", path.display())
                         })?;
                     anyhow::bail!(
-                        "refused: project `{name}` has no linked backlog item in state doing — `apg/backlog/{name}.md` holds item `{name}` in state `{state}`, and only a `doing` item is claimed by a live project (`doing` is claim-only). Fix: abandon and re-claim the project — `apg project delete {name}` (returns the item to its bucket) then `apg project start {name}` (re-claims it).",
+                        "refused: project `{name}` has no linked backlog item in state doing — `apg/backlog/{name}.md` holds item `{name}` in state `{state}`, and only a `doing` item is claimed by a live project (`doing` is claim-only). Fix: abandon the project with `apg project delete {name}` (its linked `doing` item, if any, lands `done` with reason `dropped`, and `done` is terminal, so a fresh claim needs a fresh item), then add a fresh item (`apg backlog add <new-id> --kind <stem> --state now`) and claim it with `apg project start <new-id>`.",
                         state = item.state.as_str()
                     );
                 }
                 // Absent: the project's claim (and the item it lives on) has
-                // been lost, so restore the item first, then release the
-                // project (which still holds the name `apg project start`
-                // refuses) and re-claim.
+                // been lost; the project (which still holds the name `apg
+                // project start` refuses) must be abandoned before a fresh item
+                // can be claimed.
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => anyhow::bail!(
-                    "refused: project `{name}` has no linked backlog item — `apg/backlog/{name}.md` is missing, and every live project holds the item whose id is its name in state doing (its claim). Fix: restore item `{name}` to the queue (`apg backlog add {name} --kind <stem> --state now`), then release the project with `apg project delete {name}` and re-claim it with `apg project start {name}`."
+                    "refused: project `{name}` has no linked backlog item — `apg/backlog/{name}.md` is missing, and every live project holds the item whose id is its name in state doing (its claim). Fix: abandon the project with `apg project delete {name}` (its item, if any, lands `done` with reason `dropped`, and `done` is terminal, so a fresh claim needs a fresh item), then add a fresh item (`apg backlog add <new-id> --kind <stem> --state now`) and claim it with `apg project start <new-id>`."
                 ),
                 // Unreadable for another reason: a named failure, never one of
                 // the two item-fault shapes.

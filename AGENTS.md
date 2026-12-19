@@ -279,16 +279,21 @@ The project lifecycle commits in durable mode:
 
 - **claim** — `apg project start <id>` requires and claims backlog item `<id>`:
   the positional id IS the project name, so no separate project name is stored. It
-  moves the item to `doing`, records its pre-claim bucket, and makes exactly one
+  moves the item to `doing` (a claim records no bucket — the item's state is its
+  queue position) and makes exactly one
   local commit of the item file on the default branch (never pushed) before the
   worktree is cut, so the new branch inherits it; local mode writes the gitignored
   item with no commit. A missing or unclaimable item refuses, naming the
   `apg/backlog/` queue and the `now` bucket.
-- **release** — `apg project delete <name>` returns the item whose id equals the
-  project name to its stored pre-claim bucket — there is no link to clear — one
-  local commit when tracked (a gitignored write otherwise) before removing the
-  worktree/branch, so a deleted project leaves no item in `doing`; a release
-  failure refuses the delete rather than orphaning the item.
+- **abandon** — `apg project delete <name>` removes the worktree and registry row
+  and abandons the project: the linked `doing` item (the item whose id equals the
+  project name) lands `done` with reason `dropped` — exactly as
+  `apg backlog complete <id> --dropped` writes it — one local commit when tracked
+  (a gitignored write otherwise) before removing the worktree/branch, so a deleted
+  project leaves no item in `doing`. A project with no linked `doing` item — the
+  item absent or already terminal — is still deleted and changes no backlog item.
+  `done` is terminal; no lifecycle operation returns a claimed item to a pre-start
+  bucket. An abandon failure refuses the delete rather than orphaning the item.
 - **merge completion** — `apg project merge <name>` lands the item whose id
   equals the project name as `done` with `reason: merged`: durable mode stages it
   into the **single squashed merge commit** (never a second commit); local mode
@@ -296,11 +301,12 @@ The project lifecycle commits in durable mode:
   passes, with no extra commit. An unlanded merge leaves the item `doing`, and a
   merge whose linked item is not `doing` — missing, or in another state — refuses
   before the default branch is touched, naming the project, `apg/backlog/<name>.md`,
-  that state or the absence, and the fix: restore a missing item to the queue with
-  `apg backlog add <name> --kind <stem> --state now`, release the project with
-  `apg project delete <name>`, then re-claim it with `apg project start <name>` —
-  both shapes need the release step, because a surviving worktree and registry row
-  make `apg project start` refuse.
+  that state or the absence, and the fix: abandon the project with
+  `apg project delete <name>` (its item lands `done` with reason `dropped`; `done`
+  is terminal), add a fresh item with
+  `apg backlog add <new-id> --kind <stem> --state now`, then claim it with
+  `apg project start <new-id>` — a surviving worktree and registry row make
+  `apg project start` refuse, and a terminal item cannot be re-claimed.
 
 **Scaffold / merge-driver.** `apg init` and `apg project start`'s self-heal both
 call `scaffold_backlog_layout`, healing the layout to the committed mode — the

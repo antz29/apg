@@ -3725,9 +3725,9 @@ mod e2e {
         // Free the single-active `doing` slot before starting the next
         // project: the refused merge left item `fail` `doing.active`, and
         // `apg project start` refuses while another item holds the slot.
-        // Deleting the failed project releases `fail` back to its pre-claim
-        // `now` bucket (local mode: a gitignored write, no commit) and drops
-        // its worktree and branch.
+        // Deleting the failed project abandons `fail` — its item lands `done`
+        // with reason `dropped` (local mode: a gitignored write, no commit) —
+        // and drops its worktree and branch.
         project_delete_at(&repo.apg_root(), "fail").unwrap();
 
         // Success path (AC-a): a project with durable content + a minimal
@@ -9535,7 +9535,7 @@ mod e2e {
     }
 
     // ------------------------------------------------------------------
-    // phase-9 backlog project integration: start claim / delete release /
+    // phase-9 backlog project integration: start claim / delete abandonment /
     // merge completion, in durable mode against scratch /tmp repos and
     // asserted from each commit's tree (never the working tree).
     // ------------------------------------------------------------------
@@ -9579,14 +9579,14 @@ mod e2e {
         assert_eq!(claim.parent_count(), 1);
         assert_eq!(claim.parent(0).unwrap().id(), pre.id());
 
-        // The claim commit's tree carries the item in `doing` with its
-        // pre-claim bucket recorded.
+        // The claim commit's tree carries the item in `doing` and records no
+        // bucket.
         let claimed = item_at(&repo, &claim, "life");
         assert_eq!(claimed.state, apg::backlog::BacklogState::Doing);
-        assert_eq!(
-            claimed.bucket,
-            Some(apg::backlog::BacklogState::Next),
-            "the pre-claim bucket is recorded for release"
+        assert!(
+            !claimed.render().contains("bucket:"),
+            "the claim writes no bucket: line: {}",
+            claimed.render()
         );
         // The pre-claim commit still carries the untouched item.
         assert_eq!(
@@ -9620,7 +9620,7 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
-    fn project_delete_releases_the_claimed_item_to_its_prior_bucket() {
+    fn project_delete_abandons_the_claimed_item_as_done_with_reason_dropped() {
         let (base, repo_dir, home) = durable_scratch("delete-life", "abandon", "now");
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
@@ -9652,20 +9652,32 @@ mod e2e {
             String::from_utf8_lossy(&delete.stderr)
         );
 
-        // The release is one local commit on the default branch whose tree
-        // restores the item to its stored bucket.
+        // The abandonment is one local commit on the default branch whose tree
+        // lands the linked `doing` item `done` with reason `dropped`.
         let repo = git2::Repository::open(&repo_dir).unwrap();
-        let released_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let abandoned_commit = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(
-            commits_between(&repo, released_commit.id(), claimed.id()),
-            vec![released_commit.id()],
-            "delete release adds exactly one commit to the default branch"
+            commits_between(&repo, abandoned_commit.id(), claimed.id()),
+            vec![abandoned_commit.id()],
+            "delete abandonment adds exactly one commit to the default branch"
         );
-        let released = item_at(&repo, &released_commit, "abandon");
-        assert_eq!(released.state, apg::backlog::BacklogState::Now);
+        assert_eq!(abandoned_commit.parent_count(), 1);
         assert_eq!(
-            released.bucket, None,
-            "the release bucket is consumed, not carried"
+            abandoned_commit.parent(0).unwrap().id(),
+            claimed.id(),
+            "the abandonment commit is parented on the claim commit"
+        );
+        let abandoned = item_at(&repo, &abandoned_commit, "abandon");
+        assert_eq!(abandoned.state, apg::backlog::BacklogState::Done);
+        assert_eq!(
+            abandoned.reason,
+            Some(apg::backlog::BacklogReason::Dropped),
+            "the abandoned item records `reason: dropped`"
+        );
+        let rendered = abandoned.render();
+        assert!(
+            rendered.contains("reason: dropped") && !rendered.contains("bucket:"),
+            "the abandoned item carries `reason: dropped` and no bucket line: {rendered}"
         );
         assert!(
             !repo_dir
@@ -9675,13 +9687,75 @@ mod e2e {
                 .exists(),
             "the deleted project's worktree is removed"
         );
+        assert!(
+            repo.find_branch("abandon", git2::BranchType::Local)
+                .is_err(),
+            "the deleted project's branch is removed"
+        );
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+        assert_eq!(
+            registry::Registry::open(&reg_path)
+                .unwrap()
+                .get("abandon")
+                .unwrap(),
+            None,
+            "the deleted project's registry row is gone"
+        );
+
+        // The item is terminal, so re-starting the abandoned project is refused
+        // and leaves the item, the default branch and the workspace unchanged.
+        let restart = warm_run(&repo_dir, &home, &["project", "start", "abandon"]);
+        assert!(
+            !restart.status.success(),
+            "re-starting an abandoned project is refused: {}{}",
+            String::from_utf8_lossy(&restart.stdout),
+            String::from_utf8_lossy(&restart.stderr)
+        );
+        let err = String::from_utf8_lossy(&restart.stderr);
+        assert!(err.contains("`abandon`"), "refusal names the item: {err}");
+        assert!(
+            err.contains("`done` is terminal"),
+            "refusal names terminal done: {err}"
+        );
+        assert!(
+            err.contains("keep it finished") && err.contains("add a new item"),
+            "refusal names the keep-finished and add-new paths: {err}"
+        );
+        let item_path = repo_dir
+            .join(specs::LAYOUT)
+            .join("backlog")
+            .join("abandon.md");
+        assert_eq!(
+            std::fs::read_to_string(&item_path).unwrap(),
+            rendered,
+            "the refused re-start leaves the abandoned item byte-identical"
+        );
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().id(),
+            abandoned_commit.id(),
+            "a refused re-start makes no commit on the default branch"
+        );
+        assert!(
+            repo.find_branch("abandon", git2::BranchType::Local)
+                .is_err(),
+            "a refused re-start creates no project branch"
+        );
+        assert!(
+            !repo_dir
+                .join(specs::LAYOUT)
+                .join(".worktrees")
+                .join("abandon")
+                .exists(),
+            "a refused re-start creates no worktree"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
-    fn project_delete_returns_a_doing_blocked_item_to_its_stored_bucket() {
+    fn project_delete_abandons_a_doing_blocked_item_as_done_with_reason_dropped() {
         let (base, repo_dir, home) = durable_scratch("delete-doing-blocked", "foo", "now");
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);
         assert!(
@@ -9703,7 +9777,7 @@ mod e2e {
         let item_path = repo_dir.join(specs::LAYOUT).join("backlog").join("foo.md");
         std::fs::write(
             &item_path,
-            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\nbucket: now\n---\nfoo body\n",
+            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\n---\nfoo body\n",
         )
         .unwrap();
         warm_commit_all(&repo_dir, "block backlog item foo");
@@ -9727,30 +9801,40 @@ mod e2e {
             String::from_utf8_lossy(&delete.stderr)
         );
 
-        // The release is exactly one local commit on the default branch whose
-        // tree returns the blocked `doing` item to its stored bucket with the
-        // blocked record cleared.
+        // The abandonment is exactly one local commit on the default branch
+        // whose tree lands the blocked `doing` item `done` with reason
+        // `dropped` and clears the blocked record.
         let repo = git2::Repository::open(&repo_dir).unwrap();
-        let released_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let abandoned_commit = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(
-            commits_between(&repo, released_commit.id(), blocked_commit.id()),
-            vec![released_commit.id()],
-            "delete release adds exactly one commit to the default branch"
+            commits_between(&repo, abandoned_commit.id(), blocked_commit.id()),
+            vec![abandoned_commit.id()],
+            "delete abandonment adds exactly one commit to the default branch"
         );
-        assert_eq!(released_commit.parent_count(), 1);
-        assert_eq!(released_commit.parent(0).unwrap().id(), blocked_commit.id());
-        let released = item_at(&repo, &released_commit, "foo");
-        assert_eq!(released.state, apg::backlog::BacklogState::Now);
+        assert_eq!(abandoned_commit.parent_count(), 1);
         assert_eq!(
-            released.bucket, None,
-            "the release bucket is consumed, not carried"
+            abandoned_commit.parent(0).unwrap().id(),
+            blocked_commit.id()
         );
-        assert_eq!(released.substate, None);
-        assert_eq!(released.blocked_reason, None);
-        let rendered = released.render();
+        let abandoned = item_at(&repo, &abandoned_commit, "foo");
+        assert_eq!(abandoned.state, apg::backlog::BacklogState::Done);
+        assert_eq!(
+            abandoned.reason,
+            Some(apg::backlog::BacklogReason::Dropped),
+            "the abandoned item records `reason: dropped`"
+        );
+        assert_eq!(abandoned.substate, None);
+        assert_eq!(abandoned.blocked_reason, None);
+        let rendered = abandoned.render();
         assert!(
-            !rendered.contains("substate:") && !rendered.contains("blocked:"),
-            "the released item carries no substate/blocked line: {rendered}"
+            !rendered.contains("substate:")
+                && !rendered.contains("blocked:")
+                && !rendered.contains("bucket:"),
+            "the abandoned item carries no substate/blocked/bucket line: {rendered}"
+        );
+        assert!(
+            rendered.contains("reason: dropped"),
+            "the abandoned item carries `reason: dropped`: {rendered}"
         );
 
         assert!(
@@ -9770,6 +9854,210 @@ mod e2e {
             registry::Registry::open(&reg_path)
                 .unwrap()
                 .get("foo")
+                .unwrap(),
+            None,
+            "the deleted project's registry row is gone"
+        );
+
+        // The item is terminal, so re-starting is refused and changes nothing.
+        let restart = warm_run(&repo_dir, &home, &["project", "start", "foo"]);
+        assert!(
+            !restart.status.success(),
+            "re-starting an abandoned project is refused: {}{}",
+            String::from_utf8_lossy(&restart.stdout),
+            String::from_utf8_lossy(&restart.stderr)
+        );
+        let err = String::from_utf8_lossy(&restart.stderr);
+        assert!(err.contains("`foo`"), "refusal names the item: {err}");
+        assert!(
+            err.contains("`done` is terminal"),
+            "refusal names terminal done: {err}"
+        );
+        assert!(
+            err.contains("keep it finished") && err.contains("add a new item"),
+            "refusal names the keep-finished and add-new paths: {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&item_path).unwrap(),
+            rendered,
+            "the refused re-start leaves the abandoned item byte-identical"
+        );
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().id(),
+            abandoned_commit.id(),
+            "a refused re-start makes no commit on the default branch"
+        );
+        assert!(
+            repo.find_branch("foo", git2::BranchType::Local).is_err(),
+            "a refused re-start creates no project branch"
+        );
+        assert!(
+            !repo_dir
+                .join(specs::LAYOUT)
+                .join(".worktrees")
+                .join("foo")
+                .exists(),
+            "a refused re-start creates no worktree"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_delete_leaves_the_queue_unchanged_when_the_item_is_absent() {
+        let (base, repo_dir, home) = durable_scratch("delete-unlinked", "ghost", "now");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(&repo_dir, &home, &["project", "start", "ghost"]);
+        assert!(
+            start.status.success(),
+            "project start: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        // The linked item is gone (and the removal committed), so the project
+        // has no item to abandon.
+        let item_path = repo_dir
+            .join(specs::LAYOUT)
+            .join("backlog")
+            .join("ghost.md");
+        std::fs::remove_file(&item_path).unwrap();
+        warm_commit_all(&repo_dir, "remove the linked backlog item");
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let before = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+        let delete = warm_run(&repo_dir, &home, &["project", "delete", "ghost"]);
+        assert!(
+            delete.status.success(),
+            "project delete: {}{}",
+            String::from_utf8_lossy(&delete.stdout),
+            String::from_utf8_lossy(&delete.stderr)
+        );
+
+        // No item to abandon: delete adds no commit, writes no item file, and
+        // removes the worktree, branch and registry row.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "an unlinked delete adds no commit to the default branch"
+        );
+        assert!(
+            !item_path.exists(),
+            "the absent item is not recreated by the delete"
+        );
+        assert!(
+            repo.find_branch("ghost", git2::BranchType::Local).is_err(),
+            "the deleted project's branch is removed"
+        );
+        assert!(
+            !repo_dir
+                .join(specs::LAYOUT)
+                .join(".worktrees")
+                .join("ghost")
+                .exists(),
+            "the deleted project's worktree is removed"
+        );
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+        assert_eq!(
+            registry::Registry::open(&reg_path)
+                .unwrap()
+                .get("ghost")
+                .unwrap(),
+            None,
+            "the deleted project's registry row is gone"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_delete_leaves_the_queue_unchanged_when_the_item_is_already_terminal() {
+        let (base, repo_dir, home) = durable_scratch("delete-terminal", "late", "now");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+
+        let start = warm_run(&repo_dir, &home, &["project", "start", "late"]);
+        assert!(
+            start.status.success(),
+            "project start: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        // Complete the linked item out-of-band so it is already terminal when
+        // the project is deleted.
+        let complete = warm_run(
+            &repo_dir,
+            &home,
+            &["backlog", "complete", "late", "--dropped"],
+        );
+        assert!(
+            complete.status.success(),
+            "backlog complete: {}{}",
+            String::from_utf8_lossy(&complete.stdout),
+            String::from_utf8_lossy(&complete.stderr)
+        );
+        warm_commit_all(&repo_dir, "complete the linked item");
+        let item_path = repo_dir.join(specs::LAYOUT).join("backlog").join("late.md");
+        let before_item = std::fs::read_to_string(&item_path).unwrap();
+        let parsed = apg::backlog::BacklogItem::parse(&item_path, &before_item).unwrap();
+        assert_eq!(parsed.state, apg::backlog::BacklogState::Done);
+        assert_eq!(parsed.reason, Some(apg::backlog::BacklogReason::Dropped));
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let before = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+        let delete = warm_run(&repo_dir, &home, &["project", "delete", "late"]);
+        assert!(
+            delete.status.success(),
+            "project delete: {}{}",
+            String::from_utf8_lossy(&delete.stdout),
+            String::from_utf8_lossy(&delete.stderr)
+        );
+
+        // The item is already terminal, so delete leaves it byte-identical and
+        // adds no commit, while removing the worktree, branch and registry row.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "deleting an already-terminal project adds no commit"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&item_path).unwrap(),
+            before_item,
+            "the already-terminal item file is untouched"
+        );
+        assert!(
+            repo.find_branch("late", git2::BranchType::Local).is_err(),
+            "the deleted project's branch is removed"
+        );
+        assert!(
+            !repo_dir
+                .join(specs::LAYOUT)
+                .join(".worktrees")
+                .join("late")
+                .exists(),
+            "the deleted project's worktree is removed"
+        );
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+        assert_eq!(
+            registry::Registry::open(&reg_path)
+                .unwrap()
+                .get("late")
                 .unwrap(),
             None,
             "the deleted project's registry row is gone"
@@ -9886,7 +10174,11 @@ mod e2e {
             Some(apg::backlog::BacklogReason::Merged),
             "the merge records `reason: merged` inside the landing commit"
         );
-        assert_eq!(completed.bucket, None);
+        assert!(
+            !completed.render().contains("bucket:"),
+            "the completed item carries no bucket: line: {}",
+            completed.render()
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -9967,14 +10259,8 @@ mod e2e {
         };
 
         let item_path = repo.apg_root().join("backlog").join("foo.md");
-        let item_markdown = |state: &str, bucket: Option<&str>| match bucket {
-            Some(b) => {
-                format!(
-                    "---\nstate: {state}\nrank: 10\nkind: feature\nbucket: {b}\n---\nfoo body\n"
-                )
-            }
-            None => format!("---\nstate: {state}\nrank: 10\nkind: feature\n---\nfoo body\n"),
-        };
+        let item_markdown =
+            |state: &str| format!("---\nstate: {state}\nrank: 10\nkind: feature\n---\nfoo body\n");
         assert_ne!(
             git2::Repository::open(&wt)
                 .unwrap()
@@ -10004,7 +10290,7 @@ mod e2e {
 
         // (a) Precedence: the item is not `doing` AND the plan does not verify,
         // so verify's refusal reports first — the item guard never preempts it.
-        std::fs::write(&item_path, item_markdown("now", Some("now"))).unwrap();
+        std::fs::write(&item_path, item_markdown("now")).unwrap();
         write_plan(&wt_apg, "foo", &plan(true)).unwrap();
         let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
@@ -10019,8 +10305,8 @@ mod e2e {
         assert_untouched(&main_tip);
 
         // (b) Restore a verify-passing plan; the item is still `now`, so the
-        // guard refuses, names the state and both re-claim commands, and
-        // nothing lands.
+        // guard refuses, names the state, the abandon fix and the fresh-item
+        // claim, and nothing lands.
         write_plan(&wt_apg, "foo", &plan(false)).unwrap();
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         plan_cmd::plan_verify_at(&wt_apg, "foo").unwrap();
@@ -10030,11 +10316,12 @@ mod e2e {
         assert!(msg.contains("apg/backlog/foo.md"), "{msg}");
         assert!(msg.contains("state `now`"), "{msg}");
         assert!(msg.contains("apg project delete foo"), "{msg}");
-        assert!(msg.contains("apg project start foo"), "{msg}");
+        assert!(msg.contains("apg backlog add <new-id>"), "{msg}");
+        assert!(msg.contains("apg project start <new-id>"), "{msg}");
         assert_untouched(&main_tip);
 
-        // (c) Absent item: the refusal names the absence and the restore-first
-        // fix (restore, release, re-claim), and nothing lands.
+        // (c) Absent item: the refusal names the absence, the abandon fix and
+        // the fresh-item claim, and nothing lands.
         std::fs::remove_file(&item_path).unwrap();
         let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
@@ -10042,13 +10329,14 @@ mod e2e {
         assert!(msg.contains("apg/backlog/foo.md"), "{msg}");
         assert!(msg.contains("is missing"), "{msg}");
         assert!(msg.contains("apg project delete foo"), "{msg}");
-        assert!(msg.contains("apg project start foo"), "{msg}");
+        assert!(msg.contains("apg backlog add <new-id>"), "{msg}");
+        assert!(msg.contains("apg project start <new-id>"), "{msg}");
         assert_untouched(&main_tip);
 
         // (d) Restored to `doing`, the merge completes: one squashed landing
         // commit, the item `done`/`reason: merged` in the main working tree
         // (local mode adds no commit for it), and the project self-cleans.
-        std::fs::write(&item_path, item_markdown("doing", Some("now"))).unwrap();
+        std::fs::write(&item_path, item_markdown("doing")).unwrap();
         project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap();
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         let landed = main_repo.head().unwrap().peel_to_commit().unwrap();
@@ -10074,7 +10362,11 @@ mod e2e {
         .unwrap();
         assert_eq!(completed.state, apg::backlog::BacklogState::Done);
         assert_eq!(completed.reason, Some(apg::backlog::BacklogReason::Merged));
-        assert_eq!(completed.bucket, None);
+        assert!(
+            !completed.render().contains("bucket:"),
+            "the completed item carries no bucket: line: {}",
+            completed.render()
+        );
         assert!(
             repo.is_clean(),
             "the completed local item stays gitignored, leaving main clean"
@@ -10360,8 +10652,8 @@ mod e2e {
             testutil::scan_checkout_locked(dir)
         }
         let repo = Repo::new("merge-item-guard-durable");
-        // Durable mode: the queue is tracked, so the claim and the release
-        // below are commits on the default branch.
+        // Durable mode: the queue is tracked, so the claim and the item
+        // rewrites below are commits on the default branch.
         repo.write(
             "apg/config.json",
             &format!(
@@ -10434,11 +10726,12 @@ mod e2e {
             );
         };
 
-        // (a) A released claim whose worktree survives: the tracked item is
-        // committed back to `now` on the default branch while the project row
-        // and worktree remain, so the merge refuses and nothing lands.
+        // (a) A claim moved back to `now` whose worktree survives: the tracked
+        // item is committed back to `now` on the default branch while the
+        // project row and worktree remain, so the merge refuses and nothing
+        // lands.
         std::fs::write(&item_path, "---\nstate: now\nrank: 10\n---\nfoo body\n").unwrap();
-        git::commit_file(&repo.apg_root(), &item_path, "release claim back to now").unwrap();
+        git::commit_file(&repo.apg_root(), &item_path, "move claim back to now").unwrap();
         let main_tip = repo.head_sha();
         let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
         let msg = format!("{err:#}");
@@ -10446,13 +10739,13 @@ mod e2e {
         assert!(msg.contains("apg/backlog/foo.md"), "{msg}");
         assert!(msg.contains("state `now`"), "{msg}");
         assert!(msg.contains("apg project delete foo"), "{msg}");
-        assert!(msg.contains("apg project start foo"), "{msg}");
+        assert!(msg.contains("apg backlog add <new-id>"), "{msg}");
+        assert!(msg.contains("apg project start <new-id>"), "{msg}");
         assert_untouched(&main_tip);
 
         // (b) An orphan row: the tracked item is deleted and committed, so the
-        // project's claim names no item at all; the refusal names the absence
-        // and the restore-first fix (restore, release, re-claim), and nothing
-        // lands.
+        // project's claim names no item at all; the refusal names the absence,
+        // the abandon fix and the fresh-item claim, and nothing lands.
         std::fs::remove_file(&item_path).unwrap();
         git::commit_files(
             &repo.apg_root(),
@@ -10468,7 +10761,8 @@ mod e2e {
         assert!(msg.contains("apg/backlog/foo.md"), "{msg}");
         assert!(msg.contains("is missing"), "{msg}");
         assert!(msg.contains("apg project delete foo"), "{msg}");
-        assert!(msg.contains("apg project start foo"), "{msg}");
+        assert!(msg.contains("apg backlog add <new-id>"), "{msg}");
+        assert!(msg.contains("apg project start <new-id>"), "{msg}");
         assert_untouched(&main_tip);
         testutil::remove(&repo);
     }
@@ -10539,9 +10833,8 @@ mod e2e {
         // kind gate; local mode's claim self-heal makes it gitignored, so each
         // kind rewrite below never dirties main.
         let item_path = repo.apg_root().join("backlog").join("foo.md");
-        let item_markdown = |kind: &str| {
-            format!("---\nstate: doing\nrank: 10\nkind: {kind}\nbucket: now\n---\nfoo body\n")
-        };
+        let item_markdown =
+            |kind: &str| format!("---\nstate: doing\nrank: 10\nkind: {kind}\n---\nfoo body\n");
         let main_tip = repo.head_sha();
         let assert_untouched = |tip: &str| {
             assert_eq!(
@@ -10661,7 +10954,7 @@ mod e2e {
         // refuses before the default branch is touched.
         std::fs::write(
             &item_path,
-            "---\nstate: doing\nrank: 10\nkind: spike\nbucket: now\n---\nfoo body\n",
+            "---\nstate: doing\nrank: 10\nkind: spike\n---\nfoo body\n",
         )
         .unwrap();
         let err = project_merge_at(&repo.apg_root(), "foo", Some(&start_scan_locked)).unwrap_err();
@@ -10779,7 +11072,7 @@ mod e2e {
         let item_path = repo.apg_root().join("backlog").join("foo.md");
         std::fs::write(
             &item_path,
-            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\nbucket: now\n---\nfoo body\n",
+            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\n---\nfoo body\n",
         )
         .unwrap();
         let blocked_before = std::fs::read_to_string(&item_path).unwrap();
@@ -10863,7 +11156,11 @@ mod e2e {
         assert_eq!(completed.reason, Some(apg::backlog::BacklogReason::Merged));
         assert_eq!(completed.substate, None);
         assert_eq!(completed.blocked_reason, None);
-        assert_eq!(completed.bucket, None);
+        assert!(
+            !completed.render().contains("bucket:"),
+            "the completed item carries no bucket: line: {}",
+            completed.render()
+        );
         assert!(
             repo.is_clean(),
             "the completed local item stays gitignored, leaving main clean"
@@ -10949,7 +11246,7 @@ mod e2e {
         let item_path = backlog_dir.join("mini.md");
         std::fs::write(
             &item_path,
-            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\nbucket: now\n---\nmini body\n",
+            "---\nstate: doing\nrank: 10\nkind: feature\nsubstate: blocked\nblocked: reason waiting on review\n---\nmini body\n",
         )
         .unwrap();
         let blocked_before = std::fs::read_to_string(&item_path).unwrap();

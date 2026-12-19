@@ -182,9 +182,6 @@ impl UnmergedBacklogFile {
                     if let Some(kind) = item.kind.as_deref() {
                         extras.push_str(&format!("; kind {kind}"));
                     }
-                    if let Some(bucket) = item.bucket {
-                        extras.push_str(&format!("; bucket {}", bucket.as_str()));
-                    }
                     if let Some(reason) = item.reason {
                         extras.push_str(&format!("; reason {}", reason.as_str()));
                     }

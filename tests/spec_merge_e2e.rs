@@ -80,7 +80,7 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// A backlog item with the fixed fixture id `demo`, no bucket or reason.
+/// A backlog item with the fixed fixture id `demo`, no reason.
 fn backlog_item(state: BacklogState, rank: i64, body: &str) -> BacklogItem {
     BacklogItem {
         id: "demo".to_string(),
@@ -698,12 +698,11 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (backlog item files in a /tmp git repo + process spawn); run via cargo test-e2e"]
     fn backlog_depends_on_one_side_wins_and_both_sides_conflict() {
         // One-sided: only theirs edits the list, so its new list lands and the
-        // unchanged side's state, rank, bucket and body survive.
+        // unchanged side's state, rank and body survive.
         let repo = Repo::new("backlog-merge-depends-one-sided");
         let ours_path = repo.apg_root().join("backlog/demo.md");
 
         let mut base = backlog_item(BacklogState::Next, 10, "alpha\nbravo");
-        base.bucket = Some(BacklogState::Now);
         base.depends_on = vec!["a".to_string()];
         let ours = base.clone();
         let mut theirs = base.clone();
@@ -729,14 +728,13 @@ mod e2e {
             "the changed side's dependency list must land"
         );
         assert_eq!(
-            (
-                merged.state,
-                merged.rank,
-                merged.bucket,
-                merged.body.as_str()
-            ),
-            (ours.state, ours.rank, ours.bucket, ours.body.as_str()),
+            (merged.state, merged.rank, merged.body.as_str()),
+            (ours.state, ours.rank, ours.body.as_str()),
             "a one-sided dependency edit must leave the unchanged side's other fields alone"
+        );
+        assert!(
+            !text.contains("bucket:"),
+            "the merged item must render no bucket line: {text}"
         );
         assert_eq!(
             text,

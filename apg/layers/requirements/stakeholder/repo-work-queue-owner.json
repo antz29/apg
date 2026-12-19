@@ -109,6 +109,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-done-satisfies-dependency",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-item-carries-no-bucket-field",
+      "properties": {}
     }
   ],
   "in": []

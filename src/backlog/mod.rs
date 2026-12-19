@@ -8,7 +8,6 @@
 //! ---
 //! state: next
 //! rank: 10
-//! bucket: now         (only when set — the release bucket while claimed)
 //! reason: merged      (only when set)
 //! ---
 //! body prose verbatim
@@ -179,9 +178,6 @@ pub struct BacklogItem {
     pub rank: i64,
     /// The body prose, verbatim.
     pub body: String,
-    /// The state the item held when a project claimed it — the release
-    /// bucket restored when the project is deleted. `None` when not claimed.
-    pub bucket: Option<BacklogState>,
     /// Why the item is `done`, when recorded.
     pub reason: Option<BacklogReason>,
     /// The ids of the items this one waits on, in file order.
@@ -198,7 +194,8 @@ pub struct BacklogItem {
 impl BacklogItem {
     /// Parses one item file at `path` from its `content`, deriving the id from
     /// the file name. Refuses a missing or unknown `state`, a missing or
-    /// non-numeric `rank`, or a missing body fence — never panicking.
+    /// non-numeric `rank`, or a missing body fence — never panicking. A legacy
+    /// `bucket:` line parses and is ignored.
     pub fn parse(path: &Path, content: &str) -> Result<BacklogItem> {
         let id = path
             .file_stem()
@@ -222,7 +219,6 @@ impl BacklogItem {
 
         let mut state = None;
         let mut rank = None;
-        let mut bucket = None;
         let mut reason = None;
         let mut kind = None;
         let mut substate = None;
@@ -264,10 +260,10 @@ impl BacklogItem {
                 "kind" => kind = Some(value.to_string()),
                 "substate" => substate = Some(DoingStatus::parse(value)?),
                 "blocked" => blocked_reason = Some(BlockedReason::parse(value)?),
-                "bucket" => bucket = Some(BacklogState::parse(value)?),
                 "depends-on" => depends_on = parse_depends_on(path, value)?,
                 // A legacy `project:` line is tolerated and ignored: the item id
-                // is the project identity.
+                // is the project identity. A legacy `bucket:` line is likewise
+                // tolerated and ignored: an item carries no bucket.
                 _ => {}
             }
         }
@@ -295,7 +291,6 @@ impl BacklogItem {
             state,
             rank,
             body,
-            bucket,
             reason,
             depends_on,
             kind,
@@ -312,9 +307,9 @@ impl BacklogItem {
 
     /// Renders the item to its canonical markdown: the metadata block (state,
     /// rank, then `kind` when set, then `substate` and `blocked` only when
-    /// set, then bucket and reason only when set, then `depends-on` only when
-    /// the list is non-empty) fenced by two `---` lines, the body verbatim,
-    /// and one trailing newline.
+    /// set, then `reason` only when set, then `depends-on` only when the list
+    /// is non-empty) fenced by two `---` lines, the body verbatim, and one
+    /// trailing newline. It emits no `bucket:` line.
     pub fn render(&self) -> String {
         let mut out = String::new();
         out.push_str("---\n");
@@ -335,11 +330,6 @@ impl BacklogItem {
         if let Some(blocked) = &self.blocked_reason {
             out.push_str("blocked: ");
             out.push_str(&blocked.render());
-            out.push('\n');
-        }
-        if let Some(bucket) = self.bucket {
-            out.push_str("bucket: ");
-            out.push_str(bucket.as_str());
             out.push('\n');
         }
         if let Some(reason) = self.reason {
@@ -617,7 +607,7 @@ pub fn sparse_rank_between(prev: Option<i64>, next: Option<i64>) -> i64 {
 /// Any state moves to any other state — the `now` bucket included; `now` is a
 /// queue state, not a single focus slot, and is not special-cased. Only the
 /// returned item changes: its state becomes `state` and its rank is the sparse
-/// rank from [`sparse_rank_between`]; the body, bucket and reason carry over
+/// rank from [`sparse_rank_between`]; the body and reason carry over
 /// unchanged, and every other item keeps its rank (so a move rewrites only
 /// the moved item's file).
 pub fn move_item(

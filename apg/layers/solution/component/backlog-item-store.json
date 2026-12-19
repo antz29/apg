@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-item-store",
-  "body": "The backlog item store: the `apg/backlog/<id>.md` files, each item's state, rank, bucket, kind, reason, `depends-on`, doing sub-state and blocked reason or dependency marker, `apg/types/<stem>.md` definitions, and the walk loading every item.",
+  "body": "The backlog item store: the `apg/backlog/<id>.md` files, each item's state, rank, kind, reason, `depends-on`, doing sub-state and blocked reason or dependency marker, `apg/types/<stem>.md` definitions, and the walk loading every item.",
   "properties": {},
   "out": [
     {

@@ -663,8 +663,8 @@ fn backlog_complete(args: &[String]) -> Result<()> {
 }
 
 /// `apg backlog block <id> [--reason <text>]` — mark a `doing` item
-/// `doing.blocked`, keeping its `doing` state, claim, stored bucket and
-/// worktree untouched. An explicit `--reason <text>` records that text;
+/// `doing.blocked`, keeping its `doing` state, claim and worktree untouched.
+/// An explicit `--reason <text>` records that text;
 /// without one the item must have an unfinished `depends-on` and records the
 /// dependency-blocked marker. Refuses an item not in `doing` and a `doing`
 /// item with neither a `--reason` nor an unfinished dependency. The read,
@@ -722,8 +722,8 @@ fn backlog_block(args: &[String]) -> Result<()> {
 /// `doing.active` and every `depends-on` item is `done`, refusing otherwise
 /// and naming the active blocker (with its owning session and worktree) or
 /// the unfinished dependency ids. It changes only the
-/// sub-state inside `doing`: the item's state, claim, stored bucket and worktree
-/// stay untouched, and on success it records `substate: active` and clears the
+/// sub-state inside `doing`: the item's state, claim and worktree stay
+/// untouched, and on success it records `substate: active` and clears the
 /// blocked record. The read, check and write run inside
 /// [`crate::project_cmd::backlog::with_doing_slot`] — the shared doing-slot
 /// critical section — and the active-slot guard is
@@ -747,7 +747,7 @@ fn backlog_unblock(args: &[String]) -> Result<()> {
                 .map(|id| format!("`{id}` (`apg/backlog/{id}.md`)"))
                 .collect();
             bail!(
-                "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or release the extra project with `apg project delete <id>`, then re-run `apg backlog unblock {id}`.",
+                "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or abandon the extra project with `apg project delete <id>` (its item lands `done` with reason `dropped`; a fresh claim needs a fresh item: `apg backlog add <new-id> --kind <stem> --state now`, then `apg project start <new-id>`), then re-run `apg backlog unblock {id}`.",
                 named.join(", ")
             );
         }

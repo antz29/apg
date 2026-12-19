@@ -163,7 +163,7 @@ pub fn project_start_at_with(
             .map(|id| format!("`{id}` (`apg/backlog/{id}.md`)"))
             .collect();
         anyhow::bail!(
-            "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or release the extra project with `apg project delete <id>`, then re-run `apg project start {name}`.",
+            "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or abandon the extra project with `apg project delete <id>` (its item lands `done` with reason `dropped`; a fresh claim needs a fresh item: `apg backlog add <new-id> --kind <stem> --state now`, then `apg project start <new-id>`), then re-run `apg project start {name}`.",
             named.join(", ")
         );
     }

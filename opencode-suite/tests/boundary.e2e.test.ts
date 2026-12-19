@@ -483,8 +483,8 @@ test.skipIf(!enabled || !binary)(
       // gitignored, so it never dirties the tracked tree) and start a SECOND
       // project through the tool — the start above, with its own seeded item,
       // already proves that path succeeds. The positional claim must move the
-      // item to `doing` and record its pre-claim bucket, with NO stored project
-      // link (the id is the project name).
+      // item to `doing` with NO stored project link (the id is the project
+      // name) and write no `bucket:` line.
       const claimProject = "suite-claim"
       const addedItem = run([
         "backlog",
@@ -513,7 +513,7 @@ test.skipIf(!enabled || !binary)(
       const claimedItem = fs.readFileSync(itemPath, "utf8")
       expect(claimedItem).toContain("state: doing")
       expect(claimedItem).not.toContain("project:")
-      expect(claimedItem).toContain("bucket: next")
+      expect(claimedItem).not.toContain("bucket:")
     } finally {
       if (previousBinary === undefined) delete process.env.APG_BINARY
       else process.env.APG_BINARY = previousBinary

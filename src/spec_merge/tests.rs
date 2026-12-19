@@ -9,7 +9,6 @@ fn item_base() -> BacklogItem {
         state: BacklogState::Doing,
         rank: 7,
         body: "the body prose".to_string(),
-        bucket: Some(BacklogState::Now),
         reason: Some(BacklogReason::Merged),
         depends_on: vec!["other".to_string()],
         kind: Some("feature".to_string()),
@@ -38,7 +37,6 @@ mod unit {
         assert_eq!(merged.state, ours.state);
         assert_eq!(merged.rank, ours.rank);
         assert_eq!(merged.body, ours.body);
-        assert_eq!(merged.bucket, ours.bucket);
         assert_eq!(merged.reason, ours.reason);
         assert_eq!(merged.depends_on, ours.depends_on);
         assert_eq!(merged.kind, ours.kind);

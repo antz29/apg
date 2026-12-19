@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_backlog_block",
         options: { codemode: false },
         description:
-          "Mark one `doing` item blocked on the main checkout's backlog queue (`apg backlog block <id> [--reason <text>]`): the item keeps its `doing` state, claim, stored bucket and worktree, and records the explicit `reason` text when given, or the dependency-blocked marker when it has an unfinished `depends-on`. An item not in `doing` and a `doing` item with neither a `reason` nor an unfinished dependency is refused verbatim. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
+          "Mark one `doing` item blocked on the main checkout's backlog queue (`apg backlog block <id> [--reason <text>]`): the item keeps its `doing` state, claim and worktree, and records the explicit `reason` text when given, or the dependency-blocked marker when it has an unfinished `depends-on`. An item not in `doing` and a `doing` item with neither a `reason` nor an unfinished dependency is refused verbatim. The queue lives only on the MAIN checkout, so the tool resolves the registered project to its worktree, derives the main checkout root, and runs there.",
         input: {
           type: "object",
           properties: {

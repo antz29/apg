@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-no-release-to-pre-start-bucket",
+  "body": "No project-lifecycle transition returns a project's linked item to a stored pre-start bucket; `apg project delete` abandons the linked `doing` item `done` with reason `dropped`.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-project-integration",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-merge-linked-item-refusal-repair",
+  "body": "Every refusal whose repair is delete-then-re-claim or re-run — a merge's missing or non-`doing` item, an already-claimed start, a legacy two-`doing` queue — names a repair consistent with `done` terminality: a fresh item for a fresh claim.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-project-integration",
+      "properties": {}
+    }
+  ]
+}

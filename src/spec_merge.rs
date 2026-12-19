@@ -187,7 +187,7 @@ fn apg_root_from_backlog_file(path: &Path) -> Option<PathBuf> {
 /// merge the driver runs for a conflicted backlog item.
 ///
 /// Git passes `%O` (base), `%A` (ours — the file git expects the result in) and
-/// `%B` (theirs). The metadata fields (`state`, `rank`, `bucket`, `reason`,
+/// `%B` (theirs). The metadata fields (`state`, `rank`, `reason`,
 /// `kind`, `depends-on`, `substate`, `blocked`) merge per field via
 /// [`merge_backlog_fields`], and the body merges line by line, diff3-style:
 /// disjoint changed regions combine into one canonical body, overlapping
@@ -251,13 +251,6 @@ pub fn merge_backlog_fields(
         &mut conflicts,
     );
     merged.rank = three_way("rank", &base.rank, &ours.rank, &theirs.rank, &mut conflicts);
-    merged.bucket = three_way(
-        "bucket",
-        &base.bucket,
-        &ours.bucket,
-        &theirs.bucket,
-        &mut conflicts,
-    );
     merged.reason = three_way(
         "reason",
         &base.reason,

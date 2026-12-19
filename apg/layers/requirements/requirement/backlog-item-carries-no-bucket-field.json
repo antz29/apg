@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-item-carries-no-bucket-field",
+  "body": "A backlog item carries no `bucket` field: a new claim writes no `bucket:` line, an item renders none, the parser ignores a legacy `bucket:` line so a legacy item parses and lints, and no refusal names a `bucket:` line.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.repo-work-queue-owner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-queue",
+      "properties": {}
+    }
+  ]
+}

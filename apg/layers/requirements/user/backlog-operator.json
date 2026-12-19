@@ -189,6 +189,11 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-suite-block-unblock-tools",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-no-release-to-pre-start-bucket",
+      "properties": {}
     }
   ],
   "in": []
