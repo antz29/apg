@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "parse-args-consumes-following-tokens-as-flag-value",
+  "body": "`parse_args` treats a flag as consuming all following non-`--` tokens, so `apg project delete --requeue now <name>` leaves no positional (the flag value swallows the name); the documented ordering is `<name> [--dump-log] [--requeue <now|next|later>]`. Upgrade by adding a value-taking-flag parser if flag-before-positional ordering is ever required.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.parse_args",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

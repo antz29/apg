@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-project-delete-refusals-preserved",
-  "body": "`apg project delete` keeps its refusals for an invalid name, the default branch, a missing project, a mismatched worktree and a dirty worktree, abandoning the item only after every refusal passes.",
+  "body": "`apg project delete` keeps its refusals for an invalid name, the default branch, a missing project, a mismatched worktree and a dirty worktree, and changes the linked item only after every refusal passes.",
   "properties": {
     "feature": "backlog-board"
   },

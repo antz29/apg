@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "backlog-project-delete-requeue-preserves-item",
+  "body": "Requeueing a linked item preserves its body and kind, clears its completion reason, doing sub-state and blocked record, and leaves the item in the named bucket for `apg project start <id>` to claim.",
+  "properties": {
+    "feature": "backlog-board"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.backlog-project-integration",
+      "properties": {}
+    }
+  ]
+}

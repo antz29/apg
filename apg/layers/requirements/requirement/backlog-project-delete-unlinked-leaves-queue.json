@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-project-delete-unlinked-leaves-queue",
-  "body": "`apg project delete` of a project with no linked `doing` item — its item absent or already `done` — removes the worktree and registry row and changes no backlog item.",
+  "body": "`apg project delete` with or without `--requeue` on a project with no linked `doing` item — its item absent or already `done` — removes the worktree and registry row and changes no backlog item.",
   "properties": {
     "feature": "backlog-board"
   },

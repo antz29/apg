@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "backlog-delete-abandons-its-item",
-  "body": "A project delete abandons the linked `doing` item to `done` with reason `dropped` and never returns an item to a pre-start bucket; a project with no linked `doing` item deletes with its queue unchanged.",
+  "body": "A project delete abandons the linked `doing` item to `done` with reason `dropped` unless an explicit `--requeue <now|next|later>` returns it to that pre-start bucket, and a project with no linked `doing` item deletes with its queue unchanged.",
   "properties": {},
   "out": [],
   "in": []

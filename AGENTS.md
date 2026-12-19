@@ -290,10 +290,18 @@ The project lifecycle commits in durable mode:
   project name) lands `done` with reason `dropped` — exactly as
   `apg backlog complete <id> --dropped` writes it — one local commit when tracked
   (a gitignored write otherwise) before removing the worktree/branch, so a deleted
-  project leaves no item in `doing`. A project with no linked `doing` item — the
-  item absent or already terminal — is still deleted and changes no backlog item.
-  `done` is terminal; no lifecycle operation returns a claimed item to a pre-start
-  bucket. An abandon failure refuses the delete rather than orphaning the item.
+  project leaves no item in `doing`. With `--requeue <now|next|later>` the delete
+  still removes the worktree, branch and registry row, but lands the linked
+  `doing` item in the named pre-start bucket instead — appended at the bucket's
+  end, body and kind preserved, completion record, doing sub-state and blocked
+  record cleared, re-claimable via `apg project start <id>`, one local commit
+  when tracked (a gitignored write otherwise); an invalid destination is refused
+  before the worktree is removed or the item changed. A project with no linked
+  `doing` item — the item absent or already terminal — is still deleted and
+  changes no backlog item, with or without `--requeue`. `done` is terminal; the
+  explicit `--requeue` on `apg project delete` is the only project-lifecycle
+  transition that returns a claimed item to a pre-start bucket. An abandon or
+  requeue failure refuses the delete rather than orphaning the item.
 - **merge completion** — `apg project merge <name>` lands the item whose id
   equals the project name as `done` with `reason: merged`: durable mode stages it
   into the **single squashed merge commit** (never a second commit); local mode
@@ -302,8 +310,8 @@ The project lifecycle commits in durable mode:
   merge whose linked item is not `doing` — missing, or in another state — refuses
   before the default branch is touched, naming the project, `apg/backlog/<name>.md`,
   that state or the absence, and the fix: abandon the project with
-  `apg project delete <name>` (its item lands `done` with reason `dropped`; `done`
-  is terminal), add a fresh item with
+  `apg project delete <name>` (its linked `doing` item, if any, lands `done` with
+  reason `dropped`; `done` is terminal), add a fresh item with
   `apg backlog add <new-id> --kind <stem> --state now`, then claim it with
   `apg project start <new-id>` — a surviving worktree and registry row make
   `apg project start` refuse, and a terminal item cannot be re-claimed.
@@ -543,8 +551,15 @@ The project builds a single `apg` binary (package `apg`):
   branch and worktree stay so re-running `apg project merge <name>` retries,
   with no manual main scan; a verify-gate staleness refusal names every
   differing freshness input as `differing: …`),
-  `delete <name>` (from the main checkout: abandon a project — remove its
-  worktree and delete its branch, discarding the branch's commits; refuses an
+  `delete <name> [--dump-log] [--requeue <now|next|later>]` (from the main
+  checkout: abandon a project — remove its worktree, delete its branch,
+  discarding the branch's commits, and remove the registry row; the default
+  lands the linked `doing` backlog item `done` with reason `dropped`, while
+  `--requeue <now|next|later>` instead returns it to the named pre-start bucket
+  — body and kind preserved, completion record, doing sub-state and blocked
+  record cleared, re-claimable via `apg project start <id>` — with an invalid
+  destination refused before the worktree is removed or the item changed, and
+  an absent or already-terminal item left unchanged; refuses an
   invalid name, the default branch, a branch the main checkout has checked
   out, a missing project or mismatched worktree, and tracked uncommitted
   changes in the worktree),

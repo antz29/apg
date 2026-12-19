@@ -192,7 +192,12 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.backlog-no-release-to-pre-start-bucket",
+      "target": "requirements.requirement.backlog-project-delete-requeue-option",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-pre-start-return-is-explicit-requeue",
       "properties": {}
     }
   ],

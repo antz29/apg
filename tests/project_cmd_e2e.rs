@@ -10068,6 +10068,413 @@ mod e2e {
 
     #[test]
     #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_delete_requeue_returns_a_doing_item_to_each_pre_start_bucket() {
+        for (dest, expected) in [
+            ("now", apg::backlog::BacklogState::Now),
+            ("next", apg::backlog::BacklogState::Next),
+            ("later", apg::backlog::BacklogState::Later),
+        ] {
+            let (base, repo_dir, home) =
+                durable_scratch(&format!("delete-requeue-{dest}"), "ticket", "next");
+            let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+            assert!(
+                scan.status.success(),
+                "main scan: {}",
+                String::from_utf8_lossy(&scan.stderr)
+            );
+            let start = warm_run(&repo_dir, &home, &["project", "start", "ticket"]);
+            assert!(
+                start.status.success(),
+                "project start: {}{}",
+                String::from_utf8_lossy(&start.stdout),
+                String::from_utf8_lossy(&start.stderr)
+            );
+
+            // A blocked doing item carrying a stale completion reason and a
+            // legacy bucket line: the requeue keeps its body and kind and
+            // clears the reason, sub-state, blocked record and bucket.
+            let item_path = repo_dir
+                .join(specs::LAYOUT)
+                .join("backlog")
+                .join("ticket.md");
+            std::fs::write(
+                &item_path,
+                "---\nstate: doing\nrank: 10\nkind: chore\nsubstate: blocked\nblocked: reason waiting on review\nreason: dropped\nbucket: next\n---\npatch the widget\n",
+            )
+            .unwrap();
+            warm_commit_all(&repo_dir, "block backlog item ticket");
+            let repo = git2::Repository::open(&repo_dir).unwrap();
+            let before = repo.head().unwrap().peel_to_commit().unwrap();
+            let blocked = item_at(&repo, &before, "ticket");
+            assert_eq!(blocked.state, apg::backlog::BacklogState::Doing);
+            assert_eq!(blocked.substate, Some(apg::backlog::DoingStatus::Blocked));
+            assert_eq!(
+                blocked.blocked_reason,
+                Some(apg::backlog::BlockedReason::Explicit(
+                    "waiting on review".to_string()
+                ))
+            );
+            assert_eq!(blocked.reason, Some(apg::backlog::BacklogReason::Dropped));
+
+            let delete = warm_run(
+                &repo_dir,
+                &home,
+                &["project", "delete", "ticket", "--requeue", dest],
+            );
+            assert!(
+                delete.status.success(),
+                "project delete --requeue {dest}: {}{}",
+                String::from_utf8_lossy(&delete.stdout),
+                String::from_utf8_lossy(&delete.stderr)
+            );
+
+            // One local commit on the default branch: the item lands in `dest`,
+            // body and kind preserved, every completion/doing field cleared.
+            let repo = git2::Repository::open(&repo_dir).unwrap();
+            let requeued_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            assert_eq!(
+                commits_between(&repo, requeued_commit.id(), before.id()),
+                vec![requeued_commit.id()],
+                "requeue adds exactly one commit to the default branch"
+            );
+            assert_eq!(requeued_commit.parent_count(), 1);
+            assert_eq!(requeued_commit.parent(0).unwrap().id(), before.id());
+            let requeued = item_at(&repo, &requeued_commit, "ticket");
+            assert_eq!(requeued.state, expected, "item lands in `{dest}`");
+            assert_eq!(requeued.body, "patch the widget");
+            assert_eq!(requeued.kind.as_deref(), Some("chore"));
+            assert_eq!(requeued.reason, None);
+            assert_eq!(requeued.substate, None);
+            assert_eq!(requeued.blocked_reason, None);
+            let rendered = requeued.render();
+            assert!(
+                !rendered.contains("reason:")
+                    && !rendered.contains("substate:")
+                    && !rendered.contains("blocked:")
+                    && !rendered.contains("bucket:"),
+                "the requeued item carries no reason/substate/blocked/bucket line: {rendered}"
+            );
+            assert!(
+                rendered.contains("kind: chore"),
+                "the requeued item keeps its kind: {rendered}"
+            );
+            assert!(
+                !repo_dir
+                    .join(specs::LAYOUT)
+                    .join(".worktrees")
+                    .join("ticket")
+                    .exists(),
+                "the deleted project's worktree is removed"
+            );
+            assert!(
+                repo.find_branch("ticket", git2::BranchType::Local).is_err(),
+                "the deleted project's branch is removed"
+            );
+            let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+            assert_eq!(
+                registry::Registry::open(&reg_path)
+                    .unwrap()
+                    .get("ticket")
+                    .unwrap(),
+                None,
+                "the deleted project's registry row is gone"
+            );
+
+            // The requeued item is claimable again: `project start` takes it
+            // back to `doing.active`.
+            let restart = warm_run(&repo_dir, &home, &["project", "start", "ticket"]);
+            assert!(
+                restart.status.success(),
+                "re-claiming the requeued item into `{dest}`: {}{}",
+                String::from_utf8_lossy(&restart.stdout),
+                String::from_utf8_lossy(&restart.stderr)
+            );
+            let repo = git2::Repository::open(&repo_dir).unwrap();
+            let reclaimed = repo.head().unwrap().peel_to_commit().unwrap();
+            let claimed = item_at(&repo, &reclaimed, "ticket");
+            assert_eq!(claimed.state, apg::backlog::BacklogState::Doing);
+            assert_eq!(claimed.substate, Some(apg::backlog::DoingStatus::Active));
+            assert_eq!(claimed.body, "patch the widget");
+            assert_eq!(claimed.kind.as_deref(), Some("chore"));
+
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_delete_refuses_an_invalid_requeue_destination_before_any_change() {
+        let (base, repo_dir, home) = durable_scratch("delete-requeue-invalid", "keep", "now");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+        let start = warm_run(&repo_dir, &home, &["project", "start", "keep"]);
+        assert!(
+            start.status.success(),
+            "project start: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        let item_path = repo_dir.join(specs::LAYOUT).join("backlog").join("keep.md");
+        let before_item = std::fs::read_to_string(&item_path).unwrap();
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let before = repo.head().unwrap().peel_to_commit().unwrap().id();
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+        let wt = repo_dir.join(specs::LAYOUT).join(".worktrees").join("keep");
+        assert!(
+            wt.is_dir(),
+            "the project worktree exists before the refusal"
+        );
+
+        for dest in ["doing", "done", "bogus"] {
+            let delete = warm_run(
+                &repo_dir,
+                &home,
+                &["project", "delete", "keep", "--requeue", dest],
+            );
+            assert!(
+                !delete.status.success(),
+                "`--requeue {dest}` must be refused: {}{}",
+                String::from_utf8_lossy(&delete.stdout),
+                String::from_utf8_lossy(&delete.stderr)
+            );
+            let err = String::from_utf8_lossy(&delete.stderr);
+            assert!(err.contains("--requeue"), "refusal names the flag: {err}");
+            assert!(
+                err.contains(dest),
+                "refusal names the destination `{dest}`: {err}"
+            );
+            assert!(
+                err.contains("now, next, later"),
+                "refusal names the accepted buckets: {err}"
+            );
+        }
+
+        let missing = warm_run(
+            &repo_dir,
+            &home,
+            &["project", "delete", "keep", "--requeue"],
+        );
+        assert!(
+            !missing.status.success(),
+            "a missing `--requeue` value must be refused: {}{}",
+            String::from_utf8_lossy(&missing.stdout),
+            String::from_utf8_lossy(&missing.stderr)
+        );
+        let err = String::from_utf8_lossy(&missing.stderr);
+        assert!(
+            err.contains("--requeue requires a destination"),
+            "refusal names the missing value: {err}"
+        );
+        assert!(
+            err.contains("now, next, later"),
+            "refusal names the accepted buckets: {err}"
+        );
+
+        // Nothing changed: default branch, item file, worktree, branch and
+        // registry row are all as they were before the refused deletes.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "a refused delete adds no commit to the default branch"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&item_path).unwrap(),
+            before_item,
+            "the linked item is byte-identical after the refused deletes"
+        );
+        assert!(wt.is_dir(), "the worktree survives the refused delete");
+        assert!(
+            repo.find_branch("keep", git2::BranchType::Local).is_ok(),
+            "the branch survives the refused delete"
+        );
+        assert!(
+            registry::Registry::open(&reg_path)
+                .unwrap()
+                .get("keep")
+                .unwrap()
+                .is_some(),
+            "the registry row survives the refused delete"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_delete_requeue_leaves_the_queue_unchanged_when_the_item_is_absent() {
+        let (base, repo_dir, home) = durable_scratch("delete-requeue-unlinked", "ghost", "now");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+        let start = warm_run(&repo_dir, &home, &["project", "start", "ghost"]);
+        assert!(
+            start.status.success(),
+            "project start: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        // The linked item is gone (and the removal committed), so the project
+        // has no item to requeue.
+        let item_path = repo_dir
+            .join(specs::LAYOUT)
+            .join("backlog")
+            .join("ghost.md");
+        std::fs::remove_file(&item_path).unwrap();
+        warm_commit_all(&repo_dir, "remove the linked backlog item");
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let before = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+        let delete = warm_run(
+            &repo_dir,
+            &home,
+            &["project", "delete", "ghost", "--requeue", "now"],
+        );
+        assert!(
+            delete.status.success(),
+            "project delete --requeue now: {}{}",
+            String::from_utf8_lossy(&delete.stdout),
+            String::from_utf8_lossy(&delete.stderr)
+        );
+
+        // No item to requeue: delete adds no commit, writes no item file, and
+        // removes the worktree, branch and registry row.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "requeueing an absent item adds no commit to the default branch"
+        );
+        assert!(
+            !item_path.exists(),
+            "the absent item is not recreated by the requeue delete"
+        );
+        assert!(
+            repo.find_branch("ghost", git2::BranchType::Local).is_err(),
+            "the deleted project's branch is removed"
+        );
+        assert!(
+            !repo_dir
+                .join(specs::LAYOUT)
+                .join(".worktrees")
+                .join("ghost")
+                .exists(),
+            "the deleted project's worktree is removed"
+        );
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+        assert_eq!(
+            registry::Registry::open(&reg_path)
+                .unwrap()
+                .get("ghost")
+                .unwrap(),
+            None,
+            "the deleted project's registry row is gone"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
+    fn project_delete_requeue_leaves_the_queue_unchanged_when_the_item_is_already_terminal() {
+        let (base, repo_dir, home) = durable_scratch("delete-requeue-terminal", "late", "now");
+        let scan = warm_run(&repo_dir, &home, &["scan", "."]);
+        assert!(
+            scan.status.success(),
+            "main scan: {}",
+            String::from_utf8_lossy(&scan.stderr)
+        );
+        let start = warm_run(&repo_dir, &home, &["project", "start", "late"]);
+        assert!(
+            start.status.success(),
+            "project start: {}{}",
+            String::from_utf8_lossy(&start.stdout),
+            String::from_utf8_lossy(&start.stderr)
+        );
+
+        // Complete the linked item out-of-band so it is already terminal when
+        // the project is deleted with `--requeue`.
+        let complete = warm_run(
+            &repo_dir,
+            &home,
+            &["backlog", "complete", "late", "--dropped"],
+        );
+        assert!(
+            complete.status.success(),
+            "backlog complete: {}{}",
+            String::from_utf8_lossy(&complete.stdout),
+            String::from_utf8_lossy(&complete.stderr)
+        );
+        warm_commit_all(&repo_dir, "complete the linked item");
+        let item_path = repo_dir.join(specs::LAYOUT).join("backlog").join("late.md");
+        let before_item = std::fs::read_to_string(&item_path).unwrap();
+        let parsed = apg::backlog::BacklogItem::parse(&item_path, &before_item).unwrap();
+        assert_eq!(parsed.state, apg::backlog::BacklogState::Done);
+        assert_eq!(parsed.reason, Some(apg::backlog::BacklogReason::Dropped));
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        let before = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+        let delete = warm_run(
+            &repo_dir,
+            &home,
+            &["project", "delete", "late", "--requeue", "later"],
+        );
+        assert!(
+            delete.status.success(),
+            "project delete --requeue later: {}{}",
+            String::from_utf8_lossy(&delete.stdout),
+            String::from_utf8_lossy(&delete.stderr)
+        );
+
+        // The item is already terminal, so delete leaves it byte-identical and
+        // adds no commit, while removing the worktree, branch and registry row.
+        let repo = git2::Repository::open(&repo_dir).unwrap();
+        assert_eq!(
+            repo.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "requeueing an already-terminal item adds no commit"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&item_path).unwrap(),
+            before_item,
+            "the already-terminal item file is untouched"
+        );
+        assert!(
+            repo.find_branch("late", git2::BranchType::Local).is_err(),
+            "the deleted project's branch is removed"
+        );
+        assert!(
+            !repo_dir
+                .join(specs::LAYOUT)
+                .join(".worktrees")
+                .join("late")
+                .exists(),
+            "the deleted project's worktree is removed"
+        );
+        let reg_path = registry::registry_path(&repo_dir.canonicalize().unwrap());
+        assert_eq!(
+            registry::Registry::open(&reg_path)
+                .unwrap()
+                .get("late")
+                .unwrap(),
+            None,
+            "the deleted project's registry row is gone"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/merge; run via cargo test-e2e"]
     fn project_merge_lands_the_completed_item_inside_the_single_squash_commit() {
         let (base, repo_dir, home) = durable_scratch("merge-life", "blife", "next");
         let scan = warm_run(&repo_dir, &home, &["scan", "."]);

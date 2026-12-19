@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-terminal-item-records-its-reason",
-  "body": "A terminal item records `reason: merged` or `reason: dropped`; a project merge writes `merged`, a project delete writes `dropped`, and `apg backlog complete --merged|--dropped` writes the chosen reason where its kind permits it.",
+  "body": "A terminal item records `reason: merged` or `reason: dropped`; a project merge writes `merged`, a project delete without `--requeue` writes `dropped`, and `apg backlog complete` writes the chosen reason where its kind permits it.",
   "properties": {
     "feature": "backlog-board"
   },

@@ -1,9 +1,0 @@
-{
-  "layer": "requirements",
-  "type": "constraint",
-  "name": "delete-is-abandonment",
-  "body": "A project delete is an abandonment of its linked item: the item lands in `done` with reason `dropped`, and no lifecycle operation returns a claimed item to a pre-start state.",
-  "properties": {},
-  "out": [],
-  "in": []
-}

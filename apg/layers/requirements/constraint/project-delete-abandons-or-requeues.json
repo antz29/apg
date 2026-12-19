@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "project-delete-abandons-or-requeues",
+  "body": "A project delete abandons its linked item to `done` with reason `dropped` by default, while its explicit `--requeue` destination returns the item to the named pre-start bucket instead.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

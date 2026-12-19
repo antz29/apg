@@ -614,7 +614,14 @@ path for a project that is not merged: it removes the project's worktree and
 deletes its branch, discarding that branch's commits, and lands the project's
 linked `doing` backlog item `done` with reason `dropped` (an absent or
 already-terminal item is left unchanged; see [Backlog queue](#backlog-queue)).
-It refuses unsafe states
+`apg project delete <name> --requeue <now|next|later>` instead returns the
+linked `doing` item to the named pre-start bucket — appended at the bucket's
+end, body and kind preserved, its completion reason, doing sub-state and
+blocked record cleared, and re-claimable with `apg project start <name>` —
+while the worktree, branch and registry row are still removed; an invalid
+destination is refused before the worktree is removed or the item changed, and
+an absent or already-terminal item is likewise left unchanged. It refuses
+unsafe states
 (a worktree with tracked uncommitted changes, a branch not hosted at
 `apg/.worktrees/<name>`, the main checkout's current branch) and never touches
 the default branch.
@@ -898,18 +905,28 @@ the `now` bucket. `apg project delete <name>` abandons the project: it removes
 the worktree and registry row and lands the linked `doing` item (the item whose
 id equals the project name) `done` with reason `dropped` — exactly as
 `apg backlog complete <id> --dropped` writes it — one local commit when tracked
-(a gitignored write otherwise) before removing the worktree/branch; a project
-with no linked `doing` item (the item absent or already terminal) is still
-deleted and changes no backlog item. `done` is terminal; no lifecycle operation
-returns a claimed item to a pre-start bucket, and an abandon failure refuses
-the delete rather than orphaning the item. `apg project merge <name>` lands
-the item whose id equals the project name `done` with `reason: merged`, inside
+(a gitignored write otherwise) before removing the worktree/branch. With
+`--requeue <now|next|later>` the delete still removes the worktree, branch and
+registry row, but lands the linked `doing` item in the named pre-start bucket
+instead — appended at the bucket's end, body and kind preserved, completion
+reason, doing sub-state and blocked record cleared, one local commit when
+tracked — so `apg project start <id>` can claim it again; an invalid
+destination is refused before the worktree is removed or the item changed. A
+project with no linked `doing` item (the item absent or already terminal) is
+still deleted and changes no backlog item, with or without `--requeue`. `done`
+is terminal; the explicit `--requeue` on `apg project delete` is the only
+project-lifecycle transition that returns a claimed item to a pre-start bucket,
+and an abandon or requeue
+failure refuses the delete rather than orphaning the item.
+`apg project merge <name>` lands the item whose id equals the project name
+`done` with `reason: merged`, inside
 the one squashed merge commit (in local mode it writes the completed item to
 the main working tree after the merge succeeds). A merge whose linked item is
 not `doing` — missing, or in another state — refuses before the default branch
 is touched, naming the project, `apg/backlog/<name>.md`, that state or the
 absence, and the fix: abandon the project with `apg project delete <name>` (its
-item lands `done` with reason `dropped`; `done` is terminal), add a fresh item
+linked `doing` item, if any, lands `done` with reason `dropped`; `done` is
+terminal), add a fresh item
 with `apg backlog add <new-id> --kind <stem> --state now`, then claim it with
 `apg project start <new-id>` — a surviving worktree and registry row make
 `apg project start` refuse, and a terminal item cannot be re-claimed. Merge

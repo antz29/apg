@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::artifacts::parse_args;
 use crate::artifacts::stamp::{serialise::serialise_log, store::StampStore};
+use crate::backlog::BacklogState;
 use crate::git;
 use crate::specs;
 
@@ -18,11 +19,26 @@ use super::{require_apg_root, validate_project_name};
 pub(crate) fn project_delete(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(name) = p.positional.first() else {
-        anyhow::bail!("usage: apg project delete <name> [--dump-log]");
+        anyhow::bail!("usage: apg project delete <name> [--dump-log] [--requeue <now|next|later>]");
     };
     let dump_log = p.has("dump-log");
+    let requeue = if p.has("requeue") {
+        let Some(dest) = p.get("requeue") else {
+            anyhow::bail!("--requeue requires a destination (expected one of: now, next, later)");
+        };
+        Some(match dest.as_str() {
+            "now" => BacklogState::Now,
+            "next" => BacklogState::Next,
+            "later" => BacklogState::Later,
+            other => anyhow::bail!(
+                "invalid --requeue destination `{other}` (expected one of: now, next, later)"
+            ),
+        })
+    } else {
+        None
+    };
     let apg_root = require_apg_root()?;
-    project_delete_at_with(&apg_root, name, dump_log)?;
+    project_delete_at_with(&apg_root, name, dump_log, requeue)?;
     println!(
         "Deleted project `{name}`: removed its worktree and deleted branch `{name}` (its commits were discarded)."
     );
@@ -42,11 +58,14 @@ pub(crate) fn project_delete(args: &[String]) -> anyhow::Result<()> {
 /// lock is taken before anything is removed, so an in-flight durable write's
 /// critical section (node files, commit, projection) closes first and the
 /// worktree is removed between writes. The branch may be unmerged —
-/// delete is the abandon path. On success `git::remove_worktree` +
+/// delete is the abandon path. This entry point is the default abandon
+/// path: it requeues nothing, so a linked `doing` backlog item lands `done`
+/// with reason `dropped` (`project_delete_at_with` is the variant that can
+/// requeue instead). On success `git::remove_worktree` +
 /// `git::delete_branch` remove the project and its registry row is removed
 /// best-effort; the default branch and the main checkout are never touched.
 pub fn project_delete_at(main_apg_root: &Path, name: &str) -> anyhow::Result<()> {
-    project_delete_at_with(main_apg_root, name, false)
+    project_delete_at_with(main_apg_root, name, false, None)
 }
 
 /// [`project_delete_at`] with the change-set log dumped to stdout first.
@@ -62,6 +81,7 @@ pub fn project_delete_at_with(
     main_apg_root: &Path,
     name: &str,
     dump_log: bool,
+    requeue: Option<BacklogState>,
 ) -> anyhow::Result<()> {
     let identity = git::repo_identity(main_apg_root)?;
     if identity.is_worktree {
@@ -162,14 +182,19 @@ pub fn project_delete_at_with(
     super::backlog::with_doing_slot(main_apg_root, || {
         // The branch may be unmerged — delete is the explicit abandon path and
         // discarding the branch's commits is its purpose (delete-subcommand AC-c).
-        // Abandon the item linked to the project first: it lands `done` with
-        // reason `dropped` (never back in a queue state), so a deleted project
-        // leaves no item `doing`. An unlinked project (item absent or already
-        // terminal) is a no-op that touches no item. Durable mode commits the
-        // item on the default branch; local mode writes the gitignored item with
-        // no commit. An abandon failure refuses the delete rather than orphaning
-        // the item.
-        super::backlog::abandon(main_apg_root, name)?;
+        // Settle the item linked to the project first. By default it is
+        // abandoned: it lands `done` with reason `dropped` (never back in a
+        // queue state), so a deleted project leaves no item `doing`. With
+        // `--requeue <dest>` it instead returns to the pre-start bucket `<dest>`
+        // (`now`, `next` or `later`) so it can be claimed again. An unlinked
+        // project (item absent or already terminal) is a no-op that touches no
+        // item. Durable mode commits the item on the default branch; local mode
+        // writes the gitignored item with no commit. A failure refuses the
+        // delete rather than orphaning the item.
+        match requeue {
+            Some(dest) => super::backlog::requeue(main_apg_root, name, dest)?,
+            None => super::backlog::abandon(main_apg_root, name)?,
+        }
         // Worktree first, then the branch: libgit2 refuses to delete a branch
         // that is still a linked worktree's HEAD. delete_branch hard-refuses the
         // default branch again (the safety law's last line of defense).

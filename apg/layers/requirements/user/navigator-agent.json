@@ -794,6 +794,21 @@
       "kind": "requires",
       "target": "requirements.requirement.backlog-project-delete-refusals-preserved",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-project-delete-requeue-option",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-project-delete-requeue-preserves-item",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-project-delete-requeue-destination-refusal",
+      "properties": {}
     }
   ],
   "in": []

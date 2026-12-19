@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-project-link",
-  "body": "Item-to-project link by item id: start claims a queued item into `doing.active`; delete abandons the linked `doing` item `done` with reason `dropped`; sync leaves a blocked item blocked; merge takes only a `doing.active` merging kind.",
+  "body": "Item-to-project link: start claims it into `doing.active`; delete abandons the linked item `done` as `dropped` or `--requeue` returns it to a named pre-start bucket; sync keeps a blocked item; merge takes only a `doing.active` merging kind.",
   "properties": {},
   "out": [
     {

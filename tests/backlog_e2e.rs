@@ -4247,6 +4247,235 @@ mod e2e {
     }
 
     #[test]
+    #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
+    fn project_delete_requeue_lands_the_linked_item_in_each_pre_start_bucket_in_one_commit() {
+        for (dest, expected) in [
+            ("now", BacklogState::Now),
+            ("next", BacklogState::Next),
+            ("later", BacklogState::Later),
+        ] {
+            let repo = durable_scanned_repo(&format!("phase-req-{dest}"), "ticket", "next");
+            apg_ok(&repo, &["project", "start", "ticket"]);
+
+            // A blocked doing item carrying a stale completion reason and a
+            // legacy bucket line: the requeue keeps its body and kind and
+            // clears the reason, sub-state, blocked record and bucket.
+            std::fs::write(
+                backlog_item_path(&repo, "ticket"),
+                "---\nstate: doing\nrank: 10\nkind: chore\nsubstate: blocked\nblocked: reason waiting on review\nreason: dropped\nbucket: next\n---\npatch the widget\n",
+            )
+            .unwrap();
+            repo.commit_all("block backlog item ticket");
+            let git = testutil::git2_repo(&repo);
+            let before = git.head().unwrap().peel_to_commit().unwrap();
+            let blocked = item_at(&git, &before, "ticket");
+            assert_eq!(blocked.state, BacklogState::Doing);
+            assert_eq!(blocked.substate, Some(DoingStatus::Blocked));
+            assert_eq!(
+                blocked.blocked_reason,
+                Some(BlockedReason::Explicit("waiting on review".to_string()))
+            );
+            assert_eq!(blocked.reason, Some(BacklogReason::Dropped));
+
+            apg_ok(&repo, &["project", "delete", "ticket", "--requeue", dest]);
+
+            // The requeue is visible on the very next list/board read, with no
+            // `apg backlog rebuild`/`sync` in between.
+            let list = backlog_ok(&repo, &["list"]);
+            assert!(
+                list.contains(&format!("ticket\tchore\t{dest}\t\t\tpatch the widget")),
+                "the requeued item reaches the very next list read: {list}"
+            );
+            assert!(
+                !list.contains("ticket\tchore\tdoing\t") && !list.contains("ticket\tchore\tdone\t"),
+                "the requeued item leaves `doing` and never lands `done`: {list}"
+            );
+            let board = backlog_ok(&repo, &["board"]);
+            assert!(
+                board.contains(&format!("{dest}\n  ticket\t[chore]\tpatch the widget")),
+                "the requeued item sits in the board's `{dest}` bucket on the next read: {board}"
+            );
+
+            // The requeue is one local commit on the default branch whose tree
+            // carries the item in `dest` with body and kind preserved and no
+            // completion/doing/legacy fields.
+            let requeued = git.head().unwrap().peel_to_commit().unwrap();
+            assert_eq!(
+                commits_between(&git, requeued.id(), before.id()),
+                vec![requeued.id()],
+                "requeue adds exactly one commit to the default branch"
+            );
+            assert_eq!(requeued.parent_count(), 1);
+            assert_eq!(
+                requeued.parent(0).unwrap().id(),
+                before.id(),
+                "the requeue commit is parented on the pre-delete tip"
+            );
+            let item = item_at(&git, &requeued, "ticket");
+            assert_eq!(item.state, expected, "item lands in `{dest}`");
+            assert_eq!(item.body, "patch the widget");
+            assert_eq!(item.kind.as_deref(), Some("chore"));
+            assert_eq!(item.reason, None);
+            assert_eq!(item.substate, None);
+            assert_eq!(item.blocked_reason, None);
+            let rendered = item.render();
+            assert!(
+                !rendered.contains("reason:")
+                    && !rendered.contains("substate:")
+                    && !rendered.contains("blocked:")
+                    && !rendered.contains("bucket:"),
+                "the requeued item carries no reason/substate/blocked/bucket line: {rendered}"
+            );
+            assert!(
+                rendered.contains("kind: chore"),
+                "the requeued item keeps its kind: {rendered}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(backlog_item_path(&repo, "ticket")).unwrap(),
+                rendered,
+                "the item file carries the requeued markdown"
+            );
+
+            // The deleted project's worktree, branch and registry row are gone.
+            assert!(
+                !repo.project_worktree_dir("ticket").exists(),
+                "the deleted project's worktree is removed"
+            );
+            assert!(
+                git.find_branch("ticket", git2::BranchType::Local).is_err(),
+                "the deleted project's branch is removed"
+            );
+            assert!(
+                registry::Registry::open(&registry::registry_path(&repo.root))
+                    .unwrap()
+                    .get("ticket")
+                    .unwrap()
+                    .is_none(),
+                "the deleted project's registry row is removed"
+            );
+
+            // The requeued item is claimable again: `project start` claims it
+            // back to `doing.active` and preserves its body and kind.
+            apg_ok(&repo, &["project", "start", "ticket"]);
+            let reclaimed = git.head().unwrap().peel_to_commit().unwrap();
+            assert_eq!(
+                commits_between(&git, reclaimed.id(), requeued.id()),
+                vec![reclaimed.id()],
+                "re-claiming the requeued item adds exactly one claim commit"
+            );
+            let claimed = item_at(&git, &reclaimed, "ticket");
+            assert_eq!(claimed.state, BacklogState::Doing);
+            assert_eq!(claimed.substate, Some(DoingStatus::Active));
+            assert_eq!(claimed.body, "patch the widget");
+            assert_eq!(claimed.kind.as_deref(), Some("chore"));
+
+            testutil::remove(&repo);
+        }
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
+    fn project_delete_requeue_leaves_an_absent_item_and_the_queue_unchanged() {
+        // No linked `doing` item — the item is absent — so delete with
+        // `--requeue` removes the worktree, branch and row and changes no item
+        // and adds no commit.
+        let repo = durable_scanned_repo("phase-req-absent", "ghost", "now");
+        apg_ok(&repo, &["project", "start", "ghost"]);
+        let git = testutil::git2_repo(&repo);
+        std::fs::remove_file(backlog_item_path(&repo, "ghost")).unwrap();
+        repo.commit_all("remove the linked backlog item");
+        let backlog_dir = repo.apg_root().join("backlog");
+        let before_items = snapshot(&backlog_dir);
+        let before = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        apg_ok(&repo, &["project", "delete", "ghost", "--requeue", "now"]);
+        assert_eq!(
+            git.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "requeueing an absent item adds no commit to the default branch"
+        );
+        assert!(
+            !backlog_item_path(&repo, "ghost").exists(),
+            "an absent item is not recreated by the requeue delete"
+        );
+        assert_eq!(
+            snapshot(&backlog_dir),
+            before_items,
+            "every queue item stays byte-identical with --requeue"
+        );
+        assert!(
+            !repo.project_worktree_dir("ghost").exists(),
+            "the project worktree is removed"
+        );
+        assert!(
+            git.find_branch("ghost", git2::BranchType::Local).is_err(),
+            "the project branch is removed"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("ghost")
+                .unwrap()
+                .is_none(),
+            "the project registry row is removed"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real git/worktree/scan; run via cargo test-e2e"]
+    fn project_delete_requeue_leaves_an_already_terminal_item_byte_identical() {
+        let repo = durable_scanned_repo("phase-req-terminal", "late", "now");
+        apg_ok(&repo, &["project", "start", "late"]);
+        backlog_ok(&repo, &["complete", "late", "--dropped"]);
+        repo.commit_all("complete the linked item");
+        let git = testutil::git2_repo(&repo);
+        let backlog_dir = repo.apg_root().join("backlog");
+        let before_item = std::fs::read_to_string(backlog_item_path(&repo, "late")).unwrap();
+        let parsed = reread_item(&repo, "late");
+        assert_eq!(parsed.state, BacklogState::Done);
+        assert_eq!(parsed.reason, Some(BacklogReason::Dropped));
+        let before_items = snapshot(&backlog_dir);
+        let before = git.head().unwrap().peel_to_commit().unwrap().id();
+
+        apg_ok(&repo, &["project", "delete", "late", "--requeue", "later"]);
+        assert_eq!(
+            git.head().unwrap().peel_to_commit().unwrap().id(),
+            before,
+            "requeueing an already-terminal item adds no commit to the default branch"
+        );
+        assert_eq!(
+            std::fs::read_to_string(backlog_item_path(&repo, "late")).unwrap(),
+            before_item,
+            "the already-terminal item file is untouched"
+        );
+        assert_eq!(
+            snapshot(&backlog_dir),
+            before_items,
+            "every queue item stays byte-identical with --requeue"
+        );
+        assert!(
+            !repo.project_worktree_dir("late").exists(),
+            "deleting a terminal project removes its worktree"
+        );
+        assert!(
+            git.find_branch("late", git2::BranchType::Local).is_err(),
+            "deleting a terminal project deletes its branch"
+        );
+        assert!(
+            registry::Registry::open(&registry::registry_path(&repo.root))
+                .unwrap()
+                .get("late")
+                .unwrap()
+                .is_none(),
+            "deleting a terminal project removes its registry row"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    #[test]
     #[ignore = "e2e tier: real filesystem + spawned apg backlog list/lint; run via cargo test-e2e"]
     fn legacy_bucket_line_parses_and_passes_lint() {
         let (repo, dir) = scratch_backlog("legacy-bucket");

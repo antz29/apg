@@ -120,9 +120,19 @@ USAGE:
                               start <name> — worktree + branch + branch DB off
                               the default branch (apg/.worktrees/<name>);
                               merge <name> — verify gate → merge → main rebuild;
-                              delete <name> — abandon a project: remove its
-                              worktree + delete its branch (commits discarded;
-                              refuses unsafe states, never the default branch);
+                              delete <name> [--dump-log] [--requeue
+                              <now|next|later>] — abandon a project: remove its
+                              worktree, delete its branch (commits discarded)
+                              and the registry row; the default lands the
+                              linked doing backlog item done with reason
+                              dropped (an absent or terminal item is
+                              unchanged), while --requeue lands it in the
+                              named pre-start bucket — body and kind preserved,
+                              completion record, doing sub-state and blocked
+                              record cleared, re-claimable via apg project
+                              start; an invalid destination is refused before
+                              the worktree is removed or the item changed;
+                              refuses unsafe states, never the default branch;
                               the main checkout's registry
                               apg/.trans/projects.db maps name → worktree;
                               start claims a row, merge/delete remove it;

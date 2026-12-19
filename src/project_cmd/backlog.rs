@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use crate::backlog::types::BacklogType;
 use crate::backlog::{
     BacklogItem, BacklogReason, BacklogState, DoingStatus, complete, legacy_doing_ids, load_dir,
-    unfinished_depends_on,
+    move_item, unfinished_depends_on,
 };
 use crate::git;
 use crate::specs;
@@ -260,6 +260,46 @@ pub fn abandon(main_apg_root: &Path, project: &str) -> Result<()> {
         main_apg_root,
         &done,
         &format!("apg: abandon backlog item `{id}` from project `{project}`"),
+    )
+}
+
+/// Requeues the linked `doing` item whose id is the project name into the named
+/// pre-start bucket (`now`, `next` or `later`) — the explicit `--requeue`
+/// destination of `apg project delete`. The item keeps its body, kind and
+/// `depends-on` list and is placed at the end of the destination bucket; its
+/// completion reason, doing sub-state and blocked record are cleared, so
+/// `apg project start <id>` can claim it again. Refuses any destination other
+/// than the pre-start buckets before touching the item. An absent item, or one
+/// not in `doing` (terminal), leaves the queue untouched (a no-op, no commit).
+/// Durable mode commits the item; local mode writes it only.
+pub fn requeue(main_apg_root: &Path, project: &str, destination: BacklogState) -> Result<()> {
+    if !matches!(
+        destination,
+        BacklogState::Now | BacklogState::Next | BacklogState::Later
+    ) {
+        bail!(
+            "refused: `--requeue` accepts only the pre-start buckets `now`, `next` and `later` (got `{}`). Fix: choose one of `now`, `next` or `later`.",
+            destination.as_str()
+        );
+    }
+    let Some(id) = find_linked(main_apg_root, project)? else {
+        return Ok(());
+    };
+    let item = load_item(main_apg_root, &id)?;
+    let items = load_dir(&backlog_dir(main_apg_root))?;
+    let prev = items
+        .iter()
+        .filter(|other| other.state == destination && other.id != id)
+        .map(|other| other.rank)
+        .max();
+    let mut requeued = move_item(&item, destination, prev, None);
+    requeued.reason = None;
+    requeued.substate = None;
+    requeued.blocked_reason = None;
+    write_item(
+        main_apg_root,
+        &requeued,
+        &format!("apg: requeue backlog item `{id}` from project `{project}`"),
     )
 }
 
