@@ -144,6 +144,21 @@
       "kind": "requires",
       "target": "requirements.requirement.domain-writer-adds-driven-by-edges-without-restamp",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.genuine-later-tier-write-requires-predecessor-stamp",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.predecessor-review-derives-from-authored-layers",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.edge-cleanup-rewrite-demands-no-predecessor-stamp",
+      "properties": {}
     }
   ],
   "in": []

@@ -12,6 +12,7 @@
 //! There is no daemon, no socket and no session lifecycle: the invocation is the
 //! session, and it is the only opener of the worktree database.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::artifacts::{ArtifactDb, SpecLockGuard, acquire_spec_lock};
@@ -105,7 +106,8 @@ impl Session {
     /// exactly one git commit, and then the projection delta — with the
     /// projection re-ingested through this session's **held** handle
     /// ([`ArtifactDb::reingest_layers_on`]) instead of a second
-    /// independently-opened one.
+    /// independently-opened one. `authored_layers` are the layers the mutation
+    /// authors, threaded through to the write path's predecessor gate.
     ///
     /// The handle stays write-capable on return (the guard is still alive); the
     /// caller closes the session before dropping the guard.
@@ -114,11 +116,13 @@ impl Session {
         _guard: &WriteGuard,
         writes: &[layers::NodeFile],
         deletes: &[PathBuf],
+        authored_layers: &BTreeSet<layers::Layer>,
     ) -> anyhow::Result<()> {
         layers::write::write_project_with(
             &self.apg_root,
             writes,
             deletes,
+            authored_layers,
             &self.db,
             &|deletes, records| self.db.reingest_layers_on(deletes, records),
         )

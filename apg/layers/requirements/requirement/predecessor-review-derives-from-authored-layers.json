@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "predecessor-review-derives-from-authored-layers",
+  "body": "The predecessor reviews of a durable mutation derive from the layers it authors — the added, updated or removed node's own layer, or both endpoint layers of an edge mutation — and not from a referencing node file's edge-cleanup rewrite.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    }
+  ]
+}

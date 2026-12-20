@@ -1,0 +1,20 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "genuine-later-tier-write-requires-predecessor-stamp",
+  "body": "Adding or updating a later-tier node, or writing an edge half into a later-tier node file, requires that tier's current predecessor review stamp.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.spec-author",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.stage-boundary-preconditions",
+      "properties": {}
+    }
+  ]
+}

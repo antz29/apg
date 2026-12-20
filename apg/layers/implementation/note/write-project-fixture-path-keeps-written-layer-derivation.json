@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "write-project-fixture-path-keeps-written-layer-derivation",
+  "body": "The three-argument `write_project` is reached only by test fixtures: it derives its predecessor layers from the written and deleted files and delegates to `write_project_authored`, so a production caller uses the authored-layers path instead. Upgrade the wrapper to carry the authored layers if a production caller ever appears.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.write_project",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

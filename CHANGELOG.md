@@ -67,13 +67,33 @@ context-budget, stamp, feedback-target and parity-test surfaces.
 - **Version.** `Cargo.toml`, `Cargo.lock` and the `RELEASE_VERSION` const move
   to `0.38.3`; the README pins stay on the `0.38.x` line.
 
-This release changes no durable-spec model or validation contract — the spec
-changes are prose-only — so no `### Migration` subsection is emitted and
-`apg upgrade` slices an empty migration range; a checkout advances its layout
-through the normal post-install `apg upgrade` and needs no manual migration.
+This release changes the durable-spec validation contract — the write-path
+predecessor-stamp gate now derives the required predecessor reviews from the
+layers a mutation authors rather than every node file it rewrites — so its
+entry carries a `### Migration` subsection; `apg upgrade` slices it into
+`apg/migration-guide.md` for a layout upgrading from v0.38.2 and prints
+`advice: migration-agent`. A checkout advances its layout through the normal
+post-install `apg upgrade`.
 
 **Known limitations (accepted).** `apg/.scratch/defects.md` is absent on this
 checkout (an absent tracker means no open item); no accepted item is recorded.
+
+### Migration
+
+- **Reconcile `details` and `implemented-by` code references (a layout at
+  v0.38.2).** The v0.38.3 validation change makes the write-path
+  predecessor-stamp gate derive the required predecessor reviews from the
+  layers a mutation authors (the added, updated or removed node's own layer, or
+  both endpoint layers of an edge write) rather than every node file the
+  mutation rewrites, so a requirements-tier `apg node rm` no longer demands
+  `review:requirements` for an incident-edge cleanup rewrite of a referencing
+  domain file. No node-file format change requires rewriting layers. In
+  `apg/layers`, find every `details` and `implemented-by` target that resolves
+  to no node in the scanned graph and reconcile it: delete notes and edges
+  whose target is absent, and re-point renamed code FQNs to their current
+  identities.
+- **Validate the reconciled layout.** Run `apg spec lint`, then `apg scan`, on
+  the reconciled `apg/layers` layout.
 
 ## v0.38.2
 

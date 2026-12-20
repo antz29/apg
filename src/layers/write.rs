@@ -532,34 +532,28 @@ fn projection_deletes(
 /// them to `db.lbug` in one transaction.
 pub type ProjectionApply<'a> = &'a dyn Fn(&BTreeSet<String>, &[Record]) -> anyhow::Result<()>;
 
-/// The typed predecessor reviews a write's touched layers require — the union,
-/// deduplicated, of each touched layer's [`gate::predecessor_requirements`]
-/// slice: every written node file's layer and every deleted path's
-/// [`identity_from_path`] layer are mapped through the one shared table, never a
-/// restated one, so an `apg edge` write whose halves sit in different layers
-/// satisfies both. `global_touched` is the caller's
+/// The typed predecessor reviews a write's **authored** layers require — the
+/// union, deduplicated, of each authored layer's
+/// [`gate::predecessor_requirements`] slice, mapped through the one shared
+/// table, never a restated one: the layers the mutation authors (the added,
+/// updated or removed node's own layer; for an edge write both authored
+/// endpoint layers), never a referencing file's edge-cleanup rewrite. So an
+/// `apg edge` write whose halves sit in different layers satisfies both
+/// endpoint layers, while a requirements-tier retirement that only strips
+/// incident edge halves from a later-tier file does not demand that tier's
+/// predecessor review. `global_touched` is the caller's
 /// [`gate::global_delta_touched`] answer, so the git probe stays in the caller
 /// and this map stays pure.
 ///
 /// `pub(super)` so the sibling unit tests reach it as `super::write::…`.
 pub(super) fn required_predecessors(
-    apg_root: &Path,
-    writes: &[NodeFile],
-    deletes: &[PathBuf],
+    authored_layers: &BTreeSet<Layer>,
     global_touched: bool,
 ) -> Vec<StampName> {
-    let mut touched: BTreeSet<Layer> = BTreeSet::new();
-    for write in writes {
-        touched.insert(layer_of(&write.layer));
-    }
-    for path in deletes {
-        if let Some((layer, _, _)) = identity_from_path(apg_root, path) {
-            touched.insert(layer);
-        }
-    }
     let mut names: Vec<StampName> = Vec::new();
-    for layer in touched {
-        for name in gate::predecessor_requirements(gate::Stage::LayerWrite(layer), global_touched) {
+    for layer in authored_layers {
+        for name in gate::predecessor_requirements(gate::Stage::LayerWrite(*layer), global_touched)
+        {
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -614,17 +608,47 @@ pub(super) fn required_predecessors(
 ///    pairing (`Feedback -[:Reviews]-> <node>`). Skipped when no DB exists (the
 ///    files are the durable form); a re-ingest failure leaves the committed
 ///    durable state authoritative.
+///
+/// This 3-arg fixture entry point delegates to [`write_project_authored`] with
+/// the authored layers derived from its `writes` and `deletes` (a written
+/// node's layer, a deleted path's layer when it parses), so existing callers
+/// keep the same sequence and predecessor gate.
 pub fn write_project(
     apg_root: &Path,
     writes: &[NodeFile],
     deletes: &[PathBuf],
+) -> anyhow::Result<()> {
+    let mut authored_layers: BTreeSet<Layer> = BTreeSet::new();
+    for write in writes {
+        authored_layers.insert(layer_of(&write.layer));
+    }
+    for path in deletes {
+        if let Some((layer, _, _)) = identity_from_path(apg_root, path) {
+            authored_layers.insert(layer);
+        }
+    }
+    write_project_authored(apg_root, writes, deletes, &authored_layers)
+}
+
+/// The durable-mutation orchestrator for a mutation whose authored layers are
+/// known: the same session-held sequence as [`write_project`], but the
+/// predecessor gate derives from `authored_layers` (the layers the mutation
+/// authors) rather than every written/deleted path's layer — so a later-tier
+/// node file rewritten only to strip an incident edge half does not demand that
+/// tier's predecessor review. [`write_project`]'s fixture path delegates here
+/// with the layers derived from its writes and deletes.
+pub fn write_project_authored(
+    apg_root: &Path,
+    writes: &[NodeFile],
+    deletes: &[PathBuf],
+    authored_layers: &BTreeSet<Layer>,
 ) -> anyhow::Result<()> {
     // The membership guard precedes the session's database open, so a write
     // from the default branch refuses with the project-context wording even on
     // a checkout with no `db.lbug`.
     git::require_project_context(apg_root)?;
     let (mut session, guard) = crate::session::Session::open_for_write(apg_root)?;
-    let applied = session.write_through(&guard, writes, deletes);
+    let applied = session.write_through(&guard, writes, deletes, authored_layers);
     // Close the write-capable handle BEFORE releasing the flock: lbug's own
     // database lock is non-blocking, so a writer queued on the lock must not
     // wake at release and find this process's handle still open.
@@ -640,29 +664,29 @@ pub fn write_project(
 /// 6) and the final `Scan`-row refresh (step 7) — runs on that handle too, so
 /// the whole write → commit → project → re-anchor sequence happens inside the
 /// one blocking-worktree-lock critical section without opening a second
-/// `db.lbug`.
+/// `db.lbug`. `authored_layers` are the layers the mutation authors; the
+/// predecessor gate derives from them, not from the written/deleted files.
 pub fn write_project_with(
     apg_root: &Path,
     writes: &[NodeFile],
     deletes: &[PathBuf],
+    authored_layers: &BTreeSet<Layer>,
     db: &artifacts::ArtifactDb,
     project: ProjectionApply<'_>,
 ) -> anyhow::Result<()> {
     // 1. Membership guard (writes only happen inside a project context).
     git::require_project_context(apg_root)?;
 
-    // 1b. Stage precondition: every touched layer's predecessor review must be
+    // 1b. Stage precondition: every authored layer's predecessor review must be
     //     current before any node file, commit or projection row exists. The
-    //     write path holds no project name (the `project` parameter is the
-    //     projection apply), and the `LayerWrite` arms yield only tier names —
-    //     project-inert shas that open no `ArtifactDb` — so the empty project
-    //     is correct rather than a placeholder.
-    let required = required_predecessors(
-        apg_root,
-        writes,
-        deletes,
-        gate::global_delta_touched(apg_root)?,
-    );
+    //     predecessor set derives from the authored layers, not from the
+    //     written/deleted paths — a later-tier file rewritten only to strip an
+    //     incident edge half does not demand that tier's review. The write path
+    //     holds no project name (the `project` parameter is the projection
+    //     apply), and the `LayerWrite` arms yield only tier names — project-inert
+    //     shas that open no `ArtifactDb` — so the empty project is correct
+    //     rather than a placeholder.
+    let required = required_predecessors(authored_layers, gate::global_delta_touched(apg_root)?);
     gate::require_predecessor(apg_root, "", &required)?;
 
     // 2. Staleness gate (refuse-on-stale when a DB exists).

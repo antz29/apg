@@ -2909,148 +2909,102 @@ mod unit {
         );
     }
 
-    /// A two-endpoint `apg edge` write carries one node file per endpoint, and
-    /// the map unions both halves' layers: the `realises` edge writes the
-    /// solution component (out half) beside the domain service (in half), so
-    /// the write demands the solution layer's `review:domain` **and** the
-    /// domain layer's `review:requirements` — neither endpoint's slice is
-    /// dropped, and the global answer moves neither.
+    /// A two-endpoint `apg edge` write authors both endpoint layers: the
+    /// `realises` edge writes the solution component (out half) beside the
+    /// domain service (in half), so the authored-layer set `{Domain, Solution}`
+    /// maps through the shared table to the solution layer's `review:domain`
+    /// **and** the domain layer's `review:requirements` — neither endpoint's
+    /// layer is dropped, and the global answer moves neither.
     #[test]
     fn edge_write_unions_both_endpoint_layers() {
-        let writes = [
-            node("solution", "component", "orders"),
-            node("domain", "service", "place-order"),
-        ];
+        let authored_layers = BTreeSet::from([Layer::Domain, Layer::Solution]);
         for global_touched in [false, true] {
             assert_eq!(
-                super::write::required_predecessors(
-                    std::path::Path::new("/apg"),
-                    &writes,
-                    &[],
-                    global_touched,
-                ),
+                super::write::required_predecessors(&authored_layers, global_touched),
                 vec![StampName::Requirements, StampName::Domain],
-                "the domain and solution halves union; global_touched={global_touched}"
+                "the domain and solution endpoint layers union; global_touched={global_touched}"
             );
         }
     }
 
     /// A global-layer write requires no predecessor and an
     /// implementation-layer write contributes nothing: both map to the empty
-    /// slice, so neither adds a name of its own — beside another layer's write
+    /// slice, so neither adds a name of its own — beside the solution layer
     /// the map carries only that layer's name.
     #[test]
     fn global_requires_no_predecessor_and_implementation_contributes_nothing() {
-        let exempt = [
-            node("global", "constraint", "no-real-project-test"),
-            node("implementation", "note", "deferred"),
-        ];
+        let exempt = BTreeSet::from([Layer::Global, Layer::Implementation]);
         for global_touched in [false, true] {
             assert_eq!(
-                super::write::required_predecessors(
-                    std::path::Path::new("/apg"),
-                    &exempt,
-                    &[],
-                    global_touched,
-                ),
+                super::write::required_predecessors(&exempt, global_touched),
                 Vec::<StampName>::new(),
                 "global and implementation demand nothing; global_touched={global_touched}"
             );
         }
-        let beside_solution = [
-            node("global", "constraint", "no-real-project-test"),
-            node("implementation", "note", "deferred"),
-            node("solution", "component", "orders"),
-        ];
+        let beside_solution =
+            BTreeSet::from([Layer::Global, Layer::Implementation, Layer::Solution]);
         assert_eq!(
-            super::write::required_predecessors(
-                std::path::Path::new("/apg"),
-                &beside_solution,
-                &[],
-                true,
-            ),
+            super::write::required_predecessors(&beside_solution, true),
             vec![StampName::Domain],
             "the two exempt layers add nothing beside the solution layer's own name"
         );
     }
 
-    /// `requirements` demands `review:global` only when the global-delta answer
-    /// supplied to the map is true — the one layer arm whose set turns on it —
-    /// and yields nothing at all when it is false.
+    /// The `requirements` authored layer demands `review:global` only when the
+    /// delta touches the global layer, and yields nothing at all when it does
+    /// not.
     #[test]
     fn requirements_demands_global_review_only_when_the_delta_touches_it() {
-        let writes = [node("requirements", "requirement", "fast-writes")];
+        let authored_layers = BTreeSet::from([Layer::Requirements]);
         assert_eq!(
-            super::write::required_predecessors(std::path::Path::new("/apg"), &writes, &[], true,),
+            super::write::required_predecessors(&authored_layers, true),
             vec![StampName::Global]
         );
         assert_eq!(
-            super::write::required_predecessors(std::path::Path::new("/apg"), &writes, &[], false,),
+            super::write::required_predecessors(&authored_layers, false),
             Vec::<StampName>::new(),
             "a requirements write whose delta leaves the global layer untouched demands nothing"
         );
     }
 
-    /// A deleted path's layer comes from the pure `identity_from_path` and is
-    /// unioned with the written layers: deleting a requirements node beside a
-    /// solution write demands the deleted half's `review:global` (when the
-    /// delta touches the global layer) together with the written half's
-    /// `review:domain`.
+    /// The authored-layer set of a `requirements` layer beside a `solution`
+    /// layer unions both layers' predecessor names: when the delta touches the
+    /// global layer the requirements layer contributes `review:global` beside
+    /// the solution layer's `review:domain`; when the global layer is untouched
+    /// the requirements layer contributes nothing and only `review:domain`
+    /// remains.
     #[test]
     fn deleted_paths_layer_unions_with_written_layers() {
-        let deleted = [std::path::PathBuf::from(
-            "/apg/layers/requirements/requirement/slow-writes.json",
-        )];
-        let writes = [node("solution", "component", "orders")];
+        let authored_layers = BTreeSet::from([Layer::Requirements, Layer::Solution]);
         assert_eq!(
-            super::write::required_predecessors(
-                std::path::Path::new("/apg"),
-                &writes,
-                &deleted,
-                true,
-            ),
+            super::write::required_predecessors(&authored_layers, true),
             vec![StampName::Global, StampName::Domain],
-            "the requirements half's name precedes the solution half's (catalog order)"
+            "the requirements layer's name precedes the solution layer's (catalog order)"
         );
         assert_eq!(
-            super::write::required_predecessors(
-                std::path::Path::new("/apg"),
-                &writes,
-                &deleted,
-                false,
-            ),
+            super::write::required_predecessors(&authored_layers, false),
             vec![StampName::Domain],
-            "the deleted requirements layer demands nothing when the global layer is untouched"
+            "the requirements layer demands nothing when the global layer is untouched"
         );
     }
 
-    /// The union holds one entry per name: two writes in one layer, or a write
-    /// and a delete touching one layer, collapse to that layer's single
-    /// predecessor.
+    /// The authored-layer set holds one entry per layer: a solution-layer set
+    /// maps to that layer's single `review:domain`, and a requirements-layer
+    /// set contributes its `review:global` once when the delta touches the
+    /// global layer.
     #[test]
     fn overlapping_layers_deduplicate_to_one_entry_per_name() {
-        let writes = [
-            node("solution", "component", "orders"),
-            node("solution", "role", "buyer"),
-        ];
+        let solution = BTreeSet::from([Layer::Solution]);
         assert_eq!(
-            super::write::required_predecessors(std::path::Path::new("/apg"), &writes, &[], false,),
+            super::write::required_predecessors(&solution, false),
             vec![StampName::Domain],
-            "two solution node files yield one review:domain"
+            "one solution layer yields one review:domain"
         );
-        let requirement = [node("requirements", "requirement", "fast-writes")];
-        let deleted = [std::path::PathBuf::from(
-            "/apg/layers/requirements/requirement/slow-writes.json",
-        )];
+        let requirements = BTreeSet::from([Layer::Requirements]);
         assert_eq!(
-            super::write::required_predecessors(
-                std::path::Path::new("/apg"),
-                &requirement,
-                &deleted,
-                true,
-            ),
+            super::write::required_predecessors(&requirements, true),
             vec![StampName::Global],
-            "the same layer written and deleted contributes its name once"
+            "the same layer is named once"
         );
     }
 }

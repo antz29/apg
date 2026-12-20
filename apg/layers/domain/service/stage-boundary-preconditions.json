@@ -44,6 +44,21 @@
       "kind": "driven-by",
       "target": "requirements.requirement.phase-pre-start-stamp-preconditions",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.predecessor-review-derives-from-authored-layers",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.edge-cleanup-rewrite-demands-no-predecessor-stamp",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.genuine-later-tier-write-requires-predecessor-stamp",
+      "properties": {}
     }
   ],
   "in": [

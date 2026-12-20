@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "spec-write-requires-the-preceding-tiers-review",
-  "body": "A `domain` write requires a current `review:requirements`, a `solution` write a current `review:domain`, a `requirements` write a current `review:global` when the delta touches `apg/layers/global/**`, and a `global` write requires none.",
+  "body": "A durable write requires the predecessor review of each layer it authors: `review:requirements` for `domain`, `review:domain` for `solution`, `review:global` for `requirements` under an `apg/layers/global/**` delta, and none for `global`.",
   "properties": {},
   "out": [],
   "in": [

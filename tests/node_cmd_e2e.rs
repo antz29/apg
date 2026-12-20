@@ -5937,6 +5937,277 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// The cross-tier retirement acceptance, through the real CLI: on a branch
+    /// whose `review:requirements` stamp is stale, `apg node rm requirements
+    /// requirement refund` lands because the predecessor set derives from the
+    /// removed node's own layer (`requirements` demands only the current
+    /// `review:global`), never from the referencing domain file's edge-cleanup
+    /// rewrite. The rm deletes the refund file, drops the service's `driven-by`
+    /// out half to refund (keeping its place-order one) and place-order's
+    /// `contains` out half to refund in exactly one commit, and the whole spec
+    /// lints clean.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn node_rm_of_a_referenced_requirement_lands_without_review_requirements() {
+        use apg::artifacts::stamp::gate;
+
+        let (wt_apg, repo, wt) = mutation_fixture("gate-rm-requirement");
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        testutil::seed_valid_model(&wt_apg, "foo");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+
+        // A requirements-authored body edit: its gate demands only review:global
+        // (current), and it moves the requirements content sha so
+        // review:requirements goes stale.
+        let mut edited =
+            layers::read_node_file(&wt_apg, Layer::Requirements, "requirement", "place-order")
+                .unwrap();
+        edited.body = "A customer can place an order.".to_string();
+        layers::write_project_authored(
+            &wt_apg,
+            &[edited],
+            &[],
+            &BTreeSet::from([Layer::Requirements]),
+        )
+        .unwrap();
+        let refusal = {
+            let records = apg::plan_cmd::store::load_store(&wt_apg, "foo").unwrap();
+            let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
+            gate::gate_refusal(&wt_apg, "foo", &records, &db).unwrap()
+        };
+        assert!(
+            refusal.stale.iter().any(|n| n == "review:requirements"),
+            "the body edit must stale review:requirements: {refusal:?}"
+        );
+        assert!(
+            !refusal.missing.iter().any(|n| n == "review:global")
+                && !refusal.stale.iter().any(|n| n == "review:global"),
+            "review:global stays current over the requirements body edit: {refusal:?}"
+        );
+
+        let refund_path =
+            layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "refund");
+        let commits = testutil::commit_count(&wt);
+        let rm =
+            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "refund"])
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output();
+        assert!(
+            rm.status.success(),
+            "apg node rm of a referenced requirement must land without a current review:requirements: {}",
+            String::from_utf8_lossy(&rm.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&rm.stdout).trim(),
+            "Removed node requirements.requirement.refund (deleted 0 feedback record(s))"
+        );
+        assert!(
+            !refund_path.exists(),
+            "the rm must delete the refund requirement file"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "the rm must commit exactly once"
+        );
+        let svc = layers::read_node_file(&wt_apg, Layer::Domain, "service", "place-order").unwrap();
+        assert!(
+            !svc.out
+                .iter()
+                .any(|e| e.kind == "driven-by" && e.target == "requirements.requirement.refund"),
+            "the domain service must drop its driven-by out half to the removed requirement"
+        );
+        assert!(
+            svc.out.iter().any(
+                |e| e.kind == "driven-by" && e.target == "requirements.requirement.place-order"
+            ),
+            "the domain service must keep its other driven-by out half"
+        );
+        let place =
+            layers::read_node_file(&wt_apg, Layer::Requirements, "requirement", "place-order")
+                .unwrap();
+        assert!(
+            !place
+                .out
+                .iter()
+                .any(|e| e.target == "requirements.requirement.refund"),
+            "the place-order requirement must drop its contains out half to the removed requirement"
+        );
+
+        let lint = testutil::ApgCommand::new(&["spec", "lint"])
+            .cwd(&wt)
+            .env("HOME", home.to_str().unwrap())
+            .output();
+        assert!(
+            lint.status.success(),
+            "`apg spec lint` must exit 0: {}",
+            String::from_utf8_lossy(&lint.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&lint.stdout).trim(),
+            "no violations",
+            "the retired model must lint clean"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// The defect's required-behaviour guarantee, through the real CLI: a
+    /// genuine later-tier write still demands that tier's predecessor stamp.
+    /// A requirements-authored body edit stales `review:requirements` while
+    /// `review:global` stays current; then a domain-layer `apg node add` and a
+    /// domain-layer `apg node update` both refuse at the write funnel naming
+    /// the stale `review:requirements` and the `apg plan stamp` fix, before any
+    /// domain node file, commit or working-tree change. Once the fixture's
+    /// stamp seam re-issues it, the same add lands its node file in exactly one
+    /// commit.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn genuine_domain_write_still_refuses_without_review_requirements() {
+        use apg::artifacts::stamp::gate;
+
+        let (wt_apg, repo, wt) = mutation_fixture("gate-domain-write");
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        testutil::seed_valid_model(&wt_apg, "foo");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+
+        // A requirements-authored body edit: its gate demands only review:global
+        // (current), and it moves the requirements content sha so
+        // review:requirements goes stale.
+        let mut edited =
+            layers::read_node_file(&wt_apg, Layer::Requirements, "requirement", "place-order")
+                .unwrap();
+        edited.body = "A customer can place an order.".to_string();
+        layers::write_project_authored(
+            &wt_apg,
+            &[edited],
+            &[],
+            &BTreeSet::from([Layer::Requirements]),
+        )
+        .unwrap();
+        let refusal = {
+            let records = apg::plan_cmd::store::load_store(&wt_apg, "foo").unwrap();
+            let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
+            gate::gate_refusal(&wt_apg, "foo", &records, &db).unwrap()
+        };
+        assert!(
+            refusal.stale.iter().any(|n| n == "review:requirements"),
+            "the body edit must stale review:requirements: {refusal:?}"
+        );
+        assert!(
+            !refusal.missing.iter().any(|n| n == "review:global")
+                && !refusal.stale.iter().any(|n| n == "review:global"),
+            "review:global stays current over the requirements body edit: {refusal:?}"
+        );
+
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+        let commits = testutil::commit_count(&wt);
+        let svc_path = layers::node_file_path(&wt_apg, Layer::Domain, "service", "place-order");
+        let svc_bytes = std::fs::read(&svc_path).unwrap();
+        assert!(repo.is_clean(), "the fixture must start clean");
+
+        // A genuine domain add refuses, naming the stale predecessor.
+        let add_args = ["node", "add", "domain", "service", "shipping"];
+        let add_path = layers::node_file_path(&wt_apg, Layer::Domain, "service", "shipping");
+        let refused = run(&add_args);
+        assert!(
+            !refused.status.success(),
+            "a domain add without a current review:requirements must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(
+                "stale (the content changed since the stamp was issued): review:requirements"
+            ),
+            "the refusal must name the staled predecessor: {stderr}"
+        );
+        assert!(stderr.contains("`apg plan stamp"), "{stderr}");
+        assert!(
+            !add_path.exists(),
+            "a refused domain add must not land its node file"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits,
+            "a refused domain add must not commit"
+        );
+        assert!(
+            repo.is_clean(),
+            "a refused domain add must leave the worktree clean"
+        );
+
+        // A genuine domain update refuses too, leaving its node byte-identical.
+        let refused = run(&[
+            "node",
+            "update",
+            "domain",
+            "service",
+            "place-order",
+            "--body",
+            "Checkout takes the order.",
+        ]);
+        assert!(
+            !refused.status.success(),
+            "a domain update without a current review:requirements must refuse: {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(
+                "stale (the content changed since the stamp was issued): review:requirements"
+            ),
+            "the update refusal must name the staled predecessor: {stderr}"
+        );
+        assert!(stderr.contains("`apg plan stamp"), "{stderr}");
+        assert_eq!(
+            std::fs::read(&svc_path).unwrap(),
+            svc_bytes,
+            "a refused domain update must leave the service node file byte-identical"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits,
+            "a refused domain update must not commit"
+        );
+        assert!(
+            repo.is_clean(),
+            "a refused domain update must leave the worktree clean"
+        );
+
+        // With the predecessor current the same add lands.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        let landed = run(&add_args);
+        assert!(
+            landed.status.success(),
+            "apg {add_args:?} failed: {}",
+            String::from_utf8_lossy(&landed.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&landed.stdout).trim(),
+            "Added node domain.service.shipping"
+        );
+        assert!(
+            add_path.exists(),
+            "the landed domain write must write its node file"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "the landed domain write must commit exactly once"
+        );
+
+        testutil::remove(&repo);
+    }
+
     /// A `details` edge's code target is classified against the scanned code
     /// universe: a mistyped code FQN is refused before any durable effect,
     /// naming the FQN, while the real scanned identity succeeds and

@@ -2773,4 +2773,128 @@ mod e2e {
 
         testutil::remove(&repo);
     }
+
+    // --- Authored layers alone drive the predecessor gate (phase-02 task-3) ---
+
+    /// The library write path's predecessor gate derives its required stamps
+    /// from the caller's authored layers, not from every node file the write
+    /// touches. Over the seeded reviewed model, a requirements-only body edit
+    /// (its gate needs only the current `review:global`) moves the requirements
+    /// content sha so `review:requirements` goes stale. The same retirement —
+    /// delete `requirements.requirement.refund` while rewriting the referencing
+    /// domain service and place-order requirement to drop their incident out
+    /// edges — then refuses when the caller names the domain layer too (the old
+    /// derived-layers union would demand the stale `review:requirements`), and
+    /// lands when the caller names only `requirements`; the refund file is gone,
+    /// the referencing out halves are stripped, and the whole-spec lint is clean.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
+    fn authored_layers_alone_drive_the_predecessor_gate() {
+        use apg::artifacts::stamp::gate;
+
+        let (wt_apg, repo, wt) = gated_fixture("authored-layers-gate");
+        testutil::seed_valid_model(&wt_apg, "foo");
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+
+        let gate_now = || -> gate::GateRefusal {
+            let records = apg::plan_cmd::store::load_store(&wt_apg, "foo").unwrap();
+            let db = artifacts::ArtifactDb::open_read_only(&wt_apg).unwrap();
+            gate::gate_refusal(&wt_apg, "foo", &records, &db).unwrap()
+        };
+
+        // A requirements-authored body edit: its gate demands only review:global
+        // (current), and it moves the requirements content sha so
+        // review:requirements goes stale.
+        let mut edited = read_node_file(&wt_apg, "requirements", "requirement", "place-order");
+        edited.body = "A customer can place an order.".to_string();
+        write_project_authored(
+            &wt_apg,
+            &[edited],
+            &[],
+            &BTreeSet::from([Layer::Requirements]),
+        )
+        .unwrap();
+        let refusal = gate_now();
+        assert!(
+            refusal.stale.iter().any(|n| n == "review:requirements"),
+            "the body edit must stale review:requirements: {refusal:?}"
+        );
+        assert!(
+            !refusal.missing.iter().any(|n| n == "review:requirements")
+                && !refusal.missing.iter().any(|n| n == "review:global")
+                && !refusal.stale.iter().any(|n| n == "review:global"),
+            "review:global stays current over the requirements body edit: {refusal:?}"
+        );
+
+        // The retirement: delete refund, stripping the incident out halves from
+        // the referencing domain service and place-order requirement.
+        let refund_path = node_file_path(&wt_apg, Layer::Requirements, "requirement", "refund");
+        let mut svc = read_node_file(&wt_apg, "domain", "service", "place-order");
+        svc.out
+            .retain(|e| !(e.kind == "driven-by" && e.target == "requirements.requirement.refund"));
+        let mut place = read_node_file(&wt_apg, "requirements", "requirement", "place-order");
+        place
+            .out
+            .retain(|e| !(e.kind == "contains" && e.target == "requirements.requirement.refund"));
+        let writes = vec![svc, place];
+        let deletes = vec![refund_path.clone()];
+
+        // Named with the domain layer too (the derived-layers union), the stale
+        // review:requirements refuses before anything is written.
+        let authored = BTreeSet::from([Layer::Requirements, Layer::Domain]);
+        let state = worktree_state(&repo, &wt, &wt_apg);
+        let err = write_project_authored(&wt_apg, &writes, &deletes, &authored).unwrap_err();
+        let msg = assert_refused_untouched(&err, &state, &repo, &wt, &wt_apg);
+        assert!(msg.contains("review:requirements"), "{msg}");
+        assert!(
+            msg.contains("stale (the content changed since the stamp was issued)"),
+            "{msg}"
+        );
+        assert!(
+            refund_path.exists(),
+            "a refused retirement must leave the refund requirement file in place"
+        );
+
+        // Named as the requirements layer alone, the same retirement lands.
+        write_project_authored(
+            &wt_apg,
+            &writes,
+            &deletes,
+            &BTreeSet::from([Layer::Requirements]),
+        )
+        .unwrap();
+        assert!(
+            !refund_path.exists(),
+            "the landed retirement must delete the refund requirement file"
+        );
+        let svc = read_node_file(&wt_apg, "domain", "service", "place-order");
+        assert!(
+            !svc.out
+                .iter()
+                .any(|e| e.kind == "driven-by" && e.target == "requirements.requirement.refund"),
+            "the domain service must drop its driven-by out half to the removed requirement"
+        );
+        assert!(
+            svc.out.iter().any(
+                |e| e.kind == "driven-by" && e.target == "requirements.requirement.place-order"
+            ),
+            "the domain service must keep its other driven-by out half"
+        );
+        let place = read_node_file(&wt_apg, "requirements", "requirement", "place-order");
+        assert!(
+            !place
+                .out
+                .iter()
+                .any(|e| e.target == "requirements.requirement.refund"),
+            "the place-order requirement must drop its contains out half to the removed requirement"
+        );
+
+        let lint = apg::spec_lint::lint(&wt_apg, None).unwrap();
+        assert!(
+            lint.is_empty(),
+            "the retired model must lint clean: {lint:?}"
+        );
+
+        testutil::remove(&repo);
+    }
 }

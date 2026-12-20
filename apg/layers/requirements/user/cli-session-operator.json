@@ -94,6 +94,11 @@
       "kind": "requires",
       "target": "requirements.requirement.project-start-self-heal-keeps-the-seed-fresh",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.edge-cleanup-rewrite-demands-no-predecessor-stamp",
+      "properties": {}
     }
   ],
   "in": []

@@ -102,4 +102,70 @@ mod unit {
         );
         assert_eq!(change.message, "Updated node domain.entity.order");
     }
+
+    /// `node rm` authors only the removed node's own layer: removing a
+    /// requirements node referenced by a domain service's `driven-by` edge
+    /// rewrites the domain file to drop the incident edge half, yet the
+    /// authored layer set stays `{requirements}` — the cleanup rewrite is not
+    /// a domain write.
+    #[test]
+    fn node_rm_authors_only_the_removed_layer() {
+        let base = vec![
+            NodeFile {
+                layer: "requirements".to_string(),
+                node_type: "requirement".to_string(),
+                name: "fast-writes".to_string(),
+                body: "Writes stay fast.".to_string(),
+                properties: BTreeMap::new(),
+                out: Vec::new(),
+                in_edges: vec![InEdge {
+                    kind: "driven-by".to_string(),
+                    source: "domain.service.orders".to_string(),
+                    properties: Default::default(),
+                }],
+            },
+            NodeFile {
+                layer: "domain".to_string(),
+                node_type: "service".to_string(),
+                name: "orders".to_string(),
+                body: "The orders service.".to_string(),
+                properties: BTreeMap::new(),
+                out: vec![OutEdge {
+                    kind: "driven-by".to_string(),
+                    target: "requirements.requirement.fast-writes".to_string(),
+                    properties: Default::default(),
+                }],
+                in_edges: Vec::new(),
+            },
+        ];
+        let change = node_rm_change(
+            &base,
+            &[],
+            Path::new("/apg"),
+            &av(&["requirements", "requirement", "fast-writes"]),
+        )
+        .unwrap();
+        assert_eq!(
+            change.authored_layers,
+            BTreeSet::from([Layer::Requirements]),
+            "only the removed node's layer is authored — the domain cleanup rewrite contributes none"
+        );
+        assert_eq!(
+            change.writes.len(),
+            1,
+            "the referencing domain file is rewritten"
+        );
+        assert_eq!(change.writes[0].name, "orders");
+        assert!(
+            change.writes[0].out.is_empty(),
+            "the domain service's out-half is dropped"
+        );
+        assert!(
+            change.deletes.iter().any(|p| p
+                .to_string_lossy()
+                .ends_with("requirements/requirement/fast-writes.json")),
+            "the removed node's file is deleted: {:?}",
+            change.deletes
+        );
+    }
 }

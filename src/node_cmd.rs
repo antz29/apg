@@ -125,7 +125,12 @@ pub fn cmd_node(args: &[String]) -> anyhow::Result<()> {
     // serialises writers.
     let (mut session, guard) = session::Session::open_for_write(&apg_root)?;
     let applied = build_change(&apg_root, "node", args).and_then(|change| {
-        session.write_through(&guard, &change.writes, &change.deletes)?;
+        session.write_through(
+            &guard,
+            &change.writes,
+            &change.deletes,
+            &change.authored_layers,
+        )?;
         Ok(change)
     });
     // Close the write-capable handle BEFORE releasing the flock: lbug's own
@@ -198,7 +203,12 @@ pub fn cmd_edge(args: &[String]) -> anyhow::Result<()> {
     // serialises writers.
     let (mut session, guard) = session::Session::open_for_write(&apg_root)?;
     let applied = build_change(&apg_root, "edge", args).and_then(|change| {
-        session.write_through(&guard, &change.writes, &change.deletes)?;
+        session.write_through(
+            &guard,
+            &change.writes,
+            &change.deletes,
+            &change.authored_layers,
+        )?;
         Ok(change)
     });
     // Close the write-capable handle BEFORE releasing the flock: lbug's own
@@ -221,13 +231,21 @@ pub fn cmd_edge(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// A complete logical mutation: the node files to write, the paths to delete,
-/// the write-time advisories carried with the change, and the human message the
-/// command prints. Building the change only READS the store (existence checks +
-/// RMW); applying it is the durable sequence. The command builds a change and
-/// applies it itself in the same invocation.
+/// the layers the change authors, the write-time advisories carried with the
+/// change, and the human message the command prints. Building the change only
+/// READS the store (existence checks + RMW); applying it is the durable
+/// sequence. The command builds a change and applies it itself in the same
+/// invocation.
 pub struct Change {
     pub writes: Vec<NodeFile>,
     pub deletes: Vec<PathBuf>,
+    /// The layers the change authors: a node mutation's own layer, an edge
+    /// mutation's two endpoint layers (a code-FQN endpoint contributes none).
+    /// The write path's predecessor stamp gate derives its required stamps from
+    /// this set, not from the layers of written/deleted files — so an
+    /// incident-edge cleanup rewrite of a later-tier file does not demand that
+    /// tier's predecessor stamp.
+    pub authored_layers: BTreeSet<Layer>,
     /// Write-time advisories carried with the change. Retained but currently
     /// empty: a `node add`/`node update` whose tier-1-3 body violates the
     /// wording rule refuses the change outright, and the edge builders produce
@@ -313,7 +331,12 @@ pub fn build_change_over(
 
 /// Persist a built change through the write-through path and print its message.
 fn apply_change(apg_root: &Path, change: Change) -> anyhow::Result<()> {
-    layers::write_project(apg_root, &change.writes, &change.deletes)?;
+    layers::write_project_authored(
+        apg_root,
+        &change.writes,
+        &change.deletes,
+        &change.authored_layers,
+    )?;
     println!("{}", change.message);
     Ok(())
 }
@@ -390,6 +413,7 @@ fn node_add_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Change>
     Ok(Change {
         writes: vec![node],
         deletes: Vec::new(),
+        authored_layers: BTreeSet::from([layer]),
         warnings: Vec::new(),
         message: format!("Added node {f}"),
     })
@@ -471,6 +495,7 @@ fn node_update_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Chan
     Ok(Change {
         writes: vec![updated],
         deletes: Vec::new(),
+        authored_layers: BTreeSet::from([layer]),
         warnings: Vec::new(),
         message: format!("Updated node {f}"),
     })
@@ -572,6 +597,9 @@ fn node_rm_change(
         deletes,
         warnings: Vec::new(),
         message: format!("Removed node {f} (deleted {feedback_deleted} feedback record(s))"),
+        // The authored layer is the removed node's own layer, not the
+        // incident-edge-cleanup rewrites of referencing node files.
+        authored_layers: BTreeSet::from([layer]),
     })
 }
 
@@ -638,8 +666,14 @@ fn edge_add_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Change>
         properties: props.clone(),
     });
 
+    // This edge authors both endpoint layers; a code-FQN target
+    // (implemented-by/details) resolves to no node file and contributes none.
+    let mut authored_layers = BTreeSet::from([src_layer]);
     let mut writes = vec![source];
     if let Some(mut target) = read_endpoint(base, to) {
+        if let Ok((target_layer, _, _)) = layers::parse_fqn(to) {
+            authored_layers.insert(target_layer);
+        }
         target.in_edges.push(InEdge {
             kind: kind.to_string(),
             source: from.to_string(),
@@ -651,6 +685,7 @@ fn edge_add_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Change>
     Ok(Change {
         writes,
         deletes: Vec::new(),
+        authored_layers,
         warnings: Vec::new(),
         message: format!("Added edge {kind} {from} -> {to}"),
     })
@@ -699,8 +734,14 @@ fn edge_update_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Chan
     let merged = edit_properties(&source.out[idx].properties, &p)?;
     source.out[idx].properties = merged.clone();
 
+    // This edge authors both endpoint layers; a code-FQN target
+    // (implemented-by/details) resolves to no node file and contributes none.
+    let mut authored_layers = BTreeSet::from([src_layer]);
     let mut writes = vec![source];
     if let Some(mut target) = read_endpoint(base, to) {
+        if let Ok((target_layer, _, _)) = layers::parse_fqn(to) {
+            authored_layers.insert(target_layer);
+        }
         let Some(in_edge) = target
             .in_edges
             .iter_mut()
@@ -717,6 +758,7 @@ fn edge_update_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Chan
     Ok(Change {
         writes,
         deletes: Vec::new(),
+        authored_layers,
         warnings: Vec::new(),
         message: format!("Updated edge {kind} {from} -> {to}"),
     })
@@ -751,8 +793,14 @@ fn edge_rm_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Change> 
         .out
         .retain(|oe| !(oe.kind == kind && oe.target == to));
 
+    // This edge authors both endpoint layers; a code-FQN target
+    // (implemented-by/details) resolves to no node file and contributes none.
+    let mut authored_layers = BTreeSet::from([src_layer]);
     let mut writes = vec![source];
     if let Some(mut target) = read_endpoint(base, to) {
+        if let Ok((target_layer, _, _)) = layers::parse_fqn(to) {
+            authored_layers.insert(target_layer);
+        }
         target
             .in_edges
             .retain(|ie| !(ie.kind == kind && ie.source == from));
@@ -762,6 +810,7 @@ fn edge_rm_change(base: &[NodeFile], args: &[String]) -> anyhow::Result<Change> 
     Ok(Change {
         writes,
         deletes: Vec::new(),
+        authored_layers,
         warnings: Vec::new(),
         message: format!("Removed edge {kind} {from} -> {to}"),
     })
