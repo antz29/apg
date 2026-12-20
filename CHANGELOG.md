@@ -12,6 +12,123 @@ in `apg/layers`, then validating with `apg spec lint` and `apg scan`).
 `(old layout version, running binary version]` range and writes them into the
 repo's `apg/migration-guide.md`, which the **migration-agent** reads and works.
 
+## v0.38.4
+
+Patch release: the backlog queue's single-piece-flow lifecycle (one active
+`doing` slot with a blocked sub-state, terminal `done`, abandonment and explicit
+requeue on project delete, archive/prune retention, compact `done` reads), the
+navigator's defect-filing and task-size guidance with the `defects.md` tracker
+retired in favour of the queue, the authored-layer predecessor gate and the
+cross-tier stamp-sha fix, the feedback-sha contract fix, the staged-flow stage in
+project data with the status-sidebar accordion/dialog redesign, the gate's
+declared-dependency bootstrap, and the release-agent's tag-SHA read.
+
+- **Backlog lifecycle (`doing-substate-and-single-active-guard`,
+  `done-is-terminal`, `abandon-on-delete-and-retire-release`,
+  `requeue-option-on-project-delete`).** `doing` carries the sub-state
+  `active`/`blocked` with `apg backlog block`/`unblock`, and each checkout
+  holds at most one `doing.active` item (`apg project start` refuses while
+  another is active). `done` is terminal — `apg backlog move` and `promote`
+  refuse a `done` source, naming the item and the two paths of keeping it
+  finished or adding a new item. `apg project delete <name>` now abandons its
+  linked `doing` item to `done` with reason `dropped` (the old `release()` and
+  the item's stored `bucket` field are retired); the explicit
+  `--requeue <now|next|later>` option removes the worktree, branch and registry
+  row while returning the item to the named pre-start bucket, re-claimable via
+  `apg project start <id>`.
+- **Queue retention and reads (`prune-and-archive-done`,
+  `compact-done-reads`).** `apg backlog archive <id>…` moves each named `done`
+  item to `apg/backlog/archive/<id>.md`, staged as an index rename in durable
+  mode and refused in local mode. `apg backlog prune` selects done items by
+  explicit ids, `--keep-done <n>` or `--reason merged|dropped`; it is a dry run
+  without `--yes`, and applying it archives (durable) or deletes (local), strips
+  each pruned id from every remaining dependent's `depends-on`, and refreshes
+  the index once. `apg backlog list` and `board` render `done` items compactly
+  by default, with `--full`/`--all` for the full body; the suite tools and the
+  status sidebar match the same rendering. New `apg_backlog_archive` and
+  `apg_backlog_prune` suite tools.
+- **Navigator process and the retired tracker
+  (`navigator-files-found-defects-to-next`,
+  `navigator-task-size-and-decomposition`, `retire-defects-md-tracker`,
+  `feedback-parallel-spec-plan`, `plan-authoring-shared-file-churn`).** The
+  navigator files each defect it finds in the managed codebase as one `defect`
+  backlog item — `now` with a dependency when it blocks the active change-set,
+  `next` otherwise — and applies the smallest-independent-slice cut at intake.
+  Spec/plan feedback targeting distinct nodes or phases may be dispatched in
+  parallel; code feedback stays one-at-a-time. `apg/.scratch/defects.md` is
+  retired: the backlog queue is the durable defect record, and a `defect` item
+  in `now` or `doing` blocks a release unless the user moves or defers it. The
+  plan-writer and plan-review templates carry the shared-file sha-coupling
+  guidance.
+- **Durable-spec write path (`cross-tier-edge-write-stales-predecessor-tier-stamp`,
+  `predecessor-gate-blocks-cross-tier-node-rm`).** A later-tier in-edge write
+  (a domain `driven-by` into an already-reviewed requirement) no longer moves
+  the predecessor tier's content sha and stales its stamps, so a domain writer
+  can add its cross-tier edges in one round. The write-path predecessor-stamp
+  gate derives its required predecessor reviews from the layers a mutation
+  authors (`Change.authored_layers`) rather than every node file it rewrites,
+  so an earlier-tier `apg node rm` whose incident-edge cleanup touches a
+  referencing later-tier file no longer demands that later tier's stamp; a
+  genuine later-tier write still requires it.
+- **Feedback sha contract (`feedback-sha-recheck-on-moved-target`).** A
+  resolved Feedback item is terminal at the content sha that resolved it and is
+  not re-blocked when its target's content moves later; a plan-family feedback
+  target's sha hashes the plan definition (a task's definition for a task
+  target; the phase definition and its tasks for a phase target), not the
+  phase's touched code files or the solution layer.
+- **Project data and status sidebar (`stage-in-project-data`,
+  `status-sidebar-accordion-and-dialog`).** The project-data read carries the
+  project's derived canonical staged-flow stage (number 1–9 plus name) or no
+  stage when there is no plan data. The status sidebar is redesigned into an
+  accordion queue view: a `Done (N)` heading showing the latest completed item
+  until expanded, `Now`/`Next`/`Later` accordions (Next open by default),
+  top-level-only rows with direct-child counts and dependency-aware blocked
+  cells, the `doing` item first and highlighted, per-row progress, a details
+  dialog, and the context-budget status bar in the footer in place of the old
+  footer.
+- **Gate and release tooling (`gate-bootstrap-predicate-misses-opentui-solid`,
+  `release-agent-cannot-read-the-tag-oid`).** The gate's `opencode-suite`
+  bootstrap now checks every dependency `opencode-suite/package.json` declares
+  against `node_modules` (missing any declared dependency runs
+  `bun install --frozen-lockfile`) instead of two sentinel paths.
+  `scripts/release.sh` prints the annotated tag's object SHA and the commit it
+  targets, and the release-agent records both from tool output.
+- **Version.** `Cargo.toml`, `Cargo.lock` and the `RELEASE_VERSION` const move
+  to `0.38.4`; the README pins stay on the `0.38.x` line.
+
+This release changes the durable-spec validation contract — the write-path
+predecessor-stamp gate derives the required predecessor reviews from the layers
+a mutation authors rather than every node file it rewrites, and a later-tier
+in-edge write no longer moves a predecessor tier's content sha — so its entry
+carries a `### Migration` subsection; `apg upgrade` slices it into
+`apg/migration-guide.md` for a layout upgrading from v0.38.3 and prints
+`advice: migration-agent`. A checkout advances its layout through the normal
+post-install `apg upgrade`.
+
+**Known limitations (accepted).** `restore-required-worktree-session`
+(`kind: defect`, `state: doing`) — a paused project still in flight; the release
+proceeds by explicit user decision (2026-12-20). Deferred `defect` items in the
+backlog queue's `next` state (the user's explicit deferral):
+`e2e-scratch-serial-list-incremental-delta`,
+`e2e-timing-thresholds-flake-under-pool-load`,
+`e2e-pty-and-cache-timing-fixes`.
+
+### Migration
+
+- **Reconcile `details` and `implemented-by` code references (a layout at
+  v0.38.3).** The v0.38.4 validation changes make the write-path
+  predecessor-stamp gate derive the required predecessor reviews from the
+  layers a mutation authors (the added, updated or removed node's own layer, or
+  both endpoint layers of an edge write) rather than every node file the
+  mutation rewrites, and stop a later-tier in-edge write from moving a
+  predecessor tier's content sha. No node-file format change requires rewriting
+  layers. In `apg/layers`, find every `details` and `implemented-by` target
+  that resolves to no node in the scanned graph and reconcile it: delete notes
+  and edges whose target is absent, and re-point renamed code FQNs to their
+  current identities.
+- **Validate the reconciled layout.** Run `apg spec lint`, then `apg scan`, on
+  the reconciled `apg/layers` layout.
+
 ## v0.38.3
 
 Patch release: the change-set stage-order law reconciled with the tiered spec
