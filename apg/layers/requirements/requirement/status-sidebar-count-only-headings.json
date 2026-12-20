@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "status-sidebar-count-only-headings",
+  "body": "The `Next` (N) and `Later` (N) sections render headings carrying the count of top-level items alone and stay collapsed unless selected.",
+  "properties": {
+    "feature": "backlog-sidebar"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    }
+  ]
+}

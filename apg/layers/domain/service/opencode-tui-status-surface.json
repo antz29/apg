@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "opencode-tui-status-surface",
-  "body": "The terminal status surface renders the backlog buckets and the current project's plan, staged-flow stage and feedback health in opencode's terminal sidebar.",
+  "body": "The terminal status surface renders the backlog queue as a `Done`, `Now`, `Next` and `Later` accordion with progress rows, a details dialog and a footer context status bar, plus the project's plan, staged-flow stage and feedback health.",
   "properties": {},
   "out": [
     {
@@ -33,6 +33,136 @@
     {
       "kind": "calls",
       "target": "domain.service.project-data-read",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.status-sidebar-view",
+      "properties": {}
+    },
+    {
+      "kind": "calls",
+      "target": "domain.service.backlog-tooling",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-blocked-row-marker",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-body-unescaped",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-count-only-headings",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-doing-item-is-top-level",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-doing-row-highlight",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-done-section",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-done-toggle-independent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-footer-context-bands",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-footer-context-bar",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-footer-unknown-fill",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-item-dialog",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-lists-top-level-only",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-now-row-progress",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-now-section",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-reads-without-writing",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-row-child-count",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-row-feedback-line",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-row-phase-task-position",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-row-phase-task-totals",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-row-stage-line",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-rows-keep-queue-order",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-section-order",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-state-persists",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.status-sidebar-top-level-and-child",
       "properties": {}
     }
   ],

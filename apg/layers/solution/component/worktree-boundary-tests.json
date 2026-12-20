@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "worktree-boundary-tests",
-  "body": "Opt-in suite e2e tests pin the worktree write boundary, the context-budget handover write and hook registration, and the project-data read's staged-flow stage format.",
+  "body": "Opt-in suite e2e tests pin the worktree write boundary, the context-budget handover write and hook registration, the project-data read's staged-flow stage format, and the status sidebar's backlog-list header pin.",
   "properties": {},
   "out": [
     {

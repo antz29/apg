@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "status-sidebar-context-bar",
+  "body": "The footer context bar: the session fill drawn against the project's hard-stop width, labelled with the raw window percent, banded by the `context` policy and neutral on an unknown reading.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.status-sidebar-view",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "status-sidebar-done-toggle-independent",
+  "body": "The Done heading's expand toggle is independent of the Now/Next/Later accordion, so expanding or collapsing Done leaves every other section's open state unchanged.",
+  "properties": {
+    "feature": "backlog-sidebar"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    }
+  ]
+}

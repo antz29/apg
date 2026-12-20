@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "status-sidebar-row-phase-task-totals",
+  "body": "A `Now` row at a stage below Implementation carries the phase and task sub-lines as totals only, in the form `- phase —/T` and `- task —/N`.",
+  "properties": {
+    "feature": "backlog-sidebar"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    }
+  ]
+}

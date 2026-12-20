@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "status-sidebar-body-unescaped",
+  "body": "The details dialog renders the item body with its backslash, newline and tab escapes decoded, so multi-line prose appears as written.",
+  "properties": {
+    "feature": "backlog-sidebar"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    }
+  ]
+}

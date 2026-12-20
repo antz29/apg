@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "status-sidebar-now-row-progress",
+  "body": "Every `Now` row shows `id (NN%)` with `NN` the item's rounded project-plan progress `plan.done/plan.tasks`, and `~` for an item with no plan.",
+  "properties": {
+    "feature": "backlog-sidebar"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    }
+  ]
+}

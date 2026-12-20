@@ -1014,6 +1014,61 @@
       "kind": "requires",
       "target": "requirements.requirement.spec-reviewed-no-plan-reads-write-plan-skeleton",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-row-phase-task-totals",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-now-row-progress",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-row-stage-line",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-row-phase-task-position",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-body-unescaped",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-row-feedback-line",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-item-dialog",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-footer-context-bands",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-footer-unknown-fill",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-state-persists",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-footer-context-bar",
+      "properties": {}
     }
   ],
   "in": []

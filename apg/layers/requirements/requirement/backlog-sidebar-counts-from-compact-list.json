@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "backlog-sidebar-counts-from-compact-list",
-  "body": "The status sidebar's five backlog bucket counts derive from the compact `apg backlog list` rows, so each `done` item still counts in `done`.",
+  "body": "The status sidebar's `Done`, `Next` and `Later` heading counts derive from the top-level items among the compact `apg backlog list` rows, so only an item named in no other item's `depends-on` counts in its heading.",
   "properties": {
     "feature": "backlog-sidebar"
   },

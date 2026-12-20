@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "backlog-cli",
-  "body": "The `apg backlog` commands over the item store: `add`/`update` take a valid `kind`, `block`/`unblock` set the doing sub-state, `list`/`board` render it and keep `done` rows compact, and `complete` refuses `--merged` for a non-merging kind.",
+  "body": "The `apg backlog` commands: `add`/`update` take a valid `kind`, `block`/`unblock` set the doing sub-state, `list` carries the full `depends-on` list, `board` keeps `done` rows compact, and `complete` refuses `--merged` for a non-merging kind.",
   "properties": {},
   "out": [
     {

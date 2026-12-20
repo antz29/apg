@@ -259,6 +259,76 @@
       "kind": "requires",
       "target": "requirements.requirement.no-change-set-data-reports-no-stage",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-section-order",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-done-section",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-done-toggle-independent",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-count-only-headings",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-now-section",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-lists-top-level-only",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-top-level-and-child",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-doing-item-is-top-level",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-row-child-count",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-doing-row-highlight",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.backlog-list-carries-full-depends-on",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-rows-keep-queue-order",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-blocked-row-marker",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.status-sidebar-reads-without-writing",
+      "properties": {}
     }
   ],
   "in": []

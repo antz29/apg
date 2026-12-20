@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "status-sidebar-view-is-derived-and-read-only",
+  "body": "The status sidebar renders its sections, item rows, details dialog and context bar from the queue, plan, project-data and context reads, holds its selection in session storage memory and writes neither the queue nor the plan.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

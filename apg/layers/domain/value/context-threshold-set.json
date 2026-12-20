@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "value",
   "name": "context-threshold-set",
-  "body": "The lower, pause, hard and hard-margin percentages together with the token floor, deciding the guard's advisory band and hard-stop point.",
+  "body": "The lower, pause, hard and hard-margin percentages together with the token floor, deciding the guard's advisory band and hard-stop point and the status sidebar's context-bar colour bands.",
   "properties": {},
   "out": [],
   "in": [

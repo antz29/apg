@@ -489,6 +489,54 @@ the agent can jump straight to source. All suite tools accept an optional
 `codeType` (`src`/`test`/`generated`/`external`, plus the structural
 `config`/`docs`); omitted = all code, matching the raw graph.
 
+### Status sidebar
+
+The apg status sidebar ships as the opencode plugin directory
+`plugins/apg_status/` (installed under `~/.config/opencode/plugins/` by
+`apg init` / `apg upgrade`). It renders the main checkout's backlog queue and
+the current project's plan and context health from reads alone — it never
+writes the queue or the plan.
+
+Its sections render top to bottom as `Done`, `Now`, `Next` and `Later`. The
+`Done (N)` heading is always visible above only the latest completed item (the
+last in the done bucket's order); selecting the heading expands it to every
+done item, with a toggle independent of the other sections. `Now`, `Next (N)`
+and `Later (N)` are an exclusive accordion — selecting a section expands it and
+collapses the others — with `Next` open by default. The `Done (N)`, `Next (N)`
+and `Later (N)` headings count their top-level items (a top-level item is one
+named in no other item's `depends-on`; the doing item is always top-level, and
+a child item is never a row), and rows keep the bucket's queue-rank order. `Now`
+lists the doing item first, highlighted in the host theme's closest-to-orange
+token (never a fixed hex colour), followed by the `now` items, and never a
+`done` item.
+
+A row shows its id, a `(count)` suffix for its direct children (omitted when it
+has none), and a `Now` row carries an inline `⛔` marker when blocked. `Now` rows
+also show `id (NN%)` — the item's rounded project-plan progress — or `~` when
+the item has no plan. The project item's `Now` row carries the sub-lines from
+the binary's project-data stage read: `- stage N/6 - <stage name>`, the phase
+and task lines (from the Implementation stage on, naming the first phase not
+fully done and the first not-done task in it, with that phase's task count as
+the denominator; below Implementation the totals alone, `- phase —/T` and
+`- task —/N`), and `- feedback - O:<open> / A:<actioned> / R:<resolved>`.
+
+Selecting a row opens the item details dialog: its id, kind, state, blocked
+state and full blocked reason, its percent and stage/phase/task/feedback
+summary, and the item's full body with backslash, newline and tab escapes
+decoded. Closing the dialog returns to the sidebar.
+
+The sidebar footer is a context status bar for the session's measured context
+fill: the bar's full width is the project's hard-stop level and it labels the
+raw window percent. The fill is green below `lowerAtPercent`, amber from
+`lowerAtPercent` to `hardAtPercent` minus `hardMarginPercent`, and red from
+there to the hard stop, read from the project's `context` policy in
+`apg/config.json`. An unknown reading draws an empty neutral bar with no
+percent.
+
+The sidebar's open section, Done expansion and selected item live in the
+plugin's session storage memory, keyed by session, so they persist across the
+two-second refresh throttle and a session switch.
+
 ## Graph data model
 
 Node types:
@@ -861,7 +909,9 @@ to you (the project-lifecycle helpers below commit their own item change).
 - `update <id> [--kind <stem>] [--body <text>] [--state <s>] [--rank <n>]` —
   edit an item in place (a kind with no `apg/types/` definition is refused).
 - `list` — one tab-separated row per item in queue order, the columns `id`,
-  `kind`, `state`, `blocked`, `reason` and `body`; `board` — the five buckets,
+  `kind`, `state`, `blocked`, `reason`, `body` and `depends-on` (the item's full
+  `depends-on` id list, comma-separated in one cell and empty when it has
+  none), with no `project` column; `board` — the five buckets,
   each in queue order, every item tagged with its kind (`[<kind>]`, empty
   brackets for a legacy item with no kind).
 - `promote <id>` — advance one state (`later` → `next` → `now` → `doing` →

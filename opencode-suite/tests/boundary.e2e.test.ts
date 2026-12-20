@@ -33,6 +33,7 @@ import {
   QUERY_FAILED_PREFIX,
   type ToolContext,
 } from "../lib/apg.ts"
+import { measureFill, parseContextPolicy, UNKNOWN_FILL } from "../lib/context_budget.ts"
 
 // The ported V2 plugin. Importing the tool module runs
 // `Plugin.define({ id, setup })` at module scope, so the registration-shape e2e
@@ -54,7 +55,8 @@ import tuiStatus, { buildSidebarModel } from "../plugins/apg_status/tui.tsx"
 // The dependency's own test renderer: it mounts a slot's returned JSX through
 // OpenTUI's headless renderer, so the sidebar's exact emitted lines can be
 // pinned without a live opencode TUI.
-import { testRender } from "@opentui/solid"
+import { createElement, insert, testRender } from "@opentui/solid"
+import { RGBA } from "@opentui/core"
 import type { Plugin } from "@opencode/plugin/tui"
 
 /// A faked opencode 2.x tool-executor context — the V2 shape
@@ -2110,6 +2112,20 @@ test.skipIf(!enabled || !binary)(
   60000,
 )
 
+/// Mounts a sidebar slot's `render` through a reactive insert effect, the way
+/// the opencode host calls it from JSX, so signal reads in the render body (the
+/// accordion's open section) re-render the headless frame on a click.
+function reactiveSlotNode(
+  render: (args: { sessionID: string }) => never,
+  sessionID = "s1",
+): () => never {
+  return () => {
+    const box = createElement("box")
+    insert(box, () => render({ sessionID }))
+    return box as never
+  }
+}
+
 // The slot-tree path type `@opencode/plugin/tui` publishes (`SlotMap` keyed by
 // absolute, dot-separated paths). `SlotPath` itself is not re-exported from the
 // package root, so it is derived from the one place the context exposes a
@@ -2170,8 +2186,8 @@ test.skipIf(!enabled)(
 )
 
 // `buildSidebarModel` discriminates a genuine `apg backlog list` read by its
-// fixed SIX-column TSV header (`id\tkind\tstate\tblocked\treason\tbody`) and
-// counts rows by the `state` cell; anything else is an error that leaves the
+// fixed SEVEN-column TSV header (`id\tkind\tstate\tblocked\treason\tbody\tdepends-on`)
+// and counts rows by the `state` cell; anything else is an error that leaves the
 // buckets at 0. A scratch `apg` shim selected through `APG_BINARY` drives both
 // calls deterministically: `backlog list` prints the header-under-test (+ rows),
 // and `query` returns a valid empty result CSV so the branch-graph read cannot
@@ -2203,22 +2219,22 @@ async function sidebar_pins_the_exact_backlog_list_header(): Promise<void> {
   }
 
   try {
-    // ACCEPT: the exact six-column header, with rows whose `state` cell names
-    // a bucket — the model keeps no error and counts each row once.
+    // ACCEPT: the exact seven-column header, with rows whose `state` cell names
+    // a bucket and whose trailing cell carries the full depends-on list — the
+    // model keeps no error and counts each row once.
     writeShim([
-      "id\tkind\tstate\tblocked\treason\tbody",
-      "a\tfeature\tnow\t\t\tfirst",
-      "b\tfeature\tdone\t\t\tsecond",
+      "id\tkind\tstate\tblocked\treason\tbody\tdepends-on",
+      "a\tfeature\tnow\t\t\tfirst\t",
+      "b\tfeature\tdone\t\t\tsecond\ta",
     ])
     process.env.APG_BINARY = shim
     const accepted = await buildSidebarModel({ sessionID: "s1", directory: repo })
     expect(accepted.error).toBe("")
     expect(accepted.buckets).toEqual({ later: 0, next: 0, now: 1, doing: 0, done: 1 })
 
-    // REJECT: the pre-change five-column header (no `kind` cell, `state` at
-    // index 1) is not a genuine read — the error carries the whole output and
-    // nothing is counted.
-    const staleRows = ["id\tstate\tblocked\treason\tbody", "a\tnow\t\t\tfirst"]
+    // REJECT: the pre-change six-column header (no `depends-on` cell) is not a
+    // genuine read — the error carries the whole output and nothing is counted.
+    const staleRows = ["id\tkind\tstate\tblocked\treason\tbody", "a\tfeature\tnow\t\t\tfirst"]
     writeShim(staleRows)
     const rejected = await buildSidebarModel({ sessionID: "s1", directory: repo })
     expect(rejected.error).toBe(staleRows.join("\n"))
@@ -2232,7 +2248,7 @@ async function sidebar_pins_the_exact_backlog_list_header(): Promise<void> {
 }
 
 test.skipIf(!enabled)(
-  "e2e: buildSidebarModel accepts the exact six-column backlog header and rejects a stale five-column one",
+  "e2e: buildSidebarModel accepts the exact seven-column backlog header and rejects a stale six-column one",
   sidebar_pins_the_exact_backlog_list_header,
   30000,
 )
@@ -2301,9 +2317,9 @@ async function sidebar_counts_compact_done_rows(): Promise<void> {
     }
 
     // The CLI's done rows are compact: completion reason in `reason`, empty
-    // body — the rows `buildSidebarModel` counts.
+    // body and empty depends-on cell — the rows `buildSidebarModel` counts.
     const lines = ok(run(["backlog", "list"]), "backlog list").split("\n")
-    expect(lines[0]).toBe("id\tkind\tstate\tblocked\treason\tbody")
+    expect(lines[0]).toBe("id\tkind\tstate\tblocked\treason\tbody\tdepends-on")
     for (const [id, reason] of [
       ["sidebar-dropped", "dropped"],
       ["sidebar-merged", "merged"],
@@ -2311,7 +2327,7 @@ async function sidebar_counts_compact_done_rows(): Promise<void> {
       const row = lines.find((line) => line.startsWith(`${id}\t`))
       expect(row).toBeDefined()
       expect(row!.split("\t").slice(0, 5)).toEqual([id, "feature", "done", "", reason])
-      expect(row!.split("\t")[5] ?? "").toBe("")
+      expect(row!.split("\t").slice(5)).toEqual(["", ""])
     }
 
     fs.writeFileSync(
@@ -2346,6 +2362,1327 @@ test.skipIf(!enabled || !binary)(
   "e2e: buildSidebarModel counts compact done backlog rows in the done bucket",
   sidebar_counts_compact_done_rows,
   60000,
+)
+
+// `buildSidebarModel` builds the sidebar hierarchy from the seven-column
+// `apg backlog list` rows: top-level items are those named in no OTHER item's
+// `depends-on`, a child item is never a bucket row, each top-level row carries
+// its direct-child `childCount` (its own `depends-on` length, not recursive),
+// each heading `count` tallies top-level rows alone, Done rows stay in queue
+// order so the last is the latest completed item, and the doing item renders
+// first in Now even when another item's `depends-on` names it. A scratch shim
+// prints the fixture rows directly; `query` answers a valid empty CSV so the
+// branch-graph read leaves the hierarchy alone. Real I/O (scratch /tmp git
+// repo, spawned shims), so opt-in suite e2e and never a real project
+// (`global.constraint.no-real-project-test`).
+async function sidebar_classifies_top_level_rows_and_counts_headings(): Promise<void> {
+  const repo = scratchRepo()
+  const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-sidebar-hierarchy-shim-"))
+  const shim = path.join(shimDir, "apg")
+  const previousBinary = process.env.APG_BINARY
+  try {
+    fs.writeFileSync(
+      shim,
+      [
+        "#!/bin/sh",
+        'case "$1" in',
+        `  backlog) printf '%s\\n' ${[
+          "id\tkind\tstate\tblocked\treason\tbody\tdepends-on",
+          // Later: later-parent names its direct child later-child, so only the
+          // two top-level later items are rows, in queue order.
+          "later-child\tfeature\tlater\t\t\t\t",
+          "later-parent\tfeature\tlater\t\t\t\tlater-child",
+          "later-other\tfeature\tlater\t\t\t\t",
+          // Next: next-top names two direct children; next-a names a further
+          // child, so next-top's count stays two (direct, not recursive).
+          "next-a\tfeature\tnext\t\t\t\tnext-leaf",
+          "next-leaf\tfeature\tnext\t\t\t\t",
+          "next-top\tfeature\tnext\t\t\t\tnext-a, next-b",
+          "next-b\tfeature\tnext\t\t\t\t",
+          "next-other\tfeature\tnext\t\t\t\tdone-child",
+          // Now: now-top depends on the doing item and its child now-child; the
+          // doing item stays a row, first in Now, even though now-top names it.
+          "now-child\tfeature\tnow\t\t\t\t",
+          "now-top\tfeature\tnow\t\t\t\tdoing-item, now-child",
+          "now-other\tfeature\tnow\t\t\t\t",
+          "doing-item\tfeature\tdoing\tactive\t\t\t",
+          // Done: two top-level rows in queue order; done-child is named by
+          // next-other's depends-on, so it is not a Done row or count.
+          "done-old\tfeature\tdone\t\tmerged\t\t",
+          "done-child\tfeature\tdone\t\tdropped\t\t",
+          "done-latest\tfeature\tdone\t\tdropped\t\t",
+        ]
+          .map((row) => `'${row}'`)
+          .join(" ")} ;;`,
+        "  query) printf 'kind,name,status,title,number\\n' ;;",
+        "esac",
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    )
+    process.env.APG_BINARY = shim
+    const model = await buildSidebarModel({ sessionID: "s1", directory: repo })
+    expect(model.error).toBe("")
+
+    const ids = (section: "done" | "now" | "next" | "later") =>
+      model.sections[section].rows.map((row) => row.id)
+    const row = (section: "done" | "now" | "next" | "later", id: string) => {
+      const found = model.sections[section].rows.find((candidate) => candidate.id === id)
+      expect(found).toBeDefined()
+      return found!
+    }
+
+    // Top-level rows per bucket, queue-ordered; every child is never a row.
+    expect(ids("later")).toEqual(["later-parent", "later-other"])
+    expect(ids("next")).toEqual(["next-top", "next-other"])
+    expect(ids("now")).toEqual(["doing-item", "now-top", "now-other"])
+    expect(ids("done")).toEqual(["done-old", "done-latest"])
+    for (const child of ["later-child", "next-a", "next-leaf", "next-b", "now-child", "done-child"]) {
+      for (const section of ["done", "now", "next", "later"] as const) {
+        expect(ids(section)).not.toContain(child)
+      }
+    }
+
+    // Direct-child counts: the item's own depends-on length, not recursive.
+    expect(row("later", "later-parent").dependsOn).toEqual(["later-child"])
+    expect(row("later", "later-parent").childCount).toBe(1)
+    expect(row("later", "later-other").childCount).toBe(0)
+    expect(row("next", "next-top").dependsOn).toEqual(["next-a", "next-b"])
+    expect(row("next", "next-top").childCount).toBe(2)
+    expect(row("now", "now-top").dependsOn).toEqual(["doing-item", "now-child"])
+    expect(row("now", "now-top").childCount).toBe(2)
+    expect(row("now", "now-other").childCount).toBe(0)
+
+    // Heading counts tally top-level rows alone (children excluded).
+    expect(model.sections.later.count).toBe(2)
+    expect(model.sections.next.count).toBe(2)
+    expect(model.sections.now.count).toBe(3)
+    expect(model.sections.done.count).toBe(2)
+    for (const section of ["done", "now", "next", "later"] as const) {
+      expect(model.sections[section].count).toBe(model.sections[section].rows.length)
+    }
+
+    // Done rows keep queue order, so the last row is the latest completed item.
+    expect(model.sections.done.rows.at(-1)?.id).toBe("done-latest")
+
+    // The doing item is first in Now even though now-top's depends-on names it.
+    expect(row("now", "now-top").dependsOn).toContain("doing-item")
+    expect(model.sections.now.rows[0]?.id).toBe("doing-item")
+    expect(model.sections.now.rows[0]?.state).toBe("doing")
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(repo), { recursive: true, force: true })
+    fs.rmSync(shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: buildSidebarModel classifies top-level rows, counts direct children and headings, and keeps the doing item first in Now",
+  sidebar_classifies_top_level_rows_and_counts_headings,
+  30000,
+)
+
+// Fixture for the Now-row summary boundary coverage: a scratch repo with a
+// linked `demo` worktree plus an `apg` shim answering the three reads
+// `buildSidebarModel` makes — `backlog list`, the branch-graph `query` calls
+// (the `table_info` probe and the plan/feedback union) and `project data
+// <project>` — logging every invocation. Sentinel queue and plan files live in
+// the main checkout so a write would show up in the before/after tree snapshot.
+const SIDEBAR_SUMMARY_BACKLOG_ROWS = [
+  "id\tkind\tstate\tblocked\treason\tbody\tdepends-on",
+  "demo\tfeature\tdoing\tactive\t\tdemo body\t",
+  "blocked-now\tfeature\tnow\tblocked\twaiting on review\t\t",
+  "plain-now\tfeature\tnow\t\t\tplain body\t",
+]
+// Two phases (2 complete? no: phase 1 complete, phase 2 open) and three tasks
+// (two done, one started): 2/3 rounds to 67%; the first open phase is 2/2 and
+// the first not-done task in it is task 1/1. Feedback: 2 open, 1 actioned,
+// 3 resolved.
+const SIDEBAR_SUMMARY_PLAN_ROWS = [
+  "kind,name,status,title,number,completion",
+  "phase,demo/plan.phase-01,done,P1,1,true",
+  "phase,demo/plan.phase-02,started,P2,2,",
+  "task,demo/plan.phase-01.task-1,done,First,0,",
+  "task,demo/plan.phase-01.task-2,done,Second,0,",
+  "task,demo/plan.phase-02.task-1,started,Third,0,",
+  "feedback,demo/feedback-1,open,,0,",
+  "feedback,demo/feedback-2,open,,0,",
+  "feedback,demo/feedback-3,actioned,,0,",
+  "feedback,demo/feedback-4,resolved,,0,",
+  "feedback,demo/feedback-5,resolved,,0,",
+  "feedback,demo/feedback-6,resolved,,0,",
+]
+
+function writeSidebarSummaryShim(
+  shim: string,
+  log: string,
+  projectData: string,
+  backlogRows: string[] = SIDEBAR_SUMMARY_BACKLOG_ROWS,
+  planRows: string[] = SIDEBAR_SUMMARY_PLAN_ROWS,
+): void {
+  const rows = (lines: string[]) => lines.map((line) => `'${line}'`).join(" ")
+  fs.writeFileSync(
+    shim,
+    [
+      "#!/bin/sh",
+      'case "$1" in',
+      `  backlog) printf 'backlog list\\n' >> '${log}'; printf '%s\\n' ${rows(backlogRows)} ;;`,
+      "  query)",
+      '    case "$2" in',
+      `      *table_info*) printf 'query table_info\\n' >> '${log}'; printf 'name\\ncompletion\\n' ;;`,
+      `      *) printf 'query plan\\n' >> '${log}'; printf '%s\\n' ${rows(planRows)} ;;`,
+      "    esac ;;",
+      `  project) printf 'project %s %s\\n' "$2" "$3" >> '${log}'; printf '%s\\n' ${rows(
+        projectData.split("\n").filter((line) => line !== ""),
+      )} ;;`,
+      `  *) printf 'other %s\\n' "$*" >> '${log}' ;;`,
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  )
+}
+
+async function sidebarSummaryFixture(
+  projectData: string,
+  backlogRows: string[] = SIDEBAR_SUMMARY_BACKLOG_ROWS,
+  planRows: string[] = SIDEBAR_SUMMARY_PLAN_ROWS,
+) {
+  const repo = scratchRepo()
+  const worktree = path.join(repo, "apg", ".worktrees", "demo")
+  fs.mkdirSync(path.dirname(worktree), { recursive: true })
+  const added = Bun.spawnSync({
+    cmd: ["git", "worktree", "add", "-q", "-b", "demo", worktree, "HEAD"],
+    cwd: repo,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  if (added.exitCode !== 0) throw new Error(`git worktree add failed: ${added.stderr.toString()}`)
+  // Sentinel main-checkout queue and plan files: a read must leave them alone.
+  fs.mkdirSync(path.join(repo, "apg", "backlog"), { recursive: true })
+  fs.mkdirSync(path.join(repo, "apg", ".trans", "plan"), { recursive: true })
+  fs.writeFileSync(path.join(repo, "apg", "backlog", "keep.md"), "---\nstate: now\n---\nkeep body\n")
+  fs.writeFileSync(path.join(repo, "apg", ".trans", "plan", "phase-1.jsonl"), '{"title":"keep"}\n')
+  const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-sidebar-summary-shim-"))
+  const shim = path.join(shimDir, "apg")
+  const log = path.join(shimDir, "calls.log")
+  writeSidebarSummaryShim(shim, log, projectData, backlogRows, planRows)
+  return { repo, worktree, shim, shimDir, log }
+}
+
+function snapshotTree(root: string): Record<string, string> {
+  const files: Record<string, string> = {}
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".git") continue
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else files[path.relative(root, full)] = fs.readFileSync(full, "utf8")
+    }
+  }
+  walk(root)
+  return files
+}
+
+// `buildSidebarModel` attaches per-row summaries to Now: the rounded plan
+// percent (or null for `~`), the inline `⛔` blocked marker, the
+// project-data stage read, the first incomplete phase and first not-done task
+// from the Implementation stage on, and the feedback tally. Real I/O (scratch
+// /tmp git repo + worktree, spawned shim), so opt-in suite e2e and never a real
+// project (`global.constraint.no-real-project-test`).
+async function sidebar_attaches_now_row_summaries_from_plan_and_project_data(): Promise<void> {
+  const previousBinary = process.env.APG_BINARY
+  const fixture = await sidebarSummaryFixture(
+    "project\tstage_number\tstage_name\ndemo\t6\tImplementation\n",
+  )
+  try {
+    process.env.APG_BINARY = fixture.shim
+    const model = await buildSidebarModel({ sessionID: "s1", directory: fixture.worktree })
+    expect(model.error).toBe("")
+    expect(model.project).toBe("demo")
+    expect(model.plan).toEqual({ phases: 2, tasks: 3, done: 2 })
+    expect(model.feedback).toEqual({ open: 2, actioned: 1, resolved: 3 })
+
+    const row = (id: string) => {
+      const found = model.sections.now.rows.find((candidate) => candidate.id === id)
+      expect(found).toBeDefined()
+      return found!
+    }
+    // The doing project item first, then the top-level now rows in queue order.
+    expect(model.sections.now.rows.map((candidate) => candidate.id)).toEqual([
+      "demo",
+      "blocked-now",
+      "plain-now",
+    ])
+
+    // Rounded plan progress: 2/3 done rounds to 67% (not truncated); a row
+    // with no plan carries null (the `~` form).
+    expect(row("demo").percent).toBe(67)
+    expect(row("blocked-now").percent).toBeNull()
+    expect(row("plain-now").percent).toBeNull()
+
+    // Inline blocked marker on a blocked row alone; the active doing row none.
+    expect(row("demo").blockedMarker).toBe("")
+    expect(row("plain-now").blockedMarker).toBe("")
+    expect(row("blocked-now").blockedMarker).toBe("⛔")
+
+    // Stage from the binary's project-data read; feedback tally from the graph.
+    expect(row("demo").stageLine).toBe("- stage 6/6 - Implementation")
+    expect(row("demo").feedbackLine).toBe("- feedback - O:2 / A:1 / R:3")
+
+    // From Implementation on: the first incomplete phase and the first
+    // not-done task in it, with that phase's task count as the denominator.
+    expect(row("demo").phaseLine).toBe("- phase 2/2")
+    expect(row("demo").taskLine).toBe("- task 1/1")
+
+    // Only the project's own row carries the project plan summary.
+    for (const id of ["blocked-now", "plain-now"]) {
+      expect(row(id).stageLine).toBe("")
+      expect(row(id).phaseLine).toBe("")
+      expect(row(id).taskLine).toBe("")
+      expect(row(id).feedbackLine).toBe("")
+    }
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(fixture.repo), { recursive: true, force: true })
+    fs.rmSync(fixture.shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: buildSidebarModel attaches each Now row's rounded percent or ~, blocked marker, stage, phase/task position and feedback tally",
+  sidebar_attaches_now_row_summaries_from_plan_and_project_data,
+  30000,
+)
+
+// Below the Implementation stage the phase/task sub-lines are totals only
+// (`—/T`, `—/N`), a missing project-data stage leaves the stage and project-
+// data sub-lines absent, and the read touches only the queue, branch graph and
+// project-data read — never writing the queue or the plan. Real I/O (scratch
+// /tmp git repo + worktree, spawned shim), so opt-in suite e2e and never a real
+// project (`global.constraint.no-real-project-test`).
+async function sidebar_below_implementation_shows_totals_and_reads_without_writing(): Promise<void> {
+  const previousBinary = process.env.APG_BINARY
+  const fixture = await sidebarSummaryFixture(
+    "project\tstage_number\tstage_name\ndemo\t4\tPlan Skeleton\n",
+  )
+  const before = snapshotTree(fixture.repo)
+  try {
+    process.env.APG_BINARY = fixture.shim
+    const below = await buildSidebarModel({ sessionID: "s1", directory: fixture.worktree })
+    expect(below.error).toBe("")
+    const projectRow = (model: Awaited<ReturnType<typeof buildSidebarModel>>) => {
+      const found = model.sections.now.rows.find((candidate) => candidate.id === "demo")
+      expect(found).toBeDefined()
+      return found!
+    }
+    const belowRow = projectRow(below)
+    expect(belowRow.percent).toBe(67)
+    expect(belowRow.stageLine).toBe("- stage 4/6 - Plan Skeleton")
+    expect(belowRow.feedbackLine).toBe("- feedback - O:2 / A:1 / R:3")
+    // Below Implementation: totals only, never a positioned phase/task.
+    expect(belowRow.phaseLine).toBe("- phase —/2")
+    expect(belowRow.taskLine).toBe("- task —/3")
+
+    // Empty project-data stage: no stage, and the project-data sub-lines stay
+    // absent rather than fabricated.
+    writeSidebarSummaryShim(
+      fixture.shim,
+      fixture.log,
+      "project\tstage_number\tstage_name\ndemo\t\t\n",
+    )
+    const absent = await buildSidebarModel({ sessionID: "s1", directory: fixture.worktree })
+    expect(absent.error).toBe("")
+    const absentRow = projectRow(absent)
+    expect(absentRow.percent).toBe(67)
+    expect(absentRow.stageLine).toBe("")
+    expect(absentRow.feedbackLine).toBe("")
+    expect(absentRow.phaseLine).toBe("")
+    expect(absentRow.taskLine).toBe("")
+
+    // Both reads issued exactly the read calls: the queue list, the branch-graph
+    // probe + union, and the project-data stage read — no other CLI call reached
+    // the binary, so nothing wrote the queue or the plan.
+    expect(fs.readFileSync(fixture.log, "utf8").trimEnd().split("\n")).toEqual([
+      "backlog list",
+      "query table_info",
+      "query plan",
+      "project data demo",
+      "backlog list",
+      "query table_info",
+      "query plan",
+      "project data demo",
+    ])
+    // And the main checkout tree (sentinel queue and plan files included) is
+    // byte-for-byte unchanged.
+    expect(snapshotTree(fixture.repo)).toEqual(before)
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(fixture.repo), { recursive: true, force: true })
+    fs.rmSync(fixture.shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: buildSidebarModel shows phase/task totals below Implementation, omits summaries without project data, and reads without writing the queue or plan",
+  sidebar_below_implementation_shows_totals_and_reads_without_writing,
+  30000,
+)
+
+// The sidebar content renders the four sections top to bottom (`Done`, `Now`,
+// `Next`, `Later`) with `Next` open by default, `Now`/`Next`/`Later` an
+// exclusive accordion, `Done (N)` always visible above only the latest done
+// item (the last in queue order) with an independent expand toggle, counted
+// `Next (N)`/`Later (N)` headings, the shared row chrome (direct-child `(N)`
+// suffix, `⛔` blocked marker, host-theme closest-to-orange doing highlight)
+// and each Now row's `id (NN%)`/`~` line with its stage, phase/task and
+// feedback sub-lines. The model comes from `buildSidebarModel` on the shim
+// fixture, then the plugin's `sidebar.content` slot is mounted through
+// OpenTUI's headless `testRender` and the heading rows are clicked to drive the
+// accordion and the Done toggle. Real I/O (scratch /tmp git repo + worktree,
+// spawned shim), so opt-in suite e2e and never a real project
+// (`global.constraint.no-real-project-test`).
+const SIDEBAR_RENDER_BACKLOG_ROWS = [
+  "id\tkind\tstate\tblocked\treason\tbody\tdepends-on",
+  // Now: the doing project item, then a blocked top-level now item with one
+  // direct child (the child is never a row) and no plan (`~`).
+  "demo\tfeature\tdoing\tactive\t\tdemo body\t",
+  "now-child\tfeature\tnow\t\t\t\t",
+  "now-top\tfeature\tnow\tblocked\twaiting on review\t\tnow-child",
+  // Next: one parent with a direct child (count 1) and one plain row.
+  "next-parent\tfeature\tnext\t\t\t\tnext-child",
+  "next-child\tfeature\tnext\t\t\t\t",
+  "next-plain\tfeature\tnext\t\t\t\t",
+  // Later: one row.
+  "later-one\tfeature\tlater\t\t\t\t",
+  // Done: queue order, so the last row is the latest completed item.
+  "done-old\tfeature\tdone\t\tmerged\t\t",
+  "done-latest\tfeature\tdone\t\tdropped\t\t",
+]
+
+async function sidebar_renders_sections_accordion_counts_chrome_and_now_sublines(): Promise<void> {
+  const previousBinary = process.env.APG_BINARY
+  const fixture = await sidebarSummaryFixture(
+    "project\tstage_number\tstage_name\ndemo\t6\tImplementation\n",
+    SIDEBAR_RENDER_BACKLOG_ROWS,
+  )
+  const theme = { text: "#ffffff", accent: "#e08a00", info: "#00aaff" }
+  try {
+    process.env.APG_BINARY = fixture.shim
+    const model = await buildSidebarModel({ sessionID: "s1", directory: fixture.worktree })
+    expect(model.error).toBe("")
+
+    type SidebarClaim = {
+      readonly append?: string
+      readonly render?: (args: { sessionID: string }) => never
+    }
+    const claims: SidebarClaim[] = []
+    const view = { view: model }
+    const cleanup = await tuiStatus.setup({
+      theme,
+      storage: {
+        memory: (_key: string, _options: { initial: unknown }) => [
+          view,
+          async (fn: (draft: typeof view) => void) => fn(view),
+        ],
+      },
+      data: { session: { get: () => undefined }, on: () => () => {} },
+      ui: {
+        slot: (claim: SidebarClaim) => {
+          claims.push(claim)
+          return () => {}
+        },
+      },
+    } as never)
+    try {
+      const content = claims.find((claim) => claim.append === "sidebar.content")
+      expect(content?.render).toBeDefined()
+      const render = content!.render as (args: { sessionID: string }) => never
+      const screen = await testRender(reactiveSlotNode(render), { width: 64, height: 24 })
+      const frameLines = async () => {
+        await screen.renderOnce()
+        await screen.flush()
+        return screen.captureCharFrame()
+          .split("\n")
+          .map((line) => line.trimEnd())
+      }
+      const clickHeading = async (text: string) => {
+        const y = (await frameLines()).indexOf(text)
+        expect(y).toBeGreaterThanOrEqual(0)
+        await screen.mockMouse.click(1, y)
+      }
+      try {
+        // Initial frame: Done (2) visible above only the latest done item (the
+        // last in queue order), Now, Next (2) open by default with its
+        // top-level rows in queue order, and the collapsed Later (1).
+        expect((await frameLines()).slice(0, 7)).toEqual([
+          "Done (2)",
+          "done-latest",
+          "Now",
+          "Next (2)",
+          "next-parent (1)",
+          "next-plain",
+          "Later (1)",
+        ])
+
+        // Expanding Done shows every done item in queue order while Next stays
+        // open — the Done toggle is independent of the Now/Next/Later accordion.
+        await clickHeading("Done (2)")
+        expect((await frameLines()).slice(0, 8)).toEqual([
+          "Done (2)",
+          "done-old",
+          "done-latest",
+          "Now",
+          "Next (2)",
+          "next-parent (1)",
+          "next-plain",
+          "Later (1)",
+        ])
+
+        // Selecting Later collapses Next (the exclusive accordion) and leaves
+        // Done expanded.
+        await clickHeading("Later (1)")
+        expect((await frameLines()).slice(0, 7)).toEqual([
+          "Done (2)",
+          "done-old",
+          "done-latest",
+          "Now",
+          "Next (2)",
+          "Later (1)",
+          "later-one",
+        ])
+
+        // Selecting Now collapses Later, leaves Done expanded, and renders each
+        // Now row with its chrome and sub-lines: the doing project row's 67% and
+        // stage/phase/task/feedback lines, then the blocked now row's `~`, direct
+        // child count and `⛔` marker.
+        await clickHeading("Now")
+        expect((await frameLines()).slice(0, 12)).toEqual([
+          "Done (2)",
+          "done-old",
+          "done-latest",
+          "Now",
+          "demo (67%)",
+          "- stage 6/6 - Implementation",
+          "- phase 2/2",
+          "- task 1/1",
+          "- feedback - O:2 / A:1 / R:3",
+          "now-top ~ (1) ⛔",
+          "Next (2)",
+          "Later (1)",
+        ])
+
+        // The doing row's highlight is the host theme's closest-to-orange token
+        // (here `accent`), never a fixed hex colour; a non-doing row is not
+        // highlighted with it.
+        const spans = screen.captureSpans()
+        const spanText = (line: (typeof spans.lines)[number]) =>
+          line.spans.map((span) => span.text).join("").trimEnd()
+        const accent = RGBA.fromHex(theme.accent).toInts()
+        const doingLine = spans.lines.find((line) => spanText(line) === "demo (67%)")
+        expect(doingLine).toBeDefined()
+        const doingSpan = doingLine!.spans.find((span) => span.text.includes("demo"))
+        expect(doingSpan).toBeDefined()
+        expect(doingSpan!.fg.toInts()).toEqual(accent)
+        const plainLine = spans.lines.find((line) => spanText(line) === "now-top ~ (1) ⛔")
+        expect(plainLine).toBeDefined()
+        expect(plainLine!.spans.some((span) => span.fg.equals(RGBA.fromHex(theme.accent)))).toBe(false)
+
+        // Collapsing Done leaves the open Now section unchanged.
+        await clickHeading("Done (2)")
+        expect((await frameLines()).slice(0, 11)).toEqual([
+          "Done (2)",
+          "done-latest",
+          "Now",
+          "demo (67%)",
+          "- stage 6/6 - Implementation",
+          "- phase 2/2",
+          "- task 1/1",
+          "- feedback - O:2 / A:1 / R:3",
+          "now-top ~ (1) ⛔",
+          "Next (2)",
+          "Later (1)",
+        ])
+      } finally {
+        await screen.dispose()
+      }
+    } finally {
+      if (typeof cleanup === "function") await cleanup()
+    }
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(fixture.repo), { recursive: true, force: true })
+    fs.rmSync(fixture.shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: the status sidebar renders section order, accordion, heading counts, row chrome and Now sub-lines",
+  sidebar_renders_sections_accordion_counts_chrome_and_now_sublines,
+  30000,
+)
+
+// The sidebar footer is the context status bar: its full width is the project's
+// hard-stop level (so a fill at the hard stop fills it), its label is the raw
+// window percent (not the scaled bar fraction), and the fill is coloured green
+// below `lowerAtPercent`, amber from `lowerAtPercent` to `hardAtPercent` minus
+// `hardMarginPercent`, and red from there to the hard stop — read from the
+// project's `context` policy. An unknown reading renders an empty neutral bar
+// with no percent label anywhere in the frame. The model comes from
+// `buildSidebarModel` on the shim fixture with controlled `contextFill`/
+// `contextPolicy` inputs, then the plugin's `sidebar.footer` slot is mounted
+// through OpenTUI's headless `testRender`. Real I/O (scratch /tmp git repo +
+// worktree, spawned shim), so opt-in suite e2e and never a real project
+// (`global.constraint.no-real-project-test`).
+async function sidebar_footer_context_bar_bands_and_unknown(): Promise<void> {
+  const previousBinary = process.env.APG_BINARY
+  const fixture = await sidebarSummaryFixture(
+    "project\tstage_number\tstage_name\ndemo\t6\tImplementation\n",
+  )
+  // Host theme tokens exact-match the four targets the footer's closest-colour
+  // lookup scans for (green, amber, red, neutral), so each rendered band's fg
+  // is the host theme token itself — never a fixed hex literal.
+  const theme = {
+    text: "#ffffff",
+    green: "#00c800",
+    amber: "#ffbf00",
+    red: "#dc2828",
+    neutral: "#808080",
+  }
+  const policy = parseContextPolicy(
+    { lowerAtPercent: 20, pauseAtPercent: 30, hardAtPercent: 50, hardMarginPercent: 5 },
+    () => {},
+  )
+  type SidebarClaim = {
+    readonly append?: string
+    readonly render?: (args: { sessionID: string }) => never
+  }
+  try {
+    process.env.APG_BINARY = fixture.shim
+    const model = await buildSidebarModel({ sessionID: "s1", directory: fixture.worktree })
+    expect(model.error).toBe("")
+    expect(model.updatedAt).toBeGreaterThan(0)
+
+    const claims: SidebarClaim[] = []
+    const view = { view: model }
+    const cleanup = await tuiStatus.setup({
+      theme,
+      storage: {
+        memory: (_key: string, _options: { initial: unknown }) => [
+          view,
+          async (fn: (draft: typeof view) => void) => fn(view),
+        ],
+      },
+      data: { session: { get: () => undefined }, on: () => () => {} },
+      ui: {
+        slot: (claim: SidebarClaim) => {
+          claims.push(claim)
+          return () => {}
+        },
+      },
+    } as never)
+    try {
+      const footer = claims.find((claim) => claim.append === "sidebar.footer")
+      expect(footer?.render).toBeDefined()
+      const render = footer!.render as (args: { sessionID: string }) => never
+      const mountFooter = async () => {
+        const screen = await testRender(reactiveSlotNode(render), { width: 64, height: 24 })
+        await screen.renderOnce()
+        await screen.flush()
+        return screen
+      }
+      const bandColors = {
+        green: RGBA.fromHex(theme.green),
+        amber: RGBA.fromHex(theme.amber),
+        red: RGBA.fromHex(theme.red),
+        neutral: RGBA.fromHex(theme.neutral),
+      }
+      const setFill = (percent: number | null) => {
+        view.view = {
+          ...model,
+          contextPolicy: policy,
+          contextFill: percent === null ? { ...UNKNOWN_FILL } : { used: percent, limit: 100, percent },
+        }
+      }
+      const renderBand = async (
+        percent: number,
+        expectedText: string,
+        expectedBand: RGBA,
+        full = false,
+      ) => {
+        setFill(percent)
+        const screen = await mountFooter()
+        try {
+          const frame = screen.captureCharFrame()
+          expect(frame.split("\n")[0].trimEnd()).toBe(expectedText)
+          // The raw window percent label, never the scaled bar fraction.
+          expect(frame).not.toContain("100%")
+          const spans = screen.captureSpans().lines[0].spans
+          const fill = spans.find((span) => span.text.includes("█"))
+          const label = spans.find((span) => span.text.includes("%"))
+          expect(fill).toBeDefined()
+          expect(label).toBeDefined()
+          expect(fill!.fg.toInts()).toEqual(expectedBand.toInts())
+          expect(label!.fg.toInts()).toEqual(expectedBand.toInts())
+          const empty = spans.find((span) => span.text.includes("░"))
+          if (full) {
+            // A fill at the hard stop fills the bar to full width: no empty cells.
+            expect(empty).toBeUndefined()
+          } else {
+            expect(empty).toBeDefined()
+            expect(empty!.fg.toInts()).toEqual(bandColors.neutral.toInts())
+          }
+        } finally {
+          await screen.dispose()
+        }
+      }
+
+      // Green below `lowerAtPercent` (10% of a 50% hard stop): 2 of 10 cells.
+      await renderBand(10, "██░░░░░░░░ 10%", bandColors.green)
+      // Amber at the `lowerAtPercent` boundary (20%) and below the red start (44%).
+      await renderBand(20, "████░░░░░░ 20%", bandColors.amber)
+      await renderBand(44, "█████████░ 44%", bandColors.amber)
+      // Red at `hardAtPercent` minus `hardMarginPercent` (45%) and full width at
+      // the hard stop (50%), whose label is the raw window 50%, not 100%.
+      await renderBand(45, "█████████░ 45%", bandColors.red)
+      await renderBand(50, "██████████ 50%", bandColors.red, true)
+
+      // Unknown reading: an empty neutral bar, with no percent anywhere in the frame.
+      setFill(null)
+      const unknownScreen = await mountFooter()
+      try {
+        const frame = unknownScreen.captureCharFrame()
+        expect(frame.split("\n")[0].trimEnd()).toBe("░░░░░░░░░░")
+        expect(frame).not.toContain("%")
+        const spans = unknownScreen
+          .captureSpans()
+          .lines[0].spans.filter((span) => span.text.trim() !== "")
+        expect(spans.length).toBeGreaterThan(0)
+        for (const span of spans) expect(span.fg.toInts()).toEqual(bandColors.neutral.toInts())
+      } finally {
+        await unknownScreen.dispose()
+      }
+    } finally {
+      if (typeof cleanup === "function") await cleanup()
+    }
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(fixture.repo), { recursive: true, force: true })
+    fs.rmSync(fixture.shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: the sidebar footer context bar renders the green, amber and red policy bands at their thresholds and an empty neutral bar on an unknown reading",
+  sidebar_footer_context_bar_bands_and_unknown,
+  30000,
+)
+
+// The sidebar model reads the project worktree's own `apg/config.json`
+// `context` section into `contextPolicy` and measures `contextFill` from the
+// newest assistant step's token buckets against the model's `limit.context`;
+// with no messages/model (or no token usage) the fill is the all-null unknown
+// reading, never a fabricated zero. Real I/O (scratch /tmp git repo + worktree,
+// spawned shim + config read), so opt-in suite e2e and never a real project
+// (`global.constraint.no-real-project-test`).
+const SIDEBAR_CONTEXT_POLICY = {
+  lowerAtPercent: 15,
+  pauseAtPercent: 25,
+  hardAtPercent: 45,
+  hardMarginPercent: 5,
+  floorTokens: 1500,
+  basis: "limit.context",
+  agents: ["demo-agent"],
+  handover: { maxChars: 3200 },
+}
+
+async function sidebar_context_policy_and_fill_from_worktree_config(): Promise<void> {
+  const previousBinary = process.env.APG_BINARY
+  const fixture = await sidebarSummaryFixture(
+    "project\tstage_number\tstage_name\ndemo\t6\tImplementation\n",
+  )
+  try {
+    process.env.APG_BINARY = fixture.shim
+    fs.mkdirSync(path.join(fixture.worktree, "apg"), { recursive: true })
+    fs.writeFileSync(
+      path.join(fixture.worktree, "apg", "config.json"),
+      JSON.stringify({ version: "0.0.0", context: SIDEBAR_CONTEXT_POLICY }),
+    )
+
+    const messages = [
+      { id: "u1", type: "user" },
+      {
+        id: "a1",
+        type: "assistant",
+        tokens: { input: 1200, output: 300, reasoning: 100, cache: { read: 200, write: 200 } },
+      },
+    ]
+    const sessionModel = { id: "m1", providerID: "p1", limit: { context: 4000 } }
+    const measured = await buildSidebarModel({
+      sessionID: "s1",
+      directory: fixture.worktree,
+      messages,
+      model: sessionModel,
+    })
+    expect(measured.error).toBe("")
+    expect(measured.contextPolicy).toEqual(parseContextPolicy(SIDEBAR_CONTEXT_POLICY, () => {}))
+    expect(measured.contextPolicy.inert).toBe(false)
+    // 1200+300+100+200+200 = 2000 tokens of a 4000-token window: 50%.
+    expect(measured.contextFill).toEqual({ used: 2000, limit: 4000, percent: 50 })
+    expect(measured.contextFill).toEqual(measureFill(messages, sessionModel))
+
+    // No messages/model: the all-null unknown reading.
+    const unknown = await buildSidebarModel({ sessionID: "s1", directory: fixture.worktree })
+    expect(unknown.contextFill).toEqual({ ...UNKNOWN_FILL })
+    expect(unknown.contextFill).toEqual({ used: null, limit: null, percent: null })
+
+    // An assistant step with no token usage is still unknown.
+    const noTokens = await buildSidebarModel({
+      sessionID: "s1",
+      directory: fixture.worktree,
+      messages: [{ id: "a2", type: "assistant" }],
+      model: sessionModel,
+    })
+    expect(noTokens.contextFill).toEqual({ used: null, limit: null, percent: null })
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(fixture.repo), { recursive: true, force: true })
+    fs.rmSync(fixture.shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: buildSidebarModel reads the worktree context policy and measures fill from the newest assistant tokens, with the all-null unknown reading when absent",
+  sidebar_context_policy_and_fill_from_worktree_config,
+  30000,
+)
+
+// The sidebar's item details dialog: selecting a row opens the host dialog
+// showing the item's id, kind, state, blocked state and full reason, the
+// decoded body (`\\`, `\n`, `\t` decoded one pass — a literal `\n` stays
+// literal) and its row's percent, stage, phase/task and feedback summary;
+// closing returns to the sidebar. The model comes from `buildSidebarModel` on
+// the shim fixture, the plugin's `sidebar.content` slot is mounted through
+// OpenTUI's headless `testRender`, the rows are clicked, and a mock
+// `ui.dialog` captures `show`/`clear` and renders the dialog content the way
+// the host would. Real I/O (scratch /tmp git repo + worktree, spawned shim),
+// so opt-in suite e2e and never a real project
+// (`global.constraint.no-real-project-test`).
+const SIDEBAR_DIALOG_BACKLOG_ROWS = [
+  "id\tkind\tstate\tblocked\treason\tbody\tdepends-on",
+  // The doing project row's body cell carries the CLI's `\\`, `\n` and `\t`
+  // escapes plus a literal backslash-n (escaped as `\\n`).
+  "demo\tfeature\tdoing\tactive\t\talpha\\\\beta\\ngamma\\tdelta\\nkeep \\\\n literal\t",
+  // A blocked now row: the full `blocked by <ids>` label and long reason that
+  // the sidebar shows only as its `⛔` marker.
+  "now-blocked\tfeature\tnow\tblocked by dep-one, dep-two\twaiting on the review board and design sign-off\tshort body\t",
+]
+
+async function sidebar_row_opens_details_dialog_and_closing_returns(): Promise<void> {
+  const previousBinary = process.env.APG_BINARY
+  const fixture = await sidebarSummaryFixture(
+    "project\tstage_number\tstage_name\ndemo\t6\tImplementation\n",
+    SIDEBAR_DIALOG_BACKLOG_ROWS,
+  )
+  const theme = { text: "#ffffff", accent: "#e08a00", info: "#00aaff" }
+  try {
+    process.env.APG_BINARY = fixture.shim
+    const model = await buildSidebarModel({ sessionID: "s1", directory: fixture.worktree })
+    expect(model.error).toBe("")
+    // The body is decoded once: `\\` → `\`, `\n` → newline, `\t` → tab, and a
+    // literal `\n` (escaped `\\n`) stays backslash-n.
+    const demoRow = model.sections.now.rows.find((row) => row.id === "demo")
+    expect(demoRow?.body).toBe("alpha\\beta\ngamma\tdelta\nkeep \\n literal")
+
+    type SidebarClaim = {
+      readonly append?: string
+      readonly render?: (args: { sessionID: string }) => never
+    }
+    interface HostDialog {
+      render: () => never
+      onClose?: () => void
+    }
+    const claims: SidebarClaim[] = []
+    const dialogs: HostDialog[] = []
+    let active: HostDialog | undefined
+    let clears = 0
+    const view = { view: model }
+    const cleanup = await tuiStatus.setup({
+      theme,
+      storage: {
+        memory: (_key: string, _options: { initial: unknown }) => [
+          view,
+          async (fn: (draft: typeof view) => void) => fn(view),
+        ],
+      },
+      data: { session: { get: () => undefined }, on: () => () => {} },
+      ui: {
+        dialog: {
+          show: (render: () => never, onClose?: () => void) => {
+            active = { render, onClose }
+            dialogs.push(active)
+          },
+          clear: () => {
+            clears += 1
+            active = undefined
+          },
+        },
+        slot: (claim: SidebarClaim) => {
+          claims.push(claim)
+          return () => {}
+        },
+      },
+    } as never)
+    try {
+      const content = claims.find((claim) => claim.append === "sidebar.content")
+      expect(content?.render).toBeDefined()
+      const render = content!.render as (args: { sessionID: string }) => never
+      const screen = await testRender(reactiveSlotNode(render), { width: 64, height: 24 })
+      const sidebarLines = async () => {
+        await screen.renderOnce()
+        await screen.flush()
+        return screen.captureCharFrame()
+          .split("\n")
+          .map((line) => line.trimEnd())
+      }
+      const mountDialog = async (entry: HostDialog) => {
+        const dialogScreen = await testRender(reactiveSlotNode(entry.render), {
+          width: 64,
+          height: 24,
+        })
+        const lines = async () => {
+          await dialogScreen.renderOnce()
+          await dialogScreen.flush()
+          return dialogScreen.captureCharFrame()
+            .split("\n")
+            .map((line) => line.trimEnd())
+        }
+        return { dialogScreen, lines }
+      }
+      try {
+        // Done (0) above the Now rows; Now is collapsed until selected.
+        expect((await sidebarLines()).slice(0, 4)).toEqual(["Done (0)", "Now", "Next (0)", "Later (0)"])
+        const nowY = (await sidebarLines()).indexOf("Now")
+        expect(nowY).toBeGreaterThanOrEqual(0)
+        await screen.mockMouse.click(1, nowY)
+        const expanded = await sidebarLines()
+        expect(expanded.slice(0, 9)).toEqual([
+          "Done (0)",
+          "Now",
+          "demo (67%)",
+          "- stage 6/6 - Implementation",
+          "- phase 2/2",
+          "- task 1/1",
+          "- feedback - O:2 / A:1 / R:3",
+          "now-blocked ~ ⛔",
+          "Next (0)",
+        ])
+
+        // Selecting the doing row opens the details dialog with every field,
+        // its percent and summary sub-lines, and the decoded body.
+        const rowY = expanded.indexOf("demo (67%)")
+        expect(rowY).toBeGreaterThanOrEqual(0)
+        await screen.mockMouse.click(1, rowY)
+        expect(dialogs).toHaveLength(1)
+        expect(active).toBe(dialogs[0])
+        const first = await mountDialog(dialogs[0])
+        try {
+          const firstRaw = await first.lines()
+          const firstLines = firstRaw.filter((line) => line !== "")
+          expect(firstLines.slice(0, 11)).toEqual([
+            "id: demo",
+            "kind: feature",
+            "state: doing",
+            "blocked: active",
+            "reason:",
+            "percent: 67%",
+            "- stage 6/6 - Implementation",
+            "- phase 2/2",
+            "- task 1/1",
+            "- feedback - O:2 / A:1 / R:3",
+            "alpha\\beta",
+          ])
+          // The decoded tab stays a tab (rendered as whitespace, never as the
+          // literal `\t` escape), and the literal backslash-n stays literal.
+          expect(firstLines[11]).toMatch(/^gamma\s+delta$/)
+          expect(firstLines[11]).not.toContain("\\t")
+          expect(firstLines[12]).toBe("keep \\n literal")
+          expect(firstLines[13]).toBe("Close")
+
+          // The Close control clears the selection and closes the host dialog;
+          // the dialog content empties and the sidebar is back in front.
+          const closeY = firstRaw.indexOf("Close")
+          expect(closeY).toBeGreaterThanOrEqual(0)
+          await first.dialogScreen.mockMouse.click(1, closeY)
+          expect(clears).toBe(1)
+          expect(active).toBeUndefined()
+          expect((await first.lines()).join("").trim()).toBe("")
+          expect(await sidebarLines()).toContain("demo (67%)")
+        } finally {
+          await first.dialogScreen.dispose()
+        }
+
+        // Selecting the blocked row opens its dialog with the full blocked
+        // reason (the sidebar row carried only the `⛔` marker) and no plan
+        // summary (`~`); the host's own close clears the selection the same
+        // way.
+        const blockedY = expanded.indexOf("now-blocked ~ ⛔")
+        expect(blockedY).toBeGreaterThanOrEqual(0)
+        await screen.mockMouse.click(1, blockedY)
+        expect(dialogs).toHaveLength(2)
+        const second = await mountDialog(dialogs[1])
+        try {
+          const secondLines = (await second.lines()).filter((line) => line !== "")
+          expect(secondLines).toEqual([
+            "id: now-blocked",
+            "kind: feature",
+            "state: now",
+            "blocked: blocked by dep-one, dep-two",
+            "reason: waiting on the review board and design sign-off",
+            "percent: ~",
+            "short body",
+            "Close",
+          ])
+          active = undefined
+          dialogs[1].onClose?.()
+          expect(clears).toBe(1)
+          expect((await second.lines()).join("").trim()).toBe("")
+          expect(await sidebarLines()).toContain("demo (67%)")
+        } finally {
+          await second.dialogScreen.dispose()
+        }
+      } finally {
+        await screen.dispose()
+      }
+    } finally {
+      if (typeof cleanup === "function") await cleanup()
+    }
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(fixture.repo), { recursive: true, force: true })
+    fs.rmSync(fixture.shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: selecting a sidebar row opens the item details dialog and closing returns to the sidebar",
+  sidebar_row_opens_details_dialog_and_closing_returns,
+  30000,
+)
+
+async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 10000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+// The sidebar's open section, Done expansion and selected item live in the
+// `apg.status` plugin's session storage memory, keyed per session. After
+// opening Now, expanding Done and selecting the doing row on session `s1`, a
+// session event inside the two-second refresh throttle rebuilds nothing and
+// loses nothing; switching to an unseen session `s2` renders the defaults and
+// records `s2`'s own state; switching back restores `s1`'s state (including the
+// selected item the dialog content renders); and a refresh past the throttle
+// leaves it intact. One mock storage store is shared across the plugin setup's
+// renders so the persisted map is what restores state. Real I/O (scratch /tmp
+// git repo + worktree, spawned shim), so opt-in suite e2e and never a real
+// project (`global.constraint.no-real-project-test`).
+async function sidebar_ui_state_persists_in_session_storage_memory(): Promise<void> {
+  const previousBinary = process.env.APG_BINARY
+  const fixture = await sidebarSummaryFixture(
+    "project\tstage_number\tstage_name\ndemo\t6\tImplementation\n",
+    SIDEBAR_RENDER_BACKLOG_ROWS,
+  )
+  const theme = { text: "#ffffff", accent: "#e08a00", info: "#00aaff" }
+  try {
+    process.env.APG_BINARY = fixture.shim
+    const model = await buildSidebarModel({ sessionID: "s1", directory: fixture.worktree })
+    expect(model.error).toBe("")
+    const backlogCalls = () =>
+      fs
+        .readFileSync(fixture.log, "utf8")
+        .split("\n")
+        .filter((line) => line === "backlog list").length
+    // A refresh runs `buildSidebarModel` asynchronously and writes the view
+    // back after the shim returns; wait for the backlog read plus the write.
+    const settledBacklogCalls = async (previous: number) => {
+      await waitUntil(() => backlogCalls() > previous, "a sidebar model refresh")
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+
+    type SidebarClaim = {
+      readonly append?: string
+      readonly render?: (args: { sessionID: string }) => never
+    }
+    interface HostDialog {
+      render: () => never
+      onClose?: () => void
+    }
+    type SidebarUiState = {
+      openSection: "now" | "next" | "later"
+      doneOpen: boolean
+      selectedId?: string
+    }
+    const store: {
+      view: typeof model
+      sessions: Record<string, SidebarUiState>
+    } = { view: model, sessions: {} }
+    const claims: SidebarClaim[] = []
+    const dialogs: HostDialog[] = []
+    const listeners = new Map<string, () => void>()
+    let active: HostDialog | undefined
+    const cleanup = await tuiStatus.setup({
+      theme,
+      storage: {
+        memory: (_key: string, _options: { initial: unknown }) => [
+          store,
+          async (fn: (draft: typeof store) => void) => fn(store),
+        ],
+      },
+      data: {
+        session: {
+          get: (id: string) =>
+            id === "s1" || id === "s2"
+              ? { location: { directory: fixture.worktree } }
+              : undefined,
+          message: { list: () => [] },
+        },
+        location: { model: { list: () => [] } },
+        on: (type: string, cb: () => void) => {
+          listeners.set(type, cb)
+          return () => {}
+        },
+      },
+      ui: {
+        dialog: {
+          show: (render: () => never, onClose?: () => void) => {
+            active = { render, onClose }
+            dialogs.push(active)
+          },
+          clear: () => {
+            active = undefined
+          },
+        },
+        slot: (claim: SidebarClaim) => {
+          claims.push(claim)
+          return () => {}
+        },
+      },
+    } as never)
+    let s1: Awaited<ReturnType<typeof testRender>> | undefined
+    let s2: Awaited<ReturnType<typeof testRender>> | undefined
+    let restored: Awaited<ReturnType<typeof testRender>> | undefined
+    let dialogScreen: Awaited<ReturnType<typeof testRender>> | undefined
+    try {
+      const content = claims.find((claim) => claim.append === "sidebar.content")
+      expect(content?.render).toBeDefined()
+      const render = content!.render as (args: { sessionID: string }) => never
+      const linesOf = async (screen: Awaited<ReturnType<typeof testRender>>) => {
+        await screen.renderOnce()
+        await screen.flush()
+        return screen.captureCharFrame()
+          .split("\n")
+          .map((line) => line.trimEnd())
+      }
+      const mount = async (sessionID: string) => {
+        const screen = await testRender(reactiveSlotNode(render, sessionID), {
+          width: 64,
+          height: 24,
+        })
+        await linesOf(screen)
+        return screen
+      }
+      const clickLine = async (
+        screen: Awaited<ReturnType<typeof testRender>>,
+        text: string,
+      ) => {
+        const y = (await linesOf(screen)).indexOf(text)
+        expect(y).toBeGreaterThanOrEqual(0)
+        await screen.mockMouse.click(1, y)
+      }
+      const s1SelectedFrame = [
+        "Done (2)",
+        "done-old",
+        "done-latest",
+        "Now",
+        "demo (67%)",
+        "- stage 6/6 - Implementation",
+        "- phase 2/2",
+        "- task 1/1",
+        "- feedback - O:2 / A:1 / R:3",
+        "now-top ~ (1) ⛔",
+        "Next (2)",
+        "Later (1)",
+      ]
+      const s2DefaultFrame = [
+        "Done (2)",
+        "done-latest",
+        "Now",
+        "Next (2)",
+        "next-parent (1)",
+        "next-plain",
+        "Later (1)",
+      ]
+
+      // Session s1 starts on the defaults: Next open, Done collapsed, nothing selected.
+      let calls = backlogCalls()
+      s1 = await mount("s1")
+      expect((await linesOf(s1)).slice(0, 7)).toEqual(s2DefaultFrame)
+      await settledBacklogCalls(calls)
+
+      // Expand Done, open Now, then select the doing row: its dialog opens.
+      await clickLine(s1, "Done (2)")
+      await clickLine(s1, "Now")
+      expect((await linesOf(s1)).slice(0, 12)).toEqual(s1SelectedFrame)
+      await clickLine(s1, "demo (67%)")
+      expect(dialogs).toHaveLength(1)
+      expect(active).toBe(dialogs[0])
+      dialogScreen = await testRender(reactiveSlotNode(dialogs[0].render), {
+        width: 64,
+        height: 24,
+      })
+      expect(
+        (await linesOf(dialogScreen))
+          .filter((line) => line !== "")
+          .slice(0, 3),
+      ).toEqual(["id: demo", "kind: feature", "state: doing"])
+      // The open section, Done expansion and selected id are persisted per session.
+      expect(store.sessions["s1"]).toEqual({
+        openSection: "now",
+        doneOpen: true,
+        selectedId: "demo",
+      })
+
+      // A session event inside the two-second refresh throttle starts no
+      // rebuild and leaves the persisted state and rendered sidebar untouched.
+      calls = backlogCalls()
+      listeners.get("session.tool.called")?.()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(backlogCalls()).toBe(calls)
+      expect(store.sessions["s1"]).toEqual({
+        openSection: "now",
+        doneOpen: true,
+        selectedId: "demo",
+      })
+      expect((await linesOf(s1)).slice(0, 12)).toEqual(s1SelectedFrame)
+      expect(
+        (await linesOf(dialogScreen))
+          .filter((line) => line !== "")
+          .slice(0, 1),
+      ).toEqual(["id: demo"])
+
+      // Switch to the unseen session s2 (disposing s1's screen first so only one
+      // session renders at a time): it gets the defaults, and the selection does
+      // not carry over.
+      await s1.dispose()
+      s1 = undefined
+      calls = backlogCalls()
+      s2 = await mount("s2")
+      expect((await linesOf(s2)).slice(0, 7)).toEqual(s2DefaultFrame)
+      await settledBacklogCalls(calls)
+      expect(store.sessions["s2"]).toBeUndefined()
+      expect((await linesOf(dialogScreen)).join("").trim()).toBe("")
+
+      // Give s2 its own distinct state: Later open, Done still collapsed.
+      await clickLine(s2, "Later (1)")
+      expect((await linesOf(s2)).slice(0, 6)).toEqual([
+        "Done (2)",
+        "done-latest",
+        "Now",
+        "Next (2)",
+        "Later (1)",
+        "later-one",
+      ])
+      expect(store.sessions["s2"]).toEqual({
+        openSection: "later",
+        doneOpen: false,
+        selectedId: undefined,
+      })
+      expect(store.sessions["s1"]).toEqual({
+        openSection: "now",
+        doneOpen: true,
+        selectedId: "demo",
+      })
+      await s2.dispose()
+      s2 = undefined
+
+      // Switch back to s1: the stored open section, Done expansion and selected
+      // item are restored, including into the dialog content's signal.
+      calls = backlogCalls()
+      const previousUpdatedAt = store.view.updatedAt
+      restored = await mount("s1")
+      expect((await linesOf(restored)).slice(0, 12)).toEqual(s1SelectedFrame)
+      await waitUntil(
+        () => backlogCalls() > calls && store.view.updatedAt !== previousUpdatedAt,
+        "the restored session's refresh to finish",
+      )
+      expect(store.sessions["s1"]).toEqual({
+        openSection: "now",
+        doneOpen: true,
+        selectedId: "demo",
+      })
+      expect(store.sessions["s2"]).toEqual({
+        openSection: "later",
+        doneOpen: false,
+        selectedId: undefined,
+      })
+      expect(
+        (await linesOf(dialogScreen))
+          .filter((line) => line !== "")
+          .slice(0, 1),
+      ).toEqual(["id: demo"])
+
+      // Wait out the two-second throttle, then let a session event rebuild the
+      // view: the open section, Done expansion and selection still survive.
+      await new Promise((resolve) => setTimeout(resolve, 2100))
+      const beforePostThrottleBuild = store.view.updatedAt
+      calls = backlogCalls()
+      listeners.get("session.idle")?.()
+      await waitUntil(
+        () => backlogCalls() > calls && store.view.updatedAt !== beforePostThrottleBuild,
+        "the post-throttle refresh to finish",
+      )
+      expect(store.sessions["s1"]).toEqual({
+        openSection: "now",
+        doneOpen: true,
+        selectedId: "demo",
+      })
+      expect((await linesOf(restored)).slice(0, 12)).toEqual(s1SelectedFrame)
+      expect(
+        (await linesOf(dialogScreen))
+          .filter((line) => line !== "")
+          .slice(0, 1),
+      ).toEqual(["id: demo"])
+    } finally {
+      if (dialogScreen) await dialogScreen.dispose()
+      if (restored) await restored.dispose()
+      if (s2) await s2.dispose()
+      if (s1) await s1.dispose()
+      if (typeof cleanup === "function") await cleanup()
+    }
+  } finally {
+    if (previousBinary === undefined) delete process.env.APG_BINARY
+    else process.env.APG_BINARY = previousBinary
+    fs.rmSync(path.dirname(fixture.repo), { recursive: true, force: true })
+    fs.rmSync(fixture.shimDir, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!enabled)(
+  "e2e: the sidebar open section, Done expansion and selected item persist in session storage memory across the refresh throttle and a session switch",
+  sidebar_ui_state_persists_in_session_storage_memory,
+  30000,
 )
 
 // `apg_backlog_complete` is a MAIN-checkout queue write: it resolves the
@@ -2498,10 +3835,11 @@ async function backlog_suite_tool_returns_compact_done_rows_unchanged(): Promise
     const cliList = ok(run(["backlog", "list"]), "backlog list").trim()
     const cliBoard = ok(run(["backlog", "board"]), "backlog board").trim()
     const listLines = cliList.split("\n")
-    expect(listLines[0]).toBe("id\tkind\tstate\tblocked\treason\tbody")
-    // Compact `done` list rows: completion reason in `reason`, empty body.
-    // `trim()` drops the trailing tab of the final (done) row, so only the
-    // first five cells are checked and a missing sixth cell counts as empty.
+    expect(listLines[0]).toBe("id\tkind\tstate\tblocked\treason\tbody\tdepends-on")
+    // Compact `done` list rows: completion reason in `reason`, empty body and
+    // empty depends-on cell. `trim()` drops the trailing tabs of the final
+    // (done) row, so only the first five cells are checked and a missing
+    // trailing cell counts as empty.
     const droppedRow = listLines.find((line) => line.startsWith(`${droppedId}\t`))
     const mergedRow = listLines.find((line) => line.startsWith(`${mergedId}\t`))
     expect(droppedRow).toBeDefined()
@@ -2510,7 +3848,9 @@ async function backlog_suite_tool_returns_compact_done_rows_unchanged(): Promise
     expect(mergedRow!.split("\t").slice(0, 5)).toEqual([mergedId, "feature", "done", "", "merged"])
     expect(droppedRow!.split("\t")[5] ?? "").toBe("")
     expect(mergedRow!.split("\t")[5] ?? "").toBe("")
-    expect(cliList).toContain(`${openId}\tfeature\tnext\t\t\tthe open item body`)
+    expect(droppedRow!.split("\t")[6] ?? "").toBe("")
+    expect(mergedRow!.split("\t")[6] ?? "").toBe("")
+    expect(cliList).toContain(`${openId}\tfeature\tnext\t\t\tthe open item body\t`)
     expect(cliList).not.toContain("the dropped item body")
     expect(cliList).not.toContain("the merged item body")
     expect(cliBoard).toContain(`  ${droppedId}\t[feature]\tdropped`)
@@ -2899,9 +4239,10 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
     expect(model.planned).toBe(0)
     expect(model.verify).toBe("ready")
 
-    // The sidebar's exact lines, rendered through the dependency's own headless
-    // OpenTUI renderer: the tally counts the complete phase, and its phase line
-    // carries the terminal `✓`.
+    // The sidebar's sections, rendered through the dependency's own headless
+    // OpenTUI renderer: Done/Now/Next/Later top to bottom with Next open by
+    // default, and expanding Now shows the project row's 100% derived from the
+    // complete phase's terminal task.
     const claims: PlanSurfaceClaim[] = []
     const view = { view: model }
     const cleanup = await tuiStatus.setup({
@@ -2925,16 +4266,28 @@ async function derived_completion_is_one_verdict_for_both_plan_surfaces(): Promi
       // `never` keeps the captured render assignable to `testRender`'s
       // `() => JSX.Element` without naming the JSX namespace from a `.ts` file.
       const render = content!.render as (args: { sessionID: string }) => never
-      const screen = await testRender(() => render({ sessionID: "s1" }), { width: 64, height: 24 })
+      const screen = await testRender(reactiveSlotNode(render), { width: 64, height: 24 })
       try {
         // The mount schedules the first frame; force it settled before reading
         // the presented character frame.
         await screen.renderOnce()
         await screen.flush()
-        const frame = screen.captureCharFrame()
-        expect(frame).toContain(`apg · ${project}`)
-        expect(frame).toContain("plan 1/1 phases complete · 1/1 tasks")
-        expect(frame).toContain("  phase 1 1/1 ✓")
+        const lines = screen
+          .captureCharFrame()
+          .split("\n")
+          .map((line) => line.trimEnd())
+        expect(lines.slice(0, 4)).toEqual(["Done (0)", "Now", "Next (0)", "Later (0)"])
+        // Expand Now: the project's doing row carries the 100% progress of the
+        // complete phase's one terminal (cancelled) task.
+        const nowY = lines.indexOf("Now")
+        await screen.mockMouse.click(1, nowY)
+        await screen.renderOnce()
+        await screen.flush()
+        const expanded = screen
+          .captureCharFrame()
+          .split("\n")
+          .map((line) => line.trimEnd())
+        expect(expanded).toContain(`${project} (100%)`)
       } finally {
         await screen.dispose()
       }

@@ -1798,15 +1798,15 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
-            Some("id\tkind\tstate\tblocked\treason\tbody"),
-            "list headers the six columns: {list}"
+            Some("id\tkind\tstate\tblocked\treason\tbody\tdepends-on"),
+            "list headers the seven columns: {list}"
         );
         let row = list
             .lines()
             .find(|line| line.starts_with("legacy\t"))
             .unwrap_or_else(|| panic!("list serves the legacy item: {list}"));
         let fields: Vec<&str> = row.split('\t').collect();
-        assert_eq!(fields.len(), 6, "list row has six fields: {row}");
+        assert_eq!(fields.len(), 7, "list row has seven fields: {row}");
         assert_eq!(fields[0], "legacy", "the id cell leads the row: {row}");
         assert_eq!(
             fields[1], "",
@@ -1815,7 +1815,11 @@ mod e2e {
         assert_eq!(fields[2], "next", "the state follows the kind cell: {row}");
         assert!(
             fields[5].contains("legacy body"),
-            "the escaped body is the last field: {row}"
+            "the escaped body is the body field: {row}"
+        );
+        assert_eq!(
+            fields[6], "",
+            "an item with no dependencies renders an empty depends-on cell: {row}"
         );
 
         let board = backlog_ok(&repo, &["board"]);
@@ -1923,8 +1927,8 @@ mod e2e {
 
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("first\tfeature\tnext\t\t\tFirst item"),
-            "list shows the six-column row (id, kind, state, blocked, reason, body — no rank): {list}"
+            list.contains("first\tfeature\tnext\t\t\tFirst item\t"),
+            "list shows the seven-column row (id, kind, state, blocked, reason, body, depends-on — no rank): {list}"
         );
         assert!(list.contains("First item"), "list shows the body: {list}");
 
@@ -1962,16 +1966,16 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
-            Some("id\tkind\tstate\tblocked\treason\tbody"),
-            "list headers the six rank-free columns: {list}"
+            Some("id\tkind\tstate\tblocked\treason\tbody\tdepends-on"),
+            "list headers the seven rank-free columns: {list}"
         );
         let row = list
             .lines()
             .find(|line| line.starts_with("pulled\t"))
             .unwrap_or_else(|| panic!("list serves the item: {list}"));
-        assert_eq!(row, "pulled\t\tnow\t\t\tpulled body", "list row: {row}");
+        assert_eq!(row, "pulled\t\tnow\t\t\tpulled body\t", "list row: {row}");
         let fields: Vec<&str> = row.split('\t').collect();
-        assert_eq!(fields.len(), 6, "list row has six fields: {row}");
+        assert_eq!(fields.len(), 7, "list row has seven fields: {row}");
         assert_eq!(
             fields[1], "",
             "a legacy item with no kind renders an empty kind cell: {row}"
@@ -1984,6 +1988,10 @@ mod e2e {
             (fields[3], fields[4]),
             ("", ""),
             "an unblocked item leaves the blocked and reason cells empty, never a rank: {row}"
+        );
+        assert_eq!(
+            fields[6], "",
+            "an item with no dependencies renders an empty depends-on cell: {row}"
         );
         assert!(
             !row.contains("1024"),
@@ -2041,8 +2049,8 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
-            Some("id\tkind\tstate\tblocked\treason\tbody"),
-            "list headers exactly the six tab-separated columns: {list}"
+            Some("id\tkind\tstate\tblocked\treason\tbody\tdepends-on"),
+            "list headers exactly the seven tab-separated columns: {list}"
         );
         // One row per item, its own kind in the second field — proven for both
         // items, so a render that dropped or fixed the kind cell fails twice.
@@ -2055,14 +2063,18 @@ mod e2e {
                 .find(|line| line.starts_with(&format!("{id}\t")))
                 .unwrap_or_else(|| panic!("list serves {id}: {list}"));
             let fields: Vec<&str> = row.split('\t').collect();
-            assert_eq!(fields.len(), 6, "list row has six fields: {row}");
+            assert_eq!(fields.len(), 7, "list row has seven fields: {row}");
             assert_eq!(fields[0], id, "the id cell leads the row: {row}");
             assert_eq!(
                 fields[1], kind,
                 "the second field is the item's own kind: {row}"
             );
             assert_eq!(fields[2], "next", "the state follows the kind: {row}");
-            assert_eq!(fields[5], body, "the body is the last field: {row}");
+            assert_eq!(fields[5], body, "the body is the body field: {row}");
+            assert_eq!(
+                fields[6], "",
+                "an item with no dependencies renders an empty depends-on cell: {row}"
+            );
         }
 
         // The board tags each item's own kind inside its bucket, again per item.
@@ -2426,6 +2438,28 @@ mod e2e {
         backlog_ok(&repo, &["update", "spread", "--body", "revised"]);
         assert_eq!(depends_on_lines("spread"), before);
 
+        // Every list row carries its own full depends-on list in the last cell,
+        // comma-space joined in the item's own order and empty when it has none.
+        let list = backlog_ok(&repo, &["list"]);
+        for (id, expected_depends_on) in [
+            ("a", ""),
+            ("b", ""),
+            ("c", ""),
+            ("spread", "c"),
+            ("comma", "a, b"),
+        ] {
+            let row = list
+                .lines()
+                .find(|line| line.starts_with(&format!("{id}\t")))
+                .unwrap_or_else(|| panic!("list serves {id}: {list}"));
+            let fields: Vec<&str> = row.split('\t').collect();
+            assert_eq!(fields.len(), 7, "list row for {id} has seven fields: {row}");
+            assert_eq!(
+                fields[6], expected_depends_on,
+                "the depends-on cell for {id} carries its full list: {row}"
+            );
+        }
+
         testutil::remove(&repo);
     }
 
@@ -2473,24 +2507,24 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
-            Some("id\tkind\tstate\tblocked\treason\tbody"),
-            "list headers the six columns: {list}"
+            Some("id\tkind\tstate\tblocked\treason\tbody\tdepends-on"),
+            "list headers the seven columns: {list}"
         );
         let blocked_row = list
             .lines()
             .find(|line| line.starts_with("blocked\t"))
             .unwrap_or_else(|| panic!("list serves the blocked item: {list}"));
         assert_eq!(
-            blocked_row, "blocked\tfeature\tnow\t\t\tblocked body",
-            "an unstarted item with an unfinished dependency leaves both middle cells empty: {blocked_row}"
+            blocked_row, "blocked\tfeature\tnow\t\t\tblocked body\tdep",
+            "an unstarted item with an unfinished dependency leaves both middle cells empty and carries its full depends-on list: {blocked_row}"
         );
         let free_row = list
             .lines()
             .find(|line| line.starts_with("free\t"))
             .unwrap_or_else(|| panic!("list serves the unblocked item: {list}"));
         assert_eq!(
-            free_row, "free\tfeature\tnow\t\t\tfree body",
-            "an unblocked row leaves both middle cells empty: {free_row}"
+            free_row, "free\tfeature\tnow\t\t\tfree body\t",
+            "an unblocked row leaves both middle cells empty and its depends-on cell empty: {free_row}"
         );
 
         let board = backlog_ok(&repo, &["board"]);
@@ -2529,8 +2563,8 @@ mod e2e {
             .find(|line| line.starts_with("blocked\t"))
             .unwrap_or_else(|| panic!("list serves the blocked item: {list}"));
         assert_eq!(
-            blocked_row, "blocked\tfeature\tnow\t\t\tblocked body",
-            "a completed dependency clears the list's cells: {blocked_row}"
+            blocked_row, "blocked\tfeature\tnow\t\t\tblocked body\tdep",
+            "a completed dependency clears the list's cells while the depends-on list stays full: {blocked_row}"
         );
         let board = backlog_ok(&repo, &["board"]);
         assert!(
@@ -3122,8 +3156,8 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next().unwrap(),
-            "id\tkind\tstate\tblocked\treason\tbody",
-            "list prints the six-column header"
+            "id\tkind\tstate\tblocked\treason\tbody\tdepends-on",
+            "list prints the seven-column header"
         );
         // A `done` item renders compactly: the completion reason `--dropped`
         // recorded sits in the `reason` cell with an empty body cell, while an
@@ -3133,15 +3167,15 @@ mod e2e {
             .find(|line| line.starts_with("dropped\t"))
             .unwrap_or_else(|| panic!("list serves the dropped item: {list}"));
         assert_eq!(
-            row, "dropped\tfeature\tdone\t\tdropped\t",
-            "the compact done row carries the completion reason and an empty body: {row}"
+            row, "dropped\tfeature\tdone\t\tdropped\t\t",
+            "the compact done row carries the completion reason, an empty body and an empty depends-on cell: {row}"
         );
         let full = backlog_ok(&repo, &["list", "--full"]);
         assert_eq!(
             full.lines()
                 .find(|line| line.starts_with("dropped\t"))
                 .unwrap_or_else(|| panic!("list --full serves the dropped item: {full}")),
-            "dropped\tfeature\tdone\t\t\tabandon",
+            "dropped\tfeature\tdone\t\t\tabandon\t",
             "--full restores the full row with the body in the body cell"
         );
         let board = backlog_ok(&repo, &["board"]);
@@ -3214,35 +3248,35 @@ mod e2e {
 
         let list = backlog_ok(&repo, &["list"]);
         let expected_list = concat!(
-            "id\tkind\tstate\tblocked\treason\tbody\n",
-            "open-next\tfeature\tnext\t\t\tnext body line one\\nnext body line two\n",
-            "blocked-next\tfeature\tnext\t\t\tblocked next body\n",
-            "done-merged\tfeature\tdone\t\tmerged\t\n",
-            "done-dropped\tfeature\tdone\t\tdropped\t\n",
-            "bare-done\tfeature\tdone\t\t\t\n",
-            "done-blocked\tfeature\tdone\tblocked\tmerged\t\n",
+            "id\tkind\tstate\tblocked\treason\tbody\tdepends-on\n",
+            "open-next\tfeature\tnext\t\t\tnext body line one\\nnext body line two\t\n",
+            "blocked-next\tfeature\tnext\t\t\tblocked next body\topen-next\n",
+            "done-merged\tfeature\tdone\t\tmerged\t\t\n",
+            "done-dropped\tfeature\tdone\t\tdropped\t\t\n",
+            "bare-done\tfeature\tdone\t\t\t\t\n",
+            "done-blocked\tfeature\tdone\tblocked\tmerged\t\topen-next\n",
         );
         assert_eq!(
             list, expected_list,
-            "list renders compact done rows (reason in `reason`, empty body) and leaves non-done rows unchanged: {list}"
+            "list renders compact done rows (reason in `reason`, empty body) and leaves non-done rows unchanged apart from the full depends-on cell: {list}"
         );
         assert_eq!(
             list.lines()
                 .find(|line| line.starts_with("bare-done\t"))
                 .unwrap_or_else(|| panic!("list serves the legacy done item: {list}")),
-            "bare-done\tfeature\tdone\t\t\t",
+            "bare-done\tfeature\tdone\t\t\t\t",
             "a legacy reason-less done row carries an empty completion reason"
         );
 
         let list_full = backlog_ok(&repo, &["list", "--full"]);
         let expected_list_full = concat!(
-            "id\tkind\tstate\tblocked\treason\tbody\n",
-            "open-next\tfeature\tnext\t\t\tnext body line one\\nnext body line two\n",
-            "blocked-next\tfeature\tnext\t\t\tblocked next body\n",
-            "done-merged\tfeature\tdone\t\t\tmerged body line one\\nsecond line\n",
-            "done-dropped\tfeature\tdone\t\t\tdropped body\n",
-            "bare-done\tfeature\tdone\t\t\tbare body\n",
-            "done-blocked\tfeature\tdone\tblocked\tblocked by open-next\tdone blocked body\n",
+            "id\tkind\tstate\tblocked\treason\tbody\tdepends-on\n",
+            "open-next\tfeature\tnext\t\t\tnext body line one\\nnext body line two\t\n",
+            "blocked-next\tfeature\tnext\t\t\tblocked next body\topen-next\n",
+            "done-merged\tfeature\tdone\t\t\tmerged body line one\\nsecond line\t\n",
+            "done-dropped\tfeature\tdone\t\t\tdropped body\t\n",
+            "bare-done\tfeature\tdone\t\t\tbare body\t\n",
+            "done-blocked\tfeature\tdone\tblocked\tblocked by open-next\tdone blocked body\topen-next\n",
         );
         assert_eq!(
             list_full, expected_list_full,
@@ -3402,10 +3436,10 @@ mod e2e {
             "list renders the same compact done rows in durable and local mode"
         );
         assert!(
-            list.contains("done-merged\tfeature\tdone\t\tmerged\t\n")
-                && list.contains("done-dropped\tfeature\tdone\t\tdropped\t\n")
-                && list.contains("bare-done\tfeature\tdone\t\t\t\n")
-                && list.contains("done-blocked\tfeature\tdone\tblocked\tmerged\t\n"),
+            list.contains("done-merged\tfeature\tdone\t\tmerged\t\t\n")
+                && list.contains("done-dropped\tfeature\tdone\t\tdropped\t\t\n")
+                && list.contains("bare-done\tfeature\tdone\t\t\t\t\n")
+                && list.contains("done-blocked\tfeature\tdone\tblocked\tmerged\t\topen-next\n"),
             "done rows are compact by default: {list}"
         );
 
@@ -3431,7 +3465,7 @@ mod e2e {
         );
         assert!(
             list_full
-                .contains("done-merged\tfeature\tdone\t\t\tmerged body line one\\nsecond line\n"),
+                .contains("done-merged\tfeature\tdone\t\t\tmerged body line one\\nsecond line\t\n"),
             "--full restores the full list row: {list_full}"
         );
 
@@ -3697,8 +3731,8 @@ mod e2e {
         // No rebuild verb: `list` rebuilds the stale index itself.
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("pulled\t\tnow\t\t\tafter a pull"),
-            "the pulled edit is served as a six-column row (id, kind, state, blocked, reason, body — no rank): {list}"
+            list.contains("pulled\t\tnow\t\t\tafter a pull\t"),
+            "the pulled edit is served as a seven-column row (id, kind, state, blocked, reason, body, depends-on — no rank): {list}"
         );
         assert!(list.contains("after a pull"), "{list}");
 
@@ -4070,7 +4104,7 @@ mod e2e {
                 panic!("the abandoned item is absent from the list: {abandoned_list}")
             });
         assert_eq!(
-            abandoned_row, "abandon\tfeature\tdone\t\tdropped\t",
+            abandoned_row, "abandon\tfeature\tdone\t\tdropped\t\t",
             "the abandonment reaches the very next list read: {abandoned_list}"
         );
         assert!(
@@ -4301,7 +4335,7 @@ mod e2e {
             // `apg backlog rebuild`/`sync` in between.
             let list = backlog_ok(&repo, &["list"]);
             assert!(
-                list.contains(&format!("ticket\tchore\t{dest}\t\t\tpatch the widget")),
+                list.contains(&format!("ticket\tchore\t{dest}\t\t\tpatch the widget\t")),
                 "the requeued item reaches the very next list read: {list}"
             );
             assert!(
@@ -4518,7 +4552,7 @@ mod e2e {
 
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("legacy-bucket\tfeature\tnext\t\t\tlegacy bucket body"),
+            list.contains("legacy-bucket\tfeature\tnext\t\t\tlegacy bucket body\t"),
             "list serves the legacy item with its state: {list}"
         );
 
@@ -4678,8 +4712,8 @@ mod e2e {
         // No `rebuild`/`sync` verb: the next read re-derives the stale index.
         let list = backlog_ok(&repo, &["list"]);
         assert!(
-            list.contains("pulled\t\tnow\t\t\tpulled body"),
-            "the pulled item is served as a six-column row (id, kind, state, blocked, reason, body — no rank): {list}"
+            list.contains("pulled\t\tnow\t\t\tpulled body\t"),
+            "the pulled item is served as a seven-column row (id, kind, state, blocked, reason, body, depends-on — no rank): {list}"
         );
         assert!(list.contains("pulled body"), "{list}");
         assert!(
@@ -5013,8 +5047,8 @@ mod e2e {
         let list = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
             list.lines().next(),
-            Some("id\tkind\tstate\tblocked\treason\tbody"),
-            "the list read serves the six-column header: {list}"
+            Some("id\tkind\tstate\tblocked\treason\tbody\tdepends-on"),
+            "the list read serves the seven-column header: {list}"
         );
         for item in &expected {
             assert!(
@@ -5480,14 +5514,14 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list.lines().next(),
-            Some("id\tkind\tstate\tblocked\treason\tbody"),
-            "list headers the six columns: {list}"
+            Some("id\tkind\tstate\tblocked\treason\tbody\tdepends-on"),
+            "list headers the seven columns: {list}"
         );
         for (index, row) in list.lines().skip(1).enumerate() {
             assert_eq!(
                 row.split('\t').count(),
-                6,
-                "list row {} has six columns: {row}",
+                7,
+                "list row {} has seven columns: {row}",
                 index + 1
             );
         }
@@ -5495,38 +5529,38 @@ mod e2e {
         // The `active` doing form, with its reason cell empty.
         assert_eq!(
             list_row(&list, "active-item"),
-            "active-item\tfeature\tdoing\tactive\t\tactive-item body",
+            "active-item\tfeature\tdoing\tactive\t\tactive-item body\t",
             "list renders a doing item as active: {list}"
         );
         // The dependency-blocked form names each unfinished dependency in the
         // item's own `depends_on` order.
         assert_eq!(
             list_row(&list, "dep-blocked"),
-            "dep-blocked\tfeature\tdoing\tblocked by dep-b, dep-a\t\tdep-blocked body",
-            "list names each unfinished dependency in order: {list}"
+            "dep-blocked\tfeature\tdoing\tblocked by dep-b, dep-a\t\tdep-blocked body\tdep-b, dep-a",
+            "list names each unfinished dependency in order and carries the full depends-on list: {list}"
         );
         // The explicit-reason form.
         assert_eq!(
             list_row(&list, "reason-blocked"),
-            "reason-blocked\tfeature\tdoing\tblocked (waiting on review)\t\treason-blocked body",
+            "reason-blocked\tfeature\tdoing\tblocked (waiting on review)\t\treason-blocked body\t",
             "list renders the explicit blocked reason: {list}"
         );
         // The deterministic label for a `doing.blocked` item with no blocked record.
         assert_eq!(
             list_row(&list, "bare-blocked"),
-            "bare-blocked\tfeature\tdoing\tblocked\t\tbare-blocked body",
+            "bare-blocked\tfeature\tdoing\tblocked\t\tbare-blocked body\t",
             "list renders the bare blocked label: {list}"
         );
         // An unstarted item with an unfinished dependency renders no blocked marker.
         assert_eq!(
             list_row(&list, "waiting"),
-            "waiting\tfeature\tnow\t\t\twaiting body",
-            "an unstarted blocked-by-dependency item renders empty blocked and reason cells: {list}"
+            "waiting\tfeature\tnow\t\t\twaiting body\tdep-a",
+            "an unstarted blocked-by-dependency item renders empty blocked and reason cells and carries its depends-on list: {list}"
         );
         // Every other non-done row without unfinished dependencies is unchanged.
         assert_eq!(
             list_row(&list, "free"),
-            "free\tfeature\tnext\t\t\tfree body",
+            "free\tfeature\tnext\t\t\tfree body\t",
             "an unstarted item without dependencies is unchanged: {list}"
         );
 
@@ -5591,8 +5625,8 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list_row(&list, "dep-blocked"),
-            "dep-blocked\tfeature\tdoing\tblocked by dep-a\t\tdep-blocked body",
-            "the completed dependency leaves the label: {list}"
+            "dep-blocked\tfeature\tdoing\tblocked by dep-a\t\tdep-blocked body\tdep-b, dep-a",
+            "the completed dependency leaves the label while the depends-on list stays full: {list}"
         );
         let board = backlog_ok(&repo, &["board"]);
         assert_eq!(
@@ -5606,13 +5640,13 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list_row(&list, "dep-blocked"),
-            "dep-blocked\tfeature\tdoing\tblocked (resolved, awaiting the slot)\t\tdep-blocked body",
-            "list renders the resolved form while the item stays blocked: {list}"
+            "dep-blocked\tfeature\tdoing\tblocked (resolved, awaiting the slot)\t\tdep-blocked body\tdep-b, dep-a",
+            "list renders the resolved form while the item stays blocked and keeps its full depends-on list: {list}"
         );
         assert_eq!(
             list_row(&list, "waiting"),
-            "waiting\tfeature\tnow\t\t\twaiting body",
-            "an unstarted item still renders no blocked marker once its dependency is done: {list}"
+            "waiting\tfeature\tnow\t\t\twaiting body\tdep-a",
+            "an unstarted item still renders no blocked marker once its dependency is done and keeps its depends-on list: {list}"
         );
         let board = backlog_ok(&repo, &["board"]);
         assert_eq!(
@@ -5815,8 +5849,8 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list_row(&list, "gamma"),
-            "gamma\tfeature\tnow\t\t\tgamma body",
-            "an unstarted item with an unfinished dependency renders empty blocked and reason cells: {list}"
+            "gamma\tfeature\tnow\t\t\tgamma body\tdep",
+            "an unstarted item with an unfinished dependency renders empty blocked and reason cells and carries its depends-on list: {list}"
         );
         let board = backlog_ok(&repo, &["board"]);
         let gamma_board = board_row(&board, "gamma");
@@ -5913,8 +5947,8 @@ mod e2e {
         let list = backlog_ok(&repo, &["list"]);
         assert_eq!(
             list_row(&list, "beta"),
-            "beta\tfeature\tnow\t\t\tbeta body",
-            "beta renders with empty blocked and reason cells: {list}"
+            "beta\tfeature\tnow\t\t\tbeta body\t",
+            "beta renders with empty blocked, reason and depends-on cells: {list}"
         );
         let board = backlog_ok(&repo, &["board"]);
         let beta_board = board_row(&board, "beta");

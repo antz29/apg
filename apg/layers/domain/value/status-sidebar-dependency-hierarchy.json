@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "status-sidebar-dependency-hierarchy",
+  "body": "The top-level and child classification of backlog items read from each item's full `depends-on` list, with a row's count naming only its direct children.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.status-sidebar-view",
+      "properties": {}
+    }
+  ]
+}

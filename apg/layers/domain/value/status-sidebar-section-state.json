@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "status-sidebar-section-state",
+  "body": "The sidebar's open section, Done expansion and selected item held in session storage memory across the refresh throttle and a session switch.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.status-sidebar-view",
+      "properties": {}
+    }
+  ]
+}

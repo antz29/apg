@@ -1,0 +1,48 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "status-sidebar-view",
+  "body": "The terminal sidebar's accordion view of the backlog queue: its `Done`, `Now`, `Next` and `Later` sections, top-level item rows, details dialog and footer context bar.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.status-sidebar-row",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.status-sidebar-section-state",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.status-sidebar-context-bar",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.status-sidebar-details-dialog",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.status-sidebar-dependency-hierarchy",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.opencode-status-sidebar",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    }
+  ]
+}

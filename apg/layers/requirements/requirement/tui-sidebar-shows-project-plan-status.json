@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "tui-sidebar-shows-project-plan-status",
-  "body": "The terminal status surface shows the current project's plan phase and task progress together with its verify and feedback health.",
+  "body": "The terminal status surface shows each project item's plan progress — rounded percent, stage, phase/task position and feedback tally — in its `Now` row and its details dialog.",
   "properties": {
     "feature": "backlog-sidebar"
   },

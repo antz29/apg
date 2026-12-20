@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "tui-sidebar-shows-backlog-buckets",
-  "body": "The opencode terminal sidebar renders all five backlog buckets, read from the main checkout's queue.",
+  "body": "The opencode terminal sidebar renders the main checkout's backlog queue as the `Done`, `Now`, `Next` and `Later` sections, with the doing item first in `Now`.",
   "properties": {
     "feature": "backlog-sidebar"
   },

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "status-sidebar-row",
+  "body": "One item row's content: its id, rounded plan percent or `~`, direct-child count, theme-orange doing highlight, stage, phase, task and feedback sub-lines, and blocked marker.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.status-sidebar-view",
+      "properties": {}
+    }
+  ]
+}

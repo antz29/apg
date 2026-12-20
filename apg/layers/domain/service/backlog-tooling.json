@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "backlog-tooling",
-  "body": "The capability that reads and edits the queue through the CLI verbs and main-root suite tools — block, unblock, archive, prune, list and board rendering of doing sub-states — and the lint checks over them.",
+  "body": "The capability that reads and edits the queue through the CLI verbs and main-root suite tools — block, unblock, archive, prune, list and board rendering of doing sub-states and full `depends-on` lists — and the lint checks over them.",
   "properties": {},
   "out": [
     {
@@ -169,6 +169,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.backlog-suite-archive-prune-tools",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.backlog-list-carries-full-depends-on",
+      "properties": {}
     }
   ],
   "in": [
@@ -190,6 +195,11 @@
     {
       "kind": "realises",
       "source": "solution.component.backlog-lint",
+      "properties": {}
+    },
+    {
+      "kind": "calls",
+      "source": "domain.service.opencode-tui-status-surface",
       "properties": {}
     }
   ]

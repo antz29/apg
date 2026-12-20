@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "apg-backlog-tool-description-unpinned",
+  "body": "The `apg_backlog` tool description names the seven `apg backlog list` columns, but no test asserts that description text, so a drift between it and the CLI header passes the suite. Upgrade by adding a description assertion when the description becomes contractually load-bearing.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "opencode-suite/tools/apg_backlog.ts",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

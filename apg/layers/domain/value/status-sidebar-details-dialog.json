@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "status-sidebar-details-dialog",
+  "body": "The details dialog an item selection opens: id, kind, state, blocked state and reason, the unescaped full body, and the row's plan summary.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.status-sidebar-view",
+      "properties": {}
+    }
+  ]
+}

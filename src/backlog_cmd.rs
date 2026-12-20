@@ -808,13 +808,15 @@ pub fn doing_substate_label(item: &BacklogItem, all: &[BacklogItem]) -> String {
 
 /// `apg backlog list` — serve the queue through the derived index (rebuilding
 /// it first when the item files moved on). One tab-separated row per item, in
-/// queue order, under the six-column header `id`, `kind`, `state`, `blocked`,
-/// `reason`, `body`: `kind` is the item's type stem (empty on a legacy item
-/// with no kind). A `doing` item renders its sub-state label in `blocked` and
-/// leaves `reason` empty. An unstarted (`later`/`next`/`now`) item renders no
-/// `blocked` marker, even with unfinished dependencies. A `done` item renders
-/// compactly by default: its completion reason (`merged`/`dropped`, empty for
-/// a reason-less legacy item) in `reason`, an empty body cell, and no
+/// queue order, under the seven-column header `id`, `kind`, `state`,
+/// `blocked`, `reason`, `body`, `depends-on`: `kind` is the item's type stem
+/// (empty on a legacy item with no kind), and `depends-on` is the item's full
+/// `depends_on` id list joined with `", "` (one cell, empty when it has none).
+/// A `doing` item renders its sub-state label in `blocked` and leaves `reason`
+/// empty. An unstarted (`later`/`next`/`now`) item renders no `blocked`
+/// marker, even with unfinished dependencies. A `done` item renders compactly
+/// by default: its completion reason (`merged`/`dropped`, empty for a
+/// reason-less legacy item) in `reason`, an empty body cell, and no
 /// `blocked by <ids>` text. `--full` renders the full item instead — the
 /// body's newlines escaped and `reason` reading `blocked by <ids>` naming each
 /// unfinished dependency in the item's own `depends_on` order.
@@ -823,7 +825,7 @@ fn backlog_list(args: &[String]) -> Result<()> {
     let queue = Queue::resolve()?;
     let index = open_fresh(&queue.index, &queue.dir)?;
     let items = index.list()?;
-    println!("id\tkind\tstate\tblocked\treason\tbody");
+    println!("id\tkind\tstate\tblocked\treason\tbody\tdepends-on");
     for item in &items {
         let (blocked, reason, body) = match item.state {
             BacklogState::Doing => (
@@ -854,13 +856,14 @@ fn backlog_list(args: &[String]) -> Result<()> {
             }
         };
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
             item.id,
             item.kind.as_deref().unwrap_or(""),
             item.state.as_str(),
             blocked,
             reason,
-            body
+            body,
+            item.depends_on.join(", ")
         );
     }
     Ok(())

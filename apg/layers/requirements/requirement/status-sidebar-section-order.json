@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "status-sidebar-section-order",
+  "body": "The status sidebar renders its sections top to bottom as `Done`, `Now`, `Next` and `Later`, with `Next` open by default and `Now`, `Next` and `Later` an exclusive accordion in which selecting a section expands it and collapses the others.",
+  "properties": {
+    "feature": "backlog-sidebar"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.backlog-operator",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-tui-status-surface",
+      "properties": {}
+    }
+  ]
+}
