@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "feedback-target-paths-doc-states-the-classes",
-  "body": "`feedback_target_paths`' doc says code and durable-node paths fold through `entry_for_path`, while the plan-family set is the classification and non-empty predicate, and the target's filing sha folds the plan definition through `stamp_sha`.",
+  "body": "`feedback_target_paths`' doc states code and durable-node paths fold through `entry_for_path`, the plan-family set only classifies and proves the target non-empty, and a plan-family target's filing sha folds its plan definition alone.",
   "properties": {
     "feature": "review-integrity"
   },

@@ -251,12 +251,12 @@ carries an **empty** edge set. Every task is workable by its assigned Agent: the
 decision point is plan end, never a phase task.
 ### Shared-file touches
 A phase's `review:plan-phase-<n>` stamp content sha folds the phase definition and every repository
-file its tasks touch through their operation edges; a plan-family feedback target's content sha is
-that phase's stamp sha. A later commit that changes a file a phase's tasks touch therefore moves
-that phase's sha, staling its stamp and any feedback resolved against it. When practical, concentrate
-tasks that touch the same file into one phase or adjacent phases rather than scattering small
-touches across many; when a phase's task set touches a file a non-adjacent phase also touches, note
-the cross-phase re-review cost.
+file its tasks touch through their operation edges; a later commit changing such a file moves that
+phase's sha and stales its stamp. A plan-family feedback target's sha instead folds its plan
+definition alone — a task target its task definition, a phase target the phase definition and its
+tasks, the whole plan every phase and task — never touched code files or the solution layer, so
+committing code never moves it. Concentrate tasks touching the same file into one phase or adjacent
+phases rather than scattering small touches across many; note the cross-phase re-review cost.
 ### Planning flow
 The navigator runs the ordered six write/review cycles, numbered 1..6 — 1 Requirements, 2 Domain,
 3 Solution, 4 Plan Skeleton, 5 Plan Phases, 6 Implementation — each number fixed from its write

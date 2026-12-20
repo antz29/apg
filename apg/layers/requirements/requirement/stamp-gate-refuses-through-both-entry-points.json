@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "stamp-gate-refuses-through-both-entry-points",
-  "body": "`apg plan verify` refuses on any missing or stale required name or open Feedback, and `apg project merge` inherits that refusal by running verify first, naming every failing name and open item.",
+  "body": "`apg plan verify` refuses on any missing or stale required name or unresolved Feedback item, and `apg project merge` inherits that refusal by running verify first, naming every failing name and blocking item.",
   "properties": {
     "feature": "stamp-gate"
   },

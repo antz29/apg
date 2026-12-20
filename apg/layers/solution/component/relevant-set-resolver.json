@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "relevant-set-resolver",
-  "body": "Stamp names and review-filable targets — code, durable node, plan-family or Agent — resolve file paths and node content (body, properties, owned edges), refusing planned code, Feedback, UnresolvedTarget; `stamp_sha` folds its plan definition.",
+  "body": "Stamp names and review-filable targets (code, durable node, plan-family, Agent) resolve paths and node content, refuse planned code, Feedback and UnresolvedTarget, and fold a plan-family feedback target's plan definition alone.",
   "properties": {},
   "out": [
     {

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "unresolved-feedback-blocks-verify",
-  "body": "The plan verify gate judges each feedback item by its derived status and the sha named by its latest resolve event, refusing an open or actioned item or one whose latest resolve event is behind the current content and naming that item.",
+  "body": "The plan verify gate judges each feedback item by its derived status, refusing an open or actioned item and naming it, while a resolved item passes the feedback arm whatever the target's current content sha.",
   "properties": {
     "feature": "review-integrity"
   },

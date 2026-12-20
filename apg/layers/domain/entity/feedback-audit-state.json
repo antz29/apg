@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "feedback-audit-state",
-  "body": "The folded state of one feedback item in the audit log: the item's identity, its derived status of open, actioned or resolved, and the trusted resolve sha named by its latest resolve event.",
+  "body": "The folded state of one feedback item in the audit log: the item's identity, its derived status of open, actioned or resolved, and the resolved sha its latest resolve event recorded as audit evidence.",
   "properties": {
     "kind": "entity"
   },

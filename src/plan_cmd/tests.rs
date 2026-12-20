@@ -2047,26 +2047,9 @@ mod unit {
         assert_eq!(blocked, vec!["foo/feedback-1"]);
     }
 
-    /// A folded `resolved` item whose trusted resolve sha trails the target's
-    /// recomputed sha blocks — the content moved after it was resolved — and
-    /// the blocker set names the item by FQN.
-    #[test]
-    fn feedback_gate_blocks_resolved_item_behind_the_target_sha_and_names_it() {
-        let item = "foo/feedback-1";
-        let blocked = feedback_gate(
-            &BTreeMap::from([(
-                item.to_string(),
-                ("resolved".to_string(), Some("sha-before".to_string())),
-            )]),
-            &BTreeMap::new(),
-            &BTreeMap::from([(item.to_string(), "sha-after".to_string())]),
-        );
-        assert_eq!(blocked, vec![item]);
-    }
-
-    /// A folded `resolved` item whose trusted sha matches the target's
-    /// recomputed sha passes; the folded log outranks a stale mirror status for
-    /// the same item.
+    /// The gate judges derived status only: a folded `resolved` item passes
+    /// whatever the target's content sha, and the folded log outranks a stale
+    /// mirror status for the same item.
     #[test]
     fn feedback_gate_passes_resolved_item_at_the_current_sha() {
         let item = "foo/feedback-1";
@@ -2079,6 +2062,23 @@ mod unit {
             // for the same item must not block.
             &BTreeMap::from([(item.to_string(), "open".to_string())]),
             &BTreeMap::from([(item.to_string(), "sha-now".to_string())]),
+        );
+        assert!(blocked.is_empty(), "unexpected blockers: {blocked:?}");
+    }
+
+    /// The gate judges derived status only: a folded `resolved` item whose
+    /// trusted resolve sha predates the target's moved recomputed sha still
+    /// passes, because the sha pair is audit evidence and not a gate input.
+    #[test]
+    fn feedback_gate_passes_resolved_item_behind_the_moved_target_sha() {
+        let item = "foo/feedback-1";
+        let blocked = feedback_gate(
+            &BTreeMap::from([(
+                item.to_string(),
+                ("resolved".to_string(), Some("sha-at-resolve".to_string())),
+            )]),
+            &BTreeMap::new(),
+            &BTreeMap::from([(item.to_string(), "sha-moved".to_string())]),
         );
         assert!(blocked.is_empty(), "unexpected blockers: {blocked:?}");
     }
@@ -2098,9 +2098,9 @@ mod unit {
         assert_eq!(blocked, vec!["foo/feedback-a", "foo/feedback-b"]);
     }
 
-    /// A mirror `resolved` item with no opened event has no trusted sha and is
-    /// never sha-blocked — a differing recomputed target sha must not block it,
-    /// because it predates the event log.
+    /// The gate judges derived status only: a mirror `resolved` item with no
+    /// opened event passes whatever the target sha, because it predates the
+    /// event log.
     #[test]
     fn feedback_gate_passes_eventless_mirror_resolved_item() {
         let item = "foo/feedback-1";

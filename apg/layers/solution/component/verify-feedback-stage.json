@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "verify-feedback-stage",
-  "body": "The verify feedback stage folds a project's event log and refuses the plan verify gate on every open or actioned item and every item whose recorded sha is behind the current content.",
+  "body": "The verify feedback stage folds a project's event log and refuses the plan verify gate on every open or actioned item, while a resolved item is terminal at the content sha that resolved it and passes whatever the target's content sha is.",
   "properties": {},
   "out": [
     {

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "plan-shared-file-touch-guidance",
-  "body": "The plan-writer prompt states the sha coupling of a phase stamp to its tasks' touched files and plan-family feedback, and the heuristic of concentrating same-file work into one phase or adjacent phases, noting cross-phase re-review cost.",
+  "body": "The plan-writer prompt states the sha coupling of a phase stamp to its tasks' touched files, and the heuristic of concentrating same-file work into one phase or adjacent phases, noting cross-phase re-review cost.",
   "properties": {
     "feature": "plan-coverage"
   },

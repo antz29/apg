@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "feedback-on-an-outdated-sha-is-rechecked",
-  "body": "A feedback item whose recorded sha is behind the content of its relevant set is re-checked against that content rather than trusted.",
+  "body": "A resolved Feedback item is terminal at the content sha that resolved it: the verify gate does not re-check it when the reviewed target's content changes, and the stamp gates cover that change.",
   "properties": {
     "feature": "stamp-gate"
   },

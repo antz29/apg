@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "constraint",
   "name": "feedback-trust-follows-its-sha",
-  "body": "A feedback item is trusted at the content sha named by its latest resolve event alone: an item whose latest resolve event is behind the current content blocks the gate until it is resolved or rejected against the current content.",
+  "body": "A resolved Feedback item is terminal at the content sha that resolved it: the verify gate does not re-block it when the reviewed target's content moves later, and the opened and resolved shas stay as audit evidence.",
   "properties": {},
   "out": [],
   "in": []

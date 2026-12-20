@@ -44,6 +44,11 @@
       "kind": "requires",
       "target": "requirements.requirement.stamp-module-doc-names-the-fold-result",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.outdated-feedback-blocks-the-gate",
+      "properties": {}
     }
   ],
   "in": []

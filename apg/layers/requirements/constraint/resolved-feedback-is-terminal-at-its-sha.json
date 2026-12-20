@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "resolved-feedback-is-terminal-at-its-sha",
+  "body": "The verify gate's feedback arm never re-blocks a resolved Feedback item because its reviewed target's content changes, and the stamp gates cover the changed content.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

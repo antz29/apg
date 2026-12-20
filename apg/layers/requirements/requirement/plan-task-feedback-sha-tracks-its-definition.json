@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-task-feedback-sha-tracks-its-definition",
+  "body": "A task feedback target's sha is unchanged by a commit to the phase's touched code files, and a plan-definition edit of the task moves it.",
+  "properties": {
+    "feature": "review-integrity"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}

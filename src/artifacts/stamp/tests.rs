@@ -224,8 +224,9 @@ mod unit {
     use super::super::gate::{effective_stamp, required_stamp_names};
     use super::super::identity::merge_tracked_paths;
     use super::super::relevant_set::{
-        StampName, feedback_target_paths, layers, node_content_bytes, parse_name,
-        plan_definition_text, plan_touched_files, relevant_paths, relevant_prefixes,
+        StampName, feedback_plan_definition_text, feedback_target_paths, layers,
+        node_content_bytes, parse_name, plan_definition_text, plan_touched_files, relevant_paths,
+        relevant_prefixes,
     };
     use super::super::sha::content_sha;
     use super::*;
@@ -457,6 +458,212 @@ mod unit {
                 "{target}"
             );
         }
+    }
+
+    /// A plan-family feedback target folds its definition alone: a task target
+    /// its task record, edges and the planned node its creates name; a phase
+    /// target the phase definition and its tasks; the whole plan every phase
+    /// and task — never a sibling, a later phase or an unrelated record.
+    #[test]
+    fn feedback_plan_definition_text_folds_task_phase_and_plan_alone() {
+        let task_one = "demo/plan.phase-01.task-1";
+        let task_two = "demo/plan.phase-01.task-2";
+        let task_three = "demo/plan.phase-02.task-1";
+
+        let records = [
+            phase("demo", 1, "done"),
+            phase("demo", 2, "done"),
+            task("demo", 1, 1, "done"),
+            task("demo", 1, 2, "done"),
+            task("demo", 2, 1, "done"),
+            contains("demo", 1, 1),
+            Record::AssignedTo {
+                from: task_one.into(),
+                to: "agent.implementer".into(),
+            },
+            Record::Implements {
+                from: task_one.into(),
+                to: "solution.component.relevant-set-resolver".into(),
+            },
+            Record::FileCreate {
+                from: task_one.into(),
+                to: "src/one.rs".into(),
+            },
+            Record::FileModify {
+                from: task_one.into(),
+                to: "src/a.rs".into(),
+            },
+            Record::Target {
+                from: task_one.into(),
+                to: "src/moved.rs".into(),
+            },
+            Record::FileCreate {
+                from: task_two.into(),
+                to: "src/two.rs".into(),
+            },
+            Record::FileModify {
+                from: task_three.into(),
+                to: "src/other.rs".into(),
+            },
+            Record::Gates {
+                from: "demo/plan.phase-02".into(),
+                to: "demo/plan.phase-01".into(),
+            },
+            planned("src/one.rs", "file", ""),
+            planned("src/two.rs", "file", ""),
+            planned("src/unrelated.rs", "file", ""),
+            Record::Component {
+                fqn: "solution.component.relevant-set-resolver".into(),
+                name: "relevant-set-resolver".into(),
+                body: String::new(),
+                properties: Default::default(),
+            },
+            Record::Feedback {
+                fqn: "demo/feedback-1".into(),
+                body: "a review item".into(),
+                status: "open".into(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "demo/feedback-1".into(),
+                to: "demo/plan.phase-01".into(),
+            },
+        ];
+
+        let render = |expected: &[Record]| {
+            let mut lines: Vec<String> = expected
+                .iter()
+                .map(|record| serde_json::to_string(record).expect("plan record serialises"))
+                .collect();
+            lines.sort();
+            lines.join("\n")
+        };
+
+        let expected_task = render(&[
+            task("demo", 1, 1, ""),
+            Record::AssignedTo {
+                from: task_one.into(),
+                to: "agent.implementer".into(),
+            },
+            Record::Implements {
+                from: task_one.into(),
+                to: "solution.component.relevant-set-resolver".into(),
+            },
+            Record::FileCreate {
+                from: task_one.into(),
+                to: "src/one.rs".into(),
+            },
+            Record::FileModify {
+                from: task_one.into(),
+                to: "src/a.rs".into(),
+            },
+            Record::Target {
+                from: task_one.into(),
+                to: "src/moved.rs".into(),
+            },
+            planned("src/one.rs", "file", ""),
+        ]);
+        assert_eq!(
+            feedback_plan_definition_text(task_one, "demo", &records).unwrap(),
+            Some(expected_task),
+            "a task target must fold its task record, edges and created planned node alone"
+        );
+
+        let expected_phase = render(&[
+            phase("demo", 1, ""),
+            task("demo", 1, 1, ""),
+            task("demo", 1, 2, ""),
+            Record::AssignedTo {
+                from: task_one.into(),
+                to: "agent.implementer".into(),
+            },
+            Record::Implements {
+                from: task_one.into(),
+                to: "solution.component.relevant-set-resolver".into(),
+            },
+            Record::FileCreate {
+                from: task_one.into(),
+                to: "src/one.rs".into(),
+            },
+            Record::FileModify {
+                from: task_one.into(),
+                to: "src/a.rs".into(),
+            },
+            Record::Target {
+                from: task_one.into(),
+                to: "src/moved.rs".into(),
+            },
+            Record::FileCreate {
+                from: task_two.into(),
+                to: "src/two.rs".into(),
+            },
+            planned("src/one.rs", "file", ""),
+            planned("src/two.rs", "file", ""),
+        ]);
+        assert_eq!(
+            feedback_plan_definition_text("demo/plan.phase-01", "demo", &records).unwrap(),
+            Some(expected_phase),
+            "a phase target must fold the phase definition and its tasks alone"
+        );
+
+        let expected_plan = render(&[
+            phase("demo", 1, ""),
+            phase("demo", 2, ""),
+            task("demo", 1, 1, ""),
+            task("demo", 1, 2, ""),
+            task("demo", 2, 1, ""),
+            Record::AssignedTo {
+                from: task_one.into(),
+                to: "agent.implementer".into(),
+            },
+            Record::Implements {
+                from: task_one.into(),
+                to: "solution.component.relevant-set-resolver".into(),
+            },
+            Record::FileCreate {
+                from: task_one.into(),
+                to: "src/one.rs".into(),
+            },
+            Record::FileModify {
+                from: task_one.into(),
+                to: "src/a.rs".into(),
+            },
+            Record::Target {
+                from: task_one.into(),
+                to: "src/moved.rs".into(),
+            },
+            Record::FileCreate {
+                from: task_two.into(),
+                to: "src/two.rs".into(),
+            },
+            Record::FileModify {
+                from: task_three.into(),
+                to: "src/other.rs".into(),
+            },
+            Record::Gates {
+                from: "demo/plan.phase-02".into(),
+                to: "demo/plan.phase-01".into(),
+            },
+            planned("src/one.rs", "file", ""),
+            planned("src/two.rs", "file", ""),
+            planned("src/unrelated.rs", "file", ""),
+        ]);
+        assert_eq!(
+            feedback_plan_definition_text("demo/plan", "demo", &records).unwrap(),
+            Some(expected_plan),
+            "the whole-plan target must fold every phase and task"
+        );
+
+        assert_eq!(
+            feedback_plan_definition_text(
+                "rust.apg.artifacts.stamp.relevant_set",
+                "demo",
+                &records
+            )
+            .unwrap(),
+            None,
+            "a code target is not plan-family"
+        );
     }
 
     /// The skeleton arm selects phase metadata alone, so authoring a task leaves

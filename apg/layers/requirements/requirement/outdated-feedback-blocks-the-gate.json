@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "outdated-feedback-blocks-the-gate",
-  "body": "A feedback item counts as resolved only when its resolve event names the current content sha, so an item resolved against an older sha blocks the verify gate until it is resolved or rejected against the current content.",
+  "body": "The event log keeps each feedback item's opened sha and resolved sha intact as audit evidence: opened names the content reviewed, resolved the content that resolved it, and a content change changes neither.",
   "properties": {
     "feature": "stamp-gate"
   },
@@ -21,6 +21,11 @@
     {
       "kind": "driven-by",
       "source": "domain.service.stamp-gate",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.change-set-auditor",
       "properties": {}
     }
   ]

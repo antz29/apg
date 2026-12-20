@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "audit-state-fold",
-  "body": "The capability that folds an ordered event log into each stamp name's effective stamp state and each feedback item's derived status with its trusted resolve sha, deterministically and without side effects.",
+  "body": "The capability that folds an ordered event log into each stamp name's effective stamp state and each feedback item's derived status with the content sha its latest resolve event recorded, deterministically and without side effects.",
   "properties": {},
   "out": [
     {

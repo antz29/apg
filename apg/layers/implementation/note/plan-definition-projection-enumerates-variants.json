@@ -2,12 +2,12 @@
   "layer": "implementation",
   "type": "note",
   "name": "plan-definition-projection-enumerates-variants",
-  "body": "The projection enumerates the plan record kinds and task-operation verbs by explicit pattern, so a plan record kind or operation verb added to the schema later drops silently out of every plan name instead of failing to build. Upgrade when the plan-tier schema next gains a variant, extending both the selected pattern and the create-edge pattern.",
+  "body": "`project_plan_definition` enumerates the plan record kinds and task-operation verbs by explicit pattern: the `created` scan matches the four create-edge variants and drops everything else, and the `selected` match lists every selected plan record and operation-edge variant with `_ => false` for the rest, so a plan record kind or operation verb added to the schema later drops silently out of every plan name instead of failing to build. Upgrade when the plan-tier schema next gains a variant, extending both the selected pattern and the create-edge pattern.",
   "properties": {},
   "out": [
     {
       "kind": "details",
-      "target": "rust.apg.artifacts.stamp.relevant_set.plan_definition_text",
+      "target": "rust.apg.artifacts.stamp.relevant_set.project_plan_definition",
       "properties": {}
     }
   ],

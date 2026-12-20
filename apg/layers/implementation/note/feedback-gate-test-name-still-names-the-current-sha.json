@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "feedback-gate-test-name-still-names-the-current-sha",
+  "body": "`feedback_gate_passes_resolved_item_at_the_current_sha` keeps its `_at_the_current_sha` name though its body now proves the status-only gate (a folded resolved item passes whatever the target's content sha), because the name is the test FQN a plan targets; rename only if a future change-set already re-keys this test's FQN.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.tests.unit.feedback_gate_passes_resolved_item_at_the_current_sha",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

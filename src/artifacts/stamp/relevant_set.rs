@@ -294,11 +294,13 @@ pub fn relevant_paths(name: StampName, status: &StatusCollection) -> Vec<String>
 ///   through [`WorktreeContent::plan_store_bytes`] — with `progress.jsonl`
 ///   dropped: a task's status is runtime progress, never plan content. This set
 ///   only classifies the target and proves it non-empty; the path set itself is
-///   never folded. For a plan-family target [`feedback_target_sha`] maps the
-///   target through [`plan_target_name`] to its [`StampName`] and delegates to
-///   [`stamp_sha`], whose plan definition is resolved by
-///   [`resolve_plan_relevant_set`], so the identity folded is the plan
-///   definition — a definition edit moves it while a status flip does not.
+///   never folded. For a plan-family target [`feedback_target_sha`] reads the
+///   store's records and folds the target's plan definition alone through
+///   [`feedback_plan_definition_text`] — a task target its task's definition, a
+///   phase target the phase definition and its tasks, the whole-plan target
+///   every phase and task — never [`stamp_sha`] and never the touched code
+///   files or the solution layer, so a definition edit moves the sha while a
+///   touched-file edit, a status flip or a completion-latch write does not.
 ///
 /// Planned code (`status: planned` — no location, so absent from `code_paths`),
 /// `Feedback` nodes (`<project>/feedback-<n>`) and `UnresolvedTarget` targets are
@@ -351,14 +353,16 @@ pub fn feedback_target_paths(
 /// target is not plan-family.
 ///
 /// The three `<project>/plan…` shapes — the whole plan, a `PlanPhase` and a
-/// `Task` — map to the stamp name whose definition projection covers exactly
-/// that target's plan content:
+/// `Task` — map to the plan family the target belongs to, recognised from the
+/// FQN shape alone rather than a live plan node — the plan is implicit:
 ///
-/// - `<project>/plan` → [`StampName::PlanHolistic`], recognised from the FQN
-///   shape alone rather than a live `Plan` node — the plan is implicit;
+/// - `<project>/plan` → [`StampName::PlanHolistic`];
 /// - `<project>/plan.phase-<n>` → [`StampName::PlanPhase(n)`];
 /// - `<project>/plan.phase-<n>.task-<k>` → [`StampName::PlanPhase(n)`], the
-///   digits between `plan.phase-` and `.task-<k>`.
+///   digits between `plan.phase-` and `.task-<k>` — the phase whose plan
+///   family holds the task. The task target's shape does not claim its
+///   feedback sha folds the phase: [`feedback_plan_definition_text`] projects
+///   that task's definition alone.
 ///
 /// `<n>` is parsed exactly as [`crate::plan_cmd::store`]'s phase-number rule
 /// does — a bare `u32` parse, so leading zeros are accepted and there is no
@@ -388,7 +392,8 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 
 /// The content sha a feedback item's reviewed target is filed against — the
 /// I/O-bearing twin of [`feedback_target_paths`]: the target's relevant path
-/// set, refused when empty, folded into one content sha.
+/// set (used for classification and refused when empty) folds into one content
+/// sha — or, for a plan-family target, its plan definition text alone does.
 ///
 /// A **code or durable-node** target folds its selected paths once through the
 /// node-aware [`entry_for_path`] and [`content_sha`], exactly as a stamp's
@@ -409,14 +414,14 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 /// entry nor working-tree content and folds a constant — a plan target's sha
 /// would never move. A raw-byte fold is no better: the store's own
 /// `progress.jsonl` records every task status flip, so each one would move
-/// every plan target's sha. Instead the target maps to the
-/// [`StampName`] whose definition projection covers exactly it (see
-/// [`plan_target_name`]) and this function delegates to [`stamp_sha`] with the
-/// same `apg_root`, `project`, `content` and `code_paths`, so the store read, the
-/// `progress.jsonl` status exclusion and the projection's clearing of
-/// `plan_phase.status`, `completion` and `task.status` stay that one function's:
-/// a definition edit moves the sha while a status flip or a completion-latch
-/// write does not.
+/// every plan target's sha. Instead this function reads the plan store's
+/// records ([`WorktreeContent::plan_store_bytes`] through
+/// [`parse_plan_records`]) and folds the target's plan-definition text alone
+/// through [`feedback_plan_definition_text`]: a task target folds its task's
+/// definition, a phase target the phase definition and its tasks, and the
+/// whole-plan target every phase and task. Never the touched code files and
+/// never the solution layer: a definition edit moves the sha while a
+/// touched-file edit, a status flip or a completion-latch write does not.
 ///
 /// An **Agent** target resolves its definition file from the branch database's
 /// located `Agent` row rather than restating the `.opencode/agents/<stem>.md`
@@ -435,9 +440,10 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 /// — the store's own content files, never the plans-tier feedback mirror, which
 /// is where the feedback item itself lives; including it would make the filing
 /// sha self-referential. Each is rendered repo-relative against
-/// `content.repo`'s workdir, the identity [`feedback_target_paths`] compares and
-/// [`entry_for_path`] reads. `project` names the target's project in the
-/// refusal below and selects the plan store's project.
+/// `content.repo`'s workdir, the identity [`feedback_target_paths`] compares.
+/// The plan-family fold reads the same store's records through
+/// [`WorktreeContent::plan_store_bytes`], never the mirror. `project` names the
+/// target's project in the refusal below and selects the plan store's project.
 pub fn feedback_target_sha(
     target: &str,
     apg_root: &Path,
@@ -501,7 +507,45 @@ pub fn feedback_target_sha(
         );
     }
     if let Some(name) = plan_target_name(target, project)? {
-        return stamp_sha(name, apg_root, project, content, code_paths);
+        let store = crate::specs::plan_store_dir(apg_root);
+        let bytes = WorktreeContent::plan_store_bytes(apg_root, project).ok_or_else(|| {
+            anyhow::anyhow!(
+                "stamp: no plan store for project `{project}` at `{}`",
+                store.display()
+            )
+        })?;
+        let text = std::str::from_utf8(&bytes).map_err(|e| {
+            anyhow::anyhow!("stamp: plan store `{}` is not UTF-8: {e}", store.display())
+        })?;
+        let records = parse_plan_records(text)?;
+        let definition = feedback_plan_definition_text(target, project, &records)?
+            .expect("plan_target_name matched the plan family");
+        let definition_path = match name {
+            StampName::PlanHolistic => format!("{project}/plan.holistic"),
+            StampName::PlanPhase(number) | StampName::PhasePreStart(number) => {
+                let phase = format!("{project}/plan.phase-{number:02}");
+                match target
+                    .strip_prefix(&format!("{project}/plan.phase-"))
+                    .and_then(|rest| rest.split_once('.'))
+                {
+                    Some((_, task)) => format!("{phase}.{task}"),
+                    None => phase,
+                }
+            }
+            StampName::PlanSkeleton
+            | StampName::Requirements
+            | StampName::Domain
+            | StampName::Solution
+            | StampName::Global
+            | StampName::Implementation
+            | StampName::ImplementationPhase(_) => {
+                unreachable!("plan_target_name returns a plan-family name")
+            }
+        };
+        return Ok(content_sha(&[ResolvedEntry {
+            path: definition_path,
+            bytes: definition.into_bytes(),
+        }]));
     }
     let entries = paths
         .iter()
@@ -875,52 +919,33 @@ fn selected_plan_members(name: StampName, records: &[Record]) -> (Vec<&str>, Vec
     (phase_fqns, task_fqns, holistic)
 }
 
-/// The deterministic definition projection of the plan store `records` under
-/// `name`: every selected record serialised to its canonical JSON line with the
-/// progress fields cleared, the lines text-sorted and joined with a newline, so
-/// the same definition always yields the same text whatever order the store
-/// holds its records in and whatever progress they record.
+/// The deterministic definition projection of the plan store `records` for a
+/// selection of plan members: every selected record serialised to its canonical
+/// JSON line with the progress fields cleared, the lines text-sorted and joined
+/// with a newline, so the same definition always yields the same text whatever
+/// order the store holds its records in and whatever progress they record.
 ///
-/// Selection, per name:
+/// Selection is the phase FQNs in `phase_fqns`, the task FQNs in `task_fqns`,
+/// and whether the selection is the whole plan (`holistic`):
 ///
-/// - [`StampName::PlanSkeleton`] — every `plan_phase` record with the `gates`
-///   records naming it, and **no** `task` record, task edge or
-///   `planned_node`: the declared phase metadata (`number` / `title` /
-///   `deliverable`) alone, so authoring a task never moves the skeleton.
-/// - [`StampName::PlanPhase(n)`](StampName::PlanPhase) and
-///   [`StampName::PhasePreStart(n)`](StampName::PhasePreStart) — the
-///   `plan_phase` record numbered `n` with its `gates` records,
-///   the `task` records below that phase's FQN, their `assigned-to` /
-///   `implements` / per-kind operation / `target` edges, and the `planned_node`
-///   records those tasks' create edges name — the task definitions declare what
-///   the phase builds.
-/// - [`StampName::PlanHolistic`] — every phase and every task with all their
-///   edges and every planned node.
+/// - a `plan_phase` record is selected when its FQN is in `phase_fqns`; its
+///   `gates` records when `holistic` or the phase is in `phase_fqns`;
+/// - a `task` record is selected when its FQN is in `task_fqns`, with its
+///   `assigned-to` / `implements` / per-kind operation / `target` edges;
+/// - a `planned_node` record is selected when `holistic` or a selected task's
+///   create edge names it;
+/// - no other record — `feedback` and `reviews` records are dropped entirely.
 ///
-/// The three tree-hash arms select the plan definition tree alone — phase
-/// metadata and task definitions — with no plan record: a plan is identified
-/// by its project, so no arm carries a plan-level title or strategy. `feedback`
-/// and `reviews` records are dropped entirely. Progress is **cleared, not
-/// omitted** — `plan_phase.status` and `completion`, and `task.status` — so the
-/// projection still shows the definition while a status flip or a
-/// completion-latch flip changes nothing in the text.
-pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
-    match name {
-        StampName::PlanSkeleton
-        | StampName::PlanPhase(_)
-        | StampName::PhasePreStart(_)
-        | StampName::PlanHolistic => {}
-        StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {
-            unreachable!(
-                "plan_definition_text serves the plan names; a specification name is a caller bug"
-            )
-        }
-        StampName::Implementation | StampName::ImplementationPhase(_) => unreachable!(
-            "plan_definition_text serves the plan names; an implementation name belongs to resolve_implementation_set"
-        ),
-    }
-    let (phase_fqns, task_fqns, holistic) = selected_plan_members(name, records);
-
+/// Progress is **cleared, not omitted** — `plan_phase.status` and
+/// `completion`, and `task.status` — so the projection still shows the
+/// definition while a status flip or a completion-latch flip changes nothing in
+/// the text.
+fn project_plan_definition(
+    records: &[Record],
+    phase_fqns: &[&str],
+    task_fqns: &[&str],
+    holistic: bool,
+) -> String {
     // The planned nodes the selected tasks' create edges declare.
     let created: Vec<&str> = records
         .iter()
@@ -990,6 +1015,107 @@ pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
         .collect();
     lines.sort();
     lines.join("\n")
+}
+
+/// The deterministic definition projection of the plan store `records` under
+/// `name` — the [`StampName`]-named selection [`project_plan_definition`]
+/// serialises.
+///
+/// Selection, per name:
+///
+/// - [`StampName::PlanSkeleton`] — every `plan_phase` record with the `gates`
+///   records naming it, and **no** `task` record, task edge or
+///   `planned_node`: the declared phase metadata (`number` / `title` /
+///   `deliverable`) alone, so authoring a task never moves the skeleton.
+/// - [`StampName::PlanPhase(n)`](StampName::PlanPhase) and
+///   [`StampName::PhasePreStart(n)`](StampName::PhasePreStart) — the
+///   `plan_phase` record numbered `n` with its `gates` records,
+///   the `task` records below that phase's FQN, their `assigned-to` /
+///   `implements` / per-kind operation / `target` edges, and the `planned_node`
+///   records those tasks' create edges name — the task definitions declare what
+///   the phase builds.
+/// - [`StampName::PlanHolistic`] — every phase and every task with all their
+///   edges and every planned node.
+///
+/// The three tree-hash arms select the plan definition tree alone — phase
+/// metadata and task definitions — with no plan record: a plan is identified
+/// by its project, so no arm carries a plan-level title or strategy. `feedback`
+/// and `reviews` records are dropped entirely. Progress is **cleared, not
+/// omitted** — `plan_phase.status` and `completion`, and `task.status` — so the
+/// projection still shows the definition while a status flip or a
+/// completion-latch flip changes nothing in the text.
+pub fn plan_definition_text(name: StampName, records: &[Record]) -> String {
+    match name {
+        StampName::PlanSkeleton
+        | StampName::PlanPhase(_)
+        | StampName::PhasePreStart(_)
+        | StampName::PlanHolistic => {}
+        StampName::Requirements | StampName::Domain | StampName::Solution | StampName::Global => {
+            unreachable!(
+                "plan_definition_text serves the plan names; a specification name is a caller bug"
+            )
+        }
+        StampName::Implementation | StampName::ImplementationPhase(_) => unreachable!(
+            "plan_definition_text serves the plan names; an implementation name belongs to resolve_implementation_set"
+        ),
+    }
+    let (phase_fqns, task_fqns, holistic) = selected_plan_members(name, records);
+    project_plan_definition(records, &phase_fqns, &task_fqns, holistic)
+}
+
+/// The plan-definition text a plan-family feedback target folds — the target's
+/// definition alone through [`project_plan_definition`], never the plan store's
+/// touched code files or the solution layer.
+///
+/// The `<project>/plan…` shape maps through [`plan_target_name`] to its plan
+/// family and projects:
+///
+/// - `<project>/plan.phase-<n>.task-<k>` → that task's definition alone: its
+///   `task` record, its `assigned-to` / `implements` / per-kind operation /
+///   `target` edges and the `planned_node` records its create edges name — no
+///   phase record, no `gates` edge and no sibling task;
+/// - `<project>/plan.phase-<n>` → the phase's definition and its tasks, the
+///   [`StampName::PlanPhase`] projection;
+/// - `<project>/plan` → every phase and every task, the
+///   [`StampName::PlanHolistic`] projection.
+///
+/// `Ok(None)` when the target is not plan-family — the same `None`
+/// [`plan_target_name`] returns; a malformed `<project>/plan…` shape is that
+/// function's named error. Pure: the caller hands in the records it already
+/// parsed, so nothing here reads a file, a repository or a database.
+pub fn feedback_plan_definition_text(
+    target: &str,
+    project: &str,
+    records: &[Record],
+) -> anyhow::Result<Option<String>> {
+    let Some(name) = plan_target_name(target, project)? else {
+        return Ok(None);
+    };
+    let rest = target
+        .strip_prefix(&format!("{project}/plan"))
+        .expect("plan_target_name matched the project's plan prefix");
+    if let Some((_, task)) = rest
+        .strip_prefix(".phase-")
+        .and_then(|phase| phase.rsplit_once(".task-"))
+    {
+        let StampName::PlanPhase(number) = name else {
+            unreachable!("plan_target_name maps a task target to its phase name");
+        };
+        let task_fqn = format!("{project}/plan.phase-{number:02}.task-{task}");
+        return Ok(Some(project_plan_definition(
+            records,
+            &[],
+            &[task_fqn.as_str()],
+            false,
+        )));
+    }
+    let (phase_fqns, task_fqns, holistic) = selected_plan_members(name, records);
+    Ok(Some(project_plan_definition(
+        records,
+        &phase_fqns,
+        &task_fqns,
+        holistic,
+    )))
 }
 
 /// The repository-relative files `name`'s tasks touch.

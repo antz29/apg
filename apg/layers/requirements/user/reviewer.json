@@ -99,6 +99,16 @@
       "kind": "requires",
       "target": "requirements.requirement.feedback-target-paths-doc-states-the-classes",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-family-feedback-sha-is-the-plan-definition",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.plan-task-feedback-sha-tracks-its-definition",
+      "properties": {}
     }
   ],
   "in": []

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "entity",
   "name": "feedback-item",
-  "body": "A single review remark attached to a project: its identity, its body, the content sha it records at filing, the trusted sha named by its latest resolve event, and its derived status, living in the project's transient review set.",
+  "body": "A single review remark attached to a project: its identity, its body, the content sha it records at filing, the content sha its latest resolve event records, and its derived status, living in the project's transient review set.",
   "properties": {
     "kind": "entity"
   },

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "feedback-plan-definition-task-fqn-padding",
+  "body": "`feedback_plan_definition_text` rebuilds a task target's canonical FQN as `plan.phase-{n:02}.task-<k>` to select the task record, so a hand-built record store with an unpadded phase FQN or a non-numeric task suffix selects nothing; the real plan store always zero-pads the phase number. Upgrade by matching records on parsed numbers rather than the rendered FQN if hand-built fixtures with unpadded phase FQNs ever arise.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.stamp.relevant_set.feedback_plan_definition_text",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

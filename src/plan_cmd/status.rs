@@ -67,7 +67,7 @@ pub(crate) fn phase_members<'a>(records: &'a [Record], phase_fqn: &str) -> Vec<&
 /// trusts a recorded claim; an absent or empty map stamps no phase complete.
 ///
 /// `blocking` is the caller's set of blocking feedback items — the transient
-/// mirror's unresolved statuses, or `plan verify`'s sha-aware verdict — and
+/// mirror's unresolved statuses, or `plan verify`'s derived-status verdict — and
 /// only those naming this phase or one of its tasks count. The records are
 /// expected with their task statuses folded already (`progress.jsonl`
 /// last-wins), so this predicate never re-implements the store's fold.
@@ -169,7 +169,7 @@ pub(crate) fn plan_blocking_feedback(records: &[Record]) -> BTreeSet<String> {
 ///
 /// The verdict derives over [`plan_blocking_feedback`] — the transient mirror's
 /// unresolved set that the scan projection and the completion milestone derive
-/// over — never `plan verify`'s sha-aware set — and over the caller's valid
+/// over — never `plan verify`'s derived-status set — and over the caller's valid
 /// implementation-phase stamp evidence (`stamps`, see [`phase_completion`]) —
 /// never the retired recorded review, so a save latches a phase exactly while
 /// the phase owns a non-empty task set, every task is `done` or `cancelled`,

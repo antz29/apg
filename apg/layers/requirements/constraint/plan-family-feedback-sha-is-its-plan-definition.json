@@ -1,0 +1,9 @@
+{
+  "layer": "requirements",
+  "type": "constraint",
+  "name": "plan-family-feedback-sha-is-its-plan-definition",
+  "body": "A plan-family feedback target's content sha is its plan definition alone, never the phase's touched code files or the solution layer.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

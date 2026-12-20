@@ -450,6 +450,68 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// A plan-family feedback target's content sha folds its plan definition
+    /// alone: a tracked commit editing the code file a task's `file modify`
+    /// operation edge targets (`store.go`) leaves the task, phase and whole-plan
+    /// targets' filing shas unchanged, while a task-definition edit still moves
+    /// them.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/plan store/db.lbug/git); run via cargo test-e2e"]
+    fn plan_family_feedback_target_sha_ignores_touched_code() {
+        use apg::plan_cmd::store::save_store;
+
+        let (apg_root, repo, _wt) = plan_fixture("feedback-touched-code");
+        let task = "foo/plan.phase-01.task-1";
+        let targets = [task, "foo/plan.phase-01", "foo/plan"];
+
+        // The code file `task` targets exists and is tracked before the sha is
+        // taken, so the later edit is a content change to an existing file.
+        repo.write("store.go", "package store\n\nfunc initial() {}\n");
+        repo.commit_all("add the code file the task targets");
+
+        let records = |task_title: &str| {
+            let mut records = feedback_sha_plan_records("P1", "P2", task_title, "pending");
+            records.push(Record::FileModify {
+                from: task.to_string(),
+                to: "store.go".to_string(),
+            });
+            records
+        };
+        let shas = |task_title: &str| {
+            save_store(&apg_root, "foo", &records(task_title)).unwrap();
+            targets.map(|target| feedback_target_sha_at(&repo, &apg_root, target))
+        };
+
+        let before = shas("T1");
+
+        // Editing the code file the task's operation edge targets moves no
+        // plan-family target's filing sha: the plan definition alone is folded.
+        repo.write("store.go", "package store\n\nfunc edited() {}\n");
+        repo.commit_all("edit the code file the task targets");
+        assert_eq!(
+            std::fs::read_to_string(repo.root.join("store.go")).unwrap(),
+            "package store\n\nfunc edited() {}\n",
+            "the commit must land the edited code file"
+        );
+        let touched = targets.map(|target| feedback_target_sha_at(&repo, &apg_root, target));
+        assert_eq!(
+            touched, before,
+            "a plan-family feedback target's content sha must not fold a code file its task targets"
+        );
+
+        // A task-definition edit still moves every plan-family target: the sha
+        // folds the plan definition alone.
+        let defined = shas("T1b");
+        for (i, target) in targets.iter().enumerate() {
+            assert_ne!(
+                defined[i], before[i],
+                "a task-definition edit must move the plan-family target `{target}`"
+            );
+        }
+
+        testutil::remove(&repo);
+    }
+
     /// A durable authored-node feedback target folds its node file through
     /// `feedback_target_sha`'s structured node entry (`entry_for_path` →
     /// `node_entry_for_path` → the node's canonical bytes: body, properties and

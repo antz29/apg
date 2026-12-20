@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "plan-family-feedback-sha-is-the-plan-definition",
+  "body": "A plan-family feedback target's sha is its plan definition alone: a task target that task's definition, a phase target the phase definition and its tasks, the whole-plan target every phase and task — never touched files or the solution layer.",
+  "properties": {
+    "feature": "review-integrity"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.reviewer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.content-sha-computation",
+      "properties": {}
+    }
+  ]
+}
