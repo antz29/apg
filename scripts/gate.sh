@@ -87,14 +87,16 @@
 # step parses (`-n`, never executes) `install.sh` and every `scripts/*.sh` with
 # the shell its first-line shebang names — `sh` for `#!/bin/sh`, `bash` for a
 # bash shebang — and fails on any other shebang, naming the file. The
-# `opencode-suite/node_modules` bootstrap installs from the committed
-# `opencode-suite/bun.lock` (`--frozen-lockfile`) only when the directory is
-# absent or lacks the type-check toolchain (`node_modules/.bin/tsc` not
-# executable, or `node_modules/@types/bun` absent) — the cold path, a fresh or
-# pre-toolchain worktree — and skips the install when the toolchain is present,
-# so gate-time network exposure is bounded to that first run. The type-check
-# step then runs the suite-local `tsc --noEmit -p tsconfig.json` (typescript
-# 5.9.3 from `opencode-suite/node_modules`, never bunx/npx or src/tslib's).
+# `opencode-suite/node_modules` bootstrap checks every dependency
+# `opencode-suite/package.json` declares (`dependencies` and `devDependencies`)
+# for presence under `opencode-suite/node_modules` and installs from the
+# committed `opencode-suite/bun.lock` (`--frozen-lockfile`) when any declared
+# dependency is missing — the cold path of a fresh worktree and a partial
+# `node_modules` alike — and skips the install when all are present, so
+# gate-time network exposure is bounded to an absent or incomplete tree. The
+# type-check step then runs the suite-local `tsc --noEmit -p tsconfig.json`
+# (typescript 5.9.3 from `opencode-suite/node_modules`, never bunx/npx or
+# src/tslib's).
 #
 # `cargo test --lib` here is the repo's DEFAULT suite: the lib target's unit+int
 # tiers only, seconds-fast. It links no test target under `tests/`, so the e2e
@@ -578,6 +580,21 @@ enforce_build_budget() {
   return 0
 }
 
+# The declared dependencies `opencode-suite/package.json` names (`dependencies`
+# and `devDependencies`) that are absent from `opencode-suite/node_modules`,
+# comma-separated on one line; empty when every declared dependency is present.
+# The bootstrap step installs from `opencode-suite/bun.lock` iff this is
+# non-empty, so a partial `node_modules` is never mistaken for a complete one.
+suite_missing_deps() {
+  node -e '
+    const fs = require("fs");
+    const pkg = JSON.parse(fs.readFileSync("opencode-suite/package.json", "utf8"));
+    const declared = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+    const missing = declared.filter((name) => !fs.existsSync("opencode-suite/node_modules/" + name));
+    if (missing.length) console.log(missing.join(", "));
+  '
+}
+
 # The run's mode: no argument is the default gate, `--e2e` appends the hermetic
 # e2e selection, `--e2e-full` the complete one, and `--reclaim` removes the
 # checkout's derived build trees instead of running the gate. Any other mode is
@@ -615,7 +632,7 @@ STEPS=(
   "cargo clippy --all-targets -- -D warnings"
   "cargo build"
   "cargo test --lib   (default suite: unit+int)"
-  "opencode-suite deps   (bootstrap from bun.lock when absent or lacking tsc/@types/bun)"
+  "opencode-suite deps   (bootstrap from bun.lock when any package.json dependency is missing)"
   "tsc --noEmit   (opencode-suite: suite-local typescript)"
   "bun test   (opencode-suite: bun)"
   "node --test   (src/tslib: node)"
@@ -701,11 +718,14 @@ step
 cargo test --lib
 
 step
-if [ -x opencode-suite/node_modules/.bin/tsc ] && [ -d opencode-suite/node_modules/@types/bun ]; then
-  printf 'opencode-suite/node_modules has the type-check toolchain — skipping install\n'
-  skipped "toolchain present"
+missing_deps=$(suite_missing_deps)
+if [ -z "$missing_deps" ]; then
+  printf 'opencode-suite/node_modules has every package.json-declared dependency — skipping install\n'
+  skipped "present"
 else
+  printf 'opencode-suite/node_modules is missing declared dependencies (%s) — installing from bun.lock\n' "$missing_deps"
   (cd opencode-suite && bun install --frozen-lockfile)
+  OUTCOME[cur]="bootstrapped"
 fi
 
 step

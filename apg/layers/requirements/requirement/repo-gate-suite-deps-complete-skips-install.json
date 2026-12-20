@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "repo-gate-suite-deps-complete-skips-install",
+  "body": "The repository gate skips the opencode-suite dependency install when `node_modules` holds every dependency `opencode-suite/package.json` declares.",
+  "properties": {
+    "feature": "repo-gate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.source-contributor",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    }
+  ]
+}

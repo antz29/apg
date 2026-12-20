@@ -1,0 +1,51 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "opencode-suite-dependency-bootstrap",
+  "body": "The capability that bootstraps the gate's suite dependencies: it checks `node_modules` against all declared dependencies, installs from `opencode-suite/bun.lock` when incomplete, skips when complete, and reports bootstrapped or skipped.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.opencode-suite-dependencies",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.opencode-suite-dependencies",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.repo-gate-suite-deps-bootstrap-covers-declared-set",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.repo-gate-suite-deps-complete-skips-install",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.repo-gate-suite-deps-step-summary",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.repo-gate-suite-deps-bootstrap-keeps-tracked-tree",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.source-layout",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    }
+  ]
+}

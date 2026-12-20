@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "opencode-suite-dependency-completeness",
+  "body": "Whether `opencode-suite/node_modules` holds every dependency `opencode-suite/package.json` declares, the predicate choosing install from `opencode-suite/bun.lock` or a skipped step.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.opencode-suite-dependencies",
+      "properties": {}
+    }
+  ]
+}

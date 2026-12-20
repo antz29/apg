@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "opencode-suite-dependency-bootstrap-leaves-tracked-tree",
+  "body": "The opencode-suite dependency bootstrap changes no tracked file — `opencode-suite/bun.lock` and every other tracked path stay unmodified — and a `node_modules` missing any declared dependency is incomplete.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

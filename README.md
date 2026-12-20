@@ -1201,8 +1201,9 @@ and each `scripts/*.sh`, the shell chosen per file by its shebang) →
 described below) → `cargo clippy --all-targets -- -D warnings` →
 `cargo build` → `cargo test --lib` (the fast unit+int default suite) → the
 `opencode-suite/node_modules` bootstrap from the committed
-`opencode-suite/bun.lock` (run when the directory is absent or lacks the
-type-check toolchain, skipped only when that toolchain is present) → the
+`opencode-suite/bun.lock` (checks every dependency
+`opencode-suite/package.json` declares and runs `bun install --frozen-lockfile`
+when any declared dependency is missing, skipped when all are present) → the
 suite-local type check (`tsc --noEmit -p tsconfig.json` in `opencode-suite/`)
 → `bun test` (in `opencode-suite/`) → `node --test` (in `src/tslib/`).
 `scripts/gate.sh --e2e` and `scripts/gate.sh --e2e-full` both append the e2e

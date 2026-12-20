@@ -1,0 +1,33 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "opencode-suite-dependencies",
+  "body": "The opencode-suite dependency state: the packages `opencode-suite/package.json` declares and `opencode-suite/bun.lock` pins, and the untracked `opencode-suite/node_modules` tree the repository gate checks against them.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.opencode-suite-dependency-completeness",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.source-layout",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    }
+  ]
+}

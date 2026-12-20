@@ -29,6 +29,26 @@
       "kind": "requires",
       "target": "requirements.requirement.testable-library-surface",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.repo-gate-suite-deps-bootstrap-covers-declared-set",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.repo-gate-suite-deps-complete-skips-install",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.repo-gate-suite-deps-step-summary",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.repo-gate-suite-deps-bootstrap-keeps-tracked-tree",
+      "properties": {}
     }
   ],
   "in": []

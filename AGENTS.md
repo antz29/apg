@@ -850,9 +850,10 @@ pre-build reclaim described above — measure the checkout's derived build
 trees and, over budget, reclaim them) → `cargo clippy
 --all-targets -- -D warnings` → `cargo build` → `cargo test --lib` (the default
 unit+int suite) → the `opencode-suite/node_modules` bootstrap from the
-committed `opencode-suite/bun.lock` (run when the directory is absent or lacks
-the type-check toolchain — typescript 5.9.3, @types/bun 1.4.5; skipped when
-the toolchain is present) → the type check (the suite-local `tsc --noEmit -p
+committed `opencode-suite/bun.lock` (checks every dependency
+`opencode-suite/package.json` declares and runs `bun install --frozen-lockfile`
+when any declared dependency is missing; skipped when all are present) → the
+type check (the suite-local `tsc --noEmit -p
 opencode-suite/tsconfig.json` over `opencode-suite/tools/**`) → `bun test` (in
 `opencode-suite/`) → `node --test` (in `src/tslib/`). `scripts/gate.sh --e2e`
 and `scripts/gate.sh --e2e-full` both append the e2e tier through the per-binary
@@ -1178,19 +1179,19 @@ Forward release (the `scripts/release.sh <version>` helper automates steps 4–5
    variants of a step match no allow rule). It provisions the untracked
    `opencode-suite/node_modules` — which the `bun test` step's
    `@opencode/plugin` dependency needs — from the committed
-   `opencode-suite/bun.lock` when the directory is absent or lacks the
-   type-check toolchain (typescript 5.9.3, @types/bun 1.4.5), so no prior
-   install is required; to run the JS suites outside the gate, `bun install`
-   inside `opencode-suite/` is the documented alternative. The gate runs,
+   `opencode-suite/bun.lock` when any dependency `opencode-suite/package.json`
+   declares is missing, so no prior install is required; to run the JS suites
+   outside the gate, `bun install` inside `opencode-suite/` is the documented
+   alternative. The gate runs,
    stopping at the first failure: `actionlint` over `.github/workflows/*.yml`
    (skipped with a warning where the dev-machine tool is absent) → a per-file
    `ruby -c` over `Formula/*.rb` → the shell syntax check (`sh -n install.sh`
    plus `bash -n` over each `scripts/*.sh`, per shebang) → `cargo fmt --check`
    → `cargo clippy --all-targets -D warnings` →
    `cargo build` → `cargo test --lib` (the unit+int default suite) → the
-   `opencode-suite/node_modules` bootstrap (when the directory is absent or
-   lacks the type-check toolchain) → the type check (the suite-local
-   `tsc --noEmit -p opencode-suite/tsconfig.json` over
+   `opencode-suite/node_modules` bootstrap (when any dependency
+   `opencode-suite/package.json` declares is missing) → the type check (the
+   suite-local `tsc --noEmit -p opencode-suite/tsconfig.json` over
    `opencode-suite/tools/**`) → `bun test` (in `opencode-suite/`) →
    `node --test` (in `src/tslib/`), and
    `--e2e-full` appends the complete e2e tier (run by the `scripts/test-e2e.sh`

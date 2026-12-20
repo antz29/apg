@@ -31,6 +31,16 @@
       "kind": "contains",
       "target": "domain.service.source-layout",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.opencode-suite-dependencies",
+      "properties": {}
     }
   ],
   "in": []

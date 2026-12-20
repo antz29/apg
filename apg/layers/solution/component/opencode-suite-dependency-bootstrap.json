@@ -1,0 +1,31 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "opencode-suite-dependency-bootstrap",
+  "body": "The repo gate's opencode-suite dependency step checks `node_modules` against every `opencode-suite/package.json` dependency, installs from `opencode-suite/bun.lock` when incomplete, skips when complete, and reports bootstrapped or skipped.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.pipeline-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "scripts/gate.sh",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.opencode-suite-dependency-bootstrap",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.build-pipeline",
+      "properties": {}
+    }
+  ]
+}
