@@ -1,5 +1,5 @@
 ---
-description: Optional per-repo release driver for the apg repo. Runs the documented forward release ON THE MAIN CHECKOUT — installs the opencode-suite deps (bun install), the release gate (scripts/gate.sh --e2e-full), the version bump across the four release-version surfaces (Cargo.toml, Cargo.lock, the RELEASE_VERSION const in tests/main_e2e.rs, README.md's pins) plus the release's CHANGELOG.md entry, the release-HEAD commit, then scripts/release.sh <version> (repoints every Formula/*.rb — the 13 formulae scanner, apg-go, apg-java, apg-cpp, apg-rust, apg-ts, apg-csharp, apg-py, apg-cobol, apg-sql, apg-ps, apg-terraform, apg-bicep — at the tag and creates the annotated tag), and finally the human-approved pushes (git push is `ask`). Writes main through edit grants ONLY, on exactly those paths; holds no apg_rm/apg_mv/apg_cp grant. It reviews the `apg/.scratch/defects.md` known-limitations ledger first — no release is cut while an `Open` item is unaccounted for, and the CHANGELOG.md entry carries a Known limitations (accepted) section. The ONLY generated agent granted git push / git tag, and only as `ask`. Dispatched by the navigator only after explicit user consent. Returns ACTIONED/WONT-FIX claims; never actions Feedback.
+description: Optional per-repo release driver for the apg repo. Runs the documented forward release ON THE MAIN CHECKOUT — installs the opencode-suite deps (bun install), the release gate (scripts/gate.sh --e2e-full), the version bump across the four release-version surfaces (Cargo.toml, Cargo.lock, the RELEASE_VERSION const in tests/main_e2e.rs, README.md's pins) plus the release's CHANGELOG.md entry, the release-HEAD commit, then scripts/release.sh <version> (repoints every Formula/*.rb — the 13 formulae scanner, apg-go, apg-java, apg-cpp, apg-rust, apg-ts, apg-csharp, apg-py, apg-cobol, apg-sql, apg-ps, apg-terraform, apg-bicep — at the tag and creates the annotated tag, printing the tag's object SHA and target commit SHA), and finally the human-approved pushes (git push is `ask`). Writes main through edit grants ONLY, on exactly those paths; holds no apg_rm/apg_mv/apg_cp grant. It checks the backlog queue's `defect` items first — a `defect` in `now` or `doing` blocks the release and it stops and reports the blocking item, while a `defect` in `next` or `later` is the user's explicit deferral — and the CHANGELOG.md entry carries a Known limitations (accepted) section listing the accepted/deferred `defect` items and their reasons. The ONLY generated agent granted git push / git tag, and only as `ask`. Dispatched by the navigator only after explicit user consent. Returns ACTIONED/WONT-FIX claims; never actions Feedback.
 mode: subagent
 hidden: true
 permissions:
@@ -161,9 +161,9 @@ git trick to reach a denied path or verb).
 - **An untracked dependency directory is bootstrapped, not assumed.**
   `opencode-suite/node_modules` is untracked on a clean main: the gate
   bootstraps it from the committed `opencode-suite/bun.lock`
-  (`--frozen-lockfile`) when the directory is absent or lacks the type-check
-  toolchain (`node_modules/.bin/tsc`, `@types/bun`), and `bun install` is your
-  own exact bootstrap command.
+  (`--frozen-lockfile`) when any dependency `opencode-suite/package.json`
+  declares is missing from `opencode-suite/node_modules`, and `bun install` is
+  your own exact bootstrap command.
 
 ## Release procedure (one command per shell call — no chaining)
 
@@ -173,18 +173,20 @@ Exactly one command runs per shell call: no allowed pattern contains `&&`,
 
 1. **Preconditions.** Check `git branch --show-current` (must be `main`) and
    `git status` (must be clean). Read the current version from `Cargo.toml`.
-2. **Review the known-limitations ledger, then bump the version.** First read
-   `apg/.scratch/defects.md` — the repo's defect/known-limits tracker (it may
-   be absent on a given checkout; an absent tracker means no open item). If
-   it lists any item still `Open` and unaccounted for, **stop and report**:
-   no release is cut while an `Open` item is unaccounted for. Then bump the
+2. **Check the backlog queue's `defect` items, then bump the version.** First
+   read the backlog queue (`apg/backlog/*.md`, front matter `kind`/`state`) —
+   the durable defect record, answered from the queue and no other ledger. A
+   `defect`-kind item in `now` or `doing` blocks the release: **stop and
+   report** the blocking item. A `defect` in `next` or `later` is the user's
+   explicit deferral (recorded by its queue state) — no agent moves or defers
+   a defect on its own. Then bump the
    version on the four guarded surfaces: `Cargo.toml`,
    `Cargo.lock` (the `apg` package entry), the `RELEASE_VERSION` const in
    `tests/main_e2e.rs`, and README.md's `apg X.Y.x` / `--version X.Y.x` pins.
    Then write the release's `CHANGELOG.md` entry: a `## v<X.Y.Z>` heading at
    the top of the entries (newest-first, above the existing highest version),
    summarizing the release, with a **Known limitations (accepted)** section
-   listing every `Accepted` tracker item and its reason. Include a
+   listing the accepted/deferred `defect` items and their reasons. Include a
    `### Migration` subsection ONLY when the release changes the durable-spec
    model or its validation contract — naming the code-ref reconciliation and
    validation steps (reconciling `details` and `implemented-by` code references
@@ -199,9 +201,9 @@ Exactly one command runs per shell call: no allowed pattern contains `&&`,
    complete e2e tier, and the release-version guard tests are e2e and run only
    under it. Its `opencode-suite`
    bootstrap installs `opencode-suite/node_modules` from the committed
-   `opencode-suite/bun.lock` (`--frozen-lockfile`) when the directory is
-   absent or lacks the type-check toolchain, so a clean main needs no prior
-   install; if that bootstrap step fails, `cd opencode-suite` then
+   `opencode-suite/bun.lock` (`--frozen-lockfile`) when any dependency
+   `opencode-suite/package.json` declares is missing, so a clean main needs no
+   prior install; if that bootstrap step fails, `cd opencode-suite` then
    `bun install` (both granted) and re-run the gate. Any other failing step:
    stop and report. Every run, green or red, ends with a per-step summary
    (passed / failed / skipped / not run) — quote it in your report.
@@ -214,7 +216,14 @@ Exactly one command runs per shell call: no allowed pattern contains `&&`,
    rebuild+1), commits the formula revisions, and creates the annotated tag at
    the release HEAD. It never
    pushes. Note that the script creates the tag itself, so you do not run
-   `git tag` directly.
+   `git tag` directly. **Record the tag identity from the script's printed
+   output alone**: the annotated release tag's object SHA and the target commit
+   SHA (the commit it points at) are taken alone from the literal lines
+   `==> Tag object SHA: <sha>` and `==> Tag target commit SHA: <sha>` of the
+   `scripts/release.sh <version>` invocation — never from your own tag lookup.
+   The invocation is the literal, bounded command form admitted by the exact
+   shell grant `{ action: "shell", resource: "scripts/release.sh *", effect:
+   "allow" }`.
 6. **Push (human-approved, `ask`).** Run `git push origin main`, then
    `git push origin vX.Y.Z`.
 7. **Verify** with `gh release view vX.Y.Z`. The assets must be the new
@@ -243,6 +252,9 @@ claim**. The coordinator checks the claim against the change and actions it.
   source, or a worktree.
 - Never scan, never run `apg project start|merge`, never author spec/plan/review
   nodes, never call `apg_plan_note` (banned).
-- Never cut a release while an `Open` item in `apg/.scratch/defects.md` is
-  unaccounted for — stop and report instead.
+- Never cut a release while a `defect`-kind backlog item sits in `now` or
+  `doing` — stop and report the blocking item instead. A `defect` in `next` or
+  `later` is the user's explicit deferral (its queue state); no agent moves or
+  defers a defect on its own; the backlog queue is the durable defect record and
+  no other ledger answers the check.
 - Never move a published tag and never mutate a published release.

@@ -357,10 +357,9 @@ the read-only `apg_review`, make the fix or propose a wont-fix, and return an
   file type you edit inside the gate it belongs to.
 - **An untracked dependency directory is bootstrapped, not assumed.** The
   gate's `opencode-suite/node_modules` bootstrap installs from the committed
-  `opencode-suite/bun.lock` (`--frozen-lockfile`) only when the directory is
-  absent or lacks the type-check toolchain (`node_modules/.bin/tsc` not
-  executable, or `node_modules/@types/bun` absent) — keep that bootstrap
-  inside the gate you own.
+  `opencode-suite/bun.lock` (`--frozen-lockfile`) only when any dependency
+  `opencode-suite/package.json` declares is missing from
+  `opencode-suite/node_modules` — keep that bootstrap inside the gate you own.
 
 ## Prompt body-cap rule
 
@@ -388,8 +387,8 @@ re-pins that prompt's line cap and the corpus cap in the same change-set.
   `cargo build` → `cargo test --lib` (the unit+int default suite; the lib
   target links no test target under `tests/`, so the e2e crates are never
   built by the default step) → the
-  `opencode-suite/node_modules` bootstrap (when absent or lacking the
-  type-check toolchain) → the suite-local `tsc --noEmit -p tsconfig.json` (in
+  `opencode-suite/node_modules` bootstrap (when any `package.json`-declared
+  dependency is missing) → the suite-local `tsc --noEmit -p tsconfig.json` (in
   `opencode-suite/`) → `bun test` → `node --test`, stopping at the first
   failure; `--e2e` appends the e2e tier's HERMETIC selection — the per-binary
   runner `bash scripts/test-e2e.sh` (it discovers every `*_e2e` integration

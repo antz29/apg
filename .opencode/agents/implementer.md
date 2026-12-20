@@ -568,10 +568,10 @@ reviewer:    apg_review_reject <f>                               → status = op
   surface).
 - **An untracked dependency directory is bootstrapped, not assumed.**
   `opencode-suite/node_modules` is untracked: the gate bootstraps it from the
-  committed `opencode-suite/bun.lock` (`--frozen-lockfile`) when absent or
-  lacking the type-check toolchain (`node_modules/.bin/tsc`, `@types/bun`), and
-  `bun install` is your own exact bootstrap command for running the suite
-  outside the gate.
+  committed `opencode-suite/bun.lock` (`--frozen-lockfile`) when any dependency
+  `opencode-suite/package.json` declares is missing from
+  `opencode-suite/node_modules`, and `bun install` is your own exact bootstrap
+  command for running the suite outside the gate.
 
 ## Prompt body-cap rule
 
@@ -598,8 +598,8 @@ re-pins that prompt's line cap and the corpus cap in the same change-set.
   `--reclaim` refuses with a named error)
   → `cargo clippy --all-targets -- -D warnings` →
   `cargo build` → `cargo test --lib` (the unit+int default suite) → the
-  `opencode-suite/node_modules` bootstrap (when absent or lacking the
-  type-check toolchain) → the suite-local `tsc --noEmit -p tsconfig.json` (in
+  `opencode-suite/node_modules` bootstrap (when any `package.json`-declared
+  dependency is missing) → the suite-local `tsc --noEmit -p tsconfig.json` (in
   `opencode-suite/`) → `bun test` (in `opencode-suite/`) → `node --test` (in
   `src/tslib/`), stopping at the first failure; `scripts/gate.sh --e2e`
   appends the cargo e2e tier through the per-binary runner
