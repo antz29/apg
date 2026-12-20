@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "tag-read-statement",
+  "body": "The literal tag-SHA read statement the release-agent guidance carries, naming the bounded command form and its exact shell grant, stated alike by the agent-builder template and the generated release-agent definition.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.release-tag-read-guidance",
+      "properties": {}
+    }
+  ]
+}

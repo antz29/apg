@@ -1,0 +1,38 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "release-tag-identity",
+  "body": "An annotated release tag's identity: its own object SHA and the commit SHA it points at, each read by the release-agent from tool output alone.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.tag-target-commit-sha",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.tag-object-sha",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-procedure",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.release-tag-read",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.release-tag-record",
+      "properties": {}
+    }
+  ]
+}

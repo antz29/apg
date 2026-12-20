@@ -1,0 +1,36 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "release-tag-read",
+  "body": "The capability that reads an annotated release tag's object SHA and target commit SHA through a literal, bounded command form whose grant admits no command substitution, pipe, chaining, or arbitrary arguments.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "reads",
+      "target": "domain.entity.release-tag-read-form",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "target": "domain.entity.release-tag-identity",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-agent-tag-read-is-literal-and-bounded",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-procedure",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.release-tag-sha-script",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-agent-tag-read-across-template-and-definition",
+  "body": "The agent-builder template's release-agent guidance and the generated release-agent definition state the same literal tag-SHA read.",
+  "properties": {
+    "feature": "release-tag-verification"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.agent-roster",
+      "properties": {}
+    }
+  ]
+}

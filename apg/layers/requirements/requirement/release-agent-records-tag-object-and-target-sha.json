@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-agent-records-tag-object-and-target-sha",
+  "body": "The release-agent records both the annotated release tag's object SHA and the commit it points at, each taken from tool output alone.",
+  "properties": {
+    "feature": "release-tag-verification"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-tag-record",
+      "properties": {}
+    }
+  ]
+}

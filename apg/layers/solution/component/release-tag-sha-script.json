@@ -1,0 +1,31 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "release-tag-sha-script",
+  "body": "`scripts/release.sh` prints the annotated release tag's object SHA and the commit SHA it targets, so the release-agent reads both from tool output through a literal, bounded command.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.pipeline-module",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "scripts/release.sh",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.release-tag-read",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.build-pipeline",
+      "properties": {}
+    }
+  ]
+}

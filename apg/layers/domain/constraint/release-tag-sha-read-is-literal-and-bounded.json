@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "release-tag-sha-read-is-literal-and-bounded",
+  "body": "The release-agent reads an annotated release tag's object SHA and target commit SHA through a literal, bounded command form admitted by an exact shell grant with no substitution, pipe, chaining, or arbitrary arguments.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

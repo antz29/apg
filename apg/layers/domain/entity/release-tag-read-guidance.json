@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "release-tag-read-guidance",
+  "body": "The release-agent guidance on the literal tag-SHA read that the agent-builder template and the generated release-agent definition state alike.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.tag-read-statement",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.agent-roster",
+      "properties": {}
+    },
+    {
+      "kind": "writes",
+      "source": "domain.service.agent-roster",
+      "properties": {}
+    }
+  ]
+}

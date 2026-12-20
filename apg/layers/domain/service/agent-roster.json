@@ -179,6 +179,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.generated-agents-refresh-after-release",
       "properties": {}
+    },
+    {
+      "kind": "writes",
+      "target": "domain.entity.release-tag-read-guidance",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-agent-tag-read-across-template-and-definition",
+      "properties": {}
     }
   ],
   "in": [

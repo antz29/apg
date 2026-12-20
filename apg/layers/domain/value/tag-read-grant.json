@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "tag-read-grant",
+  "body": "The exact shell grant that admits the one bounded tag-SHA read command and refuses command substitution, pipe, chaining, and arbitrary arguments.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.release-tag-read-form",
+      "properties": {}
+    }
+  ]
+}

@@ -14,7 +14,8 @@ set -euo pipefail
 # Run AFTER committing the release content with the version bumped in
 # Cargo.toml + Cargo.lock (that commit is the release HEAD). The script
 # verifies the version and a clean tree, rewrites the formulae, commits the
-# formula revisions, and creates the annotated tag at the release HEAD. It
+# formula revisions, creates the annotated tag at the release HEAD, and prints
+# the tag's object SHA and the commit SHA it targets. It
 # NEVER pushes — pushing and tagging remain human-approved acts; it prints the
 # exact commands for you to run.
 #
@@ -80,6 +81,10 @@ writes every bottle checksum from the build JSON."
 
 echo "==> Creating annotated tag $TAG -> $RELEASE_SHA"
 git tag -a "$TAG" -m "apg $NEW_VERSION" "$RELEASE_SHA"
+TAG_OBJECT_SHA="$(git rev-parse "$TAG")"
+TAG_COMMIT_SHA="$(git rev-parse "${TAG}^{commit}")"
+echo "==> Tag object SHA: $TAG_OBJECT_SHA"
+echo "==> Tag target commit SHA: $TAG_COMMIT_SHA"
 
 echo
 echo "Done. Release commit: $RELEASE_SHA (tag $TAG)"

@@ -57,6 +57,11 @@
       "kind": "contains",
       "target": "domain.entity.agent-prompt-body",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.release-tag-read-guidance",
+      "properties": {}
     }
   ],
   "in": []

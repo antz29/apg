@@ -3132,4 +3132,113 @@ mod e2e {
         );
         testutil::remove(&repo);
     }
+
+    // ------------------------------------------------------------------
+    // Release script prints the annotated tag's object SHA and target SHA
+    // ------------------------------------------------------------------
+
+    /// The real `scripts/release.sh` (copied into a scratch `/tmp` repo with a
+    /// no-op `scripts/gate.sh` stub) creates the annotated release tag at the
+    /// release HEAD and prints two 40-hex SHAs: the tag object
+    /// (`git rev-parse refs/tags/vX.Y.Z`) and the commit it targets
+    /// (`git rev-parse vX.Y.Z^{commit}`). For an annotated tag the object and
+    /// the target commit differ, and the target is the release HEAD, not the
+    /// later formula-revisions commit.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git/process); run via cargo test-e2e"]
+    fn release_script_prints_tag_object_and_target_sha() {
+        use std::os::unix::fs::PermissionsExt;
+
+        const VERSION: &str = "9.8.7";
+        let repo = fixture_repo("release-tag-sha");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+        repo.write(
+            "scripts/release.sh",
+            &std::fs::read_to_string(source.join("scripts/release.sh")).unwrap(),
+        );
+        // The script runs the full repo gate; the scratch fixture has no gate.
+        repo.write("scripts/gate.sh", "#!/usr/bin/env bash\nexit 0\n");
+        for script in ["scripts/release.sh", "scripts/gate.sh"] {
+            let path = repo.root.join(script);
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
+        repo.write(
+            "Cargo.toml",
+            &format!("[package]\nname = \"release-fixture\"\nversion = \"{VERSION}\"\n"),
+        );
+        repo.write(
+            "Formula/fixture.rb",
+            "class Fixture < Formula\n  url \"https://example.invalid/apg.git\",\n      tag:      \"v0.0.1\",\n      revision: \"0000000000000000000000000000000000000000\"\n  bottle do\n    root_url \"https://github.com/antz29/apg/releases/download/v0.0.1\"\n    rebuild 1\n  end\nend\n",
+        );
+        let release_head = repo.commit_all("release content");
+
+        let out = std::process::Command::new("bash")
+            .current_dir(&repo.root)
+            .args(["scripts/release.sh", VERSION])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("spawn bash scripts/release.sh");
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            out.status.success(),
+            "scripts/release.sh failed ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            out.status
+        );
+
+        let git = git2_repo(&repo);
+        let tag_object = git
+            .refname_to_id(&format!("refs/tags/v{VERSION}"))
+            .expect("the script creates the annotated release tag");
+        let tag = git
+            .find_tag(tag_object)
+            .expect("the release tag is annotated, not lightweight");
+        let target_commit = tag.target_id();
+        assert_eq!(
+            target_commit.to_string(),
+            release_head,
+            "the tag targets the release HEAD, not the later formula-revisions commit"
+        );
+        assert_ne!(
+            tag_object, target_commit,
+            "an annotated tag object is distinct from the commit it targets"
+        );
+
+        let printed = |label: &str| -> String {
+            let prefix = format!("==> {label}: ");
+            let line = stdout
+                .lines()
+                .find_map(|l| l.strip_prefix(&prefix))
+                .unwrap_or_else(|| panic!("stdout must carry `{prefix}<sha>`:\n{stdout}"));
+            assert!(
+                line.len() == 40
+                    && line
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "`{prefix}` must be one lowercase 40-hex SHA, got `{line}`"
+            );
+            line.to_string()
+        };
+        let printed_tag = printed("Tag object SHA");
+        let printed_commit = printed("Tag target commit SHA");
+        assert_eq!(
+            printed_tag,
+            tag_object.to_string(),
+            "the printed tag object SHA must be the annotated tag object"
+        );
+        assert_eq!(
+            printed_commit,
+            target_commit.to_string(),
+            "the printed target commit SHA must be the commit the tag points at"
+        );
+        assert_ne!(
+            printed_tag, printed_commit,
+            "the annotated tag object SHA and its target commit SHA differ"
+        );
+
+        testutil::remove(&repo);
+    }
 }

@@ -309,6 +309,21 @@
       "kind": "requires",
       "target": "requirements.requirement.staged-flow-prompts-state-the-tiered-stages",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-agent-records-tag-object-and-target-sha",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-agent-tag-read-is-literal-and-bounded",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.release-agent-tag-read-across-template-and-definition",
+      "properties": {}
     }
   ],
   "in": []

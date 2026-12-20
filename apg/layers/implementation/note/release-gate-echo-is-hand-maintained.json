@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "release-gate-echo-is-hand-maintained",
-  "body": "`scripts/release.sh`'s gate echo is a human-readable label, not an enforced step list: no test pins it to `scripts/gate.sh`'s steps, so a future gate-step change must update the echo by hand. Upgrade when the gate's step list becomes machine-readable and both consume one declaration.",
+  "body": "`scripts/release.sh`'s gate echo is a human-readable label, not an enforced step list: no test pins it to `scripts/gate.sh`'s steps, so a future gate-step change must update the echo by hand. Upgrade when the gate's step list becomes machine-readable and both consume one declaration. Second limit: the script prints the annotated release tag's object SHA and target commit SHA only at tag-creation time — an already-existing tag is refused and there is no read-only lookup mode. Upgrade if the release-agent needs to re-read an existing tag's SHAs without re-running the release.",
   "properties": {},
   "out": [
     {

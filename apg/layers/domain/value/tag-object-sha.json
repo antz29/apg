@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "tag-object-sha",
+  "body": "The object SHA of an annotated release tag, read by the release-agent from tool output alone and recorded as the tag's identity.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.release-tag-identity",
+      "properties": {}
+    }
+  ]
+}

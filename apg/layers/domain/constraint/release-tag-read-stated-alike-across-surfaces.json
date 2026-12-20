@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "release-tag-read-stated-alike-across-surfaces",
+  "body": "The agent-builder template's release-agent guidance and the generated release-agent definition state the same literal tag-SHA read, so the two surfaces name the same command form and grant.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -1,0 +1,31 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "release-tag-record",
+  "body": "The capability that records an annotated release tag's object SHA and target commit SHA, each taken from tool output alone.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "writes",
+      "target": "domain.entity.release-tag-identity",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.release-agent-records-tag-object-and-target-sha",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-procedure",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.agent-builder-prompt",
+      "properties": {}
+    }
+  ]
+}

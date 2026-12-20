@@ -26,6 +26,26 @@
       "kind": "contains",
       "target": "domain.entity.release-history-entry",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.release-tag-read",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.release-tag-record",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.release-tag-read-form",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.release-tag-identity",
+      "properties": {}
     }
   ],
   "in": []

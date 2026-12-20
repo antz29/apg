@@ -513,6 +513,13 @@ durable node/edge mutation refuses outside a project worktree.
   prompts for explicit human approval. Every other generated agent carries no push/tag grant at all. This single
   scoped grant is the deliberate carve-out from "push/tag remain human-approved acts": the navigator captures
   explicit user consent before dispatching, so approval surfaces at dispatch and per command.
+- **Release-tag identity — read from the script's printed output alone**: the release-agent records both
+  the annotated release tag's object SHA and the target commit SHA (the commit it points at), taken alone
+  from the output of its `scripts/release.sh <version>` invocation — the literal lines `==> Tag object SHA:
+  <sha>` and `==> Tag target commit SHA: <sha>` — never from its own tag lookup. The invocation is the
+  literal, bounded command form admitted by the exact shell grant `{ action: "shell", resource:
+  "scripts/release.sh *", effect: "allow" }`; the generated release-agent definition states this same
+  literal tag-SHA read.
 - **Release defect check — the backlog queue**: its `description`, release procedure and **hard boundary** all state the backlog-queue `defect` check: a `defect`-kind item in `now` or `doing` blocks the release and it stops and reports the blocking item, while a `defect` in `next` or `later` is the user's explicit deferral (recorded by its queue state; no agent moves or defers a defect on its own); the backlog queue is the durable defect record and no other ledger answers the check.
 - **Known limitations (accepted)**: its `CHANGELOG.md` entry carries a **Known limitations (accepted)** section listing the accepted/deferred `defect` items and their reasons.
 - It otherwise follows the **common permission shape** (read-guard denies on the graph-state paths, no `question`,

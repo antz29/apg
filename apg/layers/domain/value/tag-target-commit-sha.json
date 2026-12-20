@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "tag-target-commit-sha",
+  "body": "The commit SHA an annotated release tag points at, read by the release-agent from tool output alone and recorded as the tag's target.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.release-tag-identity",
+      "properties": {}
+    }
+  ]
+}

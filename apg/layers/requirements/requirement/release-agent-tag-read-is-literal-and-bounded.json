@@ -1,0 +1,22 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "release-agent-tag-read-is-literal-and-bounded",
+  "body": "The release-agent reads the tag's object and target SHAs through a literal, bounded command form whose grant admits no command substitution, pipe, chaining, or arbitrary arguments.",
+  "properties": {
+    "feature": "release-tag-verification"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.agent-suite-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.release-tag-read",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "agent-builder-prompt",
-  "body": "The distributed agent-builder template scaffolds a repository's code-writer agents, pins per-template/corpus body caps, reserves push and tag for the optional release-agent, whose known-limitations ledger reads the backlog's `defect` items.",
+  "body": "The distributed agent-builder template scaffolds a repository's code-writer agents, pins per-template body caps, and states the optional release-agent's literal tag-SHA read, push/tag grants and backlog `defect` known-limitations ledger.",
   "properties": {},
   "out": [
     {
@@ -33,6 +33,11 @@
     {
       "kind": "realises",
       "target": "domain.service.release-defect-gate",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.release-tag-record",
       "properties": {}
     }
   ],

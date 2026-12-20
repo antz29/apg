@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "release-script-e2e-fixture-stubs",
+  "body": "The scratch-repo fixture for `scripts/release.sh` stubs `scripts/gate.sh` with a no-op and ships a single minimal `Formula/fixture.rb`, so the test exercises the script's tag and SHA printing without the real gate or the full formula set. Limit: a parameterized gate step or a formula rewrite that gains logic outside the tag/revision/root_url/rebuild substitutions is not covered by that fixture. Upgrade if `scripts/release.sh`'s gate step becomes parameterized or its formula rewrite gains logic outside those substitutions.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.git_e2e.e2e.release_script_prints_tag_object_and_target_sha",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

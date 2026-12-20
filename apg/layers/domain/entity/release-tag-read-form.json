@@ -1,0 +1,28 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "release-tag-read-form",
+  "body": "The literal, bounded command form through which the release-agent reads a tag's object and target SHAs, admitted by a shell grant that allows no substitution, pipe, chaining, or arbitrary arguments.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.tag-read-grant",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.release-procedure",
+      "properties": {}
+    },
+    {
+      "kind": "reads",
+      "source": "domain.service.release-tag-read",
+      "properties": {}
+    }
+  ]
+}
