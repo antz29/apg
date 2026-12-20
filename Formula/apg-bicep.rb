@@ -15,8 +15,8 @@ class ApgBicep < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.38.4"
-    rebuild 20
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "b3c983f94a66f12b5199fdc6b4cb69dc149dbfe907b705a3d2c3bd1a8a1d5531"
+    rebuild 21
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "3f86d14c528ee378a82be511eec0a662ef0d1d7168606fd5aace66e9b3e56732"
   end
 
   # A bottle sha256 is merged here by the bottle workflow once this formula is

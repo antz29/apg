@@ -15,8 +15,8 @@ class ApgCobol < Formula
 
   bottle do
     root_url "https://github.com/antz29/apg/releases/download/v0.38.4"
-    rebuild 45
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "3bc4bf5d480b57b02c735241416da6f791dd07df7a7041fbb8c2c8a4c659ca60"
+    rebuild 46
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "6f3ba219b11a6ed5ad7d09b0786fb61be2488c2dada302531cca8c3864120d3b"
   end
 
   # A bottle block is merged here by the bottle workflow once this formula is
