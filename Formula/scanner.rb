@@ -10,14 +10,14 @@ class Scanner < Formula
   desc "Program graph scanner + LadybugDB query CLI for opencode"
   homepage "https://github.com/antz29/apg"
   url "https://github.com/antz29/apg.git",
-      tag:      "v0.38.3",
-      revision: "37d9fa26c8d3a714b273c939d2302145facd387c"
+      tag:      "v0.38.4",
+      revision: "c240e3bc67463b943626effc17ffc8205508b85e"
   license "MIT"
   head "https://github.com/antz29/apg.git", branch: "main"
 
   bottle do
-    root_url "https://github.com/antz29/apg/releases/download/v0.38.3"
-    rebuild 51
+    root_url "https://github.com/antz29/apg/releases/download/v0.38.4"
+    rebuild 52
     sha256 cellar: :any, arm64_sequoia: "3a1bf06d878318ccc6c093896bf78ebd8887f06cfce44f8086044776be656b4f"
   end
 
