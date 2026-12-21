@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "code-target-drop-diagnostic",
-  "body": "A scan that drops an authored `details` or `implemented-by` edge whose code target is absent reports the drop with a diagnostic naming the source node, the edge kind and the missing target FQN.",
+  "body": "A scan over a durable `details` or `implemented-by` claim whose code FQN names no scanned or planned code node completes, dropping the claim and reporting a diagnostic naming the source node, the edge kind and the missing target FQN.",
   "properties": {},
   "out": [
     {
@@ -18,6 +18,11 @@
     {
       "kind": "realises",
       "target": "domain.service.graph-materialization",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.layers.tree.ingest_nodes",
       "properties": {}
     }
   ],

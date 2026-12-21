@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "surviving-details-claims-unfiltered",
+  "body": "surviving_details_claims collects every details out-edge target on an implementation note without filtering authored-node targets (a details edge naming an authored FQN is a lint error per details_shape_errors); filter via parse_fqn if a poisoned durable spec must be excluded here. Notes outside layer implementation produce no entry (a note_confinement_errors violation).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.verify.change_set_spec_delta",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1753,6 +1753,148 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// `apg project start`'s stale refusal's `apg scan` remedy presumes a scan
+    /// of the checkout can succeed: it is emitted only when the checkout's
+    /// authored-ingest probe (`tree_authored_identity`) succeeds. When that
+    /// probe errors (here a committed malformed `apg/layers` node file in a
+    /// clean main checkout), the main snapshot reads Stale with `authored
+    /// ingest` among its differing labels, and the refusal names every differing
+    /// input while omitting the remedy — ending after the differing labels. A
+    /// stale main scan whose differing labels lack `authored ingest` still
+    /// carries the `Fix: run `apg scan` in the main checkout` guidance naming
+    /// the actual project (`apg project start foo`, never `{name}`). Both
+    /// refusals leave main untouched and create no branch/worktree.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn start_stale_refusal_names_apg_scan_only_where_a_scan_succeeds() {
+        // ---- probe errors: the stale refusal names every differing input and
+        // omits the scan remedy.
+        let repo = Repo::new("start-scan-remedy-ingest");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        start_scan(&repo.root).unwrap();
+        assert!(
+            git::is_fresh(&repo.apg_root()),
+            "the fixture scan must be fresh"
+        );
+        repo.write(
+            "apg/layers/requirements/requirement/malformed.json",
+            "{ not json\n",
+        );
+        repo.commit_all("commit malformed layers node");
+        assert!(
+            repo.is_clean(),
+            "the malformed layers node file is committed — main is clean"
+        );
+        assert!(
+            apg::splice::seed::tree_authored_identity(&repo.apg_root()).is_err(),
+            "a malformed layers node file must fail the authored-ingest probe"
+        );
+        let git::FreshnessSnapshot::Stale { differing, .. } =
+            git::freshness_snapshot(&repo.apg_root())
+        else {
+            panic!("a malformed layers node file must make the main snapshot stale");
+        };
+        assert!(
+            differing.contains(&"authored ingest"),
+            "the failed probe must be named `authored ingest`: {differing:?}"
+        );
+        let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("stale or missing"), "{msg}");
+        assert!(
+            msg.contains(&format!("differing: {})", differing.join(", "))),
+            "the refusal must name exactly the snapshot's differing inputs: {msg}"
+        );
+        assert!(
+            !msg.contains("apg scan"),
+            "a failed authored-ingest probe must omit the scan remedy: {msg}"
+        );
+        assert!(
+            msg.ends_with(&format!("differing: {})", differing.join(", "))),
+            "the refusal ends after the differing labels: {msg}"
+        );
+        assert!(repo.is_clean(), "the refusal must leave main untouched");
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        assert!(
+            main_repo
+                .find_branch("foo", git2::BranchType::Local)
+                .is_err(),
+            "no project branch may be created"
+        );
+        assert!(
+            main_repo.find_worktree("foo").is_err(),
+            "no project worktree may be created"
+        );
+        assert!(!repo.project_worktree_dir("foo").exists());
+        testutil::remove(&repo);
+
+        // ---- probe succeeds: a stale main scan keeps the scan guidance.
+        let repo = Repo::new("start-scan-remedy-ok");
+        repo.write(
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Store"]),
+        );
+        repo.commit_all("seed code");
+        start_scan(&repo.root).unwrap();
+        assert!(
+            git::is_fresh(&repo.apg_root()),
+            "the fixture scan must be fresh"
+        );
+        repo.write(
+            "code/more.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &["Later"]),
+        );
+        repo.commit_all("later change");
+        assert!(
+            apg::splice::seed::tree_authored_identity(&repo.apg_root()).is_ok(),
+            "the authored-ingest probe must succeed for the remedy arm"
+        );
+        let git::FreshnessSnapshot::Stale { differing, .. } =
+            git::freshness_snapshot(&repo.apg_root())
+        else {
+            panic!("the recorded scan is now stale for HEAD");
+        };
+        assert!(
+            !differing.contains(&"authored ingest"),
+            "a succeeding probe must not leave the `authored ingest` label: {differing:?}"
+        );
+        let err = project_start_at(&repo.apg_root(), "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("stale or missing"), "{msg}");
+        assert!(
+            msg.contains(&format!("differing: {})", differing.join(", "))),
+            "the refusal must name exactly the snapshot's differing inputs: {msg}"
+        );
+        assert!(
+            msg.contains(
+                "Fix: run `apg scan` in the main checkout, then re-run `apg project start foo`"
+            ),
+            "the refusal must carry the scan guidance naming the project when the probe succeeds: {msg}"
+        );
+        assert!(
+            !msg.contains("{name}"),
+            "the stale remedy must interpolate the project name, not the literal placeholder: {msg}"
+        );
+        assert!(repo.is_clean(), "the refusal must leave main untouched");
+        let main_repo = git2::Repository::open(&repo.root).unwrap();
+        assert!(
+            main_repo
+                .find_branch("foo", git2::BranchType::Local)
+                .is_err(),
+            "no project branch may be created"
+        );
+        assert!(
+            main_repo.find_worktree("foo").is_err(),
+            "no project worktree may be created"
+        );
+        assert!(!repo.project_worktree_dir("foo").exists());
+        testutil::remove(&repo);
+    }
+
     // ------------------------------------------------------------------
     // task-4 AC (int): one command yields worktree + branch + branch DB off
     // the DEFAULT branch; in-context re-run no-ops and prints the path;

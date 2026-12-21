@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "missing-target-fqn",
+  "body": "The code FQN a dangling code claim names when it matches no scanned or planned code node, reported in the diagnostic the scan emits as it drops the claim.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.dangling-code-claim",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "staleness-verdict",
-  "body": "The refuse-on-stale verdict surface: one captured git state and one freshness evaluation yield each gate's verdict and its named differing inputs, with a bounded retry of an unreadable database and a refusal named as contention.",
+  "body": "The staleness verdict: one captured git state and one freshness evaluation yield each gate's verdict and differing inputs; the refusal names `apg scan` only where a scan succeeds, and a retried unreadable database is named as contention.",
   "properties": {},
   "out": [
     {

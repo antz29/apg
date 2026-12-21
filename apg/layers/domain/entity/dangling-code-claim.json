@@ -1,0 +1,23 @@
+{
+  "layer": "domain",
+  "type": "entity",
+  "name": "dangling-code-claim",
+  "body": "A durable details or implemented-by claim whose code target FQN names no scanned or planned code node, dropped by a scan with a diagnostic and removable through the durable write surface.",
+  "properties": {
+    "kind": "entity"
+  },
+  "out": [
+    {
+      "kind": "contains",
+      "target": "domain.value.missing-target-fqn",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.spec-authoring",
+      "properties": {}
+    }
+  ]
+}

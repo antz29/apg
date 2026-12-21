@@ -79,6 +79,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.dangling-code-edge-scan-diagnostic",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.code-claim-deadlock-regression-coverage",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.deleted-code-claim-scan-completes",
+      "properties": {}
     }
   ],
   "in": [

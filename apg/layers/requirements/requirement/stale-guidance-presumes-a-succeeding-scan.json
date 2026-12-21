@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "stale-guidance-presumes-a-succeeding-scan",
+  "body": "The staleness refusal directs the caller to `apg scan` only in a state where a scan of that checkout succeeds.",
+  "properties": {
+    "feature": "durable-spec-integrity"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.navigator-agent",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.splice-eligibility",
+      "properties": {}
+    }
+  ]
+}

@@ -5899,6 +5899,93 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    // ------------------------------------------------------------------
+    // task-4 (claimed-code reconciliation, durable Note `details`): a
+    // `deletes` that removes code a SURVIVING durable Note `details` claim
+    // still names must reconcile or repoint that `details` edge in the same
+    // change-set. The refusal names the Note FQN and the `details` edge — not
+    // the solution-node `implemented-by` arm — and verify passes once the
+    // claim is repointed at live replacement code.
+    // ------------------------------------------------------------------
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn delete_of_details_claimed_code_refuses_without_reconciliation_and_passes_when_reconciled() {
+        const NOTE: &str = "implementation.note.drift-note";
+        let repo = Repo::new("verify-delete-details-unreconciled");
+        // Canonical in-edge order, so the base and the branch's re-projected
+        // tree are byte-identical and the seeded nodes stay UNCHANGED in the
+        // merge-base delta.
+        for mut node in testutil::valid_model() {
+            node.in_edges
+                .sort_by(|a, b| (&a.kind, &a.source).cmp(&(&b.kind, &b.source)));
+            layers::write_node(&repo.apg_root(), &node).unwrap();
+        }
+        // A durable Note on `main` claims `github.com/x/y` through `details`.
+        layers::write_node(
+            &repo.apg_root(),
+            &nf(
+                "implementation",
+                "note",
+                "drift-note",
+                &[("details", "github.com/x/y")],
+            ),
+        )
+        .unwrap();
+        repo.commit_all("author the pre-existing details claim");
+        let wt = repo.start_project("foo");
+        register_project(&repo, "foo");
+        db_at(&wt);
+        let apg_root = wt.join(specs::LAYOUT);
+        testutil::write_scan_meta(
+            &apg_root,
+            Some(&repo.head_sha()),
+            true,
+            "2026-09-07T00:00:00Z",
+        );
+
+        // task-1 deletes the details-claimed code; the Note's `details` edge is
+        // left in place.
+        let mut records = bare_plan();
+        records.push(Record::Contains {
+            from: "foo/plan.phase-01".to_string(),
+            to: "foo/plan.phase-01.task-1".to_string(),
+            properties: layers::NodeProperties::default(),
+        });
+        records.extend(task_recs("module", "deletes", "github.com/x/y", ""));
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+
+        let err = plan_verify_at(&apg_root, "foo").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("coverage incomplete"), "{msg}");
+        assert!(msg.contains("still claims code"), "{msg}");
+        assert!(msg.contains(NOTE), "{msg}");
+        assert!(msg.contains("github.com/x/y"), "{msg}");
+        assert!(msg.contains("`details` edge"), "{msg}");
+        assert!(!msg.contains("implemented-by"), "{msg}");
+
+        // Reconcile: repoint the `details` edge at live replacement code
+        // (`github.com/x/y.Store`) in the same change-set. The claim no longer
+        // names the deleted FQN, so the deletion-drift arm is clean.
+        write_node_file(
+            &apg_root,
+            "implementation",
+            "note",
+            "drift-note",
+            &[("details", "github.com/x/y.Store")],
+        );
+        let sha = wt_commit_paths(
+            &wt,
+            &["apg/layers/implementation/note/drift-note.json"],
+            "repoint the details claim at replacement code",
+        );
+        testutil::write_scan_meta(&apg_root, Some(&sha), true, "2026-09-07T00:00:00Z");
+        write_plan_jsonl(&apg_root, "foo", &records).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        assert!(plan_verify_at(&apg_root, "foo").is_ok());
+        testutil::remove(&repo);
+    }
+
     #[test]
     #[ignore = "e2e tier: real I/O (plan store/node files/db.lbug/git/process); run via cargo test-e2e"]
     fn scoped_review_feedback_routes_and_gates_by_scope() {
@@ -9932,6 +10019,104 @@ mod e2e {
             "the refusal must carry the scan guidance: {msg}"
         );
 
+        testutil::remove(&repo);
+    }
+
+    /// The plan-verify stale refusal's `apg scan` remedy presumes a scan of the
+    /// checkout can succeed: it is emitted only when the checkout's
+    /// authored-ingest probe succeeds. When that probe errors (here an
+    /// uncommitted malformed `apg/layers` node file), the branch snapshot reads
+    /// Stale with `authored ingest` among its differing labels, and the refusal
+    /// names every differing input while omitting the remedy — ending after the
+    /// differing labels. A stale branch graph whose differing labels lack
+    /// `authored ingest` still carries the guidance to run a scan inside the
+    /// project worktree first.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch git repo/plan store/node files/db.lbug/process); run via cargo test-e2e"]
+    fn plan_verify_stale_refusal_names_apg_scan_only_where_a_scan_succeeds() {
+        // ---- probe errors: the stale refusal names every differing input and
+        // omits the scan remedy.
+        let (apg_root, repo, wt) = fixture("verify-scan-remedy-ingest");
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        let malformed = apg_root.join("layers/requirements/requirement/malformed.json");
+        std::fs::create_dir_all(malformed.parent().unwrap()).unwrap();
+        std::fs::write(&malformed, "{ not json\n").unwrap();
+        // Record the scan against the dirty tree so the content key matches
+        // while the malformed file leaves the authored probes differing.
+        testutil::write_scan_meta(
+            &apg_root,
+            Some(&wt_head(&wt)),
+            false,
+            "2026-09-07T00:00:00Z",
+        );
+        assert!(
+            apg::splice::seed::tree_authored_identity(&apg_root).is_err(),
+            "a malformed layers node file must fail the authored-ingest probe"
+        );
+        let apg::git::FreshnessSnapshot::Stale { differing, .. } =
+            apg::git::freshness_snapshot(&apg_root)
+        else {
+            panic!("a malformed layers node file must make the branch snapshot stale");
+        };
+        assert!(
+            differing.contains(&"authored ingest"),
+            "the failed probe must be named `authored ingest`: {differing:?}"
+        );
+        let err = plan_verify_at(&apg_root, "foo").expect_err("a stale branch graph is refused");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!(
+                "the branch graph is stale (differing: {})",
+                differing.join(", ")
+            )),
+            "the refusal must name exactly the snapshot's differing inputs: {msg}"
+        );
+        assert!(
+            !msg.contains("apg scan"),
+            "a failed authored-ingest probe must omit the scan remedy: {msg}"
+        );
+        assert!(
+            msg.ends_with(&format!("differing: {})", differing.join(", "))),
+            "the refusal ends after the differing labels: {msg}"
+        );
+        testutil::remove(&repo);
+
+        // ---- probe succeeds: a stale branch graph keeps the scan guidance.
+        let (apg_root, repo, wt) = fixture("verify-scan-remedy-ok");
+        write_plan_jsonl(&apg_root, "foo", &bare_plan()).unwrap();
+        testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
+        assert!(
+            apg::splice::seed::tree_authored_identity(&apg_root).is_ok(),
+            "the authored-ingest probe must succeed for the remedy arm"
+        );
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join("src/stale-probe.txt"), "probe\n").unwrap();
+        wt_commit_paths(&wt, &["src/stale-probe.txt"], "stale probe");
+        let apg::git::FreshnessSnapshot::Stale { differing, .. } =
+            apg::git::freshness_snapshot(&apg_root)
+        else {
+            panic!("a commit the recorded scan row lags must make the snapshot stale");
+        };
+        assert!(
+            !differing.contains(&"authored ingest"),
+            "a succeeding probe must not leave the `authored ingest` label: {differing:?}"
+        );
+        let err = plan_verify_at(&apg_root, "foo").expect_err("a stale branch graph is refused");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains(&format!(
+                "the branch graph is stale (differing: {})",
+                differing.join(", ")
+            )),
+            "the refusal must name exactly the snapshot's differing inputs: {msg}"
+        );
+        assert!(
+            msg.ends_with(
+                " — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)"
+            ),
+            "the refusal must carry the scan guidance when the probe succeeds: {msg}"
+        );
         testutil::remove(&repo);
     }
 

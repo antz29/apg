@@ -293,15 +293,17 @@ pub fn validate_change_over(
     validate_assembled_rules(&assembled, &universe)?;
 
     // Code-ref drift (SPEC §4.1): an `implemented-by` or `details` target gone
-    // from the scanned graph must abort BEFORE anything is written — otherwise
-    // the file lands and commits and only the step-5 re-merge fails (a
-    // committed partial mutation). The code-identity source is the
-    // caller-supplied `scanned`/`planned` universes — resolved from the
-    // worktree database's handle, which the write-through critical section
-    // already holds — so this admission check performs NO file I/O and never
-    // opens `db.lbug`.
-    let refs: Vec<&str> = assembled
-        .values()
+    // from the scanned graph, written by THIS change, must abort BEFORE
+    // anything is written — otherwise the file lands and commits and only the
+    // step-5 re-merge fails (a committed partial mutation). Only the written
+    // nodes' out edges are checked: an untouched dangling claim in the base
+    // must not block a change that drops it (the scan tolerates and drops
+    // gone claims). The code-identity source is the caller-supplied
+    // `scanned`/`planned` universes — resolved from the worktree database's
+    // handle, which the write-through critical section already holds — so
+    // this admission check performs NO file I/O and never opens `db.lbug`.
+    let refs: Vec<&str> = writes
+        .iter()
         .flat_map(|n| n.out.iter())
         .filter(|oe| matches!(oe.kind.as_str(), "implemented-by" | "details"))
         .map(|oe| oe.target.as_str())

@@ -44,6 +44,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.code-target-write-refusal",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.code-claim-deadlock-regression-coverage",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.dangling-code-claim-removable-through-the-write-surface",
+      "properties": {}
     }
   ],
   "in": [

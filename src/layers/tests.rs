@@ -1838,12 +1838,12 @@ mod unit {
         assert!(msg.contains("BOTH endpoint files"), "{msg}");
     }
 
-    /// Every assembled `details` and `implemented-by` code target is
-    /// classified against the scanned and planned code universes: a real or
-    /// planned identity is admitted, while a gone one is refused naming the
-    /// FQN.
+    /// Assembled `details` and `implemented-by` code targets are not validated
+    /// here: a real or planned target is admitted, and a gone one is tolerated —
+    /// the claim edge record is still emitted naming the missing target, so the
+    /// graph finalizer can drop it with a diagnostic.
     #[test]
-    fn ingest_nodes_refuses_a_dangling_details_and_implemented_by_target() {
+    fn ingest_nodes_tolerates_a_dangling_details_and_implemented_by_target() {
         let scanned = code_universe(&["apg.layers.validate_edges"]);
         let planned = code_universe(&["apg.layers.ingest_tree"]);
 
@@ -1857,25 +1857,38 @@ mod unit {
             .push(out_edge("implemented-by", "apg.layers.ingest_tree"));
         assert!(ingest_nodes(&[note, component], &scanned, &planned).is_ok());
 
-        // Gone `details` target -> refused, naming the FQN.
+        // Gone `details` target -> tolerated; the claim edge is emitted for the
+        // finalizer to drop with a diagnostic naming the missing target.
         let mut gone_details = node("implementation", "note", "n1");
         gone_details
             .out
             .push(out_edge("details", "apg.layers.ghost"));
-        let msg = ingest_nodes(&[gone_details], &scanned, &planned)
-            .unwrap_err()
-            .to_string();
-        assert!(msg.contains("apg.layers.ghost"), "{msg}");
+        let records = ingest_nodes(&[gone_details], &scanned, &planned)
+            .expect("a gone `details` target is tolerated");
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::Details { from, to, .. }
+                    if from == "implementation.note.n1" && to == "apg.layers.ghost"
+            )),
+            "{records:?}"
+        );
 
-        // Gone `implemented-by` target -> refused, naming the FQN.
+        // Gone `implemented-by` target -> tolerated; the claim edge is emitted.
         let mut gone_impl = node("solution", "component", "checkout");
         gone_impl
             .out
             .push(out_edge("implemented-by", "apg.layers.ghost"));
-        let msg = ingest_nodes(&[gone_impl], &scanned, &planned)
-            .unwrap_err()
-            .to_string();
-        assert!(msg.contains("apg.layers.ghost"), "{msg}");
+        let records = ingest_nodes(&[gone_impl], &scanned, &planned)
+            .expect("a gone `implemented-by` target is tolerated");
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                Record::SpecImplementedBy { from, to, .. }
+                    if from == "solution.component.checkout" && to == "apg.layers.ghost"
+            )),
+            "{records:?}"
+        );
     }
 
     /// [`records_for_nodes`] is the **partial-delta record seam**: handed a
@@ -3136,5 +3149,74 @@ mod int {
         .unwrap_err()
         .to_string();
         assert!(msg.contains("apg.layers.ghost"), "{msg}");
+    }
+
+    /// A change that drops a gone `details` or `implemented-by` claim is
+    /// admitted even while an untouched dangling claim remains in the base:
+    /// only the written nodes' code targets are checked, so reconciling one
+    /// claim is not blocked by another claim the change leaves alone. A
+    /// change that still writes a gone FQN is refused, naming it.
+    #[test]
+    fn validate_change_over_admits_dropping_a_gone_code_claim() {
+        let scanned = code_universe(&["apg.layers.validate_edges"]);
+        let planned = BTreeSet::new();
+
+        // An untouched gone claim stays in the base throughout.
+        let mut stale = node("implementation", "note", "stale");
+        stale.out.push(out_edge("details", "apg.layers.still-gone"));
+        // Two more claims name gone code; the change overwrites each node
+        // without its claim.
+        let mut stale_details = node("implementation", "note", "n1");
+        stale_details
+            .out
+            .push(out_edge("details", "apg.layers.gone-details"));
+        let mut stale_impl = node("solution", "component", "checkout");
+        stale_impl
+            .out
+            .push(out_edge("implemented-by", "apg.layers.gone-impl"));
+        let base = vec![stale, stale_details, stale_impl];
+
+        // Dropping the gone `details` claim is admitted.
+        assert!(
+            validate_change_over(
+                std::path::Path::new(""),
+                &base,
+                &[node("implementation", "note", "n1")],
+                &[],
+                &scanned,
+                &planned,
+            )
+            .is_ok()
+        );
+
+        // Dropping the gone `implemented-by` claim is admitted.
+        assert!(
+            validate_change_over(
+                std::path::Path::new(""),
+                &base,
+                &[node("solution", "component", "checkout")],
+                &[],
+                &scanned,
+                &planned,
+            )
+            .is_ok()
+        );
+
+        // A written gone FQN is still refused, naming it.
+        let mut written_gone = node("implementation", "note", "n1");
+        written_gone
+            .out
+            .push(out_edge("details", "apg.layers.gone-details"));
+        let msg = validate_change_over(
+            std::path::Path::new(""),
+            &base,
+            &[written_gone],
+            &[],
+            &scanned,
+            &planned,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("apg.layers.gone-details"), "{msg}");
     }
 }

@@ -99,6 +99,16 @@
       "kind": "requires",
       "target": "requirements.requirement.edge-cleanup-rewrite-demands-no-predecessor-stamp",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.dangling-code-claim-removable-through-the-write-surface",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stale-guidance-presumes-a-succeeding-scan",
+      "properties": {}
     }
   ],
   "in": []

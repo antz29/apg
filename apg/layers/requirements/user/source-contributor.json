@@ -49,6 +49,11 @@
       "kind": "requires",
       "target": "requirements.requirement.repo-gate-suite-deps-bootstrap-keeps-tracked-tree",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.code-claim-deadlock-regression-coverage",
+      "properties": {}
     }
   ],
   "in": []

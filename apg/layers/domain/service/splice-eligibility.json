@@ -129,6 +129,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.transient-database-unreadability-is-retried-then-named-contention",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.stale-guidance-presumes-a-succeeding-scan",
+      "properties": {}
     }
   ],
   "in": [

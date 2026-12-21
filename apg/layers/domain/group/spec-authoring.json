@@ -41,6 +41,11 @@
       "kind": "contains",
       "target": "domain.entity.implementation-constraint",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.entity.dangling-code-claim",
+      "properties": {}
     }
   ],
   "in": []

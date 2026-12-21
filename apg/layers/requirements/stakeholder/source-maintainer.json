@@ -104,6 +104,11 @@
       "kind": "requires",
       "target": "requirements.requirement.parity-test-comment-names-live-plan-grammar",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.code-claim-deadlock-regression-coverage",
+      "properties": {}
     }
   ],
   "in": []

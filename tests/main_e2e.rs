@@ -18227,4 +18227,134 @@ mod e2e {
 
         testutil::remove(&repo);
     }
+
+    /// A durable `details` (Note) and `implemented-by` (Component) claim whose
+    /// code target is gone from the scanned graph does not refuse the scan: the
+    /// scan completes, the finalizer drops both claims with a diagnostic naming
+    /// the source node, edge kind and missing target (on stderr and in
+    /// `apg-frontend.log`), and the tree authored-identity probe the freshness
+    /// gate runs succeeds — and agrees with the scanned DB's authored digest,
+    /// so the graph stays fresh instead of deadlocking durable writes behind a
+    /// stale gate. Structural-only fixture (a Markdown file), so no
+    /// per-language frontend is needed. Scratch repo, candidate binary only.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn scan_completes_over_a_dangling_details_and_implemented_by_claim() {
+        let base = std::env::temp_dir().join(format!("apg-dangling-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("notes.md"), "# scratch\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let init = winb_run(&repo_dir, &home, &["init", "."]);
+        assert!(
+            init.status.success(),
+            "apg init: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        scratch_commit_all(&repo_dir, "apg init");
+
+        let target_fqn = "fixture.mod.Gone";
+        std::fs::create_dir_all(repo_dir.join("apg/layers/implementation/note")).unwrap();
+        std::fs::write(
+            repo_dir.join("apg/layers/implementation/note/scratch-note.json"),
+            format!(
+                "{{\n  \"layer\": \"implementation\",\n  \"type\": \"note\",\n  \"name\": \"scratch-note\",\n  \"body\": \"test note\",\n  \"properties\": {{}},\n  \"out\": [{{\"kind\": \"details\", \"target\": \"{target_fqn}\", \"properties\": {{}}}}],\n  \"in\": []\n}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(repo_dir.join("apg/layers/solution/component")).unwrap();
+        std::fs::write(
+            repo_dir.join("apg/layers/solution/component/scratch-seed.json"),
+            format!(
+                "{{\n  \"layer\": \"solution\",\n  \"type\": \"component\",\n  \"name\": \"scratch-seed\",\n  \"body\": \"test component\",\n  \"properties\": {{}},\n  \"out\": [{{\"kind\": \"implemented-by\", \"target\": \"{target_fqn}\", \"properties\": {{}}}}],\n  \"in\": []\n}}\n"
+            ),
+        )
+        .unwrap();
+        scratch_commit_all(&repo_dir, "author dangling claims");
+
+        let scan = winb_run(&repo_dir, &home, &["scan", "."]);
+        let err = String::from_utf8_lossy(&scan.stderr).into_owned();
+        assert!(
+            scan.status.success(),
+            "the scan must complete over dangling claims: {err}"
+        );
+        assert!(!err.contains("spec drift"), "no false spec drift: {err}");
+
+        let apg_root = repo_dir.join("apg");
+        let log = std::fs::read_to_string(apg_root.join(specs::TRANS).join("apg-frontend.log"))
+            .expect("the scan writes apg/.trans/apg-frontend.log");
+        let details_diag = format!(
+            "dropped authored details edge from implementation.note.scratch-note to missing code target {target_fqn}"
+        );
+        let implemented_diag = format!(
+            "dropped authored implemented-by edge from solution.component.scratch-seed to missing code target {target_fqn}"
+        );
+        for (label, diag) in [
+            ("details", &details_diag),
+            ("implemented-by", &implemented_diag),
+        ] {
+            assert!(
+                err.contains(diag.as_str()),
+                "stderr must report the dropped {label} edge: {err}"
+            );
+            assert!(
+                log.contains(diag.as_str()),
+                "apg-frontend.log must report the dropped {label} edge: {log}"
+            );
+        }
+
+        assert_eq!(
+            db_query(
+                &repo_dir,
+                "MATCH (n:Note {fqn: 'implementation.note.scratch-note'}) RETURN n.fqn"
+            )
+            .len(),
+            1,
+            "the note node must land"
+        );
+        assert_eq!(
+            db_query(
+                &repo_dir,
+                "MATCH (c:Component {fqn: 'solution.component.scratch-seed'}) RETURN c.fqn"
+            )
+            .len(),
+            1,
+            "the component node must land"
+        );
+        assert!(
+            db_query(
+                &repo_dir,
+                "MATCH (n:Note {fqn: 'implementation.note.scratch-note'})-[:Details]->(x) RETURN x.fqn",
+            )
+            .is_empty(),
+            "the dropped details claim must not land in the database"
+        );
+        assert!(
+            db_query(
+                &repo_dir,
+                "MATCH (c:Component {fqn: 'solution.component.scratch-seed'})-[:SpecImplementedBy]->(x) RETURN x.fqn",
+            )
+            .is_empty(),
+            "the dropped implemented-by claim must not land in the database"
+        );
+
+        // The tree authored-identity probe the freshness gate runs succeeds and
+        // agrees with the scanned DB's authored digest.
+        let tree = apg::splice::seed::tree_authored_identity(&apg_root)
+            .expect("the tree authored-identity probe must succeed over a dropped dangling claim");
+        let db_path = apg_root.join(specs::TRANS).join("db.lbug");
+        let seed = apg::splice::seed::seed_authored_identity(&db_path)
+            .expect("the scanned DB's authored digest");
+        assert_eq!(
+            tree, seed,
+            "the tree probe must agree with the DB's authored digest, so the freshness gate does not call the graph stale"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

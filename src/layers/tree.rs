@@ -8,7 +8,6 @@ use std::path::Path;
 use crate::schema::Record;
 
 use super::catalog::{LAYERS_DIR, LAYERS_TREE, Layer};
-use super::code_refs::validate_code_refs;
 use super::node_file::{NodeFile, NodeProperties, fqn};
 use super::validate::{check_edge_pairing, eval_constraint};
 use super::validate_assembled_rules;
@@ -97,15 +96,16 @@ pub fn ingest_tree(
 /// (in-memory) node set can be validated and converted without touching disk.
 /// The deterministic ordering, validation, and record conversion are the same
 /// path [`ingest_tree`] runs: sort by `(layer, node_type, name)`, pairwise
-/// [`check_edge_pairing`], property-aware [`validate_assembled_rules`],
-/// [`validate_code_refs`] on every `implemented-by` and `details` target
-/// against `scanned_code` + `planned`, the per-constraint
-/// [`eval_constraint`], then one node record per node plus one edge record per
-/// out-edge (out is canonical).
+/// [`check_edge_pairing`], property-aware [`validate_assembled_rules`], the
+/// per-constraint [`eval_constraint`], then one node record per node plus one
+/// edge record per out-edge (out is canonical). A gone `implemented-by` or
+/// `details` code target is not refused here — the claim edge is emitted and
+/// the graph finalizer drops it with a diagnostic naming the source node, the
+/// edge kind and the missing target.
 pub fn ingest_nodes(
     nodes: &[NodeFile],
-    scanned_code: &BTreeSet<String>,
-    planned: &BTreeSet<String>,
+    _scanned_code: &BTreeSet<String>,
+    _planned: &BTreeSet<String>,
 ) -> anyhow::Result<Vec<Record>> {
     // Deterministic record order (one file per node, so paths are unique). A
     // borrowed slice is not owned, so sort an owned clone.
@@ -130,17 +130,7 @@ pub fn ingest_nodes(
     // acyclic, and publishes/subscribes targets are Entity (kind: event).
     validate_assembled_rules(&assembled, &universe)?;
 
-    // 3. `implemented-by` and `details` code refs against the scanned graph +
-    // planned nodes.
-    let refs: Vec<&str> = nodes
-        .iter()
-        .flat_map(|n| n.out.iter())
-        .filter(|oe| matches!(oe.kind.as_str(), "implemented-by" | "details"))
-        .map(|oe| oe.target.as_str())
-        .collect();
-    validate_code_refs(&refs, scanned_code, planned)?;
-
-    // 4. Constraint structure/reference validation over the assembled graph.
+    // 3. Constraint structure/reference validation over the assembled graph.
     for n in &nodes {
         if n.node_type != "constraint" {
             continue;

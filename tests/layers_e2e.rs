@@ -759,21 +759,26 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A `implemented-by` target gone from the scanned graph (and not a
-    /// planned node) is a spec-drift ERROR; a planned-only FQN ingests fine
-    /// (pending, not an error).
+    /// A code target gone from the scanned graph (and not a planned node) is
+    /// tolerated at ingestion: the claim edge record is still emitted naming
+    /// the missing target, so the graph finalizer drops it with a diagnostic;
+    /// a planned-only FQN ingests fine too.
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
-    fn ingest_tree_code_ref_gone_errors_planned_ingests() {
+    fn ingest_tree_tolerates_gone_code_ref_and_planned_ingests() {
         let root = temp_root("ingest-drift");
         let nodes = sample_tree();
         write_tree(&root, &nodes);
-        // `apg.main` is neither scanned nor planned → drift.
+        // `apg.main` is neither scanned nor planned → tolerated; the claim
+        // edge is emitted for the finalizer to drop with a diagnostic.
         let scanned = code_universe(&["apg.other"]);
         let planned: BTreeSet<String> = BTreeSet::new();
-        let err = ingest_tree(&root, &scanned, &planned).unwrap_err();
-        assert!(err.to_string().contains("spec drift"), "{err}");
-        assert!(err.to_string().contains("apg.main"), "{err}");
+        let records = ingest_tree(&root, &scanned, &planned).expect("a gone code ref is tolerated");
+        assert!(records.iter().any(|r| matches!(
+            r,
+            Record::SpecImplementedBy { from, to, .. }
+                if from == "solution.component.payments" && to == "apg.main"
+        )));
         // `apg.main` planned (not scanned) → pending, ingests Ok.
         let planned = code_universe(&["apg.main"]);
         let records = ingest_tree(&root, &scanned, &planned).unwrap();
@@ -1366,23 +1371,40 @@ mod e2e {
 
     /// `implemented-by` code refs vs the scanned graph (R16 code exemption):
     /// a FQN gone from the scanned graph (and not a `.trans` planned node) is
-    /// spec drift and FAILS the scan; a `.trans` planned FQN ingests as
-    /// pending, not an error.
+    /// tolerated — the scan completes and the finalizer drops the claim with a
+    /// diagnostic naming the source node, edge kind and missing target; a
+    /// `.trans` planned FQN ingests as pending, not an error.
     #[test]
     #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
-    fn scan_fails_on_implemented_by_drift_and_ingests_transient_planned_pending() {
+    fn scan_completes_over_implemented_by_drift_and_ingests_transient_planned_pending() {
         let repo = scan_repo("scan-drift");
         let mut comp = node("solution", "component", "payments");
         comp.out
             .push(out_edge("implemented-by", "fixture.mod.Gone"));
         write_tree(&repo.apg_root(), &[comp]);
 
-        // Gone from both the scanned graph and .trans -> spec drift; the scan
-        // fails naming the FQN.
-        let err = testutil::scan_checkout(&repo.root).unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("spec drift"), "{msg}");
-        assert!(msg.contains("fixture.mod.Gone"), "{msg}");
+        // Gone from both the scanned graph and .trans -> the scan still
+        // completes; the finalizer drops the claim and reports the drop.
+        testutil::scan_checkout(&repo.root).unwrap();
+        let log = std::fs::read_to_string(
+            repo.apg_root()
+                .join(apg::specs::TRANS)
+                .join("apg-frontend.log"),
+        )
+        .expect("the scan writes apg-frontend.log");
+        let diag = "dropped authored implemented-by edge from solution.component.payments to missing code target fixture.mod.Gone";
+        assert!(log.contains(diag), "{log}");
+        let db = artifacts::ArtifactDb::open(&repo.apg_root()).unwrap();
+        assert!(db.has_node("solution.component.payments"));
+        assert!(
+            query_cells(
+                &db,
+                "MATCH (:Component {fqn: 'solution.component.payments'})-[:SpecImplementedBy]->(x) RETURN x.fqn"
+            )
+            .is_empty(),
+            "the gone implemented-by claim must be dropped from the graph"
+        );
+        drop(db);
 
         // Declared as a planned node in .trans -> pending, not an error: the
         // scan succeeds and the planned node ingests with status planned.

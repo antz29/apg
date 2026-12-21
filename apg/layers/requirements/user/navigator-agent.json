@@ -1069,6 +1069,16 @@
       "kind": "requires",
       "target": "requirements.requirement.status-sidebar-footer-context-bar",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.deleted-code-claim-scan-completes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.stale-guidance-presumes-a-succeeding-scan",
+      "properties": {}
     }
   ],
   "in": []

@@ -134,6 +134,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.plan-shared-file-touch-guidance",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.dangling-code-claim-removable-through-the-write-surface",
+      "properties": {}
     }
   ],
   "in": [

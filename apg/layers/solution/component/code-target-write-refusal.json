@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "code-target-write-refusal",
-  "body": "The write-surface code-target check classifies every `details` and `implemented-by` target against the scanned and planned code universes, admitting a real or planned FQN and refusing a gone one with a message naming the FQN.",
+  "body": "The write-surface code-target check classifies every `details` and `implemented-by` target against the scanned and planned code universes: a real or planned FQN passes, a gone FQN is refused by name, and a change dropping a gone claim passes.",
   "properties": {},
   "out": [
     {

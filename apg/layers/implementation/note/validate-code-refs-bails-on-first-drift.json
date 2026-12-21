@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "validate-code-refs-bails-on-first-drift",
+  "body": "validate_code_refs returns on the first Drift in a write naming several gone targets, naming only that one FQN; extend it to collect and report every offending FQN when write-time diagnostics need the full listing.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.code_refs.validate_code_refs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

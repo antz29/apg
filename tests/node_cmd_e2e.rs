@@ -6312,4 +6312,312 @@ mod e2e {
 
         testutil::remove(&repo);
     }
+
+    /// A durable `details` (Note) and `implemented-by` (Component) claim whose
+    /// code target is gone from the scanned graph is reconcilable through the
+    /// write surface: `apg edge rm` removes each dangling claim from
+    /// `apg/layers` without hand-editing the node files.
+    ///
+    /// The claims are authored through the CLI while the code target is still
+    /// in the scanned graph; the code target then leaves the scan (the phase-01
+    /// tolerance drops the claims from the built graph and leaves the durable
+    /// node files intact) and the edge remove lands one commit per claim,
+    /// dropping its out half from the source node file.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn edge_rm_removes_a_dangling_details_and_implemented_by_claim() {
+        const CLAIMED_CODE: &str = "go.fixture.mod.Store";
+        const NOTE_FQN: &str = "implementation.note.dangling-note";
+        const COMPONENT_FQN: &str = "solution.component.dangling-comp";
+
+        let (wt_apg, repo, wt) = mutation_fixture("dangling-claims");
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+        let assert_ok = |out: &std::process::Output, expected: &str, args: &[&str]| {
+            assert!(
+                out.status.success(),
+                "apg {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                expected,
+                "apg {args:?}"
+            );
+        };
+
+        // Author both claims through the CLI while the code target is in the
+        // scanned graph — no hand-written apg/layers node files.
+        let add_note = ["node", "add", "implementation", "note", "dangling-note"];
+        assert_ok(
+            &run(&add_note),
+            "Added node implementation.note.dangling-note",
+            &add_note,
+        );
+        let add_details = ["edge", "add", "details", NOTE_FQN, CLAIMED_CODE];
+        assert_ok(
+            &run(&add_details),
+            "Added edge details implementation.note.dangling-note -> go.fixture.mod.Store",
+            &add_details,
+        );
+        // The solution-layer write needs the current `review:domain` predecessor.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        let add_component = ["node", "add", "solution", "component", "dangling-comp"];
+        assert_ok(
+            &run(&add_component),
+            "Added node solution.component.dangling-comp",
+            &add_component,
+        );
+        let add_implemented = ["edge", "add", "implemented-by", COMPONENT_FQN, CLAIMED_CODE];
+        assert_ok(
+            &run(&add_implemented),
+            "Added edge implemented-by solution.component.dangling-comp -> go.fixture.mod.Store",
+            &add_implemented,
+        );
+
+        // The claimed code leaves the scanned graph: the scan tolerates the
+        // dangling claims, drops them from the built graph, and leaves the
+        // durable node files (the system of record) intact.
+        wt_write(
+            &wt,
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &[]),
+        );
+        wt_commit(&wt, &["code/seed.scan.jsonl"], "remove the claimed code");
+        testutil::scan_checkout(&wt).unwrap();
+
+        let db = ArtifactDb::open(&wt_apg).unwrap();
+        let gone = db
+            .q("MATCH (s:Struct {fqn: 'go.fixture.mod.Store'}) RETURN count(*)")
+            .unwrap();
+        assert_eq!(
+            gone.lines().last().map(str::trim),
+            Some("0"),
+            "the claimed code must be gone from the scanned graph: {gone}"
+        );
+        let details_in_db = db
+            .q("MATCH (:Note {fqn: 'implementation.note.dangling-note'})-[:Details]->(x) RETURN count(*)")
+            .unwrap();
+        assert_eq!(
+            details_in_db.lines().last().map(str::trim),
+            Some("0"),
+            "the scan must drop the dangling details claim from the graph: {details_in_db}"
+        );
+        let implemented_in_db = db
+            .q("MATCH (:Component {fqn: 'solution.component.dangling-comp'})-[:SpecImplementedBy]->(x) RETURN count(*)")
+            .unwrap();
+        assert_eq!(
+            implemented_in_db.lines().last().map(str::trim),
+            Some("0"),
+            "the scan must drop the dangling implemented-by claim from the graph: {implemented_in_db}"
+        );
+        drop(db);
+
+        let note = layers::read_node_file(&wt_apg, Layer::Implementation, "note", "dangling-note")
+            .unwrap();
+        assert!(
+            note.out
+                .iter()
+                .any(|oe| oe.kind == "details" && oe.target == CLAIMED_CODE),
+            "the scan must not rewrite the durable note claim: {note:?}"
+        );
+        let component =
+            layers::read_node_file(&wt_apg, Layer::Solution, "component", "dangling-comp").unwrap();
+        assert!(
+            component
+                .out
+                .iter()
+                .any(|oe| oe.kind == "implemented-by" && oe.target == CLAIMED_CODE),
+            "the scan must not rewrite the durable component claim: {component:?}"
+        );
+
+        // `apg edge rm` reconciles the dangling details claim.
+        let commits = testutil::commit_count(&wt);
+        let rm_details = ["edge", "rm", "details", NOTE_FQN, CLAIMED_CODE];
+        assert_ok(
+            &run(&rm_details),
+            "Removed edge details implementation.note.dangling-note -> go.fixture.mod.Store",
+            &rm_details,
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "the details rm must commit exactly once"
+        );
+        let note = layers::read_node_file(&wt_apg, Layer::Implementation, "note", "dangling-note")
+            .unwrap();
+        assert!(
+            !note
+                .out
+                .iter()
+                .any(|oe| oe.kind == "details" && oe.target == CLAIMED_CODE),
+            "the rm must drop the note's dangling details out half: {note:?}"
+        );
+
+        // `apg edge rm` reconciles the dangling implemented-by claim too.
+        testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+        let rm_implemented = ["edge", "rm", "implemented-by", COMPONENT_FQN, CLAIMED_CODE];
+        assert_ok(
+            &run(&rm_implemented),
+            "Removed edge implemented-by solution.component.dangling-comp -> go.fixture.mod.Store",
+            &rm_implemented,
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 2,
+            "the implemented-by rm must commit exactly once"
+        );
+        let component =
+            layers::read_node_file(&wt_apg, Layer::Solution, "component", "dangling-comp").unwrap();
+        assert!(
+            !component
+                .out
+                .iter()
+                .any(|oe| oe.kind == "implemented-by" && oe.target == CLAIMED_CODE),
+            "the rm must drop the component's dangling implemented-by out half: {component:?}"
+        );
+
+        testutil::remove(&repo);
+    }
+
+    /// Deadlock regression: delete a code FQN a durable `details` claim names,
+    /// then reconcile the claim through ordinary tooling. The scan completes
+    /// (the finalizer drops the claim from the built graph with a diagnostic
+    /// naming the source note, edge kind and missing target) and leaves the
+    /// graph fresh, so `apg edge rm details` reconciles the claim in
+    /// `apg/layers` without the stale-gate deadlock — no `spec drift` refusal
+    /// from the scan and no `run apg scan before mutating` blocking the write.
+    #[test]
+    #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
+    fn deleted_code_under_a_details_claim_reconciles_through_scan_and_edge_rm() {
+        const CLAIMED_CODE: &str = "go.fixture.mod.Store";
+        const NOTE_FQN: &str = "implementation.note.deadlock-note";
+
+        let (wt_apg, repo, wt) = mutation_fixture("details-deadlock");
+        let home = repo.root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let run = |args: &[&str]| {
+            testutil::ApgCommand::new(args)
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output()
+        };
+
+        // Author the claim through the CLI while the code target is still in
+        // the scanned graph — no hand-written apg/layers node files.
+        let add_note = ["node", "add", "implementation", "note", "deadlock-note"];
+        let out = run(&add_note);
+        assert!(
+            out.status.success(),
+            "apg {add_note:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let add_details = ["edge", "add", "details", NOTE_FQN, CLAIMED_CODE];
+        let out = run(&add_details);
+        assert!(
+            out.status.success(),
+            "apg {add_details:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // Delete the claimed code FQN.
+        wt_write(
+            &wt,
+            "code/seed.scan.jsonl",
+            &testutil::code_payload(MOD, FILE, &[]),
+        );
+        wt_commit(
+            &wt,
+            &["code/seed.scan.jsonl"],
+            "delete the details-claimed code",
+        );
+
+        // The scan must complete over the dangling claim and report the dropped
+        // claim in its diagnostic.
+        testutil::scan_checkout(&wt).expect("apg scan must complete over a dangling details claim");
+        let log = std::fs::read_to_string(wt_apg.join(specs::TRANS).join("apg-frontend.log"))
+            .expect("the scan writes apg-frontend.log");
+        let diagnostic = format!(
+            "dropped authored details edge from {NOTE_FQN} to missing code target {CLAIMED_CODE}"
+        );
+        assert!(
+            log.contains(&diagnostic),
+            "apg-frontend.log must report the dropped details edge: {log}"
+        );
+        assert!(
+            apg::git::is_fresh(&wt_apg),
+            "the scan must leave the graph fresh so the write gate never deadlocks on `run apg scan before mutating`"
+        );
+
+        let db = ArtifactDb::open(&wt_apg).unwrap();
+        let gone = db
+            .q("MATCH (s:Struct {fqn: 'go.fixture.mod.Store'}) RETURN count(*)")
+            .unwrap();
+        assert_eq!(
+            gone.lines().last().map(str::trim),
+            Some("0"),
+            "the claimed code must be gone from the scanned graph: {gone}"
+        );
+        let details_in_db = db
+            .q("MATCH (:Note {fqn: 'implementation.note.deadlock-note'})-[:Details]->(x) RETURN count(*)")
+            .unwrap();
+        assert_eq!(
+            details_in_db.lines().last().map(str::trim),
+            Some("0"),
+            "the scan must drop the dangling details claim from the graph: {details_in_db}"
+        );
+        drop(db);
+
+        // The durable node file (the system of record) still carries the claim.
+        let note = layers::read_node_file(&wt_apg, Layer::Implementation, "note", "deadlock-note")
+            .unwrap();
+        assert!(
+            note.out
+                .iter()
+                .any(|oe| oe.kind == "details" && oe.target == CLAIMED_CODE),
+            "the scan must not rewrite the durable note claim: {note:?}"
+        );
+
+        // `apg edge rm` reconciles the claim without any stale-gate refusal.
+        let commits = testutil::commit_count(&wt);
+        let rm_details = ["edge", "rm", "details", NOTE_FQN, CLAIMED_CODE];
+        let out = run(&rm_details);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "apg {rm_details:?} must reconcile the details claim: {stderr}"
+        );
+        assert!(
+            !stderr.contains("graph is stale")
+                && !stderr.contains("run `apg scan` before mutating"),
+            "the reconciliation must not be blocked by the stale gate: {stderr}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "Removed edge details implementation.note.deadlock-note -> go.fixture.mod.Store",
+            "the rm must report the removed claim"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits + 1,
+            "the details rm must commit exactly once"
+        );
+        let note = layers::read_node_file(&wt_apg, Layer::Implementation, "note", "deadlock-note")
+            .unwrap();
+        assert!(
+            !note
+                .out
+                .iter()
+                .any(|oe| oe.kind == "details" && oe.target == CLAIMED_CODE),
+            "the rm must drop the note's dangling details out half: {note:?}"
+        );
+
+        testutil::remove(&repo);
+    }
 }

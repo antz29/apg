@@ -912,10 +912,13 @@ pub fn seed_freshness_inputs(
 /// `"database"` absence; any other metadata error is the facts' `Err`, a named
 /// read failure rather than a silent absence.
 ///
-/// The precondition failures short-circuit exactly as the collect-all form
-/// always has — `"database"`, `"git sha"` and `"recorded scan"` each reported
-/// alone. [`freshness_snapshot`] shares this gather, so the labels and the
-/// verdict come from one evaluation and cannot drift.
+/// Only the `NotApplicable` preconditions — `"database"` and `"git sha"` — are
+/// reported alone: without them the remaining inputs cannot be evaluated. The
+/// `"recorded scan"` short-circuit still probes the tree through
+/// [`crate::splice::seed::tree_authored_identity`] and is accompanied by
+/// `"authored ingest"` when that probe errors. [`freshness_snapshot`] shares
+/// this gather, so the labels and the verdict come from one evaluation and
+/// cannot drift.
 ///
 /// The recorded `Scan` row is read on the session's held **read-only** handle
 /// ([`session::Session::db`]), with no daemon round trip and no socket liveness
@@ -929,15 +932,20 @@ pub fn seed_freshness_inputs(
 /// differing-input label. An open failure of the session is likewise that
 /// terminal `Err`.
 ///
+/// The tree authored-ingest probe
+/// ([`crate::splice::seed::tree_authored_identity`]) runs once per evaluation
+/// on every path that can reach a `Stale` verdict. When it returns `Err`, the
+/// `"authored ingest"` differing label is pushed beside the DB facts and
+/// probes folded by [`seed_freshness_inputs`].
+///
 /// The schema-shape ([`crate::splice::seed::validate_compatible`]) and authored
-/// digest ([`crate::splice::seed::seed_authored_identity`] against
-/// [`crate::splice::seed::tree_authored_identity`]) probes are folded by the
-/// pure [`seed_freshness_inputs`]: a **readable** database's mismatch stays a
-/// verdict (`"schema"`, `"authored digest"`), while a probe that cannot
-/// open/read the database ([`SeedFallback::Unreadable`]) is this function's
-/// `Err` — named contention, never a differing-input label. An
-/// `IncompatibleSchema` probe opened the database, so it stays the `"schema"`
-/// verdict.
+/// digest ([`crate::splice::seed::seed_authored_identity`] against the tree
+/// probe) probes are folded by the pure [`seed_freshness_inputs`]: a
+/// **readable** database's mismatch stays a verdict (`"schema"`,
+/// `"authored digest"`), while a probe that cannot open/read the database
+/// ([`SeedFallback::Unreadable`]) is this function's `Err` — named contention,
+/// never a differing-input label. An `IncompatibleSchema` probe opened the
+/// database, so it stays the `"schema"` verdict.
 ///
 /// The recorded-vs-current tree comparison is the backlog-blind content key
 /// ([`filtered_tree_identity`]) only; the recorded raw HEAD sha and cleanliness
@@ -954,6 +962,10 @@ fn freshness_facts(
         return Ok((true, None, vec!["git sha"]));
     };
     let database = db_path(apg_root);
+    // One tree authored-ingest probe per evaluation: every path that can reach
+    // a `Stale` verdict uses it, the `recorded scan` short-circuit included.
+    let tree_authored = crate::splice::seed::tree_authored_identity(apg_root);
+    let tree_ingest_failed = tree_authored.is_err();
     let session =
         crate::session::Session::open(apg_root).map_err(|source| FreshnessReadFailure {
             database: database.clone(),
@@ -992,7 +1004,11 @@ fn freshness_facts(
         }))
     })?
     else {
-        return Ok((true, None, vec!["recorded scan"]));
+        let mut differing = vec!["recorded scan"];
+        if tree_ingest_failed {
+            differing.push("authored ingest");
+        }
+        return Ok((true, None, differing));
     };
     let mut differing: Vec<&'static str> = Vec::new();
     if freshness_read(&database, || {
@@ -1001,10 +1017,12 @@ fn freshness_facts(
         differing.push("pending state");
     }
     let schema = crate::splice::seed::validate_compatible(&database);
-    let authored = crate::splice::seed::seed_authored_identity(&database).map(|db| {
-        crate::splice::seed::tree_authored_identity(apg_root).is_ok_and(|tree| tree == db)
-    });
+    let authored = crate::splice::seed::seed_authored_identity(&database)
+        .map(|db| tree_authored.as_ref().is_ok_and(|tree| tree == &db));
     differing.extend(seed_freshness_inputs(&database, schema, authored)?);
+    if tree_ingest_failed {
+        differing.push("authored ingest");
+    }
     // The verdict's tree comparison is the content-identity key alone: it folds
     // the backlog-blind HEAD tree and working-tree status, so a backlog-only
     // commit or edit never differs while every non-backlog commit/edit does. The
@@ -1176,6 +1194,9 @@ pub fn is_fresh_with_state(apg_root: &Path, state: &GitState) -> bool {
 ///   tree's, the tree's digest could not be computed, or the DB digest could
 ///   not be read on a schema-broken-but-openable database (an unreadable DB
 ///   digest on a schema-`Ok` database is named contention, not this label);
+/// - `"authored ingest"` — the tree authored-ingest probe
+///   ([`crate::splice::seed::tree_authored_identity`]) errored, so a scan of
+///   the checkout cannot succeed;
 /// - `"content key"` — the recorded content-identity key is absent
 ///   (pre-hardening), the current identity cannot be read, or the key differs
 ///   from the current tree's. The key folds only non-backlog content, so this
@@ -1186,9 +1207,10 @@ pub fn is_fresh_with_state(apg_root: &Path, state: &GitState) -> bool {
 /// without them the remaining inputs cannot be evaluated, so each is reported
 /// alone. `"recorded scan"` short-circuits the gather as one
 /// differing input — reaching `Stale` while a HEAD sha is present, and
-/// `NotApplicable`'s `differing` only when there is none. The remaining labels
-/// are collected together, each read from one read-only per-invocation session;
-/// there is no live-session read skip.
+/// `NotApplicable`'s `differing` only when there is none — and may be
+/// accompanied by `"authored ingest"` when the authored-ingest probe errors.
+/// The remaining labels are collected together, each read from one read-only
+/// per-invocation session; there is no live-session read skip.
 pub fn freshness_differences(apg_root: &Path, state: &GitState) -> FreshnessSnapshot {
     freshness_differences_with(apg_root, state)
 }
@@ -1287,17 +1309,25 @@ fn state_str(sha: Option<&str>, clean: bool) -> String {
 /// [`Stale`](FreshnessSnapshot::Stale) verdict always carries a non-empty
 /// `differing`, so the message always names at least one differing input.
 ///
-/// The exact stale shape (stable — pinned by tests):
+/// The exact stale shape (stable — pinned by tests) is conditional:
 ///
 /// `graph is stale (recorded <rec>, current <cur>; differing: <labels>) — run `apg scan` before mutating`
 ///
+/// when `<labels>` lacks `authored ingest`; when `<labels>` includes
+/// `authored ingest` (the tree authored-ingest probe errored, so a scan of the
+/// checkout cannot succeed) the remedy suffix is omitted and the message ends
+/// after the differing labels:
+///
+/// `graph is stale (recorded <rec>, current <cur>; differing: <labels>)`
+///
 /// `<rec>`/`<cur>` are [`state_str`] (`<sha>@<clean>`, or `-@-` when there is
 /// no sha to display) and `<labels>` is the snapshot's differing labels joined
-/// by `, `: `database`, `git sha`, `recorded scan`, `pending state`,
-/// `schema`, `authored digest`, `content key`. The record/current sha and clean
-/// are display only; the content key (backlog-blind tree identity) is the tree
-/// verdict input, so a backlog-only divergence is never named. A snapshot with
-/// no recorded row (the `recorded scan` stale) records `-@-`.
+/// by `, `: `database`, `git sha`, `recorded scan`, `authored ingest`,
+/// `pending state`, `schema`, `authored digest`, `content key`. The
+/// record/current sha and clean are display only; the content key
+/// (backlog-blind tree identity) is the tree verdict input, so a backlog-only
+/// divergence is never named. A snapshot with no recorded row (the `recorded
+/// scan` stale) records `-@-`.
 ///
 /// A [`Contended`](FreshnessSnapshot::Contended) verdict renders the read
 /// failure instead, retry-conditionally. When the read retried a transient
@@ -1327,9 +1357,14 @@ pub fn refusal_message(apg_root: &Path) -> Option<String> {
                 None => state_str(None, false),
             };
             let cur = state_str(current.sha.as_deref(), current.clean);
+            let labels = differing.join(", ");
+            let remedy = if differing.contains(&"authored ingest") {
+                ""
+            } else {
+                " — run `apg scan` before mutating"
+            };
             Some(format!(
-                "graph is stale (recorded {rec}, current {cur}; differing: {}) — run `apg scan` before mutating",
-                differing.join(", ")
+                "graph is stale (recorded {rec}, current {cur}; differing: {labels}){remedy}"
             ))
         }
         FreshnessSnapshot::Contended {

@@ -211,8 +211,10 @@ pub(crate) fn feedback_gate(
 /// message on green, or errors listing every blocker (unrealized planned nodes,
 /// unresolved feedback, missing or stale required stamps, unlicensed
 /// planned-node modifies, and the change-set delta's coverage gaps — uncovered
-/// `implemented-by` claims and unreconciled `deletes`). On green it also reports
-/// each phase's derived [`crate::plan_cmd::status::phase_completion`] verdict,
+/// `implemented-by` claims and unreconciled `deletes` of code a surviving
+/// `implemented-by` or durable Note `details` claim still names). On green it
+/// also reports each phase's derived
+/// [`crate::plan_cmd::status::phase_completion`] verdict,
 /// judged against this gate's status-only feedback blocking set and the same
 /// `review:implementation-phase-<n>` stamp evidence the render and the scan
 /// column fold, so the same predicate every other plan surface reports is
@@ -223,7 +225,16 @@ pub(crate) fn feedback_gate(
 /// branch-database read failure: a retried transient lock/busy read is named
 /// contention with its waited/budget pair, a terminal first read names the
 /// database and cause with no contention claim, and neither is the stale-graph
-/// case, so a stale-graph `apg scan` is not the fix.
+/// case, so a stale-graph `apg scan` is not the fix. The stale-graph refusal
+/// names every differing input, and its remedy suffix is conditional:
+///
+/// `— run `apg scan` inside the project worktree first (a verdict is only
+/// meaningful against a fresh branch graph)`
+///
+/// is emitted only when the differing labels lack `authored ingest`; when they
+/// include `authored ingest` (the tree authored-ingest probe errored, so a scan
+/// of the checkout cannot succeed) the remedy is omitted and the refusal ends
+/// after the differing labels.
 /// The coherence handle is opened in the read-only class — a verdict never takes
 /// the exclusive read-write class a concurrent reader or writer needs.
 pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
@@ -242,8 +253,13 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     // proceed as before.
     match crate::git::freshness_snapshot(apg_root) {
         crate::git::FreshnessSnapshot::Stale { differing, .. } => {
+            let remedy = if differing.contains(&"authored ingest") {
+                ""
+            } else {
+                " — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)"
+            };
             anyhow::bail!(
-                "cannot verify `{project}`: the branch graph is stale (differing: {}) — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)",
+                "cannot verify `{project}`: the branch graph is stale (differing: {}){remedy}",
                 differing.join(", ")
             );
         }
@@ -404,7 +420,10 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
     // already resolves, a `creates` over a planned or still-absent FQN.
     let delta = change_set_spec_delta(apg_root)?;
     let coverage = coverage_check(&records, &delta);
-    if !coverage.gaps.is_empty() || !coverage.unreconciled_deletes.is_empty() {
+    if !coverage.gaps.is_empty()
+        || !coverage.unreconciled_deletes.is_empty()
+        || !coverage.unreconciled_details_deletes.is_empty()
+    {
         let mut lines: Vec<String> = Vec::new();
         if !coverage.gaps.is_empty() {
             let (scanned, planned) = artifacts::code_universes(apg_root)?;
@@ -422,6 +441,12 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
         for d in &coverage.unreconciled_deletes {
             lines.push(format!(
                 "solution node `{}` still claims code `{}` that a plan task `deletes` — reconcile or repoint the `implemented-by` claim in the same change-set (remove the edge or point it at the replacement code) so the branch spec stays equal to its code",
+                d.solution, d.fqn
+            ));
+        }
+        for d in &coverage.unreconciled_details_deletes {
+            lines.push(format!(
+                "note `{}` still claims code `{}` through a `details` edge that a plan task `deletes` — reconcile or repoint the `details` edge in the same change-set (remove the edge or point it at the replacement code) so the branch spec stays equal to its code",
                 d.solution, d.fqn
             ));
         }
@@ -512,6 +537,12 @@ pub struct CoverageReport {
     /// task removes code the branch spec still claims. The coherence gate
     /// refuses, naming the owning solution node and the deleted code FQN.
     pub unreconciled_deletes: Vec<CoverageGap>,
+    /// Deleted code a SURVIVING durable Note `details` claim still names — the
+    /// deletion-drift arm for `details` claims (requirement
+    /// `claimed-code-is-reconciled-before-removal`): non-empty iff a `deletes`
+    /// task removes code a branch Note's `details` edge still names. The
+    /// coherence gate refuses, naming the Note FQN and the deleted code FQN.
+    pub unreconciled_details_deletes: Vec<CoverageGap>,
 }
 
 /// The merge-base durable-spec delta the pure coverage decision consumes: the
@@ -545,6 +576,14 @@ pub struct SpecDelta {
     /// same change-set reconciles or repoints the claim, so a surviving claim
     /// naming deleted code blocks verify.
     pub surviving_claims: Vec<(String, String)>,
+    /// The branch spec's SURVIVING durable Note `details` claims — every
+    /// `(note FQN, code FQN)` pair an `implementation.note.*` node's `details`
+    /// out edge still declares at the branch tip (requirement
+    /// `claimed-code-is-reconciled-before-removal`, extended to durable
+    /// `details` claims). A plan task's `deletes` of one of these code FQNs is
+    /// drift unless the same change-set reconciles or repoints the note's
+    /// `details` edge.
+    pub surviving_details_claims: Vec<(String, String)>,
     /// The in-scope solution node FQNs (`solution.system.<name>` /
     /// `solution.container.<name>` / `solution.component.<name>`) declaring NO
     /// `implemented-by` edge — the `no_claims` warning (law clause 6), never a
@@ -575,6 +614,9 @@ pub struct SpecDelta {
 ///   plan task's `deletes` of code a surviving claim names blocks verify
 ///   unless the change-set reconciles or repoints the claim (requirement
 ///   `claimed-code-is-reconciled-before-removal`);
+/// - [`SpecDelta::surviving_details_claims`] — every durable Note's `details`
+///   code target still declared at the branch tip: the same deletion-drift
+///   input for `implementation.note.*` `details` claims;
 /// - [`SpecDelta::no_claims`] — solution nodes the delta adds or changes that
 ///   declare NO `implemented-by` edge (clause 6).
 ///
@@ -741,10 +783,31 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
         }
     }
 
+    // The branch spec's SURVIVING durable Note `details` claims: every
+    // `details` target still declared by an `implementation.note.*` node at
+    // the branch tip. The same deletion-drift input as `surviving_claims`, for
+    // durable `details` claims.
+    let mut surviving_details_claims: BTreeSet<(String, String)> = BTreeSet::new();
+    for n in &branch_nodes {
+        if n.layer == "implementation" && n.node_type == "note" {
+            let note =
+                crate::layers::fqn(crate::layers::Layer::Implementation, &n.node_type, &n.name);
+            for code in n
+                .out
+                .iter()
+                .filter(|e| e.kind == "details")
+                .map(|e| e.target.clone())
+            {
+                surviving_details_claims.insert((note.clone(), code));
+            }
+        }
+    }
+
     Ok(SpecDelta {
         added_claims: added_claims.into_iter().collect(),
         removed_claims: removed_claims.into_iter().collect(),
         surviving_claims: surviving_claims.into_iter().collect(),
+        surviving_details_claims: surviving_details_claims.into_iter().collect(),
         no_claims: no_claims.into_iter().collect(),
     })
 }
@@ -779,7 +842,10 @@ pub fn change_set_spec_delta(apg_root: &Path) -> anyhow::Result<SpecDelta> {
 ///    is a [`CoverageReport::unreconciled_deletes`] entry, named by the owning
 ///    solution node and the deleted code FQN. A claim the change-set removes or
 ///    repoints is no longer surviving, so a deletion that also reconciles is
-///    clean.
+///    clean. A SURVIVING durable Note `details` claim still naming deleted
+///    code is the second, distinct arm: a
+///    [`CoverageReport::unreconciled_details_deletes`] entry naming the Note
+///    FQN and the deleted code FQN.
 ///
 /// A delta solution node declaring NO `implemented-by` edge is exempt — with
 /// no FQN there is nothing to touch — but is reported in
@@ -873,6 +939,21 @@ pub fn coverage_check(records: &[Record], delta: &SpecDelta) -> CoverageReport {
     unreconciled_deletes.sort_by(|a, b| (&a.solution, &a.fqn).cmp(&(&b.solution, &b.fqn)));
     unreconciled_deletes.dedup();
 
+    // Arm (b) for durable Note `details` claims: the same deletion drift, but
+    // sourced from surviving Note `details` claims (`solution` is the Note
+    // FQN).
+    let mut unreconciled_details_deletes: Vec<CoverageGap> = delta
+        .surviving_details_claims
+        .iter()
+        .filter(|(_, fqn)| deleted.contains(crate::layers::code_identity(fqn)))
+        .map(|(solution, fqn)| CoverageGap {
+            solution: solution.clone(),
+            fqn: fqn.clone(),
+        })
+        .collect();
+    unreconciled_details_deletes.sort_by(|a, b| (&a.solution, &a.fqn).cmp(&(&b.solution, &b.fqn)));
+    unreconciled_details_deletes.dedup();
+
     let mut no_claims = delta.no_claims.clone();
     no_claims.sort();
     no_claims.dedup();
@@ -881,5 +962,6 @@ pub fn coverage_check(records: &[Record], delta: &SpecDelta) -> CoverageReport {
         gaps,
         no_claims,
         unreconciled_deletes,
+        unreconciled_details_deletes,
     }
 }

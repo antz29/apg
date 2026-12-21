@@ -64,9 +64,13 @@ pub fn project_start_at(apg_root: &Path, name: &str) -> anyhow::Result<PathBuf> 
 /// database and its underlying cause — claims contention (`waited`/`budget`,
 /// another process holds it) only when the read retried to the budget, never
 /// for a terminal first-read error such as EACCES; either way the scan is not
-/// stale or missing and a stale-graph `apg scan` is not the fix; `Stale` and
-/// `NotApplicable` (a differing input, or no database/HEAD at all) keep the
-/// stale-or-missing refusal asking for `apg scan` in the main checkout. The
+/// stale or missing and a stale-graph `apg scan` is not the fix; `Stale` names
+/// every differing input (`differing: <labels>`) and appends the `apg scan`
+/// remedy only when the labels lack `authored ingest`, ending after the
+/// differing labels when they include it (the tree's authored-ingest probe
+/// errored, so a scan of the checkout cannot succeed); `NotApplicable` (no
+/// database/HEAD at all) keeps the stale-or-missing refusal asking for
+/// `apg scan` in the main checkout. The
 /// refusals and the version gate run first, then the spec lock, then this
 /// gate, then the gitignore self-heal — so a refusal creates no branch/worktree
 /// and never mutates main. Inside the spec lock, before the freshness gate,
@@ -184,8 +188,11 @@ pub fn project_start_at_with(
     // (another process holds it), while a terminal first read names the
     // database and its underlying cause with no contention claim. Neither is
     // stale or missing, so a stale-graph `apg scan` is not the fix. `Stale`
-    // and `NotApplicable` (a differing input, or no `db.lbug`/HEAD at
-    // all — `!is_fresh` was true for both) keep the stale-or-missing
+    // names every differing input (`differing: <labels>`) and appends the
+    // `apg scan` remedy only when the labels lack `authored ingest`; when they
+    // include it (the tree's authored-ingest probe errored, so a scan of the
+    // checkout cannot succeed) the refusal ends after the differing labels.
+    // `NotApplicable` (no `db.lbug`/HEAD at all) keeps the stale-or-missing
     // refusal asking for `apg scan` in main. This sits AFTER `refuse_start`
     // (dirty/collision/in-worktree refusals keep precedence) and the version
     // gate, and BEFORE the gitignore self-heal, so a refusal never mutates
@@ -211,7 +218,20 @@ pub fn project_start_at_with(
                 database.display()
             )
         }
-        git::FreshnessSnapshot::Stale { .. } | git::FreshnessSnapshot::NotApplicable { .. } => {
+        git::FreshnessSnapshot::Stale { differing, .. } => {
+            let labels = differing.join(", ");
+            let remedy = if differing.contains(&"authored ingest") {
+                String::new()
+            } else {
+                format!(
+                    ". Fix: run `apg scan` in the main checkout, then re-run `apg project start {name}`"
+                )
+            };
+            anyhow::bail!(
+                "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan (differing: {labels}){remedy}"
+            );
+        }
+        git::FreshnessSnapshot::NotApplicable { .. } => {
             anyhow::bail!(
                 "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan. Fix: run `apg scan` in the main checkout, then re-run `apg project start {name}`."
             );

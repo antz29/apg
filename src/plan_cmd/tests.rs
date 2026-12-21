@@ -51,6 +51,7 @@ mod unit {
             added_claims: added_claims.into_iter().collect(),
             removed_claims: Vec::new(),
             surviving_claims: surviving_claims.into_iter().collect(),
+            surviving_details_claims: Vec::new(),
             no_claims: no_claims.into_iter().collect(),
         }
     }
@@ -1211,6 +1212,61 @@ mod unit {
                 }],
                 "kind {kind}: a surviving claim on a `deletes` target is a gap"
             );
+        }
+    }
+
+    /// Arm (c) for durable Note `details` claims (requirement
+    /// `claimed-code-is-reconciled-before-removal`): a plan task's `deletes` of
+    /// a code FQN a SURVIVING Note `details` claim still names is drift,
+    /// reported as an `unreconciled_details_deletes` CoverageGap carrying the
+    /// Note FQN and the deleted code FQN, distinct from an `implemented-by`
+    /// claim (`gaps` stays empty); the entry clears when the delta no longer
+    /// carries that surviving details claim.
+    #[test]
+    fn coverage_flags_deletes_of_code_a_surviving_details_claim_names() {
+        let note = "implementation.note.coverage-drift";
+        let cases = [
+            ("module", "github.com/x/y.Mod"),
+            ("file", "github.com/x/y/file.rs"),
+            ("struct", "github.com/x/y.Struct"),
+            ("function", "github.com/x/y.Func"),
+        ];
+        for (kind, deleted) in cases {
+            // The branch tip's Note still declares the `details` claim, so it
+            // survives into the delta.
+            let delta = SpecDelta {
+                surviving_details_claims: vec![(note.to_string(), deleted.to_string())],
+                ..Default::default()
+            };
+            let report = coverage_check(&task_recs(kind, "deletes", deleted, ""), &delta);
+            assert!(
+                report.gaps.is_empty(),
+                "kind {kind}: a details claim is not an implemented-by claim: {:?}",
+                report.gaps
+            );
+            assert!(
+                report.unreconciled_deletes.is_empty(),
+                "kind {kind}: {:?}",
+                report.unreconciled_deletes
+            );
+            assert_eq!(
+                report.unreconciled_details_deletes,
+                vec![CoverageGap {
+                    solution: note.to_string(),
+                    fqn: deleted.to_string(),
+                }],
+                "kind {kind}: a surviving details claim on a `deletes` target is a gap"
+            );
+
+            // Once the delta carries no surviving details claim on the deleted
+            // code, the gap clears.
+            let delta = SpecDelta::default();
+            let report = coverage_check(&task_recs(kind, "deletes", deleted, ""), &delta);
+            assert!(
+                report.unreconciled_details_deletes.is_empty(),
+                "kind {kind}: a details claim the delta no longer carries must clear: {report:?}"
+            );
+            assert!(report.gaps.is_empty(), "{report:?}");
         }
     }
 

@@ -1239,6 +1239,163 @@ mod e2e {
         testutil::remove(&repo);
     }
 
+    /// The stale refusal's `apg scan` remedy presumes a scan of the checkout
+    /// can succeed: it is emitted only when the checkout's authored-ingest
+    /// probe (`tree_authored_identity`) succeeds. When that probe errors (here
+    /// a malformed `apg/layers` node file), the refusal omits the remedy while
+    /// still naming every differing input — on the normal path beside the
+    /// existing labels, and on the `recorded scan` short-circuit beside
+    /// `recorded scan`. Contention wording (an unreadable database) is
+    /// unchanged: the database and its cause are named, never a stale shape and
+    /// never the scan remedy.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git/db.lbug); run via cargo test-e2e"]
+    fn refusal_message_names_apg_scan_only_where_a_scan_succeeds() {
+        const REMEDY: &str = " — run `apg scan` before mutating";
+        let stale_differing = |apg: &Path| -> Vec<&'static str> {
+            match freshness_differences(apg, &git_state(apg)) {
+                FreshnessSnapshot::Stale { differing, .. } => differing,
+                other => panic!("expected a Stale verdict, got {other:?}"),
+            }
+        };
+
+        // ---- probe succeeds: the stale refusal keeps the remedy ------------
+        let repo = fixture_repo("refuse-scan-remedy-ok");
+        let sha = repo.head_sha();
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        repo.write("src/second.txt", "second\n");
+        let current_sha = repo.commit_all("second");
+        assert!(
+            apg::splice::seed::tree_authored_identity(&apg).is_ok(),
+            "the authored-ingest probe must succeed for the remedy arm"
+        );
+        assert_eq!(
+            stale_differing(&apg),
+            vec!["content key"],
+            "only the content key differs"
+        );
+        assert_eq!(
+            refusal_message(&apg).expect("a stale verdict must refuse"),
+            format!(
+                "graph is stale (recorded {sha}@true, current {current_sha}@true; \
+                 differing: content key){REMEDY}"
+            ),
+            "a succeeding scan probe keeps the remedy"
+        );
+        testutil::remove(&repo);
+
+        // ---- probe errors on the normal path: every differing input named,
+        // no remedy. The malformed layers file is uncommitted and the scan row
+        // is recorded against the dirty tree, so the content key still matches
+        // while the probe's error leaves `authored digest` and `authored
+        // ingest` differing.
+        let repo = fixture_repo("refuse-scan-remedy-ingest");
+        let sha = repo.head_sha();
+        let apg = repo.apg_root();
+        repo.write(
+            "apg/layers/requirements/requirement/malformed.json",
+            "{ not json\n",
+        );
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha), false, "2026-09-07T00:00:00Z");
+        assert!(
+            apg::splice::seed::tree_authored_identity(&apg).is_err(),
+            "a malformed layers node file must fail the authored-ingest probe"
+        );
+        let differing = stale_differing(&apg);
+        assert!(
+            differing.contains(&"authored ingest"),
+            "the failed probe must be named `authored ingest`: {differing:?}"
+        );
+        let msg = refusal_message(&apg).expect("a stale verdict must refuse");
+        for label in &differing {
+            assert!(
+                msg.contains(*label),
+                "the refusal must name `{label}`: {msg}"
+            );
+        }
+        assert!(
+            !msg.contains("apg scan"),
+            "a failed authored-ingest probe must omit the scan remedy: {msg}"
+        );
+        assert!(
+            msg.ends_with(&format!("differing: {})", differing.join(", "))),
+            "the message ends after the differing labels: {msg}"
+        );
+        testutil::remove(&repo);
+
+        // ---- recorded-scan short-circuit: malformed layers node file plus no
+        // readable Scan row → differing is `recorded scan` + `authored ingest`,
+        // and still no remedy.
+        let repo = fixture_repo("refuse-scan-remedy-recorded");
+        let sha = repo.head_sha();
+        let apg = repo.apg_root();
+        repo.write(
+            "apg/layers/requirements/requirement/malformed.json",
+            "{ not json\n",
+        );
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta_keyed(&apg, None, false, "2026-09-07T00:00:00Z", None);
+        assert!(
+            apg::splice::seed::tree_authored_identity(&apg).is_err(),
+            "a malformed layers node file must fail the authored-ingest probe"
+        );
+        assert_eq!(
+            stale_differing(&apg),
+            vec!["recorded scan", "authored ingest"],
+            "the recorded-scan short-circuit carries the probe failure beside `recorded scan`"
+        );
+        assert!(!git_state(&apg).clean, "the malformed file is uncommitted");
+        let msg = refusal_message(&apg).expect("a stale verdict must refuse");
+        assert_eq!(
+            msg,
+            format!(
+                "graph is stale (recorded -@-, current {sha}@false; \
+                 differing: recorded scan, authored ingest)"
+            ),
+            "the recorded-scan arm omits the remedy and names both inputs"
+        );
+        testutil::remove(&repo);
+
+        // ---- contention wording unchanged: an unreadable database still names
+        // the database and cause, never a stale shape and never the scan remedy.
+        let repo = fixture_repo("refuse-scan-remedy-contended");
+        let sha = repo.head_sha();
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        let db_path = apg.join(specs::TRANS).join("db.lbug");
+        std::fs::write(&db_path, b"not a database").unwrap();
+        for suffix in ["wal", "shm"] {
+            let _ = std::fs::remove_file(format!("{}.{suffix}", db_path.display()));
+        }
+        let cause = match freshness_snapshot(&apg) {
+            FreshnessSnapshot::Contended {
+                waited,
+                budget,
+                cause,
+                ..
+            } => {
+                assert!(
+                    waited.is_zero() && budget.is_zero(),
+                    "a corrupt database fails terminally on the first read"
+                );
+                cause
+            }
+            other => panic!("an unreadable database must read Contended, got {other:?}"),
+        };
+        let msg = refusal_message(&apg).expect("contended must refuse");
+        assert_eq!(
+            msg,
+            format!("database `{}` is unreadable: {cause}", db_path.display()),
+            "contention wording is unchanged and carries no scan remedy"
+        );
+        assert!(!msg.contains("apg scan"), "{msg}");
+        testutil::remove(&repo);
+    }
+
     /// `freshness_snapshot`, `is_stale` and `refusal_message` are one
     /// evaluation on real fixtures: `is_stale` is exactly the snapshot's
     /// `Stale` arm, a refusal is issued exactly when the verdict is stale, a

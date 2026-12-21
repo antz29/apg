@@ -159,6 +159,11 @@
       "kind": "requires",
       "target": "requirements.requirement.edge-cleanup-rewrite-demands-no-predecessor-stamp",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.dangling-code-claim-removable-through-the-write-surface",
+      "properties": {}
     }
   ],
   "in": []

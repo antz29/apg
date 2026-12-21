@@ -134,6 +134,11 @@
       "kind": "requires",
       "target": "requirements.requirement.dangling-code-edge-scan-diagnostic",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.deleted-code-claim-scan-completes",
+      "properties": {}
     }
   ],
   "in": []
