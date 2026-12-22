@@ -109,6 +109,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.root-crate-build-completes-in-every-profile",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.parallel-in-process-e2e-fixtures-share-no-spec-lock-refusal",
+      "properties": {}
     }
   ],
   "in": [

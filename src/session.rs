@@ -32,12 +32,12 @@ pub struct Session {
     apg_root: PathBuf,
 }
 
-/// The distinguished refusal [`request`] returns when this process holds a
-/// `specs.lock` (any worktree's) and no live session socket is discovered: the
+/// The distinguished refusal [`request`] returns when this process holds this
+/// worktree's `specs.lock` and no live session socket is discovered: the
 /// request stays attach-only instead of acquiring the worktree's `session.lock`
-/// (`socket::StartupLock`) under `specs.lock`. The caller must release
-/// `specs.lock`, re-ensure the session, then re-take `specs.lock` and
-/// re-validate.
+/// (`socket::StartupLock`) under `specs.lock`. A `specs.lock` held for another
+/// worktree refuses nothing. The caller must release `specs.lock`, re-ensure
+/// the session, then re-take `specs.lock` and re-validate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockOrderRefusal {
     pub(crate) apg_root: PathBuf,
@@ -101,10 +101,12 @@ impl Drop for RebuildGuard {
 
 impl RebuildGuard {
     /// Takes the rebuild session guard for `apg_root`: refuses while this
-    /// process holds any `specs.lock` (any worktree's), otherwise takes the
-    /// blocking `session.lock` through the process-wide per-worktree reentrant
-    /// map keyed by the canonical `apg_root`, then drains and closes the
-    /// worktree's live session while holding `session.lock`.
+    /// process holds `apg_root`'s `specs.lock` (the per-root probe judges that
+    /// worktree alone — a `specs.lock` held for another worktree refuses
+    /// nothing), otherwise takes the blocking `session.lock` through the
+    /// process-wide per-worktree reentrant map keyed by the canonical
+    /// `apg_root`, then drains and closes the worktree's live session while
+    /// holding `session.lock`.
     ///
     /// A nested acquire for the same canonical root returns a guard at depth+1
     /// sharing the held `session.lock` open file description, with no second
@@ -129,9 +131,9 @@ impl RebuildGuard {
             *depth += 1;
             return Ok(RebuildGuard { key });
         }
-        // Never take session.lock while this process holds any specs.lock:
-        // session.lock is always taken before specs.lock.
-        if crate::artifacts::db::spec_lock_held() {
+        // Never take this worktree's session.lock while this process holds its
+        // specs.lock: session.lock is always taken before specs.lock.
+        if crate::artifacts::db::spec_lock_held(apg_root) {
             anyhow::bail!(
                 "lock-order refusal: cannot take session.lock for {} while this process holds specs.lock — release specs.lock first",
                 apg_root.display()
@@ -281,10 +283,10 @@ pub fn project_id(identity: &crate::git::identity::RepoIdentity) -> anyhow::Resu
 ///
 /// Discovery runs first: the live session's socket is found by matching the
 /// main checkout's and project's socket prefix and connecting to it. On a
-/// failed connect, when this process holds no `specs.lock`, the blocking
-/// startup lock is taken and discovery is re-run inside it, so a caller that
-/// lost the spawn election attaches to the elected session; only when
-/// discovery still finds none does the lock holder sweep stale sockets and
+/// failed connect, when this process holds no `specs.lock` for `apg_root`, the
+/// blocking startup lock is taken and discovery is re-run inside it, so a
+/// caller that lost the spawn election attaches to the elected session; only
+/// when discovery still finds none does the lock holder sweep stale sockets and
 /// spawn the detached `apg session serve --worktree <path>` process. The
 /// spawner keeps the lock while it waits for the spawned session's socket to
 /// be discovered (the spawned process is told the lock is held and does not
@@ -293,14 +295,15 @@ pub fn project_id(identity: &crate::git::identity::RepoIdentity) -> anyhow::Resu
 /// after the socket is bound, re-discover it and attach instead of spawning a
 /// second session.
 ///
-/// While this process holds any worktree's `specs.lock` (the process-scoped
-/// probe [`crate::artifacts::db::spec_lock_held`]) or a rebuild session guard
-/// for `apg_root` ([`rebuild_guard_held`], whose `session.lock` a fresh
-/// `StartupLock` would self-deadlock on), the path is attach-only: a discovered
-/// live session is attached and sent to as usual, but a discovery miss never
-/// acquires the startup lock (nor sweeps/starts a session) and returns the
-/// distinguished [`LockOrderRefusal`] instead, on the initial attempt and on a
-/// stream-end retry alike.
+/// While this process holds `apg_root`'s `specs.lock` (the per-root probe
+/// [`crate::artifacts::db::spec_lock_held`] — a `specs.lock` held for another
+/// worktree refuses nothing) or a rebuild session guard for `apg_root`
+/// ([`rebuild_guard_held`], whose `session.lock` a fresh `StartupLock` would
+/// self-deadlock on), the path is attach-only: a discovered live session is
+/// attached and sent to as usual, but a discovery miss never acquires the
+/// startup lock (nor sweeps/starts a session) and returns the distinguished
+/// [`LockOrderRefusal`] instead, on the initial attempt and on a stream-end
+/// retry alike.
 ///
 /// A missing `apg_root/.trans/db.lbug` consults those same two probes first
 /// (returning [`LockOrderRefusal`] when either holds), else takes the blocking
@@ -332,7 +335,7 @@ pub fn request(
         // A rebuild holding session.lock may have discarded db.lbug
         // transiently (scan --force): wait on session.lock for it, unless
         // taking session.lock now would invert the lock order or self-deadlock.
-        if crate::artifacts::db::spec_lock_held() || rebuild_guard_held(apg_root) {
+        if crate::artifacts::db::spec_lock_held(apg_root) || rebuild_guard_held(apg_root) {
             return Err(LockOrderRefusal::new(apg_root).into());
         }
         let lock = socket::StartupLock::acquire(apg_root)?;
@@ -362,9 +365,9 @@ pub fn request(
             Some(stream) => stream,
             None => {
                 // Never take session.lock (StartupLock) while this process
-                // holds any specs.lock or a rebuild guard for this apg_root:
-                // stay attach-only and refuse by name.
-                if crate::artifacts::db::spec_lock_held() || rebuild_guard_held(apg_root) {
+                // holds this apg_root's specs.lock or a rebuild guard for this
+                // apg_root: stay attach-only and refuse by name.
+                if crate::artifacts::db::spec_lock_held(apg_root) || rebuild_guard_held(apg_root) {
                     return Err(LockOrderRefusal::new(apg_root).into());
                 }
                 let lock = socket::StartupLock::acquire(apg_root)?;
@@ -464,10 +467,12 @@ pub fn request(
 /// `f`, and dropped when `f` returns.
 ///
 /// When `f` returns the distinguished [`LockOrderRefusal`] directly (matched
-/// by downcast, never by message), the guard is dropped and the process-scoped
-/// [`crate::artifacts::db::spec_lock_held`] is checked: while a rebuild guard
-/// is held for `apg_root`, or while this process still holds a `specs.lock`
-/// (the call is nested inside an outer holder), the refusal is returned.
+/// by downcast, never by message), the guard is dropped and the per-root
+/// [`crate::artifacts::db::spec_lock_held`] probe for `apg_root` is checked:
+/// while a rebuild guard is held for `apg_root`, or while this process still
+/// holds `apg_root`'s `specs.lock` (the call is nested inside an outer holder;
+/// a `specs.lock` held for another worktree refuses nothing), the refusal is
+/// returned.
 /// Otherwise the fence's own worktree session (when `db.lbug` exists) and the
 /// refusing worktree's session named by the refusal's `apg_root` (when
 /// distinct and its `db.lbug` exists) are re-ensured, `specs.lock` re-taken
@@ -505,7 +510,7 @@ pub fn with_session_before_spec_lock<T>(
                 let Some(refusal_root) = refusal_root else {
                     return Err(err);
                 };
-                if guard_held || crate::artifacts::db::spec_lock_held() {
+                if guard_held || crate::artifacts::db::spec_lock_held(apg_root) {
                     return Err(err);
                 }
                 if refusal_root != apg_root

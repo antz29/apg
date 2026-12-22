@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "lock-order-probe-is-per-worktree",
+  "body": "The lock-order guard judges one worktree at a time: this process holding one worktree's `specs.lock` refuses no other worktree's `session.lock` acquisition or session start.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

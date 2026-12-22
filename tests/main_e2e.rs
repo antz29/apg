@@ -19173,15 +19173,17 @@ mod e2e {
     ///
     /// (3) The reverse-order regression, same-root and cross-worktree: with
     /// both sessions closed and the test process holding the branch
-    /// session.lock (StartupLock) and the branch specs.lock, session-routed
-    /// reads through `apg::session::request` return the named
-    /// `LockOrderRefusal` within the bound without blocking on StartupLock —
-    /// (3a) on the branch root and (3b) on the main root's apg_root while the
-    /// test holds only the branch specs.lock (the process-scoped probe, not a
-    /// per-root one). After explicitly releasing the session.lock hold and
+    /// session.lock (StartupLock) and the branch specs.lock, a session-routed
+    /// read through `apg::session::request` on the branch root returns the
+    /// named `LockOrderRefusal` within the bound without blocking on
+    /// StartupLock (3a). The in-process probe is per-root, so a distinct-root
+    /// request on the main root's apg_root while the test holds only the
+    /// branch specs.lock is not refused — it lazily starts the main session
+    /// and completes within the bound (3b). After closing that lazily-started
+    /// main session, explicitly releasing the session.lock hold and
     /// specs.lock, re-ensuring the branch and main sessions through the session
-    /// channel, re-taking the branch specs.lock, the same reads complete within
-    /// the bound against the live sessions.
+    /// channel, and re-taking the branch specs.lock, the same reads complete
+    /// within the bound against the live sessions.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
     fn spec_lock_holder_and_closing_session_complete_without_deadlock() {
@@ -19491,32 +19493,33 @@ mod e2e {
         );
         // (3b) cross-worktree: the test process holds only the branch
         // specs.lock (main's session is closed, main's session.lock is free);
-        // the process-scoped probe must also refuse the main root's request,
-        // naming the main apg_root (a per-root probe would lazily start a main
-        // session under specs.lock instead).
-        let main_refusal = request_bounded(
+        // the in-process probe is per-root, so the main root's request is not
+        // refused — it lazily starts the main session and completes within
+        // the bound.
+        let main_ok = request_bounded(
             "main session request under the branch specs.lock",
             &main_apg_root,
             "RETURN 1 AS ok",
         )
-        .expect_err(
-            "a closed main session with the branch specs.lock held must refuse on lock order",
-        );
-        let main_named = main_refusal
-            .downcast_ref::<apg::session::LockOrderRefusal>()
-            .unwrap_or_else(|| {
-                panic!(
-                    "the outermost error must be the distinguished LockOrderRefusal: {main_refusal:#}"
-                )
-            });
-        assert_eq!(
-            main_named,
-            &apg::session::LockOrderRefusal::new(&main_apg_root)
-        );
+        .unwrap_or_else(|e| {
+            panic!(
+                "a distinct-root request under the branch specs.lock must lazily start \
+                 the main session, not refuse: {e:#}"
+            )
+        });
         assert!(
-            main_refusal.to_string().contains("lock-order refusal"),
-            "the refusal must be the named lock-order refusal: {main_refusal}"
+            main_ok.iter().any(|r| r.status == "ok"),
+            "the lazily-started main session must answer ok: {main_ok:?}"
         );
+        wait_for_sockets(
+            &main_apg_root,
+            true,
+            "scenario 3b: main session lazily bound",
+        );
+        // The main session spawned from this test process carries the default
+        // idle timeout, not the short child one, so close it here; the
+        // re-ensure below then starts a short-idle main session for cleanup.
+        drop(apg::session::RebuildGuard::acquire(&main_apg_root).unwrap());
         // Explicitly release our own session.lock hold before re-ensuring:
         // otherwise the fresh session's StartupLock blocks on our flock. Then
         // release specs.lock and re-ensure both sessions through the session

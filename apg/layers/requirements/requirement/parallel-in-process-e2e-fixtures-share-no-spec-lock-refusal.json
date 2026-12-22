@@ -1,0 +1,32 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "parallel-in-process-e2e-fixtures-share-no-spec-lock-refusal",
+  "body": "Concurrent in-process end-to-end fixtures over distinct worktrees never cross-fail through the process-scoped `specs.lock` probe: one fixture holding a worktree's `specs.lock` never makes another fixture's session refuse.",
+  "properties": {
+    "feature": "test-speed"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.stakeholder.source-maintainer",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-rebuild-coordination",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-discovery",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.source-layout",
+      "properties": {}
+    }
+  ]
+}

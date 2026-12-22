@@ -49,6 +49,16 @@
       "kind": "driven-by",
       "target": "requirements.requirement.cli-session-session-lock-wait-starts-fresh-session",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.parallel-in-process-e2e-fixtures-share-no-spec-lock-refusal",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-lock-probe-per-worktree",
+      "properties": {}
     }
   ],
   "in": [

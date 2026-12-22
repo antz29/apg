@@ -206,6 +206,11 @@
       "kind": "contains",
       "target": "requirements.requirement.cli-session-delete-path-normalised",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-lock-probe-per-worktree",
+      "properties": {}
     }
   ],
   "in": [

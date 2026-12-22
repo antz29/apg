@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "cli-session-lifecycle-guards",
-  "body": "The session lock guards: `session.lock` precedes `specs.lock`, a rebuild holds `session.lock` across the session's drain and the out-of-process rebuild, and a session write holds `specs.lock` alone.",
+  "body": "The session lock guards: within one worktree `session.lock` precedes `specs.lock`, the lock-order probe is per-worktree so a held `specs.lock` refuses no other worktree's `session.lock`, and a rebuild holds `session.lock` across its drain.",
   "properties": {},
   "out": [
     {
@@ -33,6 +33,36 @@
     {
       "kind": "implemented-by",
       "target": "rust.apg.artifacts.db.acquire_spec_lock",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.request",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.RebuildGuard.acquire",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.db.spec_lock_held",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.session.with_session_before_spec_lock",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.git_e2e.e2e.lock_order_refusal_propagates_out_of_the_freshness_gather",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.main_e2e.e2e.spec_lock_holder_and_closing_session_complete_without_deadlock",
       "properties": {}
     }
   ],

@@ -109,6 +109,11 @@
       "kind": "requires",
       "target": "requirements.requirement.code-claim-deadlock-regression-coverage",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.parallel-in-process-e2e-fixtures-share-no-spec-lock-refusal",
+      "properties": {}
     }
   ],
   "in": []

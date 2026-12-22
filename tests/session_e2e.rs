@@ -168,15 +168,6 @@ fn close_live_session(apg_root: &Path, timeout: Duration) {
     wait_for_idle_close(apg_root, timeout);
 }
 
-/// The per-binary serial guard for the `mod e2e` scenarios: the in-process
-/// `specs.lock` probe is process-scoped, so the scenarios run one at a time
-/// even under a multi-threaded libtest invocation.
-static SESSION_E2E_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SESSION_E2E_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// The live session socket paths for one `(main_root, project_id)` socket
 /// identity: every `/tmp/apg_<root-hash>_<project-hash>_<seed>.sock` entry.
 fn sockets_for(main_root: &Path, project_id: &str) -> Vec<PathBuf> {
@@ -327,7 +318,6 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
     fn lazy_start_and_idle_close_drain_the_pending_durable_write() {
-        let _serial = serial();
         let (wt_apg, repo, wt) = scanned_session_fixture("idle");
         let file = global_constraint_file(&wt_apg, "lazy");
         let before = apg::testutil::commit_count(&wt);
@@ -408,7 +398,6 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
     fn write_then_durable_commits_one_node_file_set_and_exact_commit_count() {
-        let _serial = serial();
         let (wt_apg, repo, wt) = scanned_session_fixture("write-then-durable");
         let commits = || apg::testutil::commit_count(&wt);
         let file = |name: &str| global_constraint_file(&wt_apg, name);
@@ -590,7 +579,6 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
     fn crash_loss_discards_an_applied_write_whose_durable_step_never_ran() {
-        let _serial = serial();
         let (wt_apg, repo, wt) = scanned_session_fixture("crash");
         let file = global_constraint_file(&wt_apg, "lost");
         let before = apg::testutil::commit_count(&wt);
@@ -642,7 +630,6 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
     fn concurrent_clients_share_one_session_and_serialise_their_writes() {
-        let _serial = serial();
         let (wt_apg, repo, wt) = scanned_session_fixture("concurrent");
         const N: usize = 6;
         assert!(!live_session_attached(&wt_apg));
@@ -743,7 +730,6 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
     fn forced_scan_closes_the_live_session_and_drains_the_pending_write_first() {
-        let _serial = serial();
         let (wt_apg, repo, wt) = scanned_session_fixture("force-scan");
         let file = global_constraint_file(&wt_apg, "force");
         let before = apg::testutil::commit_count(&wt);
@@ -791,7 +777,6 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
     fn project_merge_closes_main_session_before_rebuild_and_branch_session_before_removal() {
-        let _serial = serial();
         let repo = seeded_repo("merge", &["foo"]);
         let main_apg = repo.apg_root();
         let wt = apg::project_cmd::project_start_at(&repo.apg_root(), "foo").unwrap();
@@ -874,7 +859,6 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/rebuild/spawned apg); run via cargo test-e2e"]
     fn project_sync_closes_the_branch_session_before_rebuilding() {
-        let _serial = serial();
         let repo = seeded_repo("sync", &["foo"]);
         let main_apg = repo.apg_root();
         let wt = apg::project_cmd::project_start_at(&repo.apg_root(), "foo").unwrap();
@@ -937,7 +921,6 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/spawned apg/db.lbug); run via cargo test-e2e"]
     fn project_delete_closes_the_live_session_while_project_start_leaves_the_new_worktree_session_free()
      {
-        let _serial = serial();
         let repo = seeded_repo("lifecycle", &["foo", "bar"]);
         let main_apg = repo.apg_root();
 
@@ -1001,7 +984,6 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
     fn delete_succeeds_through_a_symlinked_layout_root() {
-        let _serial = serial();
         let (wt_apg, repo, wt) = scanned_session_fixture("symlink-delete");
         let file = global_constraint_file(&wt_apg, "doomed");
         let before = apg::testutil::commit_count(&wt);

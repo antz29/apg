@@ -108,16 +108,20 @@ pub fn try_acquire_spec_lock(apg_root: &Path) -> anyhow::Result<Option<SpecLockG
     acquire_spec_lock_inner(apg_root, false)
 }
 
-/// Process-scoped probe for the extended write lock: `true` when this
-/// process's [`SPEC_LOCK`] map holds any worktree's `specs.lock` flock, `false`
-/// when it holds none. A local read of the in-process map — no flock and no
-/// waiting.
-pub fn spec_lock_held() -> bool {
+/// Per-worktree probe for the extended write lock: `true` when this
+/// process's [`SPEC_LOCK`] map holds `apg_root`'s `specs.lock` flock, `false`
+/// otherwise (a missing `.trans` directory is not held). A local read of the
+/// in-process map — no flock and no waiting.
+pub fn spec_lock_held(apg_root: &Path) -> bool {
     let Some(holder) = SPEC_LOCK.get() else {
         return false;
     };
+    let Ok(dir) = std::fs::canonicalize(apg_root.join(".trans")) else {
+        return false;
+    };
+    let lock_path = dir.join("specs.lock");
     let state = holder.lock().unwrap_or_else(|e| e.into_inner());
-    !state.held.is_empty()
+    state.held.contains_key(&lock_path)
 }
 
 /// Shared reentrant-map acquisition path for [`acquire_spec_lock`] (blocking

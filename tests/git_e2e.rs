@@ -3224,20 +3224,21 @@ mod e2e {
     // Lock-order refusal out of the freshness gather (phase-05 task-73)
     // ------------------------------------------------------------------
 
-    /// With `specs.lock` held in this process and no live session, a
-    /// session-backed freshness probe (the `Scan` row read) refuses on lock
+    /// With this root's `specs.lock` held in this process and no live session,
+    /// a session-backed freshness probe (the `Scan` row read) refuses on lock
     /// order: the fallible gather returns the distinguished
     /// `LockOrderRefusal` as its outermost error (not wrapped, not retried as
     /// contention), while the infallible wrapper renders the same refusal as
     /// `Contended` — never `Stale`, waited zero, the refusal text as the cause.
-    /// A corrupt database with no `specs.lock` held stays the ordinary
-    /// terminal `Contended` (`Ok`, waited zero, a non-empty cause) rather than
-    /// a refusal. Finally, on a scratch apg root with no `db.lbug` (the ensure
-    /// ping is skipped), `with_session_before_spec_lock` re-runs its fenced
-    /// body once on a direct refusal: the closure runs twice, holding the
-    /// re-taken `specs.lock` each time (so the guard was dropped and the lock
-    /// re-taken between the runs), and the helper returns the second run's
-    /// `Ok(())`.
+    /// The in-process probe is per-root: a sibling root's held `specs.lock`
+    /// never reads as a refusal here. A corrupt database with no `specs.lock`
+    /// held stays the ordinary terminal `Contended` (`Ok`, waited zero, a
+    /// non-empty cause) rather than a refusal. Finally, on a scratch apg root
+    /// with no `db.lbug` (the ensure ping is skipped),
+    /// `with_session_before_spec_lock` re-runs its fenced body once on a direct
+    /// refusal: the closure runs twice, holding the re-taken `specs.lock` each
+    /// time (so the guard was dropped and the lock re-taken between the runs),
+    /// and the helper returns the second run's `Ok(())`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/db.lbug); run via cargo test-e2e"]
     fn lock_order_refusal_propagates_out_of_the_freshness_gather() {
@@ -3314,27 +3315,11 @@ mod e2e {
             let _ = std::fs::remove_file(format!("{}.{suffix}", db_path.display()));
         }
         let state = git_state(&apg);
-        let mut attempts = 0;
-        let snapshot = loop {
-            attempts += 1;
-            match freshness_differences_with_result(&apg, &state) {
-                Ok(snapshot) => break snapshot,
-                // The process-wide specs.lock probe is not per-worktree, so a
-                // sibling test's momentary in-process lock reads as a refusal
-                // here; wait it out and retry.
-                Err(err)
-                    if err
-                        .downcast_ref::<apg::session::LockOrderRefusal>()
-                        .is_some()
-                        && attempts < 1000 =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(err) => panic!(
-                    "a corrupt database with specs.lock free must be an ordinary Contended, not a refusal: {err:#}"
-                ),
-            }
-        };
+        let snapshot = freshness_differences_with_result(&apg, &state).unwrap_or_else(|err| {
+            panic!(
+                "a corrupt database with specs.lock free must be an ordinary Contended, not a refusal: {err:#}"
+            )
+        });
         match snapshot {
             FreshnessSnapshot::Contended {
                 database,
@@ -3366,53 +3351,34 @@ mod e2e {
             !apg_root.join(specs::TRANS).join("db.lbug").exists(),
             "the retry root has no db.lbug, so the ensure ping is skipped"
         );
-        let mut attempts = 0;
-        loop {
-            attempts += 1;
-            let mut calls = 0;
-            let mut lock_held_during_run = Vec::new();
-            let result: anyhow::Result<()> =
-                apg::session::with_session_before_spec_lock(&apg_root, || {
-                    calls += 1;
-                    lock_held_during_run.push(apg::artifacts::db::spec_lock_held());
-                    if calls == 1 {
-                        Err(anyhow::Error::new(apg::session::LockOrderRefusal::new(
-                            &apg_root,
-                        )))
-                    } else {
-                        Ok(())
-                    }
-                });
-            match result {
-                Ok(()) => {
-                    assert_eq!(
-                        calls, 2,
-                        "a direct LockOrderRefusal re-runs the fenced body once"
-                    );
-                    assert_eq!(
-                        lock_held_during_run,
-                        vec![true, true],
-                        "specs.lock is held on both runs: the guard was dropped and re-taken between them"
-                    );
-                    break;
+        let mut calls = 0;
+        let mut lock_held_during_run = Vec::new();
+        let result: anyhow::Result<()> =
+            apg::session::with_session_before_spec_lock(&apg_root, || {
+                calls += 1;
+                lock_held_during_run.push(apg::artifacts::db::spec_lock_held(&apg_root));
+                if calls == 1 {
+                    Err(anyhow::Error::new(apg::session::LockOrderRefusal::new(
+                        &apg_root,
+                    )))
+                } else {
+                    Ok(())
                 }
-                // A sibling test's momentary in-process specs.lock reads on the
-                // process-wide probe and defers the retry to the outer holder's
-                // return; start this scenario again while it clears.
-                Err(err)
-                    if calls == 1
-                        && err
-                            .downcast_ref::<apg::session::LockOrderRefusal>()
-                            .is_some()
-                        && attempts < 1000 =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(err) => panic!(
-                    "with_session_before_spec_lock must re-run the fenced body on a direct LockOrderRefusal and return Ok(()): {err:#}"
-                ),
-            }
-        }
+            });
+        result.unwrap_or_else(|err| {
+            panic!(
+                "with_session_before_spec_lock must re-run the fenced body on a direct LockOrderRefusal and return Ok(()): {err:#}"
+            )
+        });
+        assert_eq!(
+            calls, 2,
+            "a direct LockOrderRefusal re-runs the fenced body once"
+        );
+        assert_eq!(
+            lock_held_during_run,
+            vec![true, true],
+            "specs.lock is held on both runs: the guard was dropped and re-taken between them"
+        );
         testutil::remove(&repo);
     }
 
