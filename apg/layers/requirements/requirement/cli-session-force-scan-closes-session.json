@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "cli-session-force-scan-closes-session",
+  "body": "`apg scan --force` closes the session first (drain, closing, closed), discards and rebuilds `db.lbug`, and the next database call starts a fresh session.",
+  "properties": {
+    "feature": "cli-session-substrate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.cli-session-substrate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-rebuild-coordination",
+      "properties": {}
+    }
+  ]
+}

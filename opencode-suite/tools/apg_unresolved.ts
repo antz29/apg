@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import path from "node:path"
 import { runCypher, lit, resolveProjectPath, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgUnresolvedInput = { project: string; fqn?: string; path?: string; limit?: string }
+type ApgUnresolvedInput = { project: string; fqn?: string; path?: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_unresolved",
@@ -23,6 +23,11 @@ export default Plugin.define({
             fqn: { type: "string", description: "Function or Struct FQN to inspect (mutually exclusive with path)" },
             path: { type: "string", description: "Absolute file path to inspect all units in (mutually exclusive with fqn)" },
             limit: { type: "string", description: "Max results (default 200, max 1000)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project"],
           additionalProperties: false,
@@ -59,7 +64,7 @@ export default Plugin.define({
               `MATCH (f:File {fqn: ${lit(stored ?? "")}})-[:Contains]->(n)-[r:UnresolvedCall|UnresolvedUse]->(u:UnresolvedTarget) ` +
               `RETURN n.fqn as source, labels(r) as edge, u.fqn, u.category ORDER BY n.fqn, u.fqn LIMIT ${limit}`
           }
-          return { content: await runCypher(merged, cypher) }
+          return { content: await runCypher(merged, cypher, { durable: input.durable }) }
         },
       })
     })

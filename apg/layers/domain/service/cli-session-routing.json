@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "cli-session-routing",
-  "body": "The session routing service: every database access opens a per-invocation session, a durable mutation writes and projects before returning, and a read observes the committed database under the needed lock.",
+  "body": "The capability that routes every worktree database read and write through the live session's single lbug connection, except project start's pre-session seeding, so a read observes each applied write and concurrent operations serialise.",
   "properties": {},
   "out": [
     {
@@ -47,12 +47,12 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.project-delete-refuses-a-live-session",
+      "target": "requirements.requirement.session-write-through-to-the-database",
       "properties": {}
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.session-write-through-to-the-database",
+      "target": "requirements.requirement.read-only-verdicts-read-through-the-session",
       "properties": {}
     }
   ],
@@ -64,22 +64,7 @@
     },
     {
       "kind": "realises",
-      "source": "solution.component.cli-session-coordinator",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
       "source": "solution.component.cli-session-docs",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.cli-session-durability",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.cli-session-lifecycle-guards",
       "properties": {}
     },
     {

@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "cli-session-concurrent-first-call-elects-one-spawner",
+  "body": "Concurrent first database calls elect one spawner through the startup lock, and the remaining callers wait and attach to that session.",
+  "properties": {
+    "feature": "cli-session-substrate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.cli-session-substrate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-lifecycle",
+      "properties": {}
+    }
+  ]
+}

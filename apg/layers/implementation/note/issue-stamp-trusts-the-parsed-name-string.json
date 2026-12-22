@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "issue-stamp-trusts-the-parsed-name-string",
-  "body": "`issue_stamp` records the rendered name string its caller passes and hashes the `StampName` it is given; it does not re-render or cross-check the two, so the caller must pass `parse_name`'s own accepted string unchanged. Its conditional `branch_code_paths` match must also grow if a future `StampName` variant needs touched-file resolution. Upgrade both together when a variant is added.",
+  "body": "`issue_stamp` records the rendered name string its caller passes and hashes the `StampName` it is given; it does not re-render or cross-check the two, so the caller must pass `parse_name`'s own accepted string unchanged. Its conditional `branch_code_paths_at` match must also grow if a future `StampName` variant needs touched-file resolution. Upgrade both together when a variant is added.",
   "properties": {},
   "out": [
     {

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "reproject-layers-guards-session-before-direct-db-open",
+  "body": "`tests/plan_cmd_e2e.rs` `reproject_layers` closes the session `code_universes` lazily spawns with `RebuildGuard` only around its direct DB open; upgrade if more fixture helpers mix session-routed reads with direct `ArtifactDb::open`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.plan_cmd_e2e.reproject_layers",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

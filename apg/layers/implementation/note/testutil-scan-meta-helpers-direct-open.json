@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "testutil-scan-meta-helpers-direct-open",
+  "body": "The shared `testutil::write_scan_meta` / `write_scan_meta_keyed` helpers in `src/testutil.rs` remain direct `ArtifactDb::open` writes outside a `RebuildGuard`, so other test files that call them after a session-routed read may silently skip the Scan-row write (git_e2e's tests guard the call locally via `with_session_closed` in tests/git_e2e.rs); upgrade by re-pinning `src/testutil.rs` under a task that owns it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.testutil.write_scan_meta",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "code-universes-doc-drift",
+  "body": "`code_universes` routes its universe read through the handle-free `crate::session::request` (one `query` request, no lbug handle opened in this function); every consumer — the flock-guarded `plan_cmd` paths, `PreviousScan::capture`, the merge strength check (`project_cmd::merge`) and the direct write path (`layers::write::validate_change` / `write_project_with`) — reads over the same handle-free session request and opens no database handle of its own. `ArtifactDb::code_universes_from_db` is the handle-borrowing variant for callers that already hold an `ArtifactDb`. The doc comments in `src/artifacts/project.rs`, `src/artifacts/db.rs` and `src/layers/write.rs` state this; the handle-free claim is unpinned by a test — upgrade by asserting it if the read path changes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.project.code_universes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

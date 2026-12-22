@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-cmd-process-title-and-project-id",
+  "body": "`cmd_session` titles the session process with the OS comm name — `libc::prctl(PR_SET_NAME)` on Linux (truncated to 15 bytes, so `apg-session <project>` shortens for longer project ids) and `libc::pthread_setname_np` on macOS (63 bytes) — and derives the project id through the shared helper `session::project_id` (main → `main`; linked worktree → registered name → branch → directory name), the single derivation used by the session socket prefix and `Session::request`. The `serve --worktree <path> [--startup-lock-held]` argv parse has no unit test (its operation edges scope `cmd_session` only and the repo test convention is a sibling `tests.rs` module); add a `session_cmd/tests.rs` unit test if the parse gains more branches or a dedicated session-cmd test task is planned. Upgrade to an argv-overwriting setproctitle helper if the full `apg-session <project>` title must show in `ps` for long project ids.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session_cmd.cmd_session",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

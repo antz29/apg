@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-fake-io-in-memory-commit",
+  "body": "`FakeIo::commit_pending` overlays the pending write onto an in-memory node base through `durable::applied_base` rather than writing node files or making a git commit; the real serialise/commit I/O, commit-count and node-file-removal scenarios are asserted in the phase-07 e2e tier `tests/session_e2e.rs` — extend that tier when real git/disk behaviour needs pinning.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.tests.int.FakeIo",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

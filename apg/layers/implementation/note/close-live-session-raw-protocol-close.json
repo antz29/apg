@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "close-live-session-raw-protocol-close",
+  "body": "`close_live_session` uses a raw protocol `close` request (not `RebuildGuard`) so it is safe to call without holding `specs.lock`; tests needing a hard crash use `SessionProcess::kill`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.session_e2e.close_live_session",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

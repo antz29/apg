@@ -839,6 +839,7 @@ type AddedTool = {
   name?: string
   description?: string
   input?: { properties?: Record<string, AddedToolProperty>; required?: string[] }
+  execute?: (raw: Record<string, unknown>, context: Record<string, unknown>) => Promise<{ content: string }>
 }
 
 /** Register one tool against a faked plugin context and return what it added. */
@@ -1024,8 +1025,8 @@ test("apg_plan's overview derives each phase's targets from the operation edges"
 // `apg scan --force` is a true rebuild (discard the derived index + export,
 // re-run every frontend instead of reusing the shared fact store). The
 // tool-level `description` is the surface an agent reads to DISCOVER the
-// option, so both it and the `force` input are pinned; `execute` never runs
-// here (the argv it assembles is pinned in the opt-in boundary e2e).
+// option, so both it and the `force` input are pinned; the argv it assembles
+// is pinned over the in-memory `Bun.spawn` stand-in below.
 test("apg_scan declares a boolean force input and names the from-scratch rebuild in its description", async () => {
   const tool = await registeredTool(apgScan)
   expect(tool.name).toBe("apg_scan")
@@ -1034,15 +1035,265 @@ test("apg_scan declares a boolean force input and names the from-scratch rebuild
   expect(tool.description ?? "").toContain("from-scratch rebuild")
 })
 
-// The `apg_scan` tool exposes exactly `project` and `force`; the retired
-// `dialect` input (and the removed scan flags) are gone from the schema.
-test("apg_scan exposes only the project and force inputs", async () => {
+// The `apg_scan` tool exposes exactly `project`, `force` and `durable`; the
+// retired `dialect` input (and the removed scan flags) are gone from the schema.
+test("apg_scan exposes only the project, force and durable inputs", async () => {
   const tool = await registeredTool(apgScan)
   const props = tool.input?.properties ?? {}
-  expect(Object.keys(props).sort()).toEqual(["force", "project"])
+  expect(Object.keys(props).sort()).toEqual(["durable", "force", "project"])
   expect(props.project?.type).toBe("string")
   expect(props.force?.type).toBe("boolean")
+  expect(props.durable?.type).toBe("boolean")
+  expect(props.durable?.description ?? "").toContain("forward --durable to `apg scan`")
+  expect(props.durable?.description ?? "").toContain("Default false")
+  expect(tool.input?.required ?? []).not.toContain("durable")
   for (const gone of ["dialect", "language", "modules", "blacklist", "excludePath"]) {
     expect(props[gone]).toBeUndefined()
   }
+})
+
+// The database tools' description prose and `durable` input are the surface an
+// agent reads to DISCOVER the live-session contract — the worktree's one
+// long-lived session, its single held connection and idle close — and the
+// `--durable` barrier. Pinned tool by tool; `execute` forwarding is pinned over
+// the in-memory `Bun.$` stand-in below (no process is spawned).
+
+test("apg_node's description pins the live-session write contract", async () => {
+  const tool = await registeredTool(apgNode)
+  expect(tool.name).toBe("apg_node")
+  const description = tool.description ?? ""
+  expect(description).toContain("worktree's live session")
+  expect(description).toContain("one long-lived `apg session serve --worktree <path>` process")
+  expect(description).toContain("lazily started by the first request")
+  expect(description).toContain("one `apg/.trans/db.lbug` connection")
+  expect(description).toContain("dispatches every client's requests in order")
+  expect(description).toContain("idle timeout (default 300 s")
+  expect(description).toContain("the next request lazily starts a fresh session")
+  expect(description).toContain(
+    "A mutation sends the validated change to the live session as one `write` request",
+  )
+  expect(description).toContain("the session applies it to its held connection at once (immediately queryable)")
+  expect(description).toContain("queues its durable step")
+  expect(description).toContain("behind earlier pending writes, in apply order")
+  expect(description).toContain("Without `durable` the tool returns once the change is applied, before that step runs")
+  expect(description).toContain("nothing reaches apg/layers/** or git until the durable step does")
+  expect(description).toContain(
+    "With `durable: true` it forwards `--durable` and returns only after this write's own durable step completes",
+  )
+  // The retired per-invocation contract is gone.
+  expect(description).not.toContain("per-invocation")
+  expect(description).not.toContain("no session is started, saved or ended")
+})
+
+test("apg_edge's description pins the live-session write contract", async () => {
+  const tool = await registeredTool(apgEdge)
+  expect(tool.name).toBe("apg_edge")
+  const description = tool.description ?? ""
+  expect(description).toContain("worktree's live session")
+  expect(description).toContain("one long-lived `apg session serve --worktree <path>` process")
+  expect(description).toContain("lazily started by the first request")
+  expect(description).toContain("one `apg/.trans/db.lbug` connection")
+  expect(description).toContain("dispatches every client's requests in order")
+  expect(description).toContain("idle timeout (default 300 s")
+  expect(description).toContain(
+    "A mutation sends the validated change to the live session as one `write` request",
+  )
+  expect(description).toContain(
+    "writing BOTH endpoint files (the out half in the source's file, the matching in half in the target's)",
+  )
+  expect(description).toContain("queues its durable step")
+  expect(description).toContain("Without `durable` the tool returns once the change is applied, before that step runs")
+  expect(description).toContain("nothing reaches apg/layers/** or git until the durable step does")
+  expect(description).toContain(
+    "With `durable: true` it forwards `--durable` and returns only after this edge write's own durable step completes",
+  )
+  expect(description).not.toContain("per-invocation")
+  expect(description).not.toContain("no session is started, saved or ended")
+})
+
+test("apg_query's description pins the live-session read contract", async () => {
+  const tool = await registeredTool(apgQuery)
+  expect(tool.name).toBe("apg_query")
+  const description = tool.description ?? ""
+  expect(description).toContain("The query runs on the worktree's live session")
+  expect(description).toContain("one long-lived `apg session serve --worktree <path>` process")
+  expect(description).toContain("lazily started by the first request")
+  expect(description).toContain("holding one `apg/.trans/db.lbug` connection")
+  expect(description).toContain("dispatches every client's requests in order")
+  expect(description).toContain("idle timeout (default 300 s")
+  expect(description).toContain("the next request lazily starts a fresh session")
+  expect(description).not.toContain("per-invocation")
+})
+
+// The `durable` boolean input on the database tools: present, boolean, not
+// required, and its description names the forward/read-barrier contract.
+test("apg_node, apg_edge and apg_query expose a boolean durable input (default false)", async () => {
+  const cases = [
+    { name: "apg_node", plugin: apgNode, phrase: "forward --durable to `apg node`" },
+    { name: "apg_edge", plugin: apgEdge, phrase: "forward --durable to `apg edge`" },
+    { name: "apg_query", plugin: apgQuery, phrase: "the read request carries durable=true" },
+  ]
+  for (const { name, plugin, phrase } of cases) {
+    const tool = await registeredTool(plugin)
+    expect(tool.name).toBe(name)
+    const durable = tool.input?.properties?.durable
+    expect(durable?.type).toBe("boolean")
+    expect(durable?.description ?? "").toContain(phrase)
+    expect(durable?.description ?? "").toContain("Default false")
+    expect(tool.input?.required ?? []).not.toContain("durable")
+  }
+})
+
+/** One `Bun.$` invocation captured by the in-memory shell stand-in: the
+ *  template's literal parts and its interpolated values (the binary, then the
+ *  resolve project name or the argv array). */
+type ShellCall = { template: readonly string[]; values: unknown[] }
+
+/** Replace `Bun.$` with an in-memory stand-in for the duration of `fn`: it
+ *  records every invocation and returns an exit-0 result whose stdout is a fake
+ *  worktree path, so a tool's `execute` argv forwarding is pinned without
+ *  spawning a process (pure in-memory — no fs, no subprocess). */
+async function withCapturedShell<T>(
+  fn: () => Promise<T>,
+): Promise<{ result: T; calls: ShellCall[] }> {
+  const calls: ShellCall[] = []
+  const bun = Bun as unknown as { $: unknown }
+  const original = bun.$
+  const shellResult = () => {
+    const chain: Record<string, unknown> = {
+      cwd: () => chain,
+      env: () => chain,
+      quiet: () => chain,
+      nothrow: () => chain,
+      exitCode: 0,
+      stdout: { toString: () => "/tmp/fake-worktree" },
+      stderr: { toString: () => "" },
+    }
+    return chain
+  }
+  bun.$ = (template: TemplateStringsArray, ...values: unknown[]) => {
+    calls.push({ template: [...template], values })
+    return shellResult()
+  }
+  try {
+    return { result: await fn(), calls }
+  } finally {
+    bun.$ = original
+  }
+}
+
+/** One `Bun.spawn` invocation captured by the in-memory spawn stand-in: the
+ *  argv the tool built. The returned process's stdout/stderr are empty streams
+ *  and it exits 0, so `apg_scan`'s execute argv is pinned without spawning a
+ *  process. */
+async function withCapturedSpawn<T>(fn: () => Promise<T>): Promise<{ result: T; argvs: string[][] }> {
+  const argvs: string[][] = []
+  const bun = Bun as unknown as { spawn: unknown }
+  const original = bun.spawn
+  bun.spawn = (argv: string[]) => {
+    argvs.push([...argv])
+    const stream = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.close()
+        },
+      })
+    return { stdout: stream(), stderr: stream(), exited: Promise.resolve(0) }
+  }
+  try {
+    return { result: await fn(), argvs }
+  } finally {
+    bun.spawn = original
+  }
+}
+
+// `durable: true` reaches the command line only when true: `apg_node`/`apg_edge`
+// append `--durable` to the CLI argv, `apg_query` passes it to `runCypher` which
+// puts `--durable` before the Cypher text; absent/false leaves the argv plain.
+test("the database tools forward durable: true and leave durable: false off the command line", async () => {
+  const context = { agent: "implementer", sessionID: "s1", messageID: "m1", id: "c1" }
+
+  const node = await registeredTool(apgNode)
+  const nodeInput = { project: "demo", action: "add", layer: "requirements", type: "requirement", name: "r1" }
+  const nodeDurable = await withCapturedShell(() => node.execute!({ ...nodeInput, durable: true }, context))
+  expect(nodeDurable.calls).toHaveLength(2)
+  expect(nodeDurable.calls[0].values).toEqual([expect.any(String), "demo"])
+  expect(nodeDurable.calls[1].values[1]).toEqual([
+    "node",
+    "add",
+    "requirements",
+    "requirement",
+    "r1",
+    "--durable",
+  ])
+  const nodePlain = await withCapturedShell(() => node.execute!({ ...nodeInput, durable: false }, context))
+  expect(nodePlain.calls[1].values[1]).toEqual(["node", "add", "requirements", "requirement", "r1"])
+
+  const edge = await registeredTool(apgEdge)
+  const edgeInput = {
+    project: "demo",
+    action: "add",
+    kind: "requires",
+    from: "requirements.requirement.r1",
+    to: "requirements.requirement.r2",
+  }
+  const edgeDurable = await withCapturedShell(() => edge.execute!({ ...edgeInput, durable: true }, context))
+  expect(edgeDurable.calls[1].values[1]).toEqual([
+    "edge",
+    "add",
+    "requires",
+    "requirements.requirement.r1",
+    "requirements.requirement.r2",
+    "--durable",
+  ])
+  const edgePlain = await withCapturedShell(() => edge.execute!({ ...edgeInput, durable: false }, context))
+  expect(edgePlain.calls[1].values[1]).toEqual([
+    "edge",
+    "add",
+    "requires",
+    "requirements.requirement.r1",
+    "requirements.requirement.r2",
+  ])
+
+  const query = await registeredTool(apgQuery)
+  const queryInput = { project: "demo", query: "MATCH (n) RETURN n" }
+  const queryDurable = await withCapturedShell(() =>
+    query.execute!({ ...queryInput, durable: true }, context),
+  )
+  expect(queryDurable.calls[1].template[1]).toBe(" query ")
+  expect(queryDurable.calls[1].values[1]).toEqual(["--durable", "MATCH (n) RETURN n"])
+  const queryPlain = await withCapturedShell(() =>
+    query.execute!({ ...queryInput, durable: false }, context),
+  )
+  expect(queryPlain.calls[1].values[1]).toEqual(["MATCH (n) RETURN n"])
+})
+
+// `durable: true` reaches the spawned scan argv only when true: `apg_scan`
+// appends `--durable` at the END of the argv (after the worktree positional and
+// any --force), and durable false/absent leaves the argv unchanged.
+test("apg_scan forwards durable: true as a trailing --durable and leaves durable: false off the command line", async () => {
+  const context = { agent: "implementer", sessionID: "s1", messageID: "m1", id: "c1" }
+  const scan = await registeredTool(apgScan)
+
+  const durable = await withCapturedShell(() =>
+    withCapturedSpawn(() => scan.execute!({ project: "demo", durable: true }, context)),
+  )
+  expect(durable.result.result).toEqual({ content: "Scan completed successfully." })
+  expect(durable.result.argvs).toHaveLength(1)
+  expect(durable.result.argvs[0].slice(1)).toEqual(["scan", "/tmp/fake-worktree", "--durable"])
+
+  const both = await withCapturedShell(() =>
+    withCapturedSpawn(() => scan.execute!({ project: "demo", force: true, durable: true }, context)),
+  )
+  expect(both.result.argvs[0].slice(1)).toEqual(["scan", "/tmp/fake-worktree", "--force", "--durable"])
+
+  const plain = await withCapturedShell(() =>
+    withCapturedSpawn(() => scan.execute!({ project: "demo", durable: false }, context)),
+  )
+  expect(plain.result.argvs[0].slice(1)).toEqual(["scan", "/tmp/fake-worktree"])
+
+  const absent = await withCapturedShell(() =>
+    withCapturedSpawn(() => scan.execute!({ project: "demo" }, context)),
+  )
+  expect(absent.result.argvs[0].slice(1)).toEqual(["scan", "/tmp/fake-worktree"])
 })

@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "cli-session-session-lock-wait-starts-fresh-session",
+  "body": "A caller wanting a database call waits on `session.lock` while a rebuild holds it, then starts a fresh session.",
+  "properties": {
+    "feature": "cli-session-substrate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.cli-session-substrate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-rebuild-coordination",
+      "properties": {}
+    }
+  ]
+}

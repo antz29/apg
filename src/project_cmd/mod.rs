@@ -66,6 +66,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use crate::artifacts::parse_args;
 use crate::git;
 use crate::specs;
 
@@ -93,6 +94,13 @@ pub(crate) use start::project_start;
 pub(crate) use sync::project_sync;
 
 /// `apg project <start|merge|delete|sync|resolve|reconstruct|claim|data> …`.
+///
+/// `cmd_project` only dispatches: it hands the subcommand's remaining arguments
+/// (`&args[1..]`) through unchanged to the subcommand wrappers themselves
+/// (`project_start`, `project_merge`, `project_sync`, `project_delete`), which
+/// parse their own `--durable` flag, except the `data` branch, which parses
+/// `--durable` in `cmd_project` and forwards it to
+/// `project_data_with_durable`.
 pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         anyhow::bail!(
@@ -108,14 +116,26 @@ pub fn cmd_project(args: &[String]) -> anyhow::Result<()> {
         "reconstruct" => project_reconstruct(&args[1..]),
         "claim" => project_claim(&args[1..]),
         "data" => {
-            let Some(project) = args.get(1) else {
+            let p = parse_args(&args[1..]);
+            let Some(project) = p.positional.first() else {
                 anyhow::bail!("usage: apg project data <project>");
             };
+            let durable = match p.get("durable") {
+                Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+                None => p.has("durable"),
+            };
             let apg_root = require_apg_root()?;
-            print!(
-                "{}",
-                crate::plan_cmd::render::project_data(&apg_root, project)?
-            );
+            if durable {
+                print!(
+                    "{}",
+                    crate::plan_cmd::render::project_data_with_durable(&apg_root, project, true)?
+                );
+            } else {
+                print!(
+                    "{}",
+                    crate::plan_cmd::render::project_data(&apg_root, project)?
+                );
+            }
             Ok(())
         }
         other => anyhow::bail!("unknown apg project subcommand: {other}"),

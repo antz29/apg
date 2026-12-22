@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "wire-node-kind-duplicates-node-kind",
+  "body": "`WireNodeKind` duplicates graph::NodeKind's 26 variants (graph.rs stays Serialize-only per the task); upgrade to a shared Deserialize derive on graph::NodeKind if graph.rs ownership later allows it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.protocol.WireNodeKind",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

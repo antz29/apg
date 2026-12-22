@@ -175,10 +175,10 @@ You can:
 You cannot:
 - edit any file, node, or plan; hold no `apg_plan_add`, `apg_plan_note`,
   no `apg_node`/`apg_edge`, no `apg_scan`; call `apg_review_action` (coordinator-only),
-  or any shell but `ls *`/`pwd`/`cd *`. Every invocation opens the worktree database
-  read-only, and a durable write upgrades that same invocation under the **blocking**
-  worktree lock; there is no session lifecycle to start, save, end or abort — `apg_session`
-  no longer exists, and you hold neither a write tool nor any session tool.
+  or any shell but `ls *`/`pwd`/`cd *`. Every invocation attaches to the worktree's live
+  session (one long-lived `apg session serve` per worktree, lazy start, idle close); there is
+  no session lifecycle to start, save, end or abort — `apg_session` no longer exists, and you
+  hold neither a write tool nor any session tool.
 ## Process
 Neither side closes this cycle alone:
 ```

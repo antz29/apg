@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-server-has-no-direct-test",
+  "body": "`SessionServer::dispatch` has direct pure in-memory int coverage in `rust.apg.session.tests.int` (a `FakeIo` implementing `SessionIo`: the non-durable write, the durable-write commit gate, the durable read barrier, durable `nodes`, the delete projection, idle drain and the refused-change cases in `src/session/tests.rs`). Remaining limits: `swap_handle`, `run` and `serve_worktree_with_lock`/`serve_worktree` have no pure-tier test, and the real-I/O scenarios (node-file write/removal, git commit count, durable-wait timing/blocking) belong to the phase-07 e2e tier `tests/session_e2e.rs`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.server",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

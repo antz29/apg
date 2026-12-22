@@ -224,14 +224,19 @@ so **no restart** (or reconnect) is needed for the new/updated agents and their 
 restart still applies only to a symlinked `~/.config/opencode` (may defeat the file watcher), an
 `apg init` or `apg upgrade` that changed the `@opencode/plugin` pin (and ran `bun install`) — unverified, restart
 until proven otherwise — and environment variables, service settings, or switching the opencode binary.
-### Per-invocation durable writes (no session daemon)
-A durable `apg node add|update|rm` / `apg edge add|update|rm` mutation is applied by the **same invocation** that
-runs it: the invocation takes the worktree's **blocking** flock — a concurrent writer **waits** for it, never
-fails fast — and inside that one critical section writes the node file, makes **exactly one git commit**, and
-projects into the worktree database, then releases. There is no session to start, save, end or abort and no
-session tool; `apg_query` and every other read open the worktree database read-only and take no lock, and
-`apg scan` / `apg project merge` simply run between writes. The guarded-mutation scoping above still holds: a
-durable node/edge mutation refuses outside a project worktree.
+### Live-session durable writes (no session tool)
+Database access goes through the worktree's **live session**: one long-lived `apg session serve --worktree <path>`
+process per worktree, lazily started by the first request, holding one `apg/.trans/db.lbug` connection that dispatches
+every client's requests in order and closing after its idle timeout (default 300 s; the next request lazily starts
+a fresh session). A durable `apg node add|update|rm` / `apg edge add|update|rm` mutation is **write-then-durable**:
+the session applies it at once (immediately queryable) and queues its durable step — write the node file, make
+**exactly one git commit**, refresh the Scan row — behind earlier pending writes; without `--durable` it returns
+once applied, and `--durable` waits for the durable step; the suite tools — the node/edge/query tools, the lookup tools, `apg_scan`, `apg_project`, the `apg_plan*` and
+`apg_review*` tools, `apg_stamp` included — take a `durable` boolean input (default false) requesting the durable barrier (a durable write returns only after its own durable step completes; a durable read waits behind every earlier pending write's durable step before replying with no write step of its own), forwarded as `--durable`; the `--durable` flag (boolean, default false) is also accepted by `apg query`, `apg scan`, the
+`apg project` commands (`start|merge|sync|delete|data`), the `apg plan` commands (`phase add|update|rm`, `task add|update|rm`, `planned add|rm`, `task status`, `stamp`, `verify`, `render`) and `apg review` (`add|action|resolve|reject|list`) as a durable read-side barrier where the command only reads: it waits behind earlier pending
+writes' durable steps before replying with no write step of its own — with `render` accepting the flag for CLI uniformity and threading no session request. There is no session tool to start, save, end or abort;
+`apg scan` / `apg project merge` close the worktree's session under `session.lock`. The guarded-mutation scoping
+above still holds: a durable node/edge mutation refuses outside a project worktree.
 ### Non-negotiable constraints
 1. **Write only three paths.** `.opencode/agents/**`, the repo-root `opencode.json`, and the repo-root
    `AGENTS.md` — no source, no other config, no tests. The `opencode.json` write is the **merge-only**
@@ -355,8 +360,8 @@ durable node/edge mutation refuses outside a project worktree.
   graph state is reached only through the apg tools the agent is granted, and the node/transient files are
   never read directly. A body that omits it, or claims broader read access than its grant, is a broken scaffold.
 - **No session tool.** A generated agent performing durable `apg node`/`apg edge` mutations needs no session tool
-  and no session grant: the write takes the blocking worktree lock inside its one invocation, writes the node
-  file, makes exactly one commit and projects, then releases — there is no save/end/abort step to drive.
+  and no session grant: the worktree's live session applies the change at once and its durable step writes the
+  node file, makes exactly one commit and refreshes the Scan row — there is no save/end/abort step to drive.
 - **No permission workarounds.** A refused tool or permission is a stop-and-report, never routed through another
   allowed command.
 - **Shell one-command rule in every generated body.** Every generated implementer and test-implementer body states

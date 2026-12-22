@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "help-text-test-single-line-pins",
+  "body": "The help-text unit test pins exact single-line substrings of the `apg --help` Sessions/Write-then-durable block in `src/lib.rs`; re-wrapping that block changes those spans and requires a matching update. Upgrade to a whitespace-normalised comparison when the help block is reformatted.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.tests.unit.help_text_documents_strict_surface_and_preserves_review",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

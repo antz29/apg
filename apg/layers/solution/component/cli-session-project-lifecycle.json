@@ -1,0 +1,41 @@
+{
+  "layer": "solution",
+  "type": "component",
+  "name": "cli-session-project-lifecycle",
+  "body": "The project lifecycle: `apg project start` copies main's scan into a session-free worktree and re-anchors the seeded `Scan` row to the branch HEAD before its session starts lazily; `apg project delete` closes the session before removing it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "is-role",
+      "target": "solution.role.scan-module",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "target": "domain.service.cli-session-project-lifecycle",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.project_cmd.delete.project_delete_at",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.project_cmd.start.copy_trans_contents",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "src/project_cmd/delete.rs",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "solution.container.scanner-cli",
+      "properties": {}
+    }
+  ]
+}

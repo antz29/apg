@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-e2e-scenarios-serialize-on-process-lock",
+  "body": "The `mod e2e` scenarios serialize on a module-level `SESSION_E2E_LOCK` inside the test process because the process-scoped `specs.lock` probe is shared across parallel test threads (the known filed defect) — upgrade when that probe becomes per-thread/per-root.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.session_e2e.serial",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

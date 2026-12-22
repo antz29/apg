@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgReviewInput = { project: string; target?: string }
+type ApgReviewInput = { project: string; target?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_review",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_review",
         options: { codemode: false },
         description:
-          "List review feedback: every Feedback with its status/disposition and the node it reviews, or filtered to one target (`apg review list [<target-fqn>]`). Feedback is transient (branch-local apg/.trans mirrors); read-only.",
+          "List review feedback: every Feedback with its status/disposition and the node it reviews, or filtered to one target (`apg review list [<target-fqn>]`). Feedback is transient (branch-local apg/.trans mirrors); read-only. With `durable: true` it forwards `--durable` and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -22,6 +22,11 @@ export default Plugin.define({
             target: {
               type: "string",
               description: "Only list feedback reviewing this node FQN (a layer node, plan/phase/task, or code).",
+            },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg review`: the read waits behind every earlier pending write's durable step before replying (a durable session barrier). Default false.",
             },
           },
           required: ["project"],
@@ -41,6 +46,7 @@ export default Plugin.define({
           merged.worktree = await resolveProjectWorktree(merged, input.project)
           const cli = ["review", "list"]
           if (input.target) cli.push(input.target)
+          if (input.durable) cli.push("--durable")
           return { content: await runInProject(merged, cli) }
         },
       })

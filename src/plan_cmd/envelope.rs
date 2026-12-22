@@ -92,8 +92,20 @@ pub fn load_plan(apg_root: &Path, project: &str) -> anyhow::Result<Vec<Record>> 
 /// single-file `plans/<project>.jsonl` plan: the plans-tier companion that path
 /// names carries feedback on plan targets only.
 pub fn write_through(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
+    write_through_with_durable(apg_root, project, records, false)
+}
+
+/// Like [`write_through`], but forwards `durable` to
+/// [`super::store::save_store_with_durable`] so a durable caller waits behind
+/// every earlier pending write's durable step.
+pub fn write_through_with_durable(
+    apg_root: &Path,
+    project: &str,
+    records: &[Record],
+    durable: bool,
+) -> anyhow::Result<()> {
     let project_root = project_apg_root(apg_root, project)?;
-    super::store::save_store(&project_root, project, records)
+    super::store::save_store_with_durable(&project_root, project, records, durable)
 }
 
 /// The project a plan record set belongs to — the leading segment of a

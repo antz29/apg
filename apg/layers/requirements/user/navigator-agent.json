@@ -292,11 +292,6 @@
     },
     {
       "kind": "requires",
-      "target": "requirements.requirement.read-only-verdicts-open-the-database-read-only",
-      "properties": {}
-    },
-    {
-      "kind": "requires",
       "target": "requirements.requirement.registered-project-validated-every-call",
       "properties": {}
     },
@@ -1078,6 +1073,11 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.stale-guidance-presumes-a-succeeding-scan",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.read-only-verdicts-read-through-the-session",
       "properties": {}
     }
   ],

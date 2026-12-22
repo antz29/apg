@@ -165,9 +165,9 @@ You cannot:
 The **running binary refuses the layout as it stands**: the old spec fails the new
 schema, so `apg scan` will not ingest it and the normal authoring flow —
 `apg_node`/`apg_edge` — is refused while the old spec is on disk. Each durable
-`apg_node`/`apg_edge` mutation upgrades under the blocking worktree lock within one
-invocation, performs its node-file write, exactly one commit and projection, then
-releases — no session grant, save or end, and `apg_session` no longer exists.
+`apg_node`/`apg_edge` mutation goes through the worktree's live session as a write-then-durable
+step: applied at once, then its node-file write, exactly one commit and Scan-row refresh — no
+session grant, save or end, and `apg_session` no longer exists.
 Rewriting the node files into the guide's format is the **one documented
 exception** to "never hand-edit" — hence your `apg/layers/**` **edit** grant and no
 `apg_node`/`apg_edge` grant.

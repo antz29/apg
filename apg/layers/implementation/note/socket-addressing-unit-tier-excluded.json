@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "socket-addressing-unit-tier-excluded",
+  "body": "`root_hash` canonicalizes the main checkout path through `crate::git::state::canonical` (filesystem I/O) and `socket_path` reads `/dev/urandom`, so the unit tier covers only `project_hash` and the protocol codecs; `root_hash`, `socket_prefix` and `socket_path` are left to the e2e tier. Add e2e socket-addressing coverage when it is needed.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.socket.root_hash",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgPlanDoneInput = { project: string; task: string }
+type ApgPlanDoneInput = { project: string; task: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_plan_done",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_plan_done",
         options: { codemode: false },
         description:
-          "Mark a plan task done: `apg plan task status <project> <task-fqn> done`. The implementer's assertion ONLY — no promotion, no code-graph verification (the plan's planned nodes stay declared until the verify gate's coherence check).",
+          "Mark a plan task done: `apg plan task status <project> <task-fqn> done`. The implementer's assertion ONLY — no promotion, no code-graph verification (the plan's planned nodes stay declared until the verify gate's coherence check). With `durable: true` it forwards `--durable` and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -23,6 +23,11 @@ export default Plugin.define({
               type: "string",
               description:
                 "Task FQN or short id, e.g. <project>/plan.phase-01.task-1 or plan.phase-01.task-1 (required).",
+            },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg plan`: the mutation waits behind every earlier pending write's durable step before replying (a durable session barrier). Default false.",
             },
           },
           required: ["project", "task"],
@@ -43,7 +48,9 @@ export default Plugin.define({
           const { project, task } = input
           if (!project || !task) return { content: "Error: project and task are required" }
           const fqn = task.includes("/") ? task : `${project}/${task.replace(/^plan\./, "plan.")}`
-          return { content: await runInProject(merged, ["plan", "task", "status", project, fqn, "done"]) }
+          const cli = ["plan", "task", "status", project, fqn, "done"]
+          if (input.durable) cli.push("--durable")
+          return { content: await runInProject(merged, cli) }
         },
       })
     })

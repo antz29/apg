@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "gate-refusal-recomputes-without-memoisation",
-  "body": "The gate reopens the repository and recomputes every present required name's sha on each call, with no memoisation across names or calls, so a gate run costs one status capture plus one sha fold per required name. Upgrade only if plan-verify latency becomes a concern.",
+  "body": "`gate_refusal_at` (and its thin wrapper `gate_refusal`) reopens the repository and recomputes every present required name's sha on each call, with no memoisation across names or calls, so a gate run costs one status capture plus one sha fold per required name; the wrapper adds one delegation hop. Upgrade only if plan-verify latency becomes a concern.",
   "properties": {},
   "out": [
     {

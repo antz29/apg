@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "durable-cli-plumbing-unpinned",
+  "body": "No test exercises the phase-09 `--durable` CLI plumbing: the hand-written flag parsing in `cmd_query` (`--json`/`--durable`/`--durable=<v>` stripping and opt-out), `cmd_scan`, the `project_start`/`project_merge`/`project_sync`/`project_delete` wrappers and the `cmd_project` data branch, and the durable barrier placement in `project_start_at_with_durable`, `project_merge_at_durable`, `project_sync_at_durable`, `project_delete_at_with_durable` and `project_data_with_durable` have no pin (the only new test assertion is the help-text unit pin in `src/tests.rs`; the session-wire `durable: true` read barrier is tested in the session/node/artifact/main e2e tests). A regression dropping the flag forwarding, breaking the `--durable=false`/`0`/`no` opt-out, or moving a barrier after its read would pass the gate. Upgrade by adding a minimal parse pin (a pure parse helper) or an e2e asserting `apg query --durable`/`--durable=false` sets the session request's `durable` flag.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

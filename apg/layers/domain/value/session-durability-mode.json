@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "session-durability-mode",
+  "body": "The durability mode of a database operation: a write applies to lbug and returns, its durable step (node-file serialisation and one git commit) deferred unless the caller passes `--durable` or `durable: true`.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.cli-session-coordinator",
+      "properties": {}
+    }
+  ]
+}

@@ -8,10 +8,11 @@ mod unit {
     /// node/edge and the grouped plan surface (`phase|task`, `planned`, and the
     /// `task status`/`stamp` leaves), no longer names the retired plan-level
     /// verbs or the top-level `apg stamp` line, and leaves the `apg review`
-    /// line unchanged. It also pins the per-invocation session model — a
-    /// read-only session by default, a durable write that upgrades under the
-    /// blocking worktree lock to write, commit and project, then releases — and
-    /// the `--force` rebuild text against the database-only artifact.
+    /// line unchanged. It also pins the per-worktree live session model — lazy
+    /// start, one held connection with one queue, idle close, the hidden
+    /// `apg session serve --worktree <path>` process and the write-then-durable
+    /// `--durable` request — and the `--force` rebuild text against the
+    /// database-only artifact.
     #[test]
     fn help_text_documents_strict_surface_and_preserves_review() {
         let help = help_text();
@@ -19,41 +20,44 @@ mod unit {
         // grouped `phase|task`/`planned` surface instead.
         assert!(help.contains("apg node <sub>"), "node block present");
         assert!(help.contains("apg edge <sub>"), "edge block present");
-        // per-invocation sessions (Model C): the help no longer documents an
-        // `apg session start|save|end|abort` lifecycle; it describes a
-        // read-only session per invocation and a durable write that upgrades
-        // under the worktree's blocking lock to write, commit and project in
-        // one critical section, then releases back to read-only.
-        let session_block = help
-            .lines()
-            .skip_while(|l| !l.contains("Each invocation opens a read-only session"))
-            .take_while(|l| !l.contains("apg --version"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            session_block.contains("Each invocation opens a read-only session"),
-            "the help documents the read-only session per invocation: {session_block}"
-        );
-        assert!(
-            session_block.contains("blocking lock"),
-            "the help documents the durable write's blocking-lock upgrade: {session_block}"
-        );
-        assert!(
-            session_block.contains("writes its node files")
-                && session_block.contains("commits")
-                && session_block.contains("projects into db.lbug")
-                && session_block.contains("then releases"),
-            "the help documents write → commit → project → release: {session_block}"
-        );
-        // The retired daemon lifecycle wording is gone.
-        assert!(
-            !help.contains("apg session <sub>"),
-            "the retired apg session subcommand is gone: {help}"
-        );
-        for retired in ["single-writer coordinator", "session.sock", "pending state"] {
+        // Per-worktree live session: one lazily started, idle-closing
+        // `apg session serve --worktree <path>` process per worktree, and the
+        // write-then-durable `--durable` request. The retired per-invocation
+        // read-only-session and lifecycle wording is gone.
+        for documented in [
+            "per-worktree live session",
+            "apg session serve --worktree <path>",
+            "hidden subcommand",
+            "No session starts ahead of time",
+            "session.lock startup flock",
+            "spawns the detached",
+            "timeout (default 300 s",
+            "it stops accepting connections,",
+            "drains the queued requests and every pending",
+            "the next request lazily starts",
+            "Write-then-durable",
+            "--durable (boolean, default false",
+        ] {
+            assert!(
+                help.contains(documented),
+                "the help documents the live-session contract {documented:?}: {help}"
+            );
+        }
+        for retired in [
+            "Each invocation opens a read-only session",
+            "per-invocation",
+            "apg session <sub>",
+            "apg session start",
+            "apg session save",
+            "apg session end",
+            "apg session abort",
+            "single-writer coordinator",
+            "session.sock",
+            "pending state",
+        ] {
             assert!(
                 !help.contains(retired),
-                "the help carries no {retired:?} wording: {help}"
+                "the help carries no retired {retired:?} wording: {help}"
             );
         }
         assert!(help.contains("apg plan <sub>"), "plan block present");
@@ -210,6 +214,36 @@ mod unit {
             scan_options.contains("Every installed frontend")
                 && scan_options.contains("whole base tree"),
             "the scan options document the flagless whole-base surface: {scan_options}"
+        );
+        // phase-09: `--durable` is documented on the CLI read surfaces —
+        // `apg query` (usage line), `apg scan` (SCAN OPTIONS) and the
+        // `apg project` commands (start|merge|sync|delete|data).
+        let query_usage = help
+            .lines()
+            .find(|l| l.contains("apg query [--json]"))
+            .unwrap_or_else(|| panic!("the help carries the apg query usage line: {help}"));
+        assert!(
+            query_usage.contains("[--durable]"),
+            "the apg query usage line documents --durable: {query_usage}"
+        );
+        let scan_durable = scan_options
+            .lines()
+            .find(|l| l.contains("--durable"))
+            .unwrap_or_else(|| panic!("SCAN OPTIONS document --durable: {scan_options}"));
+        assert!(
+            scan_durable.contains("durable barrier"),
+            "the SCAN OPTIONS --durable line documents the durable barrier: {scan_durable}"
+        );
+        let project_block = help
+            .lines()
+            .skip_while(|l| !l.contains("apg project <sub>"))
+            .take_while(|l| !l.contains("apg review <sub>"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            project_block.contains("start, merge, sync, delete and data accept")
+                && project_block.contains("--durable (boolean, default false)"),
+            "the project block documents --durable on start|merge|sync|delete|data: {project_block}"
         );
     }
 

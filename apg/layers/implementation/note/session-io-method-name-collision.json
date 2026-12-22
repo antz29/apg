@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-io-method-name-collision",
+  "body": "The Rust scanner hangs `impl SessionIo for ArtifactDb` methods under the self-type FQN (`rust.apg.artifacts.db.ArtifactDb.<method>`), so a trait method must not reuse an inherent `ArtifactDb` method name (a collision fails the scan loudly): the trait uses `open_handle`, `apply_projection`, `refresh_scan` instead of `open`, `reingest_layers_on`, `refresh_scan_row`; the free trait-method names are those three plus `query_rows`, `code_universes`, `read_existing_nodes`, `append_transient_records`, `reproject_plan_completion`, `record_pending_removal_on`, `commit_pending`, `recorded_scan`, `pending_state`, `schema_compatible`, `authored_digest`, `previous_scan`. `open_handle` is `where Self: Sized` and returns `Self`: `serve_worktree_with_lock` calls `ArtifactDb::open_handle(&apg_root)` and stores the handle generically in `SessionServer<ArtifactDb>` (the default type parameter, never boxed), and `swap_handle` calls `I::open_handle(apg_root)`; an upgrade to a `Box<dyn SessionIo>`-returning factory is needed if a caller must select an implementation at runtime.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.server.SessionIo",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

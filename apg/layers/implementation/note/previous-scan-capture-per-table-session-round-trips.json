@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "previous-scan-capture-per-table-session-round-trips",
+  "body": "`PreviousScan::capture`'s pending-state walk issues one session `query` request per durable table plus one ledger request (the same per-table query count as `has_pending_state`), each a separate IPC round-trip; upgrade by batching the roster into one query if capture ever becomes hot.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.PreviousScan.capture",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

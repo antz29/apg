@@ -407,6 +407,20 @@ mod unit {
                 "expected terminal for `{err:#}`"
             );
         }
+
+        // A lock-order refusal names `specs.lock` but is never transient: it is
+        // a distinguished refusal to release specs.lock for, not contention.
+        let refusal = || {
+            anyhow::Error::new(crate::session::LockOrderRefusal::new(Path::new(
+                "/repo/apg",
+            )))
+        };
+        for err in [refusal(), refusal().context("opening the database")] {
+            assert!(
+                !is_transient_read_error(&err),
+                "a lock-order refusal is never transient: `{err:#}`"
+            );
+        }
     }
 
     /// A reader failing transiently N times (well under the bound) then
@@ -565,9 +579,49 @@ mod unit {
         assert_eq!(failure.waited, FRESHNESS_READ_STEP);
     }
 
+    /// A read error whose chain carries the session's `LockOrderRefusal` returns
+    /// that distinguished refusal after one read, with no sleep and never
+    /// wrapped in `FreshnessReadFailure` — whether bare or wrapped in context.
+    #[test]
+    fn freshness_read_retry_returns_lock_order_refusal_directly() {
+        let database = Path::new("/repo/apg/.trans/db.lbug");
+        let refusal = crate::session::LockOrderRefusal::new(Path::new("/repo/apg"));
+        for wrapped in [false, true] {
+            let mut reads = 0;
+            let mut slept = false;
+            let err = freshness_read_retry::<()>(
+                database,
+                || {
+                    reads += 1;
+                    let err = anyhow::Error::new(refusal.clone());
+                    Err(if wrapped {
+                        err.context("reading db.lbug")
+                    } else {
+                        err
+                    })
+                },
+                |_| slept = true,
+            )
+            .unwrap_err();
+            assert_eq!(reads, 1, "a lock-order refusal is read once");
+            assert!(!slept, "a lock-order refusal never sleeps");
+            assert!(
+                err.downcast_ref::<FreshnessReadFailure>().is_none(),
+                "the refusal is not wrapped in FreshnessReadFailure: {err:#}"
+            );
+            assert_eq!(
+                err.downcast::<crate::session::LockOrderRefusal>()
+                    .expect("the error is the distinguished LockOrderRefusal"),
+                refusal
+            );
+        }
+    }
+
     /// The schema/authored probe outcomes fold into verdicts, except that a
     /// probe which cannot read the database is one named read failure — never a
-    /// differing-input label. Pure: the probe outcomes are constructed values.
+    /// differing-input label — and a lock-order refusal propagates as the
+    /// distinguished `LockOrderRefusal` (even alongside an incompatible
+    /// schema). Pure: the probe outcomes are constructed values.
     #[test]
     fn seed_freshness_inputs_separates_unreadable_from_mismatch() {
         use crate::splice::seed::SeedFallback;
@@ -575,11 +629,15 @@ mod unit {
         let database = Path::new("/repo/apg/.trans/db.lbug");
         let unreadable = || SeedFallback::Unreadable("db.lbug is locked".into());
         let incompatible = || SeedFallback::IncompatibleSchema("missing table Foo".into());
+        let refusal = || crate::session::LockOrderRefusal::new(database);
+        let lock_order = || SeedFallback::LockOrder(refusal());
 
         // Either probe unable to read is the named failure, not a verdict.
         for (schema, authored) in [(Err(unreadable()), Ok(true)), (Ok(()), Err(unreadable()))] {
             let failure = seed_freshness_inputs(database, schema, authored)
-                .expect_err("an unreadable database is contention, never a verdict");
+                .expect_err("an unreadable database is contention, never a verdict")
+                .downcast::<FreshnessReadFailure>()
+                .expect("the error is a FreshnessReadFailure");
             assert_eq!(failure.database, database.to_path_buf());
             assert_eq!(failure.waited, Duration::ZERO);
             assert_eq!(failure.budget, Duration::ZERO);
@@ -611,6 +669,105 @@ mod unit {
         assert_eq!(
             seed_freshness_inputs(database, Err(incompatible()), Err(unreadable())).unwrap(),
             vec!["schema", "authored digest"]
+        );
+
+        // Either probe refused on lock order returns the distinguished refusal
+        // directly — never a verdict and never a FreshnessReadFailure, even
+        // alongside an incompatible schema.
+        for (schema, authored) in [
+            (Err(lock_order()), Ok(true)),
+            (Ok(()), Err(lock_order())),
+            (Err(incompatible()), Err(lock_order())),
+            (Err(lock_order()), Err(incompatible())),
+        ] {
+            let err = seed_freshness_inputs(database, schema, authored)
+                .expect_err("a lock-order refusal is not a verdict");
+            assert!(
+                err.downcast_ref::<FreshnessReadFailure>().is_none(),
+                "the refusal is not wrapped in FreshnessReadFailure: {err:#}"
+            );
+            assert_eq!(
+                err.downcast::<crate::session::LockOrderRefusal>()
+                    .expect("the error is the distinguished LockOrderRefusal"),
+                refusal()
+            );
+        }
+    }
+
+    /// The gather's tree-side authored-digest probe: an error whose chain
+    /// carries the session's `LockOrderRefusal` propagates as the distinguished
+    /// refusal (bare and wrapped in context) — never folded to `false`, never
+    /// an `"authored digest"` difference, never wrapped in
+    /// `FreshnessReadFailure` — while any other tree-probe error still folds to
+    /// `false` and yields the `"authored digest"` and `"authored ingest"`
+    /// differences. Pure: every probe is a fake, including the
+    /// database-presence probe.
+    #[test]
+    fn freshness_facts_propagates_tree_authored_digest_lock_order_refusal() {
+        use crate::session::LockOrderRefusal;
+
+        let apg_root = Path::new("/repo/apg");
+        let refusal = LockOrderRefusal::new(apg_root);
+        let state = GitState {
+            sha: Some("0123456789abcdef".to_string()),
+            clean: true,
+            content_key: Some("content-key".to_string()),
+        };
+        let recorded = RecordedScan {
+            sha: "0123456789abcdef".to_string(),
+            clean: true,
+            content_key: Some("content-key".to_string()),
+        };
+        for wrapped in [false, true] {
+            let err = freshness_facts_with_probes(
+                apg_root,
+                &state,
+                || Ok(true),
+                || Ok(Some(recorded.clone())),
+                || Ok(false),
+                || Ok(()),
+                || Ok("db-authored-digest".to_string()),
+                || {
+                    let err = anyhow::Error::new(refusal.clone());
+                    Err(if wrapped {
+                        err.context("reading the tree authored digest")
+                    } else {
+                        err
+                    })
+                },
+            )
+            .expect_err("a tree-probe lock-order refusal propagates");
+            assert!(
+                err.downcast_ref::<FreshnessReadFailure>().is_none(),
+                "the refusal is not wrapped in FreshnessReadFailure: {err:#}"
+            );
+            assert_eq!(
+                err.downcast::<LockOrderRefusal>()
+                    .expect("the error is the distinguished LockOrderRefusal"),
+                refusal
+            );
+        }
+
+        // A non-refusal tree-probe error folds to `false` and yields the
+        // `"authored digest"` difference beside the pushed `"authored ingest"`
+        // label when the DB-side digest read succeeded.
+        let (present, rec, differing) = freshness_facts_with_probes(
+            apg_root,
+            &state,
+            || Ok(true),
+            || Ok(Some(recorded.clone())),
+            || Ok(false),
+            || Ok(()),
+            || Ok("db-authored-digest".to_string()),
+            || Err(anyhow::Error::msg("tree read failed")),
+        )
+        .expect("a non-refusal tree-probe error folds to a verdict");
+        assert!(present);
+        assert_eq!(rec, Some(recorded));
+        assert_eq!(
+            differing,
+            vec!["authored digest", "authored ingest"],
+            "a non-refusal tree-probe error folds to the authored-digest difference and the authored-ingest label"
         );
     }
 
@@ -980,6 +1137,120 @@ mod unit {
             sibling.fold("tree").1,
             head_only,
             "an `apg/logs-old` sibling still folds"
+        );
+    }
+
+    /// `refusal_message_from_snapshot` renders both refusal kinds from one
+    /// constructed snapshot and refuses nothing for Fresh / N/A. Stale is the
+    /// exact stable stale shape with recorded/current state, the differing
+    /// labels joined by `, ` and the scan remedy; Contended is the
+    /// unreadable-database message in its retried and terminal forms. Pure:
+    /// constructed states and snapshots, no probe and no database.
+    #[test]
+    fn refusal_message_from_snapshot_renders_stale_contended_and_none() {
+        let current = GitState {
+            sha: Some("2222222222222222222222222222222222222222".into()),
+            clean: false,
+            content_key: Some("fedcba9876543210".into()),
+        };
+        let recorded = RecordedScan {
+            sha: "1111111111111111111111111111111111111111".into(),
+            clean: true,
+            content_key: Some("0123456789abcdef".into()),
+        };
+
+        // Stale, recorded row present: exact stable shape, labels joined in
+        // order.
+        assert_eq!(
+            refusal_message_from_snapshot(FreshnessSnapshot::Stale {
+                current: current.clone(),
+                recorded: Some(recorded.clone()),
+                differing: vec!["content key", "schema"],
+            }),
+            Some(
+                "graph is stale (recorded 1111111111111111111111111111111111111111@true, current 2222222222222222222222222222222222222222@false; differing: content key, schema) — run `apg scan` before mutating"
+                    .to_string()
+            )
+        );
+
+        // Stale with no recorded row renders `-@-` for recorded.
+        assert_eq!(
+            refusal_message_from_snapshot(FreshnessSnapshot::Stale {
+                current: current.clone(),
+                recorded: None,
+                differing: vec!["recorded scan"],
+            }),
+            Some(
+                "graph is stale (recorded -@-, current 2222222222222222222222222222222222222222@false; differing: recorded scan) — run `apg scan` before mutating"
+                    .to_string()
+            )
+        );
+
+        let database = Path::new("/repo/apg/.trans/db.lbug");
+        let cause = "Could not set lock on file db.lbug";
+
+        // Contended after a bounded transient retry: names the database and
+        // the waited/budget pair, and never claims the graph is stale.
+        let waited = Duration::from_millis(250);
+        let budget = Duration::from_secs(1);
+        let retried = refusal_message_from_snapshot(FreshnessSnapshot::Contended {
+            current: current.clone(),
+            database: database.to_path_buf(),
+            waited,
+            budget,
+            cause: cause.into(),
+        })
+        .expect("a retried contended snapshot refuses");
+        assert_eq!(
+            retried,
+            format!(
+                "database `{}` is unreadable — waited {waited:?} of a {budget:?} budget for the contention to clear; retry once the other process finishes (a stale-graph scan is not the fix)",
+                database.display()
+            )
+        );
+        for forbidden in ["graph is stale", "apg scan"] {
+            assert!(
+                !retried.contains(forbidden),
+                "a retried read must not claim `{forbidden}`: {retried}"
+            );
+        }
+
+        // Contended terminal first read: names the database and the cause and
+        // makes no contention claim.
+        let terminal = refusal_message_from_snapshot(FreshnessSnapshot::Contended {
+            current: current.clone(),
+            database: database.to_path_buf(),
+            waited: Duration::ZERO,
+            budget: Duration::ZERO,
+            cause: cause.into(),
+        })
+        .expect("a terminal contended snapshot refuses");
+        assert_eq!(
+            terminal,
+            format!("database `{}` is unreadable: {cause}", database.display())
+        );
+        for forbidden in ["graph is stale", "waited", "budget", "apg scan"] {
+            assert!(
+                !terminal.contains(forbidden),
+                "a terminal read must not claim `{forbidden}`: {terminal}"
+            );
+        }
+
+        // Fresh and N/A refuse nothing.
+        assert_eq!(
+            refusal_message_from_snapshot(FreshnessSnapshot::Fresh {
+                current: current.clone(),
+                recorded: Some(recorded),
+            }),
+            None
+        );
+        assert_eq!(
+            refusal_message_from_snapshot(FreshnessSnapshot::NotApplicable {
+                current: current.clone(),
+                recorded: None,
+                differing: vec!["database"],
+            }),
+            None
         );
     }
 }

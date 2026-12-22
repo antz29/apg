@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fakeio-schema-probe-direct-field-config",
+  "body": "The int-tier FakeIo's schema_probe is configurable only by direct field mutation on the returned struct (same pattern as recorded_scan and pending_state); a test that needs a non-Ok probe sets it before wrapping in server_over. Upgrade to a constructor/builder when a session test actually exercises the probe through dispatch.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.tests.int.FakeIo.schema_compatible",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

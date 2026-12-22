@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-e2e-durable-barrier-uses-raw-protocol-write",
+  "body": "The durable-barrier-behind-pending-writes case is exercised through a raw session-protocol `write` (`durable: true`) because a CLI `apg node add` after a pending bare write is conservatively refused `graph is stale (differing: authored digest)` by the client write gate — upgrade when write admission/read-modify-write is atomic on the session's held handle or the CLI gate tolerates pending writes.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.session_e2e.e2e.write_then_durable_commits_one_node_file_set_and_exact_commit_count",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

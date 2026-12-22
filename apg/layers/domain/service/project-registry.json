@@ -89,11 +89,6 @@
     },
     {
       "kind": "realises",
-      "source": "solution.component.cli-session-lifecycle-guards",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
       "source": "solution.component.project-context-guard",
       "properties": {}
     },

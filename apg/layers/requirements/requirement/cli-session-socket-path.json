@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "cli-session-socket-path",
+  "body": "The session's Unix domain socket path is `/tmp/apg_<root-hash>_<project-hash>_<seed>.sock`, with `<seed>` four alphanumeric characters generated at session creation.",
+  "properties": {
+    "feature": "cli-session-substrate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.cli-session-substrate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-discovery",
+      "properties": {}
+    }
+  ]
+}

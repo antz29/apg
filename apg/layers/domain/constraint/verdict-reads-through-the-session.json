@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "verdict-reads-through-the-session",
+  "body": "A read-only verdict reads the branch database through the worktree's live session's single connection and opens no lbug handle of its own.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-durable-drain-pending",
+  "body": "`drain_pending_with` is the pure drain loop: it commits every queued applied write in apply order through the injected commit closure and removes each entry only after its commit lands, so the queue is empty on success; the first failed commit returns its error with that write and every later one still queued in order, so a retry resumes where the drain stopped rather than dropping an applied write. `drain_pending(pending, db)` keeps the db-taking signature and delegates via `|p| commit_pending(p, db)`. `SessionServer::run` (closing drain) and `SessionServer::dispatch` (the durable barrier on `query`/`nodes`/`write`) call `drain_pending_with` with the `SessionIo` seam's `commit_pending`. The queue is a `Vec<PendingWrite>` and the drain removes the head with `Vec::remove(0)` (O(n) per commit) — fine for a per-idle-close queue, trivially swappable to `VecDeque` if queue lengths ever grow. A missing handle with an empty queue is a no-op, a non-empty queue with no open handle bails, and a drain error propagates before the `Closed` transition so the closing lock is released by drop.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.durable.drain_pending",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

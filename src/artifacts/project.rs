@@ -1,12 +1,10 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use lbug::Database;
-
 use crate::schema::Record;
 use crate::specs;
 
-use super::db::{ArtifactDb, system_config};
+use super::db::ArtifactDb;
 use super::merge::{edge_merge, node_fqn};
 
 /// The exact set of node FQNs a transient metadata mutation must detach before
@@ -57,46 +55,6 @@ pub(crate) fn transient_delta(before: &[Record], after: &[Record]) -> BTreeSet<S
         }
     }
     deletes
-}
-
-/// Applies the exact transient projection delta in ONE transaction: detach
-/// exactly `deletes` (the removed ∪ changed FQNs plus vanished-edge sources),
-/// then re-merge `records` — nodes first, then edges. A removed planned FQN
-/// with no project prefix is deleted by exact FQN; an added node/edge is
-/// MERGEd. A failure rolls the whole transaction back, so the DB keeps its
-/// prior committed state.
-pub(crate) fn reingest_project_with(
-    apg_root: &Path,
-    deletes: &BTreeSet<String>,
-    records: &[Record],
-) -> anyhow::Result<()> {
-    let db = ArtifactDb::open(apg_root)?;
-    let conn = db.conn()?;
-    conn.query("BEGIN TRANSACTION")?;
-    let result = (|| -> anyhow::Result<()> {
-        db.detach_delete_project(&conn, deletes)?;
-        // Test-only injection: prove a mid-apply failure rolls the projection
-        // back to its prior state. Compiled unconditionally
-        // (a no-op unless a test installs a hook) so the
-        // `tests/artifacts_e2e.rs` integration crate can reach
-        // `install_projection_hook`.
-        fire_projection_hook()?;
-        db.merge_records(&conn, records)?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => {
-            conn.query("COMMIT")?;
-            Ok(())
-        }
-        Err(e) => {
-            // A failed query aborts the write transaction in the engine; roll
-            // back so the DB keeps its prior committed state (no residue from
-            // the failed mutation). The transaction may already be gone.
-            let _ = conn.query("ROLLBACK");
-            Err(e)
-        }
-    }
 }
 
 // A test-only one-shot injection fired inside a transient projection apply,
@@ -200,18 +158,20 @@ pub fn next_free(records: &[Record], kind: &str) -> u64 {
 /// The two code-reference universes every `implemented-by` consumer validates
 /// against — `scanned` = every code-node FQN the last scan produced
 /// (Module/File/Struct/Function without `status: planned`), `planned` = the
-/// planned-node FQNs still awaiting realization (`status: planned`) — read from
-/// `apg/.trans/db.lbug` over one **read-only** handle. The database is the
-/// single code-identity source; no export is consulted.
+/// planned-node FQNs still awaiting realization (`status: planned`) — read over
+/// the worktree's live session connection. The database is the single
+/// code-identity source; no export is consulted.
 ///
 /// This is the one database read of both universes for every consumer: it
-/// writes nothing, opens the database exactly once, and returns
+/// writes nothing, opens no database handle of its own, sends one `query`
+/// through the handle-free [`crate::session::request`], and returns
 /// [`ArtifactDb::code_universes_from_db`]'s pair. Its consumers are the
 /// flock-guarded plan paths (`plan_cmd`), the scan's previous-scan snapshot
-/// ([`super::db::PreviousScan::capture`], through its own handle on the same
-/// [`ArtifactDb::code_universes_from_db`] read), the merge strength check
-/// (`project_cmd::merge`) and the direct write path
-/// (`layers::write::validate_change` / `write_project_with`).
+/// ([`super::db::PreviousScan::capture`], which reads over the handle-free
+/// session request too), the merge strength check (`project_cmd::merge`) and
+/// the direct write path (`layers::write::validate_change` /
+/// `write_project_with`). No consumer opens a database handle of its own for
+/// the universes.
 pub fn code_universes(apg_root: &Path) -> anyhow::Result<(BTreeSet<String>, BTreeSet<String>)> {
     let db_path = apg_root.join(specs::TRANS).join("db.lbug");
     if !db_path.exists() {
@@ -220,8 +180,44 @@ pub fn code_universes(apg_root: &Path) -> anyhow::Result<(BTreeSet<String>, BTre
             db_path.display()
         );
     }
-    let db = Database::new(&db_path, system_config(true)?)?;
-    ArtifactDb { db }.code_universes_from_db()
+    let request = crate::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({
+            "cypher": "MATCH (n:Module|File|Struct|Function) RETURN n.fqn AS fqn, n.status AS status"
+        }),
+        caller: serde_json::Value::Null,
+        durable: false,
+    };
+    let mut scanned = BTreeSet::new();
+    let mut planned = BTreeSet::new();
+    for response in crate::session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response.error.unwrap_or_else(|| "query failed".to_string())
+            );
+        }
+        for row in response.rows {
+            let serde_json::Value::Object(object) = row else {
+                anyhow::bail!("session query response row is not an object");
+            };
+            let fqn = object
+                .get("fqn")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let status = object
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if status == "planned" {
+                planned.insert(fqn);
+            } else {
+                scanned.insert(fqn);
+            }
+        }
+    }
+    Ok((scanned, planned))
 }
 
 /// Re-ingests the durable layers delta into the live DB after a node/edge
@@ -292,6 +288,12 @@ impl ArtifactDb {
         conn.query("BEGIN TRANSACTION")?;
         let result = (|| -> anyhow::Result<()> {
             self.detach_delete_project(&conn, deletes)?;
+            // Test-only injection: prove a mid-apply failure rolls the projection
+            // back to its prior state. Compiled unconditionally
+            // (a no-op unless a test installs a hook) so the
+            // `tests/artifacts_e2e.rs` integration crate can reach
+            // `install_projection_hook`.
+            fire_projection_hook()?;
             self.merge_records(&conn, records)?;
             Ok(())
         })();

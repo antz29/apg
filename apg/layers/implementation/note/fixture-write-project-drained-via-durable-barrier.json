@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fixture-write-project-drained-via-durable-barrier",
+  "body": "`write_project` requests the durable barrier itself (delegates to `write_project_authored`, then a `durable: true` query), so `strict_surface_top_level_dispatch_refuses_existing_and_absent_rm` and `metadata_mutations_are_immediately_queryable_without_a_scan` call a durable-synchronous seam; their `drain_session_durable` calls after `write_project` are redundant. Upgrade by retiring those redundant drains under a task owning tests/main_e2e.rs.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.metadata_mutations_are_immediately_queryable_without_a_scan",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

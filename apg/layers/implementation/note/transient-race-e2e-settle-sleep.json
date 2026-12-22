@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "transient-race-e2e-settle-sleep",
+  "body": "The e2e test `rust.main_e2e.e2e.transient_mirror_write_races_a_spec_lock_holder_without_deadlock` waits a fixed settle interval before sending its query so the held-lock transient request has reached the live session; a transient that has not reached the session within the settle leaves the query assertion passing without exercising the parked path (the false-green risk). The upgrade path is an observable queue handshake in place of the sleep.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.transient_mirror_write_races_a_spec_lock_holder_without_deadlock",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

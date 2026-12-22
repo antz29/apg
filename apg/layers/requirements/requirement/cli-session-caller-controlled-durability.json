@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cli-session-caller-controlled-durability",
-  "body": "A durable mutation writes its node files, makes exactly one commit, and projects the change into the database before it returns, so its durability is complete at return.",
+  "body": "Every database operation accepts a durable request through the `--durable` CLI flag or the `durable: boolean` tool parameter, false by default.",
   "properties": {
     "feature": "cli-session-substrate"
   },
@@ -16,6 +16,11 @@
     {
       "kind": "driven-by",
       "source": "domain.service.cli-session-routing",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
       "properties": {}
     }
   ]

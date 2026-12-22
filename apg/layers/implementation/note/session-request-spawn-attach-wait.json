@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-request-spawn-attach-wait",
+  "body": "`Session::request` holds the `StartupLock` across `spawn_detached` and the spawned session's socket-discovery wait, dropping it only once discovery succeeds (or on timeout/error by scope), so concurrent first callers blocked in `StartupLock::acquire` win the lock only after the socket is bound, re-discover it and attach instead of sweeping/spawning a second session. The wait is a fixed 10 s deadline polled every 20 ms through `discover`. When an attached stream ends without a terminal `ok` or `error` response — EOF (`read_line` returns 0), or the stream-end I/O errors a caller racing the idle close can see (`BrokenPipe` or `ConnectionReset` on the write, `ConnectionReset` on the read) — the whole discover/startup path is re-run and the request re-sent, up to 3 attempts total; the last attempt returns `session closed before the response completed`. Retry-on-stream-end re-sends the whole request even if partial streamed rows were already read, and even for a non-idempotent write that may have been applied before the close; tighten only if the session protocol adds request ids/idempotency or the server distinguishes closing-accept from mid-stream drops. No dedicated concurrency or retry test covers the handoff or the retry (the tasks' operation edges cover only `src/session.rs` and `Session::request`); add an e2e concurrent-first-call scenario if the handoff needs direct regression coverage. Upgrade to a configurable or readiness-signalled wait if slow-start environments or large databases make child startup exceed the deadline. Phase-06 task-6 added the `rebuild-scan` reply contract in `Session::request` only: it forces `durable: false`, requires exactly one response line (`ok` with no result/rows/columns → `Ok(vec![ok])`; `error` → `Err(message)` verbatim; other statuses an error naming the status), and a splice error is the caller's fallback signal to send `full` while a failed `full` fails the scan; the free `session::request` remains the raw generic transport returning `Vec<Response>` (including error responses), so callers needing the contract must use the method; upgrade if other operations need contract validation. No unit test covers the rebuild-scan reply validation (task-6's edges cover only `src/session.rs`/`Session::request`); cover it via the phase-07 e2e/session tests when they land.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.Session.request",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

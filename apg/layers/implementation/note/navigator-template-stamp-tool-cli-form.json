@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "navigator-template-stamp-tool-cli-form",
+  "body": "The navigator template's tool-grant-consistency pin (`rust.apg.install.tests.unit.navigator_template_grants_every_suite_tool_its_instructions_invoke`) fails a literal `apg_stamp` tool token in the codebase-navigator.md body because the navigator grants no `apg_stamp` rule and a navigator never signs stamps; codebase-navigator.md therefore names the stamp tool by its CLI form `apg plan stamp` instead of the `apg_stamp` tool token. Upgrade by adding a navigator `apg_stamp` grant only if the role is ever allowed to sign stamps.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "md.opencode-suite/agents/codebase-navigator.md.codebase-navigator.process.live-sessions-one-per-worktree-writes-are-write-then-durable",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

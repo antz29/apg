@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "node-add-wording-gate-single-site",
+  "body": "The tier-1-3 wording refusal in `node_add_change` is the single gate for both the session route (`build_change_via_session` → `build_change_over`) and the legacy direct wrapper `node_add`; any future route for `node add` must keep the check reachable rather than bypassing `build_change_over`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.node_cmd.node_add_change",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

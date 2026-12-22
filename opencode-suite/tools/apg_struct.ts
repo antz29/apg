@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { runCypher, lit, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgStructInput = { project: string; fqn: string }
+type ApgStructInput = { project: string; fqn: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_struct",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_struct",
         options: { codemode: false },
         description:
-          "Show a struct/class/interface/enum: its file location and line range, plus any nested structs it directly contains.",
+          "Show a struct/class/interface/enum: its file location and line range, plus any nested structs it directly contains. With `durable: true` the read request carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -23,6 +23,11 @@ export default Plugin.define({
               type: "string",
               description:
                 "Struct FQN (language-rooted), e.g. java.org.jgrapht.graph.DefaultGraphType (required)",
+            },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
             },
           },
           required: ["project", "fqn"],
@@ -52,8 +57,8 @@ export default Plugin.define({
 
           const [selfOut, nestedOut] = await Promise.all([
             // Column 1 is `s.path`, the stored repo-relative source-file identity.
-            runCypher(merged, self, { rebaseColumns: [1] }),
-            runCypher(merged, nested),
+            runCypher(merged, self, { rebaseColumns: [1], durable: input.durable }),
+            runCypher(merged, nested, { durable: input.durable }),
           ])
           const nestedBody = nestedOut.split("\n").slice(1).join("\n")
           return { content: nestedBody ? `${selfOut}\n-- nested structs --\n${nestedBody}` : selfOut }

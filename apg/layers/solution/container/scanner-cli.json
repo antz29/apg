@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "container",
   "name": "scanner-cli",
-  "body": "The apg binary: the scan driver and ingestor, the fact and delta machinery, git identity, and the project lifecycle, owning canonical identity resolution, scan hygiene, and the project-start seeding path.",
+  "body": "The apg binary: the scan driver and ingestor, the fact and delta machinery, git identity, the per-worktree live session, and the project lifecycle, owning canonical identity resolution, scan hygiene, and the project-start seeding path.",
   "properties": {
     "kind": "app"
   },
@@ -455,6 +455,21 @@
     {
       "kind": "contains",
       "target": "solution.component.project-data-read",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.cli-session-project-lifecycle",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.cli-session-discovery",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.cli-session-transport",
       "properties": {}
     }
   ],

@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgPlanRenderInput = { project: string; out?: string }
+type ApgPlanRenderInput = { project: string; out?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_plan_render",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_plan_render",
         options: { codemode: false },
         description:
-          "Render a plan as PLAN.md-style markdown from the graph: `apg plan render <project> [--out -]`. Default writes apg/.trans/plans/<project>.md (gitignored); pass out=stdout to print it. The render is a projection — never edit it back into the graph.",
+          "Render a plan as PLAN.md-style markdown from the graph: `apg plan render <project> [--out -]`. Default writes apg/.trans/plans/<project>.md (gitignored); pass out=stdout to print it. The render is a projection — never edit it back into the graph. With `durable: true` it forwards `--durable` and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -23,6 +23,11 @@ export default Plugin.define({
               type: "string",
               description:
                 'Output destination: "stdout" prints the markdown, otherwise the default apg/.trans/plans/<project>.md.',
+            },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg plan`: the command waits behind every earlier pending write's durable step before replying (a durable session barrier). Default false.",
             },
           },
           required: ["project"],
@@ -42,10 +47,12 @@ export default Plugin.define({
           merged.worktree = await resolveProjectWorktree(merged, input.project)
           const { project } = input
           if (!project) return { content: "Error: project is required" }
-          if (input.out === "stdout") {
-            return { content: await runInProject(merged, ["plan", "render", project, "--out", "-"]) }
-          }
-          return { content: await runInProject(merged, ["plan", "render", project]) }
+          const cli =
+            input.out === "stdout"
+              ? ["plan", "render", project, "--out", "-"]
+              : ["plan", "render", project]
+          if (input.durable) cli.push("--durable")
+          return { content: await runInProject(merged, cli) }
         },
       })
     })

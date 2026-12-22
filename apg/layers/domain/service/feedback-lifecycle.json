@@ -12,11 +12,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.read-only-verdicts-open-the-database-read-only",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.review-list-shows-orphaned-feedback",
       "properties": {}
     },
@@ -118,6 +113,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.navigator-feedback-action-and-resolve-per-item",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.read-only-verdicts-read-through-the-session",
       "properties": {}
     }
   ],

@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { runCypher, lit, codeTypeCondition, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgModuleFilesInput = { project: string; fqn: string; codeType?: string; limit?: string }
+type ApgModuleFilesInput = { project: string; fqn: string; codeType?: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_module_files",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_module_files",
         options: { codemode: false },
         description:
-          "List the source files in a module (package/directory), with their line counts. Each file's fqn is its absolute path; use apg_file_units to see what a file contains.",
+          "List the source files in a module (package/directory), with their line counts. Each file's fqn is its absolute path; use apg_file_units to see what a file contains. With `durable: true` the read request carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -25,6 +25,11 @@ export default Plugin.define({
               description: 'Code type filter: "src", "test", "generated", "external". Defaults to "all".',
             },
             limit: { type: "string", description: "Max results (default 500, max 1000)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project", "fqn"],
           additionalProperties: false,
@@ -51,7 +56,7 @@ export default Plugin.define({
           cypher += ` RETURN f.fqn, f.start_line, f.end_line, f.code_type ORDER BY f.fqn LIMIT ${limit}`
           // Column 0 is the File fqn — the stored repo-relative identity. Resolve it
           // to an absolute path under the resolved project worktree.
-          return { content: await runCypher(merged, cypher, { rebaseColumns: [0] }) }
+          return { content: await runCypher(merged, cypher, { rebaseColumns: [0], durable: input.durable }) }
         },
       })
     })

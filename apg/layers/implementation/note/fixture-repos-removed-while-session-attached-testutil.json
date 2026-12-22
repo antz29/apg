@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fixture-repos-removed-while-session-attached-testutil",
+  "body": "`testutil_e2e` still removes its fixture repo while the detached live session may remain attached (the session idle-closes after 300 s) — the same accepted pattern as main_e2e/node_cmd_e2e; upgrade when fixtures close their session before removal.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/testutil_e2e.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

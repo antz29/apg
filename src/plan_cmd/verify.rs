@@ -13,8 +13,11 @@ use crate::specs;
 
 use super::{load_plan, project_apg_root, require_apg_root};
 
-/// `apg plan verify <project>` (R5 — renamed from `apply`): the pre-merge
-/// coherence gate (PlanCompletion-SPEC.md). Runs against the branch's graph:
+/// `apg plan verify <project> [--durable]` (R5 — renamed from `apply`): the
+/// pre-merge coherence gate (PlanCompletion-SPEC.md). `--durable` (boolean,
+/// default false; `--durable=false` opts out) is a durable read-side barrier:
+/// each session read waits behind earlier pending writes' durable steps before
+/// replying. Runs against the branch's graph:
 ///
 /// - every planned Implementation node is realized in the code graph (a
 ///   planned node with no real code at its FQN blocks verify);
@@ -46,11 +49,15 @@ use super::{load_plan, project_apg_root, require_apg_root};
 /// verifies the GuardedBy set (`apg invariants`) as part of the human gate.
 pub(crate) fn plan_verify(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let Some(project) = p.positional.first() else {
-        anyhow::bail!("usage: apg plan verify <project>");
+        anyhow::bail!("usage: apg plan verify <project> [--durable]");
     };
     let apg_root = project_apg_root(&require_apg_root()?, project)?;
-    plan_verify_at(&apg_root, project)
+    plan_verify_at_with_durable(&apg_root, project, durable)
 }
 
 /// The FQN candidates whose realization satisfies the planned-node gate: the
@@ -235,199 +242,281 @@ pub(crate) fn feedback_gate(
 /// include `authored ingest` (the tree authored-ingest probe errored, so a scan
 /// of the checkout cannot succeed) the remedy is omitted and the refusal ends
 /// after the differing labels.
-/// The coherence handle is opened in the read-only class — a verdict never takes
-/// the exclusive read-write class a concurrent reader or writer needs.
+/// The read model is read over the live session — handle-free, no database
+/// handle of its own — so a verdict stays read-only and never takes the
+/// exclusive read-write class a concurrent reader or writer needs.
 pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
+    plan_verify_at_with_durable(apg_root, project, false)
+}
+
+/// [`plan_verify_at`] with an explicit `durable` flag on the verify run's own
+/// session reads: when true, each request waits behind earlier pending writes'
+/// durable steps before replying.
+pub fn plan_verify_at_with_durable(
+    apg_root: &Path,
+    project: &str,
+    durable: bool,
+) -> anyhow::Result<()> {
     crate::git::require_membership(apg_root, project)?;
-    // Take the extended lock BEFORE judging staleness: `apg scan` holds the same
-    // blocking flock for its whole rebuild, so a verify overlapping a scan waits
-    // for it and judges the finished branch database instead of a transient one.
-    // Readers never take this flock.
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
-    // One snapshot decides the gate and names every differing input: a `Stale`
-    // verdict always carries a non-empty `differing`, a database read failure is
-    // contention only when a transient lock/busy read retried (named with its
-    // waited/budget pair), while a terminal first read names the database and
-    // cause with no contention claim. Neither is staleness — a stale-graph `apg
-    // scan` is not the fix — and `Fresh`/`NotApplicable` (no DB or no git repo)
-    // proceed as before.
-    match crate::git::freshness_snapshot(apg_root) {
-        crate::git::FreshnessSnapshot::Stale { differing, .. } => {
-            let remedy = if differing.contains(&"authored ingest") {
-                ""
-            } else {
-                " — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)"
+    // Ensure the worktree's live session before taking the extended lock, then
+    // hold that lock across the whole body: `apg scan` holds the same blocking
+    // flock for its whole rebuild, so a verify overlapping a scan waits for it
+    // and judges the finished branch database instead of a transient one.
+    // Readers never take this flock. Under the held lock every session read is
+    // attach-only; a session that idled closed since the ensure yields the
+    // distinguished lock-order refusal and the helper drops the lock, re-ensures
+    // the session, re-takes the lock and re-runs this body from the top.
+    crate::session::with_session_before_spec_lock(apg_root, || {
+        // Re-confirm the live session directly under the held lock, so a refusal
+        // is the distinguished error the helper retries on (the freshness gather
+        // would fold it into its contention cause instead).
+        if apg_root.join(specs::TRANS).join("db.lbug").exists() {
+            let ping = crate::session::protocol::Request {
+                operation: "query".to_string(),
+                args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+                caller: serde_json::Value::Null,
+                durable,
             };
-            anyhow::bail!(
-                "cannot verify `{project}`: the branch graph is stale (differing: {}){remedy}",
-                differing.join(", ")
-            );
+            crate::session::request(apg_root, &ping)?;
         }
-        crate::git::FreshnessSnapshot::Contended {
-            database,
-            waited,
-            budget,
-            cause,
-            ..
-        } => {
-            // A terminal first read never retried, so a wait/budget contention claim would misstate it.
-            if waited.is_zero() {
+        // One snapshot decides the gate and names every differing input: a `Stale`
+        // verdict always carries a non-empty `differing`, a database read failure is
+        // contention only when a transient lock/busy read retried (named with its
+        // waited/budget pair), while a terminal first read names the database and
+        // cause with no contention claim. Neither is staleness — a stale-graph `apg
+        // scan` is not the fix — and `Fresh`/`NotApplicable` (no DB or no git repo)
+        // proceed as before.
+        match crate::git::freshness_differences_with_result(
+            apg_root,
+            &crate::git::git_state(apg_root),
+        )? {
+            crate::git::FreshnessSnapshot::Stale { differing, .. } => {
+                let remedy = if differing.contains(&"authored ingest") {
+                    ""
+                } else {
+                    " — run `apg scan` inside the project worktree first (a verdict is only meaningful against a fresh branch graph)"
+                };
                 anyhow::bail!(
-                    "cannot verify `{project}`: the branch database at `{}` is unreadable: {cause}",
+                    "cannot verify `{project}`: the branch graph is stale (differing: {}){remedy}",
+                    differing.join(", ")
+                );
+            }
+            crate::git::FreshnessSnapshot::Contended {
+                database,
+                waited,
+                budget,
+                cause,
+                ..
+            } => {
+                // A terminal first read never retried, so a wait/budget contention claim would misstate it.
+                if waited.is_zero() {
+                    anyhow::bail!(
+                        "cannot verify `{project}`: the branch database at `{}` is unreadable: {cause}",
+                        database.display()
+                    );
+                }
+                anyhow::bail!(
+                    "cannot verify `{project}`: the branch database at `{}` is unreadable — waited {waited:?} of a {budget:?} budget for the contention to clear; retry once the other process finishes (a stale-graph `apg scan` is not the fix)",
                     database.display()
                 );
             }
-            anyhow::bail!(
-                "cannot verify `{project}`: the branch database at `{}` is unreadable — waited {waited:?} of a {budget:?} budget for the contention to clear; retry once the other process finishes (a stale-graph `apg scan` is not the fix)",
-                database.display()
-            );
+            crate::git::FreshnessSnapshot::Fresh { .. }
+            | crate::git::FreshnessSnapshot::NotApplicable { .. } => {}
         }
-        crate::git::FreshnessSnapshot::Fresh { .. }
-        | crate::git::FreshnessSnapshot::NotApplicable { .. } => {}
-    }
-    let records = load_plan(apg_root, project)?;
+        let records = load_plan(apg_root, project)?;
 
-    let db = artifacts::ArtifactDb::open_read_only(apg_root)?;
-
-    // 1. Every planned Implementation node in the branch is realized: a scan
-    // found real (present) code at its FQN and replaced the placeholder. A
-    // planned node still marked `planned`, or with no node at all, blocks
-    // verify (PlanCompletion-SPEC.md — the planned-node realization gate).
-    // Realization means one of the four Implementation labels — an
-    // `UnresolvedTarget` at the FQN is NOT real code (REVIEW: the gate used to
-    // accept any node label).
-    let mut blocked: Vec<String> = Vec::new();
-    let planned: Vec<(&str, &str)> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::PlannedNode { fqn, kind, .. } => Some((fqn.as_str(), kind.as_str())),
-            _ => None,
-        })
-        .collect();
-    for (fqn, kind) in planned {
+        // 1. Every planned Implementation node in the branch is realized: a scan
+        // found real (present) code at its FQN and replaced the placeholder. A
+        // planned node still marked `planned`, or with no node at all, blocks
+        // verify (PlanCompletion-SPEC.md — the planned-node realization gate).
+        // Realization means one of the four Implementation labels — an
+        // `UnresolvedTarget` at the FQN is NOT real code (REVIEW: the gate used to
+        // accept any node label).
+        let mut blocked: Vec<String> = Vec::new();
+        let planned: Vec<(&str, &str)> = records
+            .iter()
+            .filter_map(|r| match r {
+                Record::PlannedNode { fqn, kind, .. } => Some((fqn.as_str(), kind.as_str())),
+                _ => None,
+            })
+            .collect();
         // Language-root tolerant (mirrors `classify_code_ref`): realize on ANY
         // `<root>.` variant of the planned node's identity, so the parent
         // (scanned bare) and the child (scanned rooted) agree on the same target.
-        let real = |name: &str| db.impl_label(name).is_some() && !db.is_planned(name);
-        let realized = realization_candidates(fqn).iter().any(|c| real(c));
-        if !realized {
-            blocked.push(format!(
+        // Collect every planned node's candidates into one set and resolve them in
+        // a single batched query round trip, then judge each planned node from the
+        // per-candidate rows. The query is four label-scoped MATCHes unioned into
+        // one `query` request (rather than a label-alternation MATCH), returning
+        // `fqn` and `status` per row.
+        let mut candidates: BTreeSet<String> = BTreeSet::new();
+        for (fqn, _) in &planned {
+            candidates.extend(realization_candidates(fqn));
+        }
+        let mut present: BTreeSet<String> = BTreeSet::new();
+        let mut still_planned: BTreeSet<String> = BTreeSet::new();
+        if !candidates.is_empty() {
+            let list = candidates
+                .iter()
+                .map(|name| artifacts::db::lit(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let request = crate::session::protocol::Request {
+                operation: "query".to_string(),
+                args: serde_json::json!({
+                    "cypher": format!(
+                        "MATCH (n:Function) WHERE n.fqn IN [{list}] RETURN n.fqn AS fqn, n.status AS status \
+                         UNION MATCH (n:Struct) WHERE n.fqn IN [{list}] RETURN n.fqn AS fqn, n.status AS status \
+                         UNION MATCH (n:File) WHERE n.fqn IN [{list}] RETURN n.fqn AS fqn, n.status AS status \
+                         UNION MATCH (n:Module) WHERE n.fqn IN [{list}] RETURN n.fqn AS fqn, n.status AS status"
+                    )
+                }),
+                caller: serde_json::Value::Null,
+                durable,
+            };
+            for response in crate::session::request(apg_root, &request)? {
+                if response.status == "error" {
+                    anyhow::bail!(
+                        "{}",
+                        response.error.unwrap_or_else(|| "query failed".to_string())
+                    );
+                }
+                for row in response.rows {
+                    let serde_json::Value::Object(object) = row else {
+                        anyhow::bail!("session query response row is not an object");
+                    };
+                    let Some(candidate) = object.get("fqn").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    present.insert(candidate.to_string());
+                    if object.get("status").and_then(|v| v.as_str()) == Some("planned") {
+                        still_planned.insert(candidate.to_string());
+                    }
+                }
+            }
+        }
+        for (fqn, kind) in planned {
+            let realized = realization_candidates(fqn)
+                .iter()
+                .any(|candidate| present.contains(candidate) && !still_planned.contains(candidate));
+            if !realized {
+                blocked.push(format!(
                 "planned {kind} node `{fqn}` is not realized — a scan must find real code at its FQN before verify (missing or dangling code blocks verify)"
             ));
+            }
         }
-    }
 
-    // 2. All feedback resolved — every scope. Feedback lives in the project's
-    // six transient files: the plan store plus the five tier mirrors (SPEC
-    // §5). Feedback attached to a durable layer node or a code node never
-    // lands in the plan store, so the gate reads every file itself — skipping
-    // absent mirrors (`specs::read_jsonl` errors on a missing path).
-    //
-    // The status-only judgment is [`feedback_gate`]: the event log, not the
-    // mirror, is the authority for an item it opened. An `open`/`actioned` item
-    // blocks; a `resolved` item passes whatever its target's current content
-    // sha (the opened/resolved sha pair stays on the log as audit evidence). An
-    // item the log never opened falls back to its transient mirror status —
-    // `open`/`actioned` blocks, and a mirror `resolved` item passes. The log is
-    // opened read-only, so this arm issues no stamp, resolves no Feedback,
-    // appends no event and takes no write lock.
-    let mut feedback_records: Vec<Record> = Vec::new();
-    for f in specs::project_transient_files(apg_root, project) {
-        if f.exists() {
-            feedback_records.extend(specs::read_jsonl(&f)?);
+        // 2. All feedback resolved — every scope. Feedback lives in the project's
+        // six transient files: the plan store plus the five tier mirrors (SPEC
+        // §5). Feedback attached to a durable layer node or a code node never
+        // lands in the plan store, so the gate reads every file itself — skipping
+        // absent mirrors (`specs::read_jsonl` errors on a missing path).
+        //
+        // The status-only judgment is [`feedback_gate`]: the event log, not the
+        // mirror, is the authority for an item it opened. An `open`/`actioned` item
+        // blocks; a `resolved` item passes whatever its target's current content
+        // sha (the opened/resolved sha pair stays on the log as audit evidence). An
+        // item the log never opened falls back to its transient mirror status —
+        // `open`/`actioned` blocks, and a mirror `resolved` item passes. The log is
+        // opened read-only, so this arm issues no stamp, resolves no Feedback,
+        // appends no event and takes no write lock.
+        let mut feedback_records: Vec<Record> = Vec::new();
+        for f in specs::project_transient_files(apg_root, project) {
+            if f.exists() {
+                feedback_records.extend(specs::read_jsonl(&f)?);
+            }
         }
-    }
-    let mirror: BTreeMap<String, String> = feedback_records
-        .iter()
-        .filter_map(|r| match r {
-            Record::Feedback { fqn, status, .. } => Some((fqn.clone(), status.clone())),
-            _ => None,
-        })
-        .collect();
-    let items: Vec<String> = mirror.keys().cloned().collect();
-    // The log is opened read-only, never created: an absent log leaves every
-    // item to its mirror fallback.
-    let folded = match StampStore::open(apg_root)? {
-        Some(store) => fold_events(&store.events()?, &items).feedback,
-        None => BTreeMap::new(),
-    };
-    // `feedback_gate` judges derived status only; its target-sha map is ignored.
-    let unresolved = feedback_gate(&folded, &mirror, &BTreeMap::new());
+        let mirror: BTreeMap<String, String> = feedback_records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Feedback { fqn, status, .. } => Some((fqn.clone(), status.clone())),
+                _ => None,
+            })
+            .collect();
+        let items: Vec<String> = mirror.keys().cloned().collect();
+        // The log is opened read-only, never created: an absent log leaves every
+        // item to its mirror fallback.
+        let folded = match StampStore::open(apg_root)? {
+            Some(store) => fold_events(&store.events()?, &items).feedback,
+            None => BTreeMap::new(),
+        };
+        // `feedback_gate` judges derived status only; its target-sha map is ignored.
+        let unresolved = feedback_gate(&folded, &mirror, &BTreeMap::new());
 
-    // Report ALL blocker classes together: every unrealized planned node,
-    // every unresolved feedback, and every coverage gap, in one gate refusal.
-    let mut problems: Vec<String> = Vec::new();
-    problems.extend(blocked);
-    if !unresolved.is_empty() {
-        problems.push(format!(
-            "unresolved review feedback: {} — resolve every `Feedback` before verify",
-            unresolved.join(", ")
-        ));
-    }
-
-    // 2b. Every required stamp name holds a present, current stamp: the stamp
-    // gate compares each name's effective `stamp-issued` against a fresh
-    // recomputation of the same content sha
-    // ([`crate::artifacts::stamp::gate::gate_refusal`]) and names every missing
-    // and every stale required name, each already sorted. Read-only — the gate
-    // opens the log read-only, so it issues no stamp, resolves no Feedback,
-    // appends no event and takes no write lock. Folded into the one refusal
-    // beside the open-Feedback arm.
-    let stamp_gate = crate::artifacts::stamp::gate::gate_refusal(apg_root, project, &records, &db)?;
-    if !stamp_gate.missing.is_empty() || !stamp_gate.stale.is_empty() {
-        let mut evidence: Vec<String> = Vec::new();
-        if !stamp_gate.missing.is_empty() {
-            evidence.push(format!("missing: {}", stamp_gate.missing.join(", ")));
-        }
-        if !stamp_gate.stale.is_empty() {
-            evidence.push(format!(
-                "stale (the content changed since the stamp was issued): {}",
-                stamp_gate.stale.join(", ")
+        // Report ALL blocker classes together: every unrealized planned node,
+        // every unresolved feedback, and every coverage gap, in one gate refusal.
+        let mut problems: Vec<String> = Vec::new();
+        problems.extend(blocked);
+        if !unresolved.is_empty() {
+            problems.push(format!(
+                "unresolved review feedback: {} — resolve every `Feedback` before verify",
+                unresolved.join(", ")
             ));
         }
-        problems.push(format!(
+
+        // 2b. Every required stamp name holds a present, current stamp: the stamp
+        // gate compares each name's effective `stamp-issued` against a fresh
+        // recomputation of the same content sha
+        // ([`crate::artifacts::stamp::gate::gate_refusal_at`]) and names every missing
+        // and every stale required name, each already sorted. Read-only — the gate
+        // opens the log read-only, so it issues no stamp, resolves no Feedback,
+        // appends no event and takes no write lock. Folded into the one refusal
+        // beside the open-Feedback arm.
+        let stamp_gate =
+            crate::artifacts::stamp::gate::gate_refusal_at(apg_root, project, &records)?;
+        if !stamp_gate.missing.is_empty() || !stamp_gate.stale.is_empty() {
+            let mut evidence: Vec<String> = Vec::new();
+            if !stamp_gate.missing.is_empty() {
+                evidence.push(format!("missing: {}", stamp_gate.missing.join(", ")));
+            }
+            if !stamp_gate.stale.is_empty() {
+                evidence.push(format!(
+                    "stale (the content changed since the stamp was issued): {}",
+                    stamp_gate.stale.join(", ")
+                ));
+            }
+            problems.push(format!(
             "required stamp evidence is incomplete — {} — issue each required stamp with `apg plan stamp {project} <name>` (a stale stamp must be re-issued)",
             evidence.join("; ")
         ));
-    }
+        }
 
-    // 2c. A `modifies` of a still-planned Implementation node is licensed only
-    // by another task's `creates` of the same FQN in a strictly earlier phase
-    // (requirement `planned-node-modifies-is-licensed-by-an-earlier-creates`):
-    // name every unlicensed planned-node modify.
-    let licensing = planned_modify_licensing_gaps(&records);
-    if !licensing.is_empty() {
-        problems.push(format!(
+        // 2c. A `modifies` of a still-planned Implementation node is licensed only
+        // by another task's `creates` of the same FQN in a strictly earlier phase
+        // (requirement `planned-node-modifies-is-licensed-by-an-earlier-creates`):
+        // name every unlicensed planned-node modify.
+        let licensing = planned_modify_licensing_gaps(&records);
+        if !licensing.is_empty() {
+            problems.push(format!(
             "unlicensed planned-node modifies: {} — a `modifies` of a planned FQN requires another task's `creates` of the same FQN in an earlier phase",
             licensing.join("; ")
         ));
-    }
+        }
 
-    // 3. Change-set durable-spec delta coverage (SPEC §5, requirement
-    // plan-coverage-scoped-to-change-set-delta): the MERGE-BASE delta against
-    // the default branch scopes the coverage decision. Every `implemented-by`
-    // claim the delta adds, re-points, or removes must be touched by a plan
-    // task, and a `deletes` of code a SURVIVING `implemented-by` claim still
-    // names must reconcile or repoint that claim (requirement
-    // `claimed-code-is-reconciled-before-removal`) ([`coverage_check`]). The
-    // delta is the one impure read (the merge-base git diff); the coverage
-    // decision itself is pure — a pre-existing unchanged claim is exempt, and
-    // the Requirement ←driven-by— Service ←realises— Component
-    // —implemented-by→ code spine is never walked. Task targets
-    // come from the transient plan records — the DB's Task table is static, the plan
-    // JSONL is the source of truth. The suggestion names the
-    // verb the uncovered FQN's status calls for: a `modifies` over code that
-    // already resolves, a `creates` over a planned or still-absent FQN.
-    let delta = change_set_spec_delta(apg_root)?;
-    let coverage = coverage_check(&records, &delta);
-    if !coverage.gaps.is_empty()
-        || !coverage.unreconciled_deletes.is_empty()
-        || !coverage.unreconciled_details_deletes.is_empty()
-    {
-        let mut lines: Vec<String> = Vec::new();
-        if !coverage.gaps.is_empty() {
-            let (scanned, planned) = artifacts::code_universes(apg_root)?;
-            lines.extend(coverage.gaps.iter().map(|g| {
+        // 3. Change-set durable-spec delta coverage (SPEC §5, requirement
+        // plan-coverage-scoped-to-change-set-delta): the MERGE-BASE delta against
+        // the default branch scopes the coverage decision. Every `implemented-by`
+        // claim the delta adds, re-points, or removes must be touched by a plan
+        // task, and a `deletes` of code a SURVIVING `implemented-by` claim still
+        // names must reconcile or repoint that claim (requirement
+        // `claimed-code-is-reconciled-before-removal`) ([`coverage_check`]). The
+        // delta is the one impure read (the merge-base git diff); the coverage
+        // decision itself is pure — a pre-existing unchanged claim is exempt, and
+        // the Requirement ←driven-by— Service ←realises— Component
+        // —implemented-by→ code spine is never walked. Task targets
+        // come from the transient plan records — the DB's Task table is static, the plan
+        // JSONL is the source of truth. The suggestion names the
+        // verb the uncovered FQN's status calls for: a `modifies` over code that
+        // already resolves, a `creates` over a planned or still-absent FQN.
+        let delta = change_set_spec_delta(apg_root)?;
+        let coverage = coverage_check(&records, &delta);
+        if !coverage.gaps.is_empty()
+            || !coverage.unreconciled_deletes.is_empty()
+            || !coverage.unreconciled_details_deletes.is_empty()
+        {
+            let mut lines: Vec<String> = Vec::new();
+            if !coverage.gaps.is_empty() {
+                let (scanned, planned) = artifacts::code_universes(apg_root)?;
+                lines.extend(coverage.gaps.iter().map(|g| {
                 let verb = match crate::layers::classify_code_ref(&g.fqn, &scanned, &planned) {
                     crate::layers::CodeRefStatus::Real => "modifies",
                     _ => "creates",
@@ -437,73 +526,76 @@ pub fn plan_verify_at(apg_root: &Path, project: &str) -> anyhow::Result<()> {
                     g.solution, g.fqn, g.fqn
                 )
             }));
-        }
-        for d in &coverage.unreconciled_deletes {
-            lines.push(format!(
+            }
+            for d in &coverage.unreconciled_deletes {
+                lines.push(format!(
                 "solution node `{}` still claims code `{}` that a plan task `deletes` — reconcile or repoint the `implemented-by` claim in the same change-set (remove the edge or point it at the replacement code) so the branch spec stays equal to its code",
                 d.solution, d.fqn
             ));
-        }
-        for d in &coverage.unreconciled_details_deletes {
-            lines.push(format!(
-                "note `{}` still claims code `{}` through a `details` edge that a plan task `deletes` — reconcile or repoint the `details` edge in the same change-set (remove the edge or point it at the replacement code) so the branch spec stays equal to its code",
-                d.solution, d.fqn
-            ));
-        }
-        if !coverage.no_claims.is_empty() {
-            lines.push(format!(
+            }
+            for d in &coverage.unreconciled_details_deletes {
+                lines.push(format!(
+                    "note `{}` still claims code `{}` through a `details` edge that a plan task `deletes` — reconcile or repoint the `details` edge in the same change-set (remove the edge or point it at the replacement code) so the branch spec stays equal to its code",
+                    d.solution, d.fqn
+                ));
+            }
+            if !coverage.no_claims.is_empty() {
+                lines.push(format!(
                 "solution nodes with no implemented-by edge (exempt — nothing to touch, but no code claims them): {}",
                 coverage.no_claims.join(", ")
             ));
-        }
-        problems.push(format!("coverage incomplete: {}", lines.join("; ")));
-    }
-    if !problems.is_empty() {
-        anyhow::bail!("verify coherence gate blocked: {}", problems.join("; "));
-    }
-    // The gate holds: report each phase's DERIVED completion from the same
-    // [`crate::plan_cmd::status::phase_completion`] predicate every other plan
-    // surface reports, over the same `review:implementation-phase-<n>` stamp
-    // evidence the render and the scan column fold. The blocking set is empty
-    // here by construction: every unresolved item was already folded into
-    // `problems` above, and the bail above refuses the run on it, so no reached
-    // run has one. Reporting only: no refusal changes — a plan review is
-    // enforced by the required `review:plan-phase-<n>` stamp, not by a second
-    // gate.
-    let blocking: BTreeSet<String> = unresolved.iter().cloned().collect();
-    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
-    let mut phase_numbers: Vec<u32> = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::PlanPhase { number, .. } => Some(*number),
-            _ => None,
-        })
-        .collect();
-    phase_numbers.sort_unstable();
-    phase_numbers.dedup();
-    let completion: Vec<String> = phase_numbers
-        .iter()
-        .map(|number| {
-            match crate::plan_cmd::status::phase_completion(&records, &blocking, &stamps, *number) {
-                Ok(()) => format!("phase {number} complete"),
-                Err(reasons) => format!("phase {number} incomplete ({})", reasons.join("; ")),
             }
-        })
-        .collect();
-    if !coverage.no_claims.is_empty() {
-        eprintln!(
-            "apg: warning: solution nodes with no implemented-by edge (exempt from coverage — nothing to touch, but no code claims them): {}",
-            coverage.no_claims.join(", ")
+            problems.push(format!("coverage incomplete: {}", lines.join("; ")));
+        }
+        if !problems.is_empty() {
+            anyhow::bail!("verify coherence gate blocked: {}", problems.join("; "));
+        }
+        // The gate holds: report each phase's DERIVED completion from the same
+        // [`crate::plan_cmd::status::phase_completion`] predicate every other plan
+        // surface reports, over the same `review:implementation-phase-<n>` stamp
+        // evidence the render and the scan column fold. The blocking set is empty
+        // here by construction: every unresolved item was already folded into
+        // `problems` above, and the bail above refuses the run on it, so no reached
+        // run has one. Reporting only: no refusal changes — a plan review is
+        // enforced by the required `review:plan-phase-<n>` stamp, not by a second
+        // gate.
+        let blocking: BTreeSet<String> = unresolved.iter().cloned().collect();
+        let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
+        let mut phase_numbers: Vec<u32> = records
+            .iter()
+            .filter_map(|r| match r {
+                Record::PlanPhase { number, .. } => Some(*number),
+                _ => None,
+            })
+            .collect();
+        phase_numbers.sort_unstable();
+        phase_numbers.dedup();
+        let completion: Vec<String> = phase_numbers
+            .iter()
+            .map(|number| {
+                match crate::plan_cmd::status::phase_completion(
+                    &records, &blocking, &stamps, *number,
+                ) {
+                    Ok(()) => format!("phase {number} complete"),
+                    Err(reasons) => format!("phase {number} incomplete ({})", reasons.join("; ")),
+                }
+            })
+            .collect();
+        if !coverage.no_claims.is_empty() {
+            eprintln!(
+                "apg: warning: solution nodes with no implemented-by edge (exempt from coverage — nothing to touch, but no code claims them): {}",
+                coverage.no_claims.join(", ")
+            );
+        }
+        println!(
+            "Verify gate passed for {project}: every planned node is realized, all feedback resolved, solution coverage holds."
         );
-    }
-    println!(
-        "Verify gate passed for {project}: every planned node is realized, all feedback resolved, solution coverage holds."
-    );
-    println!("Phase completion (derived): {}.", completion.join("; "));
-    println!(
-        "Merge: `apg project merge {project}` from the main checkout (verify gate → merge → main rebuild; push/tag remain human-approved acts)."
-    );
-    Ok(())
+        println!("Phase completion (derived): {}.", completion.join("; "));
+        println!(
+            "Merge: `apg project merge {project}` from the main checkout (verify gate → merge → main rebuild; push/tag remain human-approved acts)."
+        );
+        Ok(())
+    })
 }
 
 /// One uncovered `implemented-by` code FQN with the solution node that claims

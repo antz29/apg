@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cli-session-substrate",
-  "body": "Every database access opens a per-invocation session that is read-only by default, and a write upgrades it under the blocking worktree lock before it writes files, commits, and projects.",
+  "body": "Every worktree has one live session process holding a single lbug connection that serves that worktree's database reads and writes, except project start's pre-session seeding.",
   "properties": {
     "feature": "cli-session-substrate"
   },
@@ -39,7 +39,167 @@
     },
     {
       "kind": "contains",
-      "target": "requirements.requirement.project-delete-refuses-a-live-session",
+      "target": "requirements.requirement.cli-session-idle-close",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-process-subcommand",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-idle-timeout-resets-on-any-call",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-lazy-start",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-idle-close-drains-durably",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-concurrent-first-call-elects-one-spawner",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-socket-path",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-socket-discovery-hashes",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-startup-lock",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-socket-discovery",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-stale-socket-sweep",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-wire-protocol",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-write-then-durable",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-durable-step-is-serialisation-and-commit",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-concurrent-clients",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-durable-request-blocks",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-scan-uses-the-session",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-crash-loses-unforced-writes",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-non-force-scan-exclusive",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-scan-swaps-handle-at-publish",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-merge-and-sync-close-session",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-lock-order",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-specs-lock-keeps-its-role",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-force-scan-closes-session",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-session-lock-wait-starts-fresh-session",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-rebuild-takes-session-lock",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.cli-session-project-start-no-session",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.session-save-serialises-pending-rows",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.session-save-serialisation-is-lossless",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.session-delete-removes-the-node-at-once",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.session-save-validates-what-it-writes",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.session-write-through-to-the-database",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "requirements.requirement.project-delete-closes-the-worktree-session",
       "properties": {}
     }
   ],

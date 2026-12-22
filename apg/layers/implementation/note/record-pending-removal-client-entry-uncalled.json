@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "record-pending-removal-client-entry-uncalled",
+  "body": "The free client entry `record_pending_removal(apg_root, fqn)` in src/artifacts/db.rs has no production caller yet — the node/splice path that records pending removals is not routed through it; upgrade when that path starts using the session client entry.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.record_pending_removal",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

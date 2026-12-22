@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-impl-label-falls-back-on-error",
+  "body": "`session_impl_label` resolves the FQN's Implementation label over one handle-free `session::request` `query` (`MATCH (n:Function|Struct|File|Module {fqn: ...}) RETURN label(n) AS label`) and returns the first label in the Function → Struct → File → Module priority order, or `None`. `plan_add_planned_at` and `plan_update_planned_at` wrap it in `.ok().flatten().unwrap_or_else(|| \"code\".to_string())`, so a session-query failure on the refusal path silently degrades the refusal label to `code` (the `Real` classification already came from a successful session read in `task_verb_universes`); switch to `?` propagation if a failed label read should refuse instead of labeling as `code`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.plan_cmd.authoring.session_impl_label",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -342,6 +342,10 @@ fn reproject_layers(apg_root: &Path) {
     {
         records.extend(specs::read_jsonl(&f).unwrap());
     }
+    // `code_universes` reads through the worktree's live session (lazily
+    // starting one); the fixture's direct DB open below needs the session
+    // closed, so take the rebuild guard (session.lock) across it.
+    let _guard = apg::session::RebuildGuard::acquire(apg_root).unwrap();
     let deletes = authored_fqns_in_db(apg_root);
     artifacts::reingest_layers(apg_root, &deletes, &records).unwrap();
 }
@@ -1697,26 +1701,28 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Under the per-invocation session contract a durable write completes in
-    /// its own invocation, so `apg plan verify` reads the committed database
-    /// and runs between writes with no session to save or end.
+    /// Under the per-worktree live-session contract a `--durable` write goes to
+    /// the worktree's live session as one `write` request and returns only
+    /// after its durable step completes — so `apg plan verify` reads the
+    /// committed database through that session and runs between writes with no
+    /// session to save or end.
     ///
-    /// `apg node add` is one invocation: inside the blocking worktree lock it
-    /// writes its node file, makes exactly one git commit, projects into
-    /// `db.lbug` and re-anchors the `Scan` row to the post-commit git state,
-    /// then releases. The committed database therefore agrees with the saved
-    /// tree exactly — `seed_authored_identity(db) ==
-    /// tree_authored_identity(tree)` — so the graph is fresh and the stale
-    /// precheck (`is_stale` / `refusal_message`) and the transient write's
-    /// stale gate accept:
+    /// `apg node add --durable` sends its write to the live session: the
+    /// session applies it to its held connection and its durable step writes
+    /// the node file, makes exactly one git commit and re-anchors the `Scan`
+    /// row to the post-commit git state before replying. The committed
+    /// database therefore agrees with the saved tree exactly —
+    /// `seed_authored_identity(db) == tree_authored_identity(tree)` — so the
+    /// graph is fresh and the stale precheck (`is_stale` /
+    /// `refusal_message`) and the transient write's stale gate accept:
     ///
     /// * `is_fresh` is TRUE over the write's own committed state;
     /// * `is_stale` / `refusal_message` report NO stale, so a transient
     ///   plan/review write is accepted rather than refused.
     ///
-    /// `apg plan verify` then runs green between the writes, and a transient
-    /// plan write lands — the completed write induced no stale state and left
-    /// nothing pending behind.
+    /// `apg plan verify` then runs green between the writes through the live
+    /// session, and a transient plan write lands — the completed write induced
+    /// no stale state and left nothing pending behind.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/plan store/git/process); run via cargo test-e2e"]
     fn plan_verify_succeeds_between_per_invocation_writes() {
@@ -1725,9 +1731,10 @@ mod e2e {
         // claims), projected into the branch DB.
         write_plan(&apg_root);
 
-        // One durable write, its own invocation: node file, exactly one commit,
-        // database projection and the `Scan`-row re-anchor in one blocking
-        // critical section. A note lives only in the implementation layer
+        // One durable session write: the live session applies it to its held
+        // connection and its durable step writes the node file, makes exactly
+        // one commit and refreshes the `Scan` row before replying. A note lives
+        // only in the implementation layer
         // (`global.constraint.note-implementation-only`).
         let commits_before = testutil::commit_count(&wt);
         let add = testutil::spawn_apg(
@@ -1739,18 +1746,19 @@ mod e2e {
                 "committed",
                 "--body",
                 "durable",
+                "--durable",
             ],
             &wt,
         );
         assert!(
             add.status.success(),
-            "per-invocation node add: {}",
+            "durable node add: {}",
             String::from_utf8_lossy(&add.stderr)
         );
 
-        // The invocation landed its whole write: the node file is on disk,
-        // exactly one commit was made and the projection is readable. No
-        // daemon or socket is left behind — there is no session to save or end.
+        // The durable session write landed its whole write: the node file is
+        // on disk, exactly one commit was made and the projection is readable
+        // through the still-live session.
         let note_file = layers::node_file_path(
             &apg_root,
             layers::Layer::Implementation,
@@ -1759,13 +1767,13 @@ mod e2e {
         );
         assert!(
             note_file.exists(),
-            "the write invocation must land its node file: {}",
+            "the durable write invocation must land its node file: {}",
             note_file.display()
         );
         assert_eq!(
             testutil::commit_count(&wt),
             commits_before + 1,
-            "the write invocation must land exactly one commit"
+            "the durable write invocation must land exactly one commit"
         );
         {
             let db = artifacts::ArtifactDb::open_read_only(&apg_root).unwrap();
@@ -1774,14 +1782,16 @@ mod e2e {
                 "the write invocation must project the note into the branch DB"
             );
         }
+        let identity = apg::git::repo_identity(&apg_root).unwrap();
+        let project_id = apg::session::project_id(&identity).unwrap();
         assert!(
-            !apg_root.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            apg::session::socket::discover(&identity.main_root, &project_id).is_some(),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         // A note names exactly one code FQN (R4): give the just-written note its
-        // `details` edge in a second per-invocation write, so the branch's whole
-        // model is `apg spec lint`-clean rather than a details-less note.
+        // `details` edge in a second durable session write, so the branch's
+        // whole model is `apg spec lint`-clean rather than a details-less note.
         let edge = testutil::spawn_apg(
             &[
                 "edge",
@@ -1789,12 +1799,13 @@ mod e2e {
                 "details",
                 "implementation.note.committed",
                 "github.com/x/y.Store",
+                "--durable",
             ],
             &wt,
         );
         assert!(
             edge.status.success(),
-            "per-invocation edge add: {}",
+            "durable edge add: {}",
             String::from_utf8_lossy(&edge.stderr)
         );
 
@@ -1813,7 +1824,7 @@ mod e2e {
         // through is_stale / refusal_message: neither refuses.
         assert!(
             apg::git::is_fresh(&apg_root),
-            "a completed per-invocation write must not make the fast path unfresh"
+            "a completed durable session write must not make the fast path unfresh"
         );
         assert!(
             !apg::git::is_stale(&apg_root),
@@ -1824,7 +1835,8 @@ mod e2e {
             "the transient write's stale gate must accept between writes"
         );
 
-        // `plan verify` runs between writes against the committed database.
+        // `plan verify` runs between writes against the committed database,
+        // reading through the worktree's live session.
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         plan_verify_at(&apg_root, "foo").unwrap();
 

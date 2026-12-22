@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "swap-handle-lifecycle-and-limits",
+  "body": "`SessionServer::swap_handle` takes a database-work closure, drops the held handle first (so the work can discard/rebuild or clone/publish `db.lbug` with no session handle open), runs the closure on `apg_root`, then reopens the handle through `SessionIo::open_handle`; a closure error propagates and leaves the handle as `None`. Limits: (1) a failing closure leaves the held handle as `None` (no fallback reopen); upgrade to reopen the previous index if the session must keep serving after a failed splice or full load before the client's request arrives. The splice arm's failure path (task-17) leaves the handle as `None`; the client's fallback `full` request must work through `swap_handle` while the handle is `None` (task-22), whereas the seed-refusal path leaves the handle intact. (2) a failed `full` load (task-22) leaves `SessionServer.handle` as `None`, so queued requests after it answer `session database handle is not open` until the session closes or restarts; upgrade if a failed full load must self-heal the held handle for later requests. (3) the close-before-work ordering has no pure/int test (task-5 carries no test-file operation edge); covered only by the gate and future session e2e.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.server.SessionServer.swap_handle",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

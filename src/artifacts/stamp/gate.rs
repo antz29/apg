@@ -320,9 +320,13 @@ pub(super) fn effective_stamp<'a>(
 ///
 /// The recomputation builds exactly the [`WorktreeContent`] the issuer did — one
 /// `RepoStatusSource::scan` capture over the repository discovered at
-/// `apg_root` — and reads `db`'s FQN → path map only when the required set holds
-/// a plan name, mirroring [`issue_stamp`](super::issue::issue_stamp); a
-/// different assembly would make a valid stamp read stale.
+/// `apg_root` — and reads the branch's FQN → path map over the live session
+/// ([`relevant_set::branch_code_paths_at`]) only when the required set holds a
+/// plan name, mirroring [`issue_stamp`](super::issue::issue_stamp); a different
+/// assembly would make a valid stamp read stale.
+///
+/// This is a thin wrapper over [`gate_refusal_at`], kept for callers that still
+/// hold an [`ArtifactDb`]; `_db` is unused.
 ///
 /// Read-only: this issues no stamp, resolves no Feedback, appends no event and
 /// takes no write lock, and it writes neither the log nor the plan store.
@@ -330,7 +334,21 @@ pub fn gate_refusal(
     apg_root: &Path,
     project: &str,
     records: &[Record],
-    db: &ArtifactDb,
+    _db: &ArtifactDb,
+) -> anyhow::Result<GateRefusal> {
+    gate_refusal_at(apg_root, project, records)
+}
+
+/// The session-backed implementation of [`gate_refusal`] — names every required
+/// stamp name whose effective stamp is missing or stale, reading the branch's
+/// FQN → path map over the live session rather than an [`ArtifactDb`].
+///
+/// Read-only: this issues no stamp, resolves no Feedback, appends no event and
+/// takes no write lock, and it writes neither the log nor the plan store.
+pub fn gate_refusal_at(
+    apg_root: &Path,
+    project: &str,
+    records: &[Record],
 ) -> anyhow::Result<GateRefusal> {
     let required = required_stamp_names(records, global_delta_touched(apg_root)?);
 
@@ -364,7 +382,7 @@ pub fn gate_refusal(
                 | StampName::PlanHolistic
         )
     }) {
-        relevant_set::branch_code_paths(db)?
+        relevant_set::branch_code_paths_at(apg_root)?
     } else {
         BTreeMap::new()
     };
@@ -412,9 +430,9 @@ pub fn gate_refusal(
 /// uses — one `RepoStatusSource::scan` capture over the repository discovered at
 /// `apg_root`, and for the plan names ([`StampName::PlanSkeleton`],
 /// [`StampName::PlanPhase`], [`StampName::PhasePreStart`],
-/// [`StampName::PlanHolistic`]) the branch database's FQN → path map through
-/// [`relevant_set::branch_code_paths`], whose read-only
-/// [`ArtifactDb`] handle refuses a missing `db.lbug` rather than degrading. The
+/// [`StampName::PlanHolistic`]) the branch FQN → path map through
+/// [`relevant_set::branch_code_paths_at`] over the handle-free live session
+/// request, whose session or query error is refused rather than degrading. The
 /// tier names need no database. `project` feeds [`relevant_set::stamp_sha`]
 /// exactly as it does for the issuer, because a plan name hashes the synthetic
 /// `{project}/plan.*` paths; the tier names ignore it.
@@ -481,8 +499,7 @@ pub fn require_predecessor(
                     | StampName::PlanHolistic
             )
         }) {
-            let db = ArtifactDb::open_read_only(apg_root)?;
-            relevant_set::branch_code_paths(&db)?
+            relevant_set::branch_code_paths_at(apg_root)?
         } else {
             BTreeMap::new()
         };
@@ -610,10 +627,11 @@ pub fn implementation_phase_stamps(apg_root: &Path) -> anyhow::Result<BTreeMap<u
 /// over the repository discovered at `apg_root`; a plan review name
 /// ([`StampName::PlanSkeleton`], [`StampName::PlanPhase`],
 /// [`StampName::PhasePreStart`], [`StampName::PlanHolistic`]) also needs the
-/// branch database's FQN → path map through
-/// [`relevant_set::branch_code_paths`], opened read-only only when the log
-/// records a plan review name. A recorded name whose sha differs is stale and
-/// dropped: the evidence is the current content, never a recorded claim.
+/// branch graph's FQN → path map through
+/// [`relevant_set::branch_code_paths_at`] over the handle-free live session
+/// request (no `ArtifactDb::open_read_only`), read only when the log records a
+/// plan review name. A recorded name whose sha differs is stale and dropped:
+/// the evidence is the current content, never a recorded claim.
 ///
 /// Returned once per distinct [`StampName`] in the log's `seq` order of first
 /// appearance. Read-only: this issues no stamp, appends no event and takes no
@@ -659,8 +677,7 @@ pub fn current_review_stamps(apg_root: &Path, project: &str) -> anyhow::Result<V
                 | StampName::PlanHolistic
         )
     }) {
-        let db = ArtifactDb::open_read_only(apg_root)?;
-        relevant_set::branch_code_paths(&db)?
+        relevant_set::branch_code_paths_at(apg_root)?
     } else {
         BTreeMap::new()
     };

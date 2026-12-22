@@ -76,7 +76,7 @@ use std::collections::BTreeSet;
 pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         anyhow::bail!(
-            "usage: apg plan <phase|task> <add|update|rm> <project> … | apg plan planned <add|rm> <project> … | apg plan task status <project> <task-fqn> <planned|started|done|cancelled> | apg plan stamp <project> <name> | apg plan <render|verify> <project>"
+            "usage: apg plan <phase|task> <add|update|rm> <project> … | apg plan planned <add|rm> <project> … | apg plan task status <project> <task-fqn> <planned|started|done|cancelled> [--durable] | apg plan stamp <project> <name> | apg plan <render|verify> <project>"
         );
     };
     match sub {
@@ -113,14 +113,21 @@ pub fn cmd_plan(args: &[String]) -> anyhow::Result<()> {
             if (group, verb) == ("task", "status") {
                 let (Some(task_fqn), Some(state)) = (args.get(3), args.get(4)) else {
                     anyhow::bail!(
-                        "usage: apg plan task status <project> <task-fqn> <planned|started|done|cancelled>"
+                        "usage: apg plan task status <project> <task-fqn> <planned|started|done|cancelled> [--durable]"
                     );
+                };
+                let flags = crate::artifacts::parse_args(&args[5..]);
+                let durable = match flags.get("durable") {
+                    Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+                    None => flags.has("durable"),
                 };
                 let apg_root = project_apg_root(&apg_root, project)?;
                 return match state.as_str() {
-                    "started" => plan_start_at(&apg_root, project, task_fqn),
-                    "done" => plan_done_at(&apg_root, project, task_fqn),
-                    "cancelled" => plan_cancel_at(&apg_root, project, task_fqn),
+                    "started" => plan_start_at_with_durable(&apg_root, project, task_fqn, durable),
+                    "done" => plan_done_at_with_durable(&apg_root, project, task_fqn, durable),
+                    "cancelled" => {
+                        plan_cancel_at_with_durable(&apg_root, project, task_fqn, durable)
+                    }
                     // No core moves a task back to `planned`, so the accepted
                     // token is refused as an unreachable target state rather
                     // than treated as a re-open transition.

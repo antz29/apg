@@ -203,9 +203,9 @@ You cannot:
   `apg_node`/`apg_edge`, no `apg_scan`; call
   `apg_review_action` (coordinator-only); run any shell outside the allowlist above.
 
-There is no `apg_session` tool and no session lifecycle: each `apg` invocation is its own
-session, read-only by default, and a durable write upgrades that same invocation under the
-blocking worktree lock — so there is nothing to start, save or end.
+There is no `apg_session` tool and no session lifecycle: each `apg` invocation attaches to the
+worktree's live session (one long-lived `apg session serve` per worktree, lazily started and
+idle-closed) — so there is nothing to start, save or end.
 ## Process
 ### Graph first, then file read
 The code graph is the single source of truth; these rules hold for every review.

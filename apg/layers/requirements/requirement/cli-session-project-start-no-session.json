@@ -1,0 +1,27 @@
+{
+  "layer": "requirements",
+  "type": "requirement",
+  "name": "cli-session-project-start-no-session",
+  "body": "`apg project start` copies main's scan into the new worktree and re-anchors the seeded `Scan` row to the branch HEAD with no session, before the new worktree's session starts lazily on its first database call.",
+  "properties": {
+    "feature": "cli-session-substrate"
+  },
+  "out": [],
+  "in": [
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.cli-session-substrate",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "source": "domain.service.cli-session-project-lifecycle",
+      "properties": {}
+    }
+  ]
+}

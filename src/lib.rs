@@ -37,6 +37,7 @@ pub mod review_cmd;
 pub mod scan;
 pub mod schema;
 pub mod session;
+pub mod session_cmd;
 pub mod spec_conflict;
 pub mod spec_lint;
 pub mod spec_merge;
@@ -97,7 +98,8 @@ USAGE:
   apg scan [dir] [options]    Scan a project with every installed frontend
                                over the whole base tree; writes
                                apg/.trans/db.lbug
-  apg query [--json] \"<cypher>\"  Run a read-only Cypher query against
+  apg query [--json] [--durable] \"<cypher>\"
+                               Run a read-only Cypher query against
                                apg/.trans/db.lbug (found by walking up from
                                cwd); CSV by default, --json for JSON rows
   apg plan <sub> …            The phased execution plan (transient, branch-local):
@@ -115,7 +117,12 @@ USAGE:
                               exist unless --force; stamp issues a signed stamp of
                               the named relevant set as the calling agent, printing
                               the content sha it recorded; verify is the pre-merge
-                              coherence gate
+                              coherence gate. phase|task add|update|rm, planned
+                              add|rm, task add|update|rm, task status, stamp and
+                              verify accept --durable (boolean, default false) to
+                              request the durable barrier (see Sessions below);
+                              render accepts the flag for CLI uniformity and
+                              threads no session request
   apg project <sub> …         Project contexts (worktrees, git2-operated):
                               start <name> — worktree + branch + branch DB off
                               the default branch (apg/.worktrees/<name>);
@@ -145,9 +152,15 @@ USAGE:
                               derived staged-flow stage (number 1..6 and
                               canonical name, from review stamps and plan
                               state; empty stage cells where the worktree
-                              carries no change-set data)
+                              carries no change-set data);
+                              start, merge, sync, delete and data accept
+                              --durable (boolean, default false) to request
+                              the durable barrier (see Sessions below)
   apg review <sub> …          Writer↔reviewer feedback cycle:
                               add/action/resolve/reject/list
+                              add|action|resolve|reject|list accept --durable
+                              (boolean, default false) to request the durable
+                              barrier (see Sessions below)
   apg spec <sub> …            Durable-spec lint and git merge tooling:
                               lint — report the R3/R4 rule violations, the
                               shared structural validator set and non-timeless
@@ -187,16 +200,78 @@ USAGE:
                                lint reports queue inconsistencies as errors
   apg node <sub> …            Durable node-file model mutations:
                               add/update/rm (type-as-argument, writes apg/layers;
-                              the name is identity and is never updatable)
+                              the name is identity and is never updatable);
+                              --durable waits for its durable step before
+                              returning (see Sessions below)
   apg edge <sub> …            Durable node-file model edge mutations:
                               add/update/rm (kind/from/to; update is
-                              properties-only)
-                              Each invocation opens a read-only session; a
-                              durable apg node/edge write upgrades under the
-                              worktree's blocking lock for one critical
-                              section — it writes its node files, commits
-                              once and projects into db.lbug — then releases
-                              back to read-only. Reads never take the lock.
+                              properties-only); --durable waits for its durable
+                              step before returning (see Sessions below)
+  Sessions                    Database access goes through the worktree's
+                              per-worktree live session: one long-lived
+                              `apg session serve --worktree <path>` process per
+                              worktree — a hidden subcommand, not a user-facing
+                              command — that holds the worktree's
+                              apg/.trans/db.lbug connection and serves every
+                              client connection's requests in order on that one
+                              connection. A client is handle-free: it attaches
+                              for the length of its invocation to the session's
+                              /tmp/apg_<root-hash>_<project-hash>_<seed>.sock
+                              and opens no database handle.
+                              No session starts ahead of time: the first request
+                              discovers and attaches to the live socket; when
+                              none is found
+                              the caller takes the blocking
+                              apg/.trans/session.lock startup flock, re-runs
+                              discovery and, still holding the lock, sweeps
+                              stale sockets and spawns the detached
+                              `apg session serve --worktree <path>` process, so
+                              concurrent first callers attach to one elected
+                              session. Every dispatched request resets the idle
+                              timeout (default 300 s;
+                              APG_SESSION_IDLE_TIMEOUT_SECS overrides it with a
+                              positive whole number of seconds). On expiry the
+                              session closes: it stops accepting connections,
+                              drains the queued requests and every pending
+                              durable write, releases its connection and
+                              socket, and exits; the next request lazily starts
+                              a fresh session. The active session holds no
+                              session.lock; session.lock is always taken before
+                              specs.lock.
+  Write-then-durable          apg node add|update|rm and apg edge add|update|rm
+                              send the validated change to the live session as
+                              one write request: it is applied to the held
+                              db.lbug at once (immediately queryable) and its
+                              durable step — write the node file(s) under
+                              apg/layers/**, make exactly one git commit and
+                              refresh the Scan row — is queued behind earlier
+                              pending writes. Without --durable the command
+                              returns once the change is applied, before that
+                              step runs. --durable (boolean, default false;
+                              --durable=false opts out) makes a write return
+                              only after its own durable step completes. The
+                              session wire carries the durable flag on reads
+                              too: a durable read waits behind every earlier
+                              pending write's durable step before replying and
+                              performs no write step. The suite tools — the
+                              node/edge/query tools, the lookup tools, apg_scan,
+                              apg_project, the apg_plan* and apg_review* tools,
+                              apg_stamp included — take a durable boolean input
+                              (default false) that forwards --durable: a durable
+                              write returns only after its own durable step
+                              completes, and a durable read waits behind every
+                              earlier pending write's durable step before
+                              replying with no write step of its own. apg query,
+                              apg scan and the apg project commands (start|merge|
+                              sync|delete|data), the apg plan commands (phase|task
+                              add|update|rm, planned add|rm, task add|update|rm,
+                              task status, stamp, verify, render) and the
+                              apg review commands (add|action|resolve|reject|
+                              list) accept --durable (boolean, default false) to
+                              request the durable barrier — the read-side barrier
+                              where the command only reads (verify, review list),
+                              with render accepting the flag for CLI uniformity
+                              and threading no session request.
   apg --version               Print version
   apg --help                  Show this help
 
@@ -210,7 +285,11 @@ SCAN OPTIONS:
   --force                     Rebuild from scratch: discard db.lbug, then
                               re-run every frontend rather than assembling
                               from the shared fact cache; apg/layers and
-                              source files are untouched"
+                              source files are untouched
+  --durable                   Request the durable barrier (boolean, default
+                              false): a durable read waits behind every
+                              earlier pending write's durable step before
+                              replying and performs no write step of its own"
         .to_string()
 }
 
@@ -242,6 +321,7 @@ pub fn main() {
         "backlog" => backlog_cmd::cmd_backlog(&raw[2..]),
         "plan" => plan_cmd::cmd_plan(&raw[2..]),
         "review" => review_cmd::cmd_review(&raw[2..]),
+        "session" => session_cmd::cmd_session(&raw[2..]),
         "spec" => spec_lint::cmd_spec(&raw[2..]),
         "project" => project_cmd::cmd_project(&raw[2..]),
         "node" => node_cmd::cmd_node(&raw[2..]),

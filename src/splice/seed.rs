@@ -27,8 +27,9 @@ pub fn db_path(apg_root: &Path) -> PathBuf {
 /// the file is copy-on-write cloned (byte-copied where the platform/filesystem
 /// cannot clone) to a temp sibling in the same directory and the copy is opened
 /// read-write. Every validation failure yields a [`SeedFallback`] and the caller
-/// runs the existing full load. The previous DB is only ever read (it is opened
-/// read-only during validation) and is never modified.
+/// runs the existing full load. The previous DB is only ever read (validation
+/// reads it over the handle-free live-session request with no database handle
+/// of its own) and is never modified.
 ///
 /// The caller owns the disposition of the returned copy: pass it to the delta
 /// application and publish, or [`discard`](SeededDb::discard) it when abandoning
@@ -77,11 +78,45 @@ pub fn seed_from_apg_root(apg_root: &Path) -> SeedDecision {
 /// (SCAN_HEAD), or `None` when the DB carries no `Scan` row or an empty key (a
 /// pre-hardening DB). This is the identity of the tree the DB was BUILT from —
 /// the seed's own account of itself.
+///
+/// Read over the handle-free live session request (`crate::session::request`
+/// query operation), never by opening lbug directly; the layout root is derived
+/// from `previous` as the grandparent of `<apg_root>/.trans/db.lbug`. A failed
+/// request or an `error` response is an error, never an absent key.
 pub fn recorded_content_key(previous: &Path) -> anyhow::Result<Option<String>> {
-    let db = Database::new(previous, system_config(true)?)?;
-    let conn = Connection::new(&db)?;
-    let (_, rows) = query_rows(&conn, "MATCH (s:Scan) RETURN s.content_key AS content_key")?;
-    Ok(rows.first().map(|r| cell(r, 0)).filter(|s| !s.is_empty()))
+    let apg_root = previous.parent().and_then(Path::parent).ok_or_else(|| {
+        anyhow::anyhow!(
+            "cannot derive the apg layout root from {}: expected <apg_root>/.trans/db.lbug",
+            previous.display()
+        )
+    })?;
+    let request = crate::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({
+            "cypher": "MATCH (s:Scan) RETURN s.content_key AS content_key"
+        }),
+        caller: serde_json::Value::Null,
+        durable: false,
+    };
+    let mut first: Option<serde_json::Value> = None;
+    for response in crate::session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response.error.unwrap_or_else(|| "query failed".to_string())
+            );
+        }
+        if first.is_none() {
+            first = response.rows.into_iter().next();
+        }
+    }
+    Ok(first
+        .and_then(|row| {
+            row.get("content_key")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .filter(|s| !s.is_empty()))
 }
 
 /// The equivalence-guarded seed.
@@ -117,7 +152,9 @@ pub fn recorded_content_key(previous: &Path) -> anyhow::Result<Option<String>> {
 ///
 /// Every failure is a [`SeedFallback`], never a panic: an unopenable seed DB on
 /// the authored-identity read falls back to the full load rather than
-/// propagating. Refusal ordering is content-key first (`StaleSeed`), then schema
+/// propagating. A session read's distinguished
+/// [`crate::session::LockOrderRefusal`] is carried as [`SeedFallback::LockOrder`]
+/// rather than flattened. Refusal ordering is content-key first (`StaleSeed`), then schema
 /// compatibility (`IncompatibleSchema`), then authored identity.
 pub fn seed_checked(previous: &Path, expected: Option<&str>, assembled: &str) -> SeedDecision {
     if !previous.exists() {
@@ -125,7 +162,17 @@ pub fn seed_checked(previous: &Path, expected: Option<&str>, assembled: &str) ->
     }
     let seed_key = match recorded_content_key(previous) {
         Ok(key) => key,
-        Err(e) => return SeedDecision::FullLoad(SeedFallback::Unreadable(e.to_string())),
+        Err(e) => {
+            return SeedDecision::FullLoad(
+                match e
+                    .chain()
+                    .find_map(|source| source.downcast_ref::<crate::session::LockOrderRefusal>())
+                {
+                    Some(refusal) => SeedFallback::LockOrder(refusal.clone()),
+                    None => SeedFallback::Unreadable(e.to_string()),
+                },
+            );
+        }
     };
     if !seed_key_matches(seed_key.as_deref(), expected) {
         return SeedDecision::FullLoad(SeedFallback::StaleSeed {
@@ -508,9 +555,12 @@ fn snapshot_code_kind(label: &str) -> Option<NodeKind> {
 }
 
 /// The canonical digest of a **seed DB's own** authored/transient rows — the
-/// read-only, DB-side twin of [`assembled_authored_identity`].
+/// DB-side twin of [`assembled_authored_identity`].
 ///
-/// Opens `previous` read-only and reproduces, from the DB's own rows, the exact
+/// Reads those authored/transient rows over the handle-free live session
+/// request (`crate::session::request` query operations), never by opening lbug
+/// directly; the layout root is derived from `previous` as the grandparent of
+/// `<apg_root>/.trans/db.lbug`. Reproduces, from the DB's own rows, the exact
 /// canonical form [`assembled_authored_identity`] computes from an assembled
 /// [`Graph`]: one row per authored/transient node — the eighteen
 /// layer/plan/feedback tables, whose columns are projected in `create_schema`
@@ -525,16 +575,77 @@ fn snapshot_code_kind(label: &str) -> Option<NodeKind> {
 /// code-only splice publish a DB that must answer like a full rebuild.
 ///
 /// Pure of side effects on the DB (read-only; no writes and no schema changes)
-/// and never panics: a missing, locked, or corrupt DB — or one missing a table —
-/// is returned as [`SeedFallback::Unreadable`], the same typed fallback
-/// [`seed_checked`] propagates to the full-load decision.
+/// and never panics: a missing, unreadable, pending or schema-broken DB — or one
+/// missing a table — or a session failure is returned as
+/// [`SeedFallback::Unreadable`], except a session read's distinguished
+/// [`crate::session::LockOrderRefusal`], which is carried as
+/// [`SeedFallback::LockOrder`] — the same typed fallback [`seed_checked`]
+/// propagates to the full-load decision.
 pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
-    let db = Database::new(
-        previous,
-        system_config(true).map_err(|e| SeedFallback::Unreadable(e.to_string()))?,
-    )
-    .map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
-    let conn = Connection::new(&db).map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
+    let apg_root = previous.parent().and_then(Path::parent).ok_or_else(|| {
+        SeedFallback::Unreadable(format!(
+            "cannot derive the apg layout root from {}: expected <apg_root>/.trans/db.lbug",
+            previous.display()
+        ))
+    })?;
+    seed_authored_identity_with(|cypher| {
+        let request = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": cypher }),
+            caller: serde_json::Value::Null,
+            durable: false,
+        };
+        let responses = crate::session::request(apg_root, &request)?;
+        let mut columns = Vec::new();
+        let mut rows = Vec::new();
+        for response in responses {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response
+                        .error
+                        .unwrap_or_else(|| "session query failed".to_string())
+                );
+            }
+            if !response.columns.is_empty() {
+                columns = response.columns;
+            }
+            for row in response.rows {
+                let serde_json::Value::Object(object) = row else {
+                    anyhow::bail!("session query response row is not an object");
+                };
+                rows.push(object);
+            }
+        }
+        Ok((columns, rows))
+    })
+}
+
+/// The query-transport-independent authored-digest core: performs the
+/// authored/transient node and edge row reads through `run` — returning the
+/// `(columns, row-maps)` shape the session's `query_rows` seam produces — and
+/// folds them into the canonical 64-bit FNV-1a digest.
+pub(crate) fn seed_authored_identity_with(
+    run: impl Fn(&str) -> anyhow::Result<(Vec<String>, Vec<serde_json::Map<String, serde_json::Value>>)>,
+) -> Result<String, SeedFallback> {
+    let run = |cypher: &str| {
+        run(cypher).map_err(|e| {
+            match e
+                .chain()
+                .find_map(|source| source.downcast_ref::<crate::session::LockOrderRefusal>())
+            {
+                Some(refusal) => SeedFallback::LockOrder(refusal.clone()),
+                None => SeedFallback::Unreadable(e.to_string()),
+            }
+        })
+    };
+    type Row = serde_json::Map<String, serde_json::Value>;
+    let cell = |row: &Row, key: &str| -> String {
+        row.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
 
     // Every authored/transient node table and its columns in `create_schema`
     // order — the exact table/column vocabulary `build_load_files` writes.
@@ -574,19 +685,20 @@ pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
     for (table, columns) in node_tables {
         let projection = columns
             .iter()
-            .map(|c| format!("n.`{c}`"))
+            .enumerate()
+            .map(|(i, c)| format!("n.`{c}` AS c{i}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let (_, node_rows) = query_rows(&conn, &format!("MATCH (n:{table}) RETURN {projection}"))
-            .map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
+        let (column_names, node_rows) = run(&format!("MATCH (n:{table}) RETURN {projection}"))?;
         for row in node_rows {
-            authored.insert(cell(&row, 0));
             let mut canonical: Vec<String> = Vec::with_capacity(columns.len() + 2);
             canonical.push("N".into());
             canonical.push(table.into());
             for i in 0..columns.len() {
-                canonical.push(cell(&row, i));
+                let key = column_names.get(i).map(String::as_str).unwrap_or("");
+                canonical.push(cell(&row, key));
             }
+            authored.insert(canonical[2].clone());
             rows.push(
                 serde_json::to_string(&canonical)
                     .map_err(|e| SeedFallback::Unreadable(e.to_string()))?,
@@ -615,17 +727,15 @@ pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
         if load::tables::is_code_label(from_label) {
             continue;
         }
-        let (_, edge_rows) = query_rows(
-            &conn,
-            &format!(
-                "MATCH (a:{from_label})-[:{table}]->(b:{to_label}) WHERE a.fqn <> '' RETURN a.fqn, b.fqn"
-            ),
-        )
-        .map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
+        let (column_names, edge_rows) = run(&format!(
+            "MATCH (a:{from_label})-[:{table}]->(b:{to_label}) WHERE a.fqn <> '' RETURN a.fqn AS from_fqn, b.fqn AS to_fqn"
+        ))?;
         for row in edge_rows {
-            let from = cell(&row, 0);
+            let from_key = column_names.first().map(String::as_str).unwrap_or("");
+            let from = cell(&row, from_key);
             if authored.contains(&from) {
-                let to = cell(&row, 1);
+                let to_key = column_names.get(1).map(String::as_str).unwrap_or("");
+                let to = cell(&row, to_key);
                 rows.push(
                     serde_json::to_string(&["E", table, from.as_str(), to.as_str()])
                         .map_err(|e| SeedFallback::Unreadable(e.to_string()))?,
@@ -661,12 +771,11 @@ pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
 /// byte-identical to those same authored rows' entry in a real scan's assembled
 /// graph.
 ///
-/// Every code-side fact comes from the ONE
-/// [`crate::artifacts::PreviousScan::capture`] read of the previous worktree
-/// database — the same snapshot `cmd_scan` threads and the splice seed
+/// Every code-side fact comes from the `previous` snapshot of the previous
+/// worktree database — the same snapshot `cmd_scan` threads and the splice seed
 /// consumes: the code-reference universe `ingest_tree` validates
 /// `implemented-by` targets against, each code FQN's recorded Implementation
-/// kind, and the `Agent` records. A `None` capture (an absent, unreadable or
+/// kind, and the `Agent` records. A `None` snapshot (an absent, unreadable or
 /// pending-state database) contributes empty universes, kinds and agents, so
 /// the digest then reflects only the durable layers and the transient plan
 /// legs.
@@ -686,16 +795,16 @@ pub fn seed_authored_identity(previous: &Path) -> Result<String, SeedFallback> {
 /// finalize; `Agent` is not an authored kind either, so the digest gains only
 /// those edges.
 ///
-/// The one read-only database handle lives inside `capture` and is dropped
-/// before it returns, so no handle is held while the seed runs. Every remaining
-/// failure (a malformed layers/transient file, a drift ref) is returned as an
-/// `Err`.
-pub fn tree_authored_identity(apg_root: &Path) -> anyhow::Result<String> {
-    // The previous database read once: the code-identity universes the real scan
-    // validates `implemented-by` refs against, every code FQN's recorded kind and
-    // the Agent roster. An absent, unreadable or pending-state database yields
-    // empty values.
-    let previous = crate::artifacts::PreviousScan::capture(apg_root);
+/// The `previous` snapshot is supplied by the caller — [`tree_authored_identity`]
+/// reads it once via [`crate::artifacts::PreviousScan::capture_result`], while the
+/// session server passes the snapshot from its held handle
+/// ([`crate::artifacts::PreviousScan::capture_previous_scan_from_db`]) so no
+/// nested `crate::session::request` is made. Every remaining failure (a
+/// malformed layers/transient file, a drift ref) is returned as an `Err`.
+pub fn tree_authored_identity_with(
+    apg_root: &Path,
+    previous: Option<PreviousScan>,
+) -> anyhow::Result<String> {
     let (scanned, planned) = previous
         .as_ref()
         .map(|p| (p.scanned.clone(), p.planned.clone()))
@@ -763,19 +872,152 @@ pub fn tree_authored_identity(apg_root: &Path) -> anyhow::Result<String> {
     Ok(assembled_authored_identity(&graph))
 }
 
-/// Opens `previous` read-only and compares its structural fingerprint to this
-/// binary's `create_schema`. A read failure or a fingerprint mismatch is the
-/// invalidation. No temp file is created on this path.
+/// The canonical digest of the worktree's **authored/transient sources**: read
+/// the previous database snapshot once via
+/// [`crate::artifacts::PreviousScan::capture_result`] (handle-free live-session
+/// request, a session [`crate::session::LockOrderRefusal`] propagates as the
+/// outermost error) and delegate to [`tree_authored_identity_with`].
+pub fn tree_authored_identity(apg_root: &Path) -> anyhow::Result<String> {
+    let previous = crate::artifacts::PreviousScan::capture_result(apg_root)?;
+    tree_authored_identity_with(apg_root, previous)
+}
+
+/// Compares `previous`'s structural fingerprint to this binary's
+/// `create_schema`. The previous database's schema is read over the handle-free
+/// live session request (`crate::session::request` query operations), never by
+/// opening lbug directly; the layout root is derived from `previous` as the
+/// grandparent of `<apg_root>/.trans/db.lbug`. A session/read failure or a
+/// fingerprint mismatch is the invalidation; a session read's distinguished
+/// [`crate::session::LockOrderRefusal`] is carried as
+/// [`SeedFallback::LockOrder`] rather than flattened. No temp file is created
+/// on this path.
 ///
 /// This is the shared schema-shape question: the splice seed asks it for
 /// eligibility, and scan freshness and crash recovery ask the same one
 /// comparison rather than probing the previous database a second time.
 pub(crate) fn validate_compatible(previous: &Path) -> Result<(), SeedFallback> {
-    let config = system_config(true).map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
-    let db =
-        Database::new(previous, config).map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
-    let conn = Connection::new(&db).map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
-    let actual = extract_schema(&conn).map_err(|e| SeedFallback::Unreadable(e.to_string()))?;
+    let apg_root = previous.parent().and_then(Path::parent).ok_or_else(|| {
+        SeedFallback::Unreadable(format!(
+            "cannot derive the apg layout root from {}: expected <apg_root>/.trans/db.lbug",
+            previous.display()
+        ))
+    })?;
+    validate_compatible_with(|cypher| {
+        let request = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": cypher }),
+            caller: serde_json::Value::Null,
+            durable: false,
+        };
+        let responses = crate::session::request(apg_root, &request)?;
+        let mut columns = Vec::new();
+        let mut rows = Vec::new();
+        for response in responses {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response
+                        .error
+                        .unwrap_or_else(|| "session query failed".to_string())
+                );
+            }
+            if !response.columns.is_empty() {
+                columns = response.columns;
+            }
+            for row in response.rows {
+                let serde_json::Value::Object(object) = row else {
+                    anyhow::bail!("session query response row is not an object");
+                };
+                rows.push(object);
+            }
+        }
+        Ok((columns, rows))
+    })
+}
+
+/// The query-transport-independent schema-shape core: performs the
+/// `show_tables` / `table_info` / `show_connection` introspection through
+/// `run` — returning the `(columns, row-maps)` shape the session's
+/// `query_rows` seam produces — and compares the result against this binary's
+/// [`expected_schema`]. A query failure or a fingerprint mismatch is the
+/// invalidation.
+pub(crate) fn validate_compatible_with(
+    run: impl Fn(&str) -> anyhow::Result<(Vec<String>, Vec<serde_json::Map<String, serde_json::Value>>)>,
+) -> Result<(), SeedFallback> {
+    let run = |cypher: &str| {
+        run(cypher).map_err(|e| {
+            match e
+                .chain()
+                .find_map(|source| source.downcast_ref::<crate::session::LockOrderRefusal>())
+            {
+                Some(refusal) => SeedFallback::LockOrder(refusal.clone()),
+                None => SeedFallback::Unreadable(e.to_string()),
+            }
+        })
+    };
+    type Row = serde_json::Map<String, serde_json::Value>;
+    let cell = |row: &Row, key: &str| -> String {
+        row.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let require = |columns: &[String], want: &str| -> Result<(), SeedFallback> {
+        column_index(columns, want)
+            .map(|_| ())
+            .map_err(|e| SeedFallback::Unreadable(e.to_string()))
+    };
+
+    let (header, rows) = run("CALL show_tables() RETURN name, type")?;
+    require(&header, "name")?;
+    require(&header, "type")?;
+    let mut actual = BTreeMap::new();
+    for row in rows {
+        let name = cell(&row, "name");
+        let kind = cell(&row, "type");
+        let (info_columns, info_rows) = run(&format!(
+            "CALL table_info('{}') RETURN *",
+            cypher_escape(&name)
+        ))?;
+        require(&info_columns, "name")?;
+        require(&info_columns, "type")?;
+        let has_pk = info_columns.iter().any(|n| n == "primary key");
+        let columns: Vec<ColumnShape> = info_rows
+            .iter()
+            .map(|row| ColumnShape {
+                name: cell(row, "name"),
+                type_name: cell(row, "type"),
+                primary_key: has_pk && cell(row, "primary key") == "True",
+            })
+            .collect();
+        let connections = if kind == "REL" {
+            let (connection_columns, connection_rows) = run(&format!(
+                "CALL show_connection('{}') RETURN *",
+                cypher_escape(&name)
+            ))?;
+            require(&connection_columns, "source table name")?;
+            require(&connection_columns, "destination table name")?;
+            connection_rows
+                .iter()
+                .map(|row| {
+                    (
+                        cell(row, "source table name"),
+                        cell(row, "destination table name"),
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        actual.insert(
+            name,
+            TableShape {
+                kind,
+                columns,
+                connections,
+            },
+        );
+    }
     let expected = expected_schema()
         .map_err(|e| SeedFallback::Unreadable(format!("cannot derive the expected schema: {e}")))?;
     if actual != expected {
@@ -1150,6 +1392,12 @@ pub enum SeedFallback {
     UnrepresentedAuthored { assembled: String, seed: String },
     /// The whole-file copy succeeded but the copied DB could not be opened.
     SeededCopyUnreadable(String),
+    /// A session-backed read returned the distinguished
+    /// [`crate::session::LockOrderRefusal`] — this process holds `specs.lock`
+    /// and no live session could be discovered. Carries the cloned refusal so
+    /// the splice dispatch can propagate it instead of treating it as an
+    /// unreadable database.
+    LockOrder(crate::session::LockOrderRefusal),
 }
 
 impl SeedFallback {
@@ -1172,6 +1420,7 @@ impl SeedFallback {
             SeedFallback::SeededCopyUnreadable(e) => {
                 format!("seeded db.lbug copy could not be opened: {e}")
             }
+            SeedFallback::LockOrder(refusal) => refusal.to_string(),
         }
     }
 }

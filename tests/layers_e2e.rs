@@ -2919,4 +2919,66 @@ mod e2e {
 
         testutil::remove(&repo);
     }
+
+    // --- Transient feedback mirror pre-seed freshness (phase-13 task-2) ---
+
+    /// A pre-seeded transient feedback mirror — the first `Feedback` +
+    /// `Reviews` record set written to a fresh project's requirements tier
+    /// mirror — must leave the branch graph fresh: the database-side
+    /// `seed_authored_identity` equals the tree's `tree_authored_identity`, and
+    /// an immediately following `plan_verify_at` must not refuse the stale
+    /// `authored digest`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
+    fn transient_feedback_mirror_preseed_keeps_the_branch_graph_fresh() {
+        let (wt_apg, repo, _wt) = gated_fixture("feedback-mirror-preseed");
+        let db_path = wt_apg.join(apg::specs::TRANS).join("db.lbug");
+
+        let mirror = apg::specs::transient_feedback_path(&wt_apg, "foo", Layer::Requirements);
+        let feedback = vec![
+            Record::Feedback {
+                fqn: "foo/feedback-1".to_string(),
+                body: "review".to_string(),
+                status: "open".to_string(),
+                disposition: String::new(),
+            },
+            Record::Reviews {
+                from: "foo/feedback-1".to_string(),
+                to: "go.fixture.mod.Store".to_string(),
+            },
+        ];
+        artifacts::write_jsonl_and_reingest(&wt_apg, &mirror, "foo", &feedback).unwrap();
+
+        {
+            let db = artifacts::ArtifactDb::open_read_only(&wt_apg).unwrap();
+            assert!(
+                db.has_node("foo/feedback-1"),
+                "the transient write must project the Feedback row"
+            );
+            let out = db
+                .q("MATCH (:Feedback {fqn: 'foo/feedback-1'})-[:Reviews]->(s:Struct {fqn: 'go.fixture.mod.Store'}) RETURN count(*)")
+                .unwrap();
+            assert_eq!(
+                out.lines().last().map(str::trim),
+                Some("1"),
+                "the transient write must project the Reviews edge: {out}"
+            );
+        }
+
+        assert_eq!(
+            apg::splice::seed::seed_authored_identity(&db_path).unwrap(),
+            apg::splice::seed::tree_authored_identity(&wt_apg).unwrap(),
+            "a pre-seeded feedback mirror must fold identically from the DB rows and the tree"
+        );
+
+        if let Err(err) = apg::plan_cmd::plan_verify_at(&wt_apg, "foo") {
+            let msg = format!("{err:#}");
+            assert!(
+                !msg.contains("differing: authored digest"),
+                "plan_verify_at must not refuse the authored digest after the mirror preseed: {msg}"
+            );
+        }
+
+        testutil::remove(&repo);
+    }
 }

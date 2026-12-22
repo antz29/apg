@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "cli-session-durability",
-  "body": "The durable-write path: one critical section writes the changed node files under the layers directory, makes exactly one commit, re-anchors the scan metadata, and projects into the database.",
+  "body": "The durable step of an applied write: the changed node files are serialised, one git commit is made after the write returns, a durable request blocks until that step completes, and an idle close drains every write through it.",
   "properties": {},
   "out": [
     {
@@ -22,12 +22,17 @@
     },
     {
       "kind": "realises",
-      "target": "domain.service.cli-session-routing",
+      "target": "domain.service.session-durability",
       "properties": {}
     },
     {
-      "kind": "realises",
-      "target": "domain.service.session-durability",
+      "kind": "implemented-by",
+      "target": "rust.apg.layers.write.write_set",
+      "properties": {}
+    },
+    {
+      "kind": "implemented-by",
+      "target": "rust.apg.git.commit.commit_files",
       "properties": {}
     }
   ],

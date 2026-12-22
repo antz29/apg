@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgReviewAddInput = { project: string; target: string; body: string }
+type ApgReviewAddInput = { project: string; target: string; body: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_review_add",
@@ -24,6 +24,11 @@ export default Plugin.define({
               description: "FQN of the node being reviewed — a layer node (`requirements.requirement.x`), a plan/phase/task FQN, or a code FQN (required).",
             },
             body: { type: "string", description: "The review comment / issue (required)." },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg review add`: the write returns only after its durable step completes (a durable session barrier). Default false.",
+            },
           },
           required: ["project", "target", "body"],
           additionalProperties: false,
@@ -44,6 +49,7 @@ export default Plugin.define({
           if (!target || !body) return { content: "Error: target and body are required" }
           const cli = ["review", "add", target, "--body", body]
           if (input.project) cli.push("--project", input.project)
+          if (input.durable) cli.push("--durable")
           return { content: await runInProject(merged, cli) }
         },
       })

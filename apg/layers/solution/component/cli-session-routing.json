@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "cli-session-routing",
-  "body": "The per-invocation routing surface: the durable node and edge commands and the query command open a session each, a write upgrades under the lock, and a read observes the committed database.",
+  "body": "The client routing surface: the durable node and edge commands and the query command send every database operation to the worktree's live session, except project start's pre-session seeding, so reads see applied writes and operations serialise.",
   "properties": {},
   "out": [
     {

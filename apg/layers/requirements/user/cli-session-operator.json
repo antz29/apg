@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "user",
   "name": "cli-session-operator",
-  "body": "The operator of the durable-spec authoring flow in a project worktree, who issues node and edge mutations, each written, committed, and projected before the call returns.",
+  "body": "The operator of the durable-spec authoring flow in a project worktree, who issues node and edge mutations and database reads through the worktree's live session, with each write immediately queryable and durable on request.",
   "properties": {},
   "out": [
     {
@@ -108,6 +108,176 @@
     {
       "kind": "requires",
       "target": "requirements.requirement.stale-guidance-presumes-a-succeeding-scan",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-lazy-start",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-idle-close",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-startup-lock",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-idle-timeout-resets-on-any-call",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-idle-close-drains-durably",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-process-subcommand",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-socket-discovery-hashes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-socket-path",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-concurrent-first-call-elects-one-spawner",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-stale-socket-sweep",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-socket-discovery",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-wire-protocol",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-concurrent-clients",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-write-then-durable",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-durable-request-blocks",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-crash-loses-unforced-writes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-scan-swaps-handle-at-publish",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-durable-step-is-serialisation-and-commit",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-force-scan-closes-session",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-scan-uses-the-session",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-non-force-scan-exclusive",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-rebuild-takes-session-lock",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-lock-order",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-session-lock-wait-starts-fresh-session",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-merge-and-sync-close-session",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-specs-lock-keeps-its-role",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-project-start-no-session",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-warning-visibility",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-single-writer-receive-order",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-required-for-durable-mutations",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-read-your-writes",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-caller-controlled-durability",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-lifecycle-exclusivity",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.project-delete-closes-the-worktree-session",
       "properties": {}
     }
   ],

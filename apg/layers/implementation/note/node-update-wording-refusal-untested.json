@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "node-update-wording-refusal-untested",
+  "body": "The tier-1-3 wording refusal of `node update --body` through the session path is not exercised end-to-end; only `node add` has an e2e wording-refusal test (`tests/spec_lint_e2e.rs::node_add_refuses_wording_violation_before_writing`), so a `node update --body` refusal case belongs alongside it when the testing phase permits.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.node_cmd.node_update_change",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

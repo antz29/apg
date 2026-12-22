@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "splice-delta-wire-into-graph-panics-on-malformed-node",
+  "body": "`SpliceDeltaWire::into_graph` expects each node value to be a serialized `graph::Node` and panics (expect) on a malformed node; `SessionServer::dispatch` validates every delta node with `splice_delta_node_valid` (which mirrors the wire schema) before calling `into_graph`, so a malformed delta node answers one protocol `error` response instead of panicking the session process. The guard mirrors the wire schema — see `implementation.note.splice-delta-node-valid-mirrors-wire-schema`. Upgrade to a fallible `into_graph` signature if another caller ever reaches `into_graph` without the `splice_delta_node_valid` guard.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.protocol.SpliceDeltaWire.into_graph",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

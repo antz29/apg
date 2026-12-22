@@ -173,8 +173,9 @@ You cannot:
   name: `apg spec lint --tier` has no global scope, so no run produces a global-scope result for a
   lint stamp to assert, and `review:global` is the constraints reviewer's alone.
 - author anything: the global layer's nodes belong to the constraints-writer, and every
-  other tier to its own writer — you name a fix in `Feedback`, never write it. Every invocation
-  opens the worktree database read-only; no session lifecycle exists to start, save or end.
+  other tier to its own writer — you name a fix in `Feedback`, never write it. Each invocation
+  attaches to the worktree's live session (lazily started, idle-closed); no session lifecycle
+  exists to start, save or end.
 ## Process
 ### Coordinator-mediated cycle
 Neither side closes this cycle alone:

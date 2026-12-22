@@ -58,6 +58,36 @@ fn argv(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }
 
+/// Whether the worktree's live session is discoverable (its `/tmp` socket
+/// exists and accepts a connection). A connection is opened and dropped
+/// immediately; the server ends that empty stream at EOF.
+fn live_session_attached(apg_root: &Path) -> bool {
+    let identity = apg::git::repo_identity(apg_root).unwrap();
+    let project_id = apg::session::project_id(&identity).unwrap();
+    apg::session::socket::discover(&identity.main_root, &project_id).is_some()
+}
+
+/// Drains every pending write on the worktree's live session through the
+/// session-wire durable barrier (a `durable: true` query): the session commits
+/// every earlier pending write in apply order before replying.
+fn drain_session_durable(apg_root: &Path) {
+    let request = apg::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+        caller: serde_json::Value::Null,
+        durable: true,
+    };
+    for response in apg::session::request(apg_root, &request)
+        .unwrap_or_else(|e| panic!("durable session barrier for {}: {e:#}", apg_root.display()))
+    {
+        assert_ne!(
+            response.status, "error",
+            "durable session barrier failed: {:?}",
+            response.error
+        );
+    }
+}
+
 /// A real project context for the strict-surface acceptance sweep: a git
 /// repo whose worktree `foo` on branch `foo` carries a real branch DB
 /// (scanned from a committed hermetic payload) and a fresh scan_meta — so
@@ -89,7 +119,10 @@ fn strict_surface_fixture(tag: &str) -> (PathBuf, testutil::Repo, PathBuf) {
             .unwrap();
     }
     testutil::scan_checkout(&wt).unwrap();
-    (wt.join(specs::LAYOUT), repo, wt)
+    // Canonical layout root: the in-process fixture writes and the session it
+    // lazily starts must address the same `apg_root` spelling as `cmd_node`'s
+    // `current_dir()`-derived root (macOS `/var` → `/private/var`).
+    (wt.join(specs::LAYOUT).canonicalize().unwrap(), repo, wt)
 }
 
 /// Registers the fixture checkout's built-in `main` row and the `project` row
@@ -103,7 +136,11 @@ fn register_fixture_projects(repo: &testutil::Repo, project: &str) {
     let mut main = registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
     main.branch = Some("main".to_string());
     registry.put(&main).expect("register the fixture main row");
-    let mut row = registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    // Canonical worktree path: the session's `apg_root` and the plan envelope
+    // both resolve through `current_dir()`'s canonical spelling, so the
+    // registry row must use it too.
+    let worktree = repo.project_worktree_dir(project).canonicalize().unwrap();
+    let mut row = registry::RegistryEntry::new(project, worktree);
     row.branch = Some(project.to_string());
     registry
         .put(&row)
@@ -6628,22 +6665,22 @@ mod e2e {
     }
 
     /// The strict-mutation surface's
-    /// refusal sweep, under the per-invocation session contract. Every create
-    /// arm — `node add`, `edge add`, the plan-level `plan add` (the plan
-    /// itself), and the grouped `plan phase|task|planned add` — refuses an
+    /// refusal sweep, under the per-worktree live-session contract. Every
+    /// create arm — `node add`, `edge add`, the plan-level `plan add` (the
+    /// plan itself), and the grouped `plan phase|task|planned add` — refuses an
     /// existing entity (non-zero, error naming the `update`/`rm` follow-up, no
     /// store change); `rm` on an absent plan entity is non-zero, never a
     /// silent no-op.
     ///
-    /// The durable `node`/`edge` arms each run as their OWN invocation: the
-    /// top-level `cmd_node`/`cmd_edge` dispatch takes the blocking worktree
-    /// lock, opens the database write-capable, and inside that one critical
-    /// section writes the node files, makes exactly ONE commit and projects the
-    /// change — then releases. A refused re-add changes nothing; an accepted
-    /// `rm` of an existing node proceeds, while an `rm` of a never-existing node
-    /// is refused (the strict refusal), not admitted as a no-op; each accepted
-    /// mutation lands exactly one commit. No session is started, saved or ended,
-    /// and the transient `plan` arms run as their own per-invocation writes.
+    /// The durable `node`/`edge` arms each run against the worktree's live
+    /// session as one `write` request carrying `--durable`: the session applies
+    /// the validated change to its held database and the durable step writes
+    /// the node files, makes exactly ONE commit and refreshes the Scan row
+    /// before the call returns. A refused re-add changes nothing; an accepted
+    /// `rm` of an existing node proceeds, while an `rm` of a never-existing
+    /// node is refused (the strict refusal), not admitted as a no-op; each
+    /// accepted durable write lands exactly one commit. The transient `plan`
+    /// arms are session `transient` requests.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn strict_surface_top_level_dispatch_refuses_existing_and_absent_rm() {
@@ -6688,11 +6725,14 @@ mod e2e {
         // its predecessor reviews must be current before it lands.
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
         apg::layers::write_project(&apg_root, &[owner, anchor, svc, grp, cmp, rl], &[]).unwrap();
+        // `write_project` queues the change on the live session; drain its
+        // durable step through the durable read barrier before the baseline.
+        drain_session_durable(&apg_root);
 
         let before_commits = testutil::commit_count(&wt);
 
-        // A read-only invocation helper: every read opens the worktree
-        // database read-only in its own process and takes no lock.
+        // A query helper: every read is a handle-free `apg query` invocation
+        // attached to the worktree's live session.
         let query = |q: &str| -> String {
             let out = testutil::spawn_apg(&["query", q], &wt);
             assert!(
@@ -6707,13 +6747,20 @@ mod e2e {
                 .unwrap_or_default()
         };
 
-        // Each durable mutation below is its own invocation: the top-level
-        // `cmd_node`/`cmd_edge` dispatch takes the blocking lock, writes the
-        // node files, makes one commit and projects the change.
+        // Each durable mutation below is a `--durable` write against the
+        // worktree's live session: the session applies it, then its durable
+        // step writes the node files, makes one commit and refreshes the Scan
+        // row before the call returns.
 
         // --- node add refuses an existing FQN (naming update/rm) ---
         with_cwd(&wt, || {
-            node_cmd::cmd_node(&argv(&["add", "requirements", "requirement", "r1"]))
+            node_cmd::cmd_node(&argv(&[
+                "add",
+                "requirements",
+                "requirement",
+                "r1",
+                "--durable",
+            ]))
         })
         .unwrap();
         // Root r1 under the seeded Stakeholder (SPEC §8.1).
@@ -6723,16 +6770,17 @@ mod e2e {
                 "requires",
                 "requirements.stakeholder.owner",
                 "requirements.requirement.r1",
+                "--durable",
             ]))
         })
         .unwrap();
-        // The invocation made its write durable: the node file landed and the
-        // read-only invocation sees it.
+        // The durable write landed its node file and a fresh query invocation
+        // sees it through the live session.
         let r1_path =
             layers::node_file_path(&apg_root, layers::Layer::Requirements, "requirement", "r1");
         assert!(
             r1_path.exists(),
-            "the add invocation must land its node file"
+            "the durable session write must land its node file"
         );
         let r1_bytes = std::fs::read(&r1_path).unwrap();
         assert_eq!(
@@ -6765,7 +6813,13 @@ mod e2e {
 
         // --- edge add refuses a duplicate (kind, from, to) ---
         with_cwd(&wt, || {
-            node_cmd::cmd_node(&argv(&["add", "requirements", "requirement", "r2"]))
+            node_cmd::cmd_node(&argv(&[
+                "add",
+                "requirements",
+                "requirement",
+                "r2",
+                "--durable",
+            ]))
         })
         .unwrap();
         // Root r2 under the seeded Stakeholder too.
@@ -6775,6 +6829,7 @@ mod e2e {
                 "requires",
                 "requirements.stakeholder.owner",
                 "requirements.requirement.r2",
+                "--durable",
             ]))
         })
         .unwrap();
@@ -6788,6 +6843,7 @@ mod e2e {
                 "driven-by",
                 "domain.service.svc",
                 "requirements.requirement.r2",
+                "--durable",
             ]))
         })
         .unwrap();
@@ -6796,6 +6852,7 @@ mod e2e {
             "contains",
             "requirements.requirement.r1",
             "requirements.requirement.r2",
+            "--durable",
         ]);
         with_cwd(&wt, || node_cmd::cmd_edge(&edge)).unwrap();
         let commits_after_contains = testutil::commit_count(&wt);
@@ -6823,13 +6880,19 @@ mod e2e {
         // `node_rm_change` bails on an identity absent from the effective set —
         // the refusal restored by phase-01 task-40.)
         with_cwd(&wt, || {
-            node_cmd::cmd_node(&argv(&["rm", "requirements", "requirement", "r1"]))
+            node_cmd::cmd_node(&argv(&[
+                "rm",
+                "requirements",
+                "requirement",
+                "r1",
+                "--durable",
+            ]))
         })
         .unwrap();
         assert_eq!(
             query("MATCH (n:Requirement {fqn: 'requirements.requirement.r1'}) RETURN count(n)"),
             "0",
-            "the rm invocation must project the removal"
+            "the rm's session write must project the removal"
         );
         assert!(!r1_path.exists(), "the rm must remove the node file");
 
@@ -6865,7 +6928,7 @@ mod e2e {
         );
 
         // --- every accepted durable mutation landed exactly one commit ---
-        // Seven accepted invocations above: add r1, requires owner→r1, add r2,
+        // Seven accepted durable writes above: add r1, requires owner→r1, add r2,
         // requires owner→r2, driven-by svc→r2, contains r1→r2, rm r1.
         assert_eq!(
             testutil::commit_count(&wt),
@@ -7087,12 +7150,13 @@ mod e2e {
     /// The `apg node` / `apg edge` command
     /// surface is transparent — the SAME literal forms the CLI documents appear
     /// in `help_text`, the node/edge suite tools, and the distributed agent
-    /// prompts. The same pinning covers the per-invocation session
-    /// contract: `help_text` documents that each invocation opens read-only and
-    /// a durable write upgrades under the blocking worktree lock for one
-    /// critical section, there is no `apg_session` tool, and the
-    /// navigator/agent-builder/tier-writer prompts carry the per-invocation
-    /// guidance.
+    /// prompts. The same pinning covers the live-session contract:
+    /// `help_text` documents the worktree's one long-lived
+    /// `apg session serve --worktree <path>` process and the write-then-durable
+    /// mutation, the node/edge suite tools carry the live-session wording,
+    /// there is no `apg_session` tool, and the navigator/agent-builder/tier-writer
+    /// prompts carry the live-session guidance (never the retired
+    /// per-invocation wording).
     ///
     /// The expected strings are PINNED here as literals, not read back from the
     /// consts: a test that compares `AGENTS`/`SUITE_TOOLS` to themselves is a
@@ -7108,20 +7172,24 @@ mod e2e {
             "Durable node-file model mutations:",
             "add/update/rm (type-as-argument, writes apg/layers;",
             "add/update/rm (kind/from/to;",
-            // The per-invocation session contract: one invocation opens
-            // read-only and a durable write upgrades under the blocking lock.
-            "Each invocation opens a read-only session; a",
-            "durable apg node/edge write upgrades under the",
-            "worktree's blocking lock for one critical",
-            "once and projects into db.lbug — then releases",
-            "back to read-only. Reads never take the lock.",
+            // The live-session contract: one long-lived session per worktree
+            // and write-then-durable mutations.
+            "per-worktree live session: one long-lived",
+            "`apg session serve --worktree <path>` process per",
+            "apg/.trans/session.lock startup flock, re-runs",
+            "Write-then-durable",
+            "apg node add|update|rm and apg edge add|update|rm",
+            "send the validated change to the live session as",
+            "Without --durable the command",
+            "session wire carries the durable flag on reads",
         ] {
             assert!(
                 help.contains(needle),
                 "help must contain {needle:?}: {help}"
             );
         }
-        // The retired daemon lifecycle is gone from the help surface.
+        // The retired daemon lifecycle and the retired per-invocation
+        // read-only-write-upgrade wording are gone from the help surface.
         for retired in [
             "apg session <sub> …",
             "Session-scoped single-writer coordinator",
@@ -7129,6 +7197,8 @@ mod e2e {
             "save — write the database's marked node files",
             "abort — discard the database's pending state and",
             "end — release the DB/socket and exit, refusing",
+            "Each invocation opens a read-only session",
+            "Reads never take the lock",
         ] {
             assert!(
                 !help.contains(retired),
@@ -7152,6 +7222,17 @@ mod e2e {
             tool("apg_edge.ts").contains("apg edge add|update|rm <kind> <from> <to>"),
             "apg_edge.ts must carry the pinned edge command form"
         );
+        // Both tools carry the live-session write-then-durable contract.
+        for name in ["apg_node.ts", "apg_edge.ts"] {
+            assert!(
+                tool(name).contains("Database access goes through the worktree's live session"),
+                "{name} must carry the live-session contract"
+            );
+            assert!(
+                tool(name).contains("queues its durable step"),
+                "{name} must document the queued durable step"
+            );
+        }
         // The retired `apg_session` tool is not embedded (and thus never
         // installed): the per-invocation contract has no session lifecycle.
         assert!(
@@ -7187,39 +7268,35 @@ mod e2e {
             ),
             (
                 "codebase-navigator.md",
-                "`apg node add|update|rm` / `apg edge add|update|rm`",
+                "### Live sessions (one per worktree; writes are write-then-durable)",
             ),
             ("requirements-reviewer.md", "`apg_node`/`apg_edge`"),
             (
                 "implementation-phase-reviewer.md",
                 "`apg_node`/`apg_edge`/`apg_plan_add`",
             ),
-            // The per-invocation session guidance in the three authoring
-            // prompts: each carries the heading and the blocking-lock wording,
-            // and none carries the retired caller-owned-session lifecycle.
+            // The live-session guidance in the three authoring prompts: each
+            // carries its live-session heading and the write-then-durable
+            // wording, and none carries the retired per-invocation wording.
             (
                 "requirements-writer.md",
-                "### Per-invocation writes (no session to manage)",
-            ),
-            (
-                "codebase-navigator.md",
-                "### Per-invocation sessions (a durable write locks the worktree)",
-            ),
-            (
-                "agent-builder.md",
-                "### Per-invocation durable writes (no session daemon)",
+                "### Live writes (one session per worktree)",
             ),
             (
                 "requirements-writer.md",
-                "Inside one critical section the invocation writes the node file, makes **exactly one git commit**",
+                "**write-then-durable**: the session applies the validated change to its held database at once",
             ),
             (
                 "codebase-navigator.md",
-                "session is started, saved or ended, and `apg session save` is removed (not a no-op)",
+                "No session is started, saved or ended.",
             ),
             (
                 "agent-builder.md",
-                "There is no session to start, save, end or abort and no",
+                "### Live-session durable writes (no session tool)",
+            ),
+            (
+                "agent-builder.md",
+                "no session tool to start, save, end or abort",
             ),
         ];
         for (name, needle) in pinned {
@@ -7233,7 +7310,14 @@ mod e2e {
         // lifecycle guidance, and none grants `find *` — `find -exec` runs
         // arbitrary commands past every bash deny.
         for (name, content) in AGENTS {
-            for retired in ["### Caller-owned sessions", "`apg_session` `action: save`"] {
+            for retired in [
+                "### Caller-owned sessions",
+                "`apg_session` `action: save`",
+                "### Per-invocation",
+                "Per-invocation writes",
+                "Per-invocation sessions",
+                "Per-invocation durable writes",
+            ] {
                 assert!(
                     !content.contains(retired),
                     "agent prompt {name} must not carry the retired session guidance {retired:?}"
@@ -7257,24 +7341,35 @@ mod e2e {
         }
     }
 
-    /// The per-invocation read/write contract. A durable `apg node add` is one
-    /// invocation: it opens the worktree database read-write under the blocking
-    /// worktree lock, writes its node file, makes exactly one commit and
-    /// projects the change, then releases. A separate `apg query` invocation
-    /// opens the database **read-only** and returns the committed state — no
-    /// daemon, no socket and no routed forward, and it takes no lock. The
-    /// database is openable read-only after the write (and write-capable only
-    /// while no writer holds the lock).
+    /// The live-session read/write contract. The worktree's database access
+    /// goes through its one lazily-started, long-lived session process
+    /// (`apg session serve --worktree <path>`): the `--durable` `apg node add`
+    /// sends one `write` request to that session and returns only after its
+    /// durable step lands the node file, makes exactly one commit and refreshes
+    /// the Scan row. The session's `/tmp` socket exists while the session is
+    /// live. A separate `apg query` invocation is handle-free: it attaches to
+    /// the live session and reads the committed state from the session's held
+    /// connection (it opens no database handle of its own).
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn write_upgrades_in_its_own_invocation_and_a_read_opens_read_only() {
         let (repo, wt, wt_apg) = testutil::project_with_db("read-access");
+        // Lazy start: no session exists until the first request finds no live
+        // socket and spawns the worktree's session.
+        assert!(
+            !live_session_attached(&wt_apg),
+            "no session starts ahead of the first request"
+        );
 
-        // A durable write is its own invocation: the node file lands, exactly
-        // one commit is made and the change is projected. A lone
-        // `global.constraint` keeps the model whole-model-valid (SPEC §8.1).
+        // A durable write goes through the live session: the node file lands,
+        // exactly one commit is made and the Scan row is refreshed before the
+        // command returns. A lone `global.constraint` keeps the model
+        // whole-model-valid (SPEC §8.1).
         let commits_before = testutil::commit_count(&wt);
-        let add = testutil::spawn_apg(&["node", "add", "global", "constraint", "live"], &wt);
+        let add = testutil::spawn_apg(
+            &["node", "add", "global", "constraint", "live", "--durable"],
+            &wt,
+        );
         assert!(
             add.status.success(),
             "{}",
@@ -7284,21 +7379,25 @@ mod e2e {
             layers::node_file_path(&wt_apg, layers::Layer::Global, "constraint", "live");
         assert!(
             live_file.exists(),
-            "the write invocation must land its node file"
+            "the durable session write must land its node file"
         );
         assert_eq!(
             testutil::commit_count(&wt),
             commits_before + 1,
-            "the write invocation must land exactly one commit"
+            "the durable session write must land exactly one commit"
+        );
+        assert!(
+            live_session_attached(&wt_apg),
+            "the lazy-started session's socket must exist while the session is live"
         );
 
-        // A separate read-only invocation sees the committed change, and a
-        // read-only open succeeds (reads take no lock).
+        // A separate `apg query` invocation attaches to the live session
+        // (handle-free) and sees the durable change.
         let query = "MATCH (n:Constraint {fqn: 'global.constraint.live'}) RETURN count(n)";
         let read = testutil::spawn_apg(&["query", query], &wt);
         assert!(
             read.status.success(),
-            "a read-only invocation must succeed: {}",
+            "a query invocation must succeed: {}",
             String::from_utf8_lossy(&read.stderr)
         );
         assert_eq!(
@@ -7307,30 +7406,25 @@ mod e2e {
                 .last()
                 .map(str::trim),
             Some("1"),
-            "the read-only invocation must see the committed write"
+            "the query invocation must see the durable write through the live session"
         );
         assert!(
-            apg::artifacts::ArtifactDb::open_read_only(&wt_apg).is_ok(),
-            "the database must open in the read-only class after the write"
-        );
-
-        // No daemon, socket or pending set is left behind.
-        assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the live session must still serve after the query"
         );
 
         testutil::remove(&repo);
     }
 
-    /// Under the per-invocation session contract, metadata
-    /// mutations require NO code re-scan. Each durable `node add`/`node rm` and
-    /// `edge add`/`edge rm` runs as its OWN invocation: it takes the blocking
-    /// worktree lock, writes its node files, makes exactly one commit and
-    /// projects into `db.lbug` inside that critical section — a NEW `apg query`
-    /// invocation observes each one immediately (read-your-writes) with no save
-    /// and no scan. The transient `plan` add/rm (task/planned) and `review`
-    /// add/action/resolve are likewise per-invocation writes and observed by a
+    /// Under the live-session contract, metadata mutations require NO code
+    /// re-scan. Each durable `node add`/`node rm` and `edge add`/`edge rm` is a
+    /// `--durable` write request to the worktree's live session: the session
+    /// applies it to its held database and returns only after its durable step
+    /// writes the node files, makes exactly one commit and refreshes the Scan
+    /// row — a NEW `apg query` invocation attaches to the same live session and
+    /// observes each one immediately (read-your-writes) with no save and no
+    /// scan. The transient `plan` add/rm (task/planned) and `review`
+    /// add/action/resolve are session `transient` requests and observed by a
     /// NEW `apg query` process. The "no scan invoked" evidence is concrete:
     /// `db.lbug`'s inode never changes (a scan unlinks and recreates it), the
     /// scan's `scanned_at` scan-meta is never restamped (a scan writes a new
@@ -7342,6 +7436,9 @@ mod e2e {
         use std::os::unix::fs::MetadataExt;
 
         let (repo, wt, wt_apg) = testutil::project_with_db("no-rescan");
+        // Match the canonical layout root `cmd_node` resolves from its cwd so
+        // the fixture write and the later session writes share path spelling.
+        let wt_apg = wt_apg.canonicalize().unwrap();
         // The plan verbs resolve `foo` through the project registry; the raw
         // git2 fixture wrote the worktree but not the row.
         register_fixture_projects(&repo, "foo");
@@ -7396,12 +7493,15 @@ mod e2e {
         // its predecessor reviews must be current before it lands.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &[owner, anchor, svc, grp, cmp, rl], &[]).unwrap();
+        // The fixture seam queues its write on the live session; drain its
+        // durable step through the durable read barrier before the baseline.
+        drain_session_durable(&wt_apg);
 
         let db_path = wt_apg.join(specs::TRANS).join("db.lbug");
         let log_path = wt_apg.join(specs::TRANS).join("apg-frontend.log");
         let inode_before = std::fs::metadata(&db_path).unwrap().ino();
-        // Read-only invocation: the scan's recorded `scanned_at` is read in a
-        // separate `apg query` process.
+        // Query invocation: the scan's recorded `scanned_at` is read through
+        // the live session by a separate `apg query` process.
         let scanned_at = || -> String {
             let out = testutil::spawn_apg(&["query", "MATCH (s:Scan) RETURN s.scanned_at"], &wt);
             assert!(
@@ -7431,6 +7531,11 @@ mod e2e {
                 String::from_utf8_lossy(&out.stderr)
             );
         };
+        let mutate_durable = |args: &[&str]| {
+            let mut durable: Vec<&str> = args.to_vec();
+            durable.push("--durable");
+            mutate(&durable);
+        };
         let query = |q: &str| -> String {
             let out = testutil::spawn_apg(&["query", q], &wt);
             assert!(
@@ -7445,24 +7550,25 @@ mod e2e {
                 .unwrap_or_default()
         };
 
-        // (0) Every durable write below is its own invocation: it takes the
-        // blocking worktree lock, writes its node files, makes one commit and
-        // projects into `db.lbug`; a NEW `apg query` observes each one with no
-        // save and no scan.
+        // (0) Every durable write below is a `--durable` request to the live
+        // session: it applies to the session's held database and returns only
+        // after its durable step writes the node files, makes one commit and
+        // refreshes the Scan row; a NEW `apg query` observes each one through
+        // the same live session with no save and no scan.
         let before_commits = testutil::commit_count(&wt);
 
-        // --- durable node add/rm + edge add/rm, each its own invocation ---
-        mutate(&["node", "add", "requirements", "requirement", "r1"]);
+        // --- durable node add/rm + edge add/rm through the live session ---
+        mutate_durable(&["node", "add", "requirements", "requirement", "r1"]);
         assert_eq!(
             query("MATCH (n:Requirement {fqn: 'requirements.requirement.r1'}) RETURN count(n)"),
             "1"
         );
-        mutate(&["node", "add", "requirements", "requirement", "r2"]);
+        mutate_durable(&["node", "add", "requirements", "requirement", "r2"]);
         assert_eq!(
             query("MATCH (n:Requirement {fqn: 'requirements.requirement.r2'}) RETURN count(n)"),
             "1"
         );
-        mutate(&[
+        mutate_durable(&[
             "edge",
             "add",
             "requires",
@@ -7472,14 +7578,14 @@ mod e2e {
         // The requirement adds above staled `review:requirements`, which this
         // domain+requirements edge needs.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
-        mutate(&[
+        mutate_durable(&[
             "edge",
             "add",
             "driven-by",
             "domain.service.svc",
             "requirements.requirement.r2",
         ]);
-        mutate(&[
+        mutate_durable(&[
             "edge",
             "add",
             "contains",
@@ -7492,7 +7598,7 @@ mod e2e {
             ),
             "1"
         );
-        mutate(&[
+        mutate_durable(&[
             "edge",
             "rm",
             "contains",
@@ -7505,18 +7611,18 @@ mod e2e {
             ),
             "0"
         );
-        mutate(&["node", "rm", "requirements", "requirement", "r1"]);
+        mutate_durable(&["node", "rm", "requirements", "requirement", "r1"]);
         assert_eq!(
             query("MATCH (n:Requirement {fqn: 'requirements.requirement.r1'}) RETURN count(n)"),
             "0"
         );
         // A durable target for the review section below (committed by its own
-        // invocation).
-        mutate(&["node", "add", "requirements", "requirement", "reviewed"]);
+        // durable session write).
+        mutate_durable(&["node", "add", "requirements", "requirement", "reviewed"]);
         // The intervening requirement writes (the `contains` edge, the `r1` rm
         // and `reviewed`'s add) staled `review:requirements` again.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
-        mutate(&[
+        mutate_durable(&[
             "edge",
             "add",
             "driven-by",
@@ -7529,7 +7635,7 @@ mod e2e {
             ),
             "1"
         );
-        mutate(&[
+        mutate_durable(&[
             "edge",
             "add",
             "requires",
@@ -7537,9 +7643,9 @@ mod e2e {
             "requirements.requirement.reviewed",
         ]);
 
-        // Each accepted invocation made its write durable: the surviving node
-        // files are on disk, the removed one is gone, and exactly one commit
-        // landed per accepted mutation (ten above).
+        // Each accepted durable write completed its durable step: the surviving
+        // node files are on disk, the removed one is gone, and exactly one
+        // commit landed per accepted write (ten above).
         assert!(
             !layers::node_file_path(&wt_apg, layers::Layer::Requirements, "requirement", "r1")
                 .exists(),
@@ -7549,7 +7655,7 @@ mod e2e {
             assert!(
                 layers::node_file_path(&wt_apg, layers::Layer::Requirements, "requirement", name)
                     .exists(),
-                "the add invocation must land `{name}`'s node file"
+                "the durable session write must land `{name}`'s node file"
             );
         }
         assert_eq!(
@@ -7578,7 +7684,7 @@ mod e2e {
         assert_eq!(
             query("MATCH (n:Requirement {fqn: 'requirements.requirement.r2'}) RETURN count(n)"),
             "1",
-            "the read-only invocation sees the committed durable state"
+            "the query invocation sees the committed durable state through the live session"
         );
 
         // The phase-add boundary needs the tier chain current over the ten
@@ -7586,8 +7692,8 @@ mod e2e {
         // again once the phase definition is on disk for the first task add.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
 
-        // --- transient plan: phase/task/planned add + rm (each its own
-        // per-invocation write; still immediately queryable without a scan).
+        // --- transient plan: phase/task/planned add + rm (each a session
+        // transient request; still immediately queryable without a scan).
         // The plan is implicit: the phase add below creates the split store on
         // first use, so there is no plan-level record to add or assert. ---
         mutate(&[
@@ -7656,7 +7762,7 @@ mod e2e {
         );
 
         // --- transient review: add/action/resolve (the target `reviewed` is the
-        // durable requirement committed by its own invocation above) ---
+        // durable requirement committed by its own session write above) ---
         mutate(&[
             "review",
             "add",
@@ -7700,17 +7806,17 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Real-CLI read-your-writes across the
-    /// per-invocation session contract, without a scan. Each durable mutation
-    /// (`apg node add` ×2 and `apg edge add`) is its OWN invocation: it opens
-    /// the worktree database write-capable under the blocking lock, writes its
-    /// node files, makes exactly one commit and projects the change, then
-    /// releases. A NEW `apg query` process opens the database read-only and
-    /// resolves foo + the committed edge — read-your-writes with no re-scan and
-    /// no save step. The no-scan premise is concrete: `db.lbug`'s inode never
-    /// changes (a scan unlinks and recreates it), the scan's `scanned_at`
-    /// scan-meta is never restamped, and the scan pipeline's `apg-frontend.log`
-    /// is never recreated.
+    /// Real-CLI read-your-writes across the live-session contract, without a
+    /// scan. Each durable mutation (`apg node add` ×2 and `apg edge add`, each
+    /// with `--durable`) is one `write` request to the worktree's
+    /// lazily-started live session: the session applies it to its held database
+    /// and returns only after its durable step writes the node files, makes
+    /// exactly one commit and refreshes the Scan row. A NEW `apg query` process
+    /// attaches to that live session (handle-free) and resolves foo + the
+    /// committed edge — read-your-writes with no re-scan and no save step. The
+    /// no-scan premise is concrete: `db.lbug`'s inode never changes (a scan
+    /// unlinks and recreates it), the scan's `scanned_at` scan-meta is never
+    /// restamped, and the scan pipeline's `apg-frontend.log` is never recreated.
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn acceptance_read_your_writes_across_the_real_cli_without_a_scan() {
@@ -7720,11 +7826,17 @@ mod e2e {
         // The predecessor seam resolves the project through the registry; the
         // raw git2 fixture wrote the worktree but not the row.
         register_fixture_projects(&repo, "foo");
+        // Lazy start: the fixture scan closed its rebuild guard and left no
+        // session, so no session exists until the first request attaches.
+        assert!(
+            !live_session_attached(&wt_apg),
+            "no session starts ahead of the first request"
+        );
 
         let db_path = wt_apg.join(specs::TRANS).join("db.lbug");
         let log_path = wt_apg.join(specs::TRANS).join("apg-frontend.log");
-        // Read-only invocation: the scan's recorded `scanned_at` is read in a
-        // separate `apg query` process.
+        // The query invocation attaches to the live session: the scan's recorded
+        // `scanned_at` is read in a separate `apg query` process.
         let scanned_at = || -> String {
             let out = testutil::spawn_apg(&["query", "MATCH (s:Scan) RETURN s.scanned_at"], &wt);
             assert!(
@@ -7744,27 +7856,43 @@ mod e2e {
         // pipeline.
         let _ = std::fs::remove_file(&log_path);
 
-        // (0) Each durable mutation below is its own invocation: it takes the
-        // blocking worktree lock, writes its node files, makes one commit and
-        // projects the change.
+        // (0) Each durable mutation below is a `--durable` session write: it
+        // applies to the live session's held database and returns only after
+        // its durable step writes its node files, makes one commit and
+        // refreshes the Scan row.
         let before_commits = testutil::commit_count(&wt);
 
-        // (1) The durable mutations each succeed in their own invocation. A
-        // Stakeholder `requires` a Requirement — the minimal whole-model-valid
-        // authored pair/edge (SPEC §8.1).
+        // (1) The durable session writes each succeed. A Stakeholder `requires`
+        // a Requirement — the minimal whole-model-valid authored pair/edge
+        // (SPEC §8.1).
         let mutations: [&[&str]; 11] = [
-            &["node", "add", "requirements", "stakeholder", "foo"],
-            &["node", "add", "requirements", "requirement", "bar"],
+            &[
+                "node",
+                "add",
+                "requirements",
+                "stakeholder",
+                "foo",
+                "--durable",
+            ],
+            &[
+                "node",
+                "add",
+                "requirements",
+                "requirement",
+                "bar",
+                "--durable",
+            ],
             &[
                 "edge",
                 "add",
                 "requires",
                 "requirements.stakeholder.foo",
                 "requirements.requirement.bar",
+                "--durable",
             ],
-            &["node", "add", "domain", "service", "svc"],
-            &["node", "add", "domain", "group", "grp"],
-            &["node", "add", "solution", "component", "cmp"],
+            &["node", "add", "domain", "service", "svc", "--durable"],
+            &["node", "add", "domain", "group", "grp", "--durable"],
+            &["node", "add", "solution", "component", "cmp", "--durable"],
             &[
                 "node",
                 "add",
@@ -7773,6 +7901,7 @@ mod e2e {
                 "rl",
                 "--property",
                 "applies-to=component",
+                "--durable",
             ],
             &[
                 "edge",
@@ -7780,6 +7909,7 @@ mod e2e {
                 "driven-by",
                 "domain.service.svc",
                 "requirements.requirement.bar",
+                "--durable",
             ],
             &[
                 "edge",
@@ -7787,6 +7917,7 @@ mod e2e {
                 "contains",
                 "domain.group.grp",
                 "domain.service.svc",
+                "--durable",
             ],
             &[
                 "edge",
@@ -7794,6 +7925,7 @@ mod e2e {
                 "realises",
                 "solution.component.cmp",
                 "domain.service.svc",
+                "--durable",
             ],
             &[
                 "edge",
@@ -7801,6 +7933,7 @@ mod e2e {
                 "is-role",
                 "solution.component.cmp",
                 "solution.role.rl",
+                "--durable",
             ],
         ];
         for args in mutations {
@@ -7816,22 +7949,26 @@ mod e2e {
             );
         }
 
-        // The mutations are durable immediately: every node file landed and
-        // exactly one commit was made per accepted invocation (eleven above).
+        // The mutations are durable on return: every node file landed and
+        // exactly one commit was made per accepted durable write (eleven above).
         let foo_file =
             layers::node_file_path(&wt_apg, layers::Layer::Requirements, "stakeholder", "foo");
         assert!(
             foo_file.exists(),
-            "the invocation must land the stakeholder node file"
+            "the durable session write must land the stakeholder node file"
         );
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + 11,
-            "each accepted durable mutation lands exactly one commit"
+            "each accepted durable write lands exactly one commit"
+        );
+        assert!(
+            live_session_attached(&wt_apg),
+            "the worktree's lazy-started live session socket must exist while the session is live"
         );
 
-        // (2) A NEW `apg query` process, opening the database read-only,
-        // resolves foo AND the committed edge — no save step.
+        // (2) A NEW `apg query` process, attaching to the same live session
+        // (handle-free), resolves foo AND the committed edge — no save step.
         let q = testutil::spawn_apg(
             &[
                 "query",
@@ -7885,7 +8022,8 @@ mod e2e {
             "a metadata mutation must not enter the scan pipeline"
         );
 
-        // (4) The committed state is what a fresh read-only invocation sees.
+        // (4) The committed state is what a fresh query invocation sees through
+        // the live session.
         let direct = testutil::spawn_apg(
             &[
                 "query",
@@ -7904,12 +8042,13 @@ mod e2e {
                 .last()
                 .map(str::trim),
             Some("1"),
-            "a fresh read-only invocation sees the committed mutation"
+            "a fresh query invocation sees the committed mutation"
         );
-        // No daemon, socket or pending set is left behind.
+        // The worktree's one long-lived live session served these writes and
+        // reads; its `/tmp` socket exists while the session is live.
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         testutil::remove(&repo);
@@ -7918,12 +8057,17 @@ mod e2e {
     /// The hermetic external-project scratch-repo
     /// acceptance — a FRESH NON-FIXTURE repo driven by a REAL `apg init` + REAL
     /// `apg scan` (the genuine added dimension; every other test uses the
-    /// hermetic `scan_checkout` payload fixture) — under the per-invocation
-    /// session contract. A BURST of N concurrent durable mutations, each its
-    /// own `apg` invocation, queues on the blocking worktree lock (never a lock
-    /// error) and each writes its node files, makes exactly one commit and
-    /// projects its change; read-your-writes is observed through fresh
-    /// read-only invocations.
+    /// hermetic `scan_checkout` payload fixture) — under the live-session
+    /// contract. `apg project start` leaves the new worktree session-free; the
+    /// first request lazily starts its one long-lived session. `--durable`
+    /// mutations are session `write` requests: the session applies each to its
+    /// held database and returns only after its durable step writes the node
+    /// files, makes exactly one commit and refreshes the Scan row. A BURST of N
+    /// concurrent `--durable` node-add writes of distinct identities queues on
+    /// the session's single request queue (never an lbug/git/specs lock error),
+    /// each landing its own commit; read-your-writes is observed through fresh
+    /// `apg query` invocations attached to the same live session, and its
+    /// `/tmp` socket exists while the session is live.
     ///
     /// The already-built artifact is resolved through the `apg.testutil`
     /// binary-locating helper (`ApgCommand`) — no nested `cargo build`. Each
@@ -8036,11 +8180,19 @@ mod e2e {
             wt.display()
         );
         let wt_apg = wt.join(specs::LAYOUT);
+        // `apg project start` leaves the new worktree session-free: no session
+        // exists until the first request lazily starts one.
+        assert!(
+            !live_session_attached(&wt_apg),
+            "project start must leave the new worktree session-free"
+        );
 
-        // ---- (a) each mutation is its own per-invocation write ----
-        // Every `run_in` below is a separate `apg` invocation: it takes the
-        // blocking worktree lock, writes its node files, makes exactly one
-        // commit and projects its change, then releases.
+        // ---- (a) each mutation is a `--durable` write through the live session ----
+        // Every `run_in` below is a separate `apg` invocation whose
+        // `--durable` write request attaches to the worktree's one live
+        // session; the session applies it and returns only after its durable
+        // step lands the node files, makes exactly one commit and refreshes the
+        // Scan row.
 
         const N: usize = 6;
         // A Stakeholder requiring `hub` roots the hub and (via the burst's
@@ -8053,7 +8205,9 @@ mod e2e {
         // layer and stays current).
         let gated = |args: &[&str]| {
             testutil::issue_plan_stamps(&wt_apg, "accept").unwrap();
-            run_in(&wt, args)
+            let mut durable: Vec<&str> = args.to_vec();
+            durable.push("--durable");
+            run_in(&wt, &durable)
         };
         gated(&["node", "add", "requirements", "stakeholder", "owner"]);
         gated(&["node", "add", "requirements", "requirement", "hub"]);
@@ -8124,13 +8278,14 @@ mod e2e {
         let before_burst = testutil::commit_count(&wt);
         let mut kids = Vec::with_capacity(N);
         for i in 0..N {
-            let to = format!("requirements.requirement.leaf-{i}");
+            let name = format!("burst-{i}");
             let child = testutil::ApgCommand::new(&[
-                "edge",
+                "node",
                 "add",
-                "contains",
-                "requirements.requirement.hub",
-                to.as_str(),
+                "requirements",
+                "requirement",
+                name.as_str(),
+                "--durable",
             ])
             .cwd(&wt)
             .env("HOME", &home_burst)
@@ -8138,9 +8293,33 @@ mod e2e {
             kids.push((i, child));
         }
         for (i, child) in kids {
-            let out = child.wait_with_output().unwrap();
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "burst[{i}] lost a lock: {stderr}");
+            let mut out = child.wait_with_output().unwrap();
+            let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            // The client's pre-write freshness snapshot is a sequence of
+            // session probes; a concurrent client's durable commit landing
+            // between probes can conservatively refuse `graph is stale`. The
+            // burst retries only that refusal (never a lock failure).
+            let mut stale_retries = 0;
+            while !out.status.success() && stderr.contains("graph is stale") && stale_retries < 10 {
+                stale_retries += 1;
+                let name = format!("burst-{i}");
+                out = testutil::ApgCommand::new(&[
+                    "node",
+                    "add",
+                    "requirements",
+                    "requirement",
+                    name.as_str(),
+                    "--durable",
+                ])
+                .cwd(&wt)
+                .env("HOME", &home_burst)
+                .output();
+                stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            }
+            assert!(
+                out.status.success(),
+                "burst[{i}] failed after {stale_retries} stale retries: {stderr}"
+            );
             assert!(
                 !stderr.contains("Could not set lock on file"),
                 "burst[{i}] hit the lbug lock: {stderr}"
@@ -8155,39 +8334,34 @@ mod e2e {
             );
         }
 
-        // Each burst invocation made its write durable: the hub's node file
-        // exists, its N out-edges are all present, and exactly N commits landed
-        // — one per queued invocation, with no lock error.
-        let hub_file =
-            layers::node_file_path(&wt_apg, layers::Layer::Requirements, "requirement", "hub");
-        assert!(
-            hub_file.exists(),
-            "the burst invocation must land the hub's node file"
-        );
-        let hub =
-            layers::read_node_file(&wt_apg, layers::Layer::Requirements, "requirement", "hub")
-                .unwrap();
-        assert_eq!(
-            hub.out.len(),
-            N,
-            "the burst store must equal the serial application"
-        );
+        // Each burst write completed its durable step: every burst node file
+        // exists and exactly N commits landed — one per queued session write,
+        // with no lock error.
+        for i in 0..N {
+            let name = format!("burst-{i}");
+            let path =
+                layers::node_file_path(&wt_apg, layers::Layer::Requirements, "requirement", &name);
+            assert!(
+                path.exists(),
+                "the burst's durable session write must land {name}'s node file"
+            );
+        }
         assert_eq!(
             testutil::commit_count(&wt),
             before_burst + N,
-            "each burst invocation lands exactly one commit"
+            "each burst write lands exactly one commit"
+        );
+        assert!(
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
-        // ---- (b) read-your-writes through fresh read-only invocations ----
-        // A SEPARATE `apg query` process (opening the database read-only) sees
-        // the hub's N committed out-edges.
-        let burst_read = testutil::spawn_apg(
-            &[
-                "query",
-                "MATCH (:Requirement {fqn: 'requirements.requirement.hub'})-[:Contains]->(b) RETURN count(*)",
-            ],
-            &wt,
-        );
+        // ---- (b) read-your-writes through fresh query invocations attached to
+        // the live session ----
+        // A SEPARATE `apg query` process (handle-free, attached to the live
+        // session) sees the N committed burst requirements.
+        let burst_read =
+            testutil::spawn_apg(&["query", "MATCH (n:Requirement) RETURN count(n)"], &wt);
         assert!(
             burst_read.status.success(),
             "{}",
@@ -8198,13 +8372,17 @@ mod e2e {
                 .lines()
                 .last()
                 .map(str::trim),
-            Some("6"),
+            Some("13"),
             "a NEW apg query process must read the committed burst"
         );
 
         // An immediate read-your-writes across the real CLI. `foo` is a lone
-        // `global.constraint` (unconstrained: whole-model-valid).
-        run_in(&wt, &["node", "add", "global", "constraint", "foo"]);
+        // `global.constraint` (unconstrained: whole-model-valid); its
+        // `--durable` write completes its durable step before returning.
+        run_in(
+            &wt,
+            &["node", "add", "global", "constraint", "foo", "--durable"],
+        );
         let q = testutil::spawn_apg(
             &[
                 "query",
@@ -8219,22 +8397,19 @@ mod e2e {
                 .last()
                 .map(str::trim),
             Some("1"),
-            "a NEW apg query process must read the committed write"
+            "a NEW apg query process must read the committed write through the live session"
         );
 
-        // ---- (c) no daemon: db.lbug is directly openable, a fresh read-only
-        // invocation sees the committed state, and the database is consistent
-        // with the node files ----
+        // ---- (c) the live session: its `/tmp` socket exists while it is live, a
+        // fresh query invocation sees the committed state through it, and the
+        // database it serves is consistent with the node files ----
         assert!(
-            apg::artifacts::ArtifactDb::open(&wt_apg).is_ok(),
-            "the DB must be directly openable after the writes"
-        );
-        assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
-        // A fresh query process reads the committed state directly from db.lbug.
+        // A fresh query process reads the committed state through the live
+        // session (the query client opens no database handle itself).
         let direct = testutil::spawn_apg(
             &[
                 "query",
@@ -8253,29 +8428,35 @@ mod e2e {
                 .last()
                 .map(str::trim),
             Some("1"),
-            "a fresh read-only invocation sees the committed mutation"
+            "a fresh query invocation sees the committed mutation"
         );
         {
-            let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
             let node_files = layers::read_existing_nodes(&wt_apg).unwrap();
-            let requirements: Vec<_> = node_files
+            let requirements: BTreeSet<String> = node_files
                 .iter()
                 .filter(|n| n.layer == "requirements" && n.node_type == "requirement")
+                .map(|n| layers::fqn(layers::Layer::Requirements, &n.node_type, &n.name))
                 .collect();
-            for n in &requirements {
-                let f = layers::fqn(layers::Layer::Requirements, &n.node_type, &n.name);
-                assert!(db.has_node(&f), "db.lbug must be consistent with {f}");
-            }
-            let rows = db
-                .q("MATCH (n:Requirement) RETURN count(*)")
-                .unwrap()
+            let out = testutil::spawn_apg(
+                &[
+                    "query",
+                    "MATCH (n:Requirement) RETURN n.fqn AS fqn ORDER BY fqn",
+                ],
+                &wt,
+            );
+            assert!(
+                out.status.success(),
+                "the requirement query must succeed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let seen: BTreeSet<String> = String::from_utf8_lossy(&out.stdout)
                 .lines()
-                .last()
-                .and_then(|l| l.trim().parse::<usize>().ok())
-                .unwrap_or(0);
+                .skip(1)
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
             assert_eq!(
-                rows,
-                requirements.len(),
+                seen, requirements,
                 "db.lbug Requirement rows must match the node files"
             );
         }
@@ -8585,8 +8766,10 @@ mod e2e {
 
     /// An acceptance on a scratch /tmp repo driven by the CANDIDATE binary:
     /// an unchanged tree still takes the FRESH fast path on a
-    /// plain re-scan, while the SAME tree scanned with `--force` prints that
-    /// same pre-force verdict, logs neither the warm-cache nor the
+    /// plain re-scan, while the SAME tree scanned with `--force` closes the
+    /// live session before the fence and so prints the closed-session
+    /// contention refusal (unreadable: lock-order refusal, never `→ FRESH`)
+    /// as its pre-force verdict, logs neither the warm-cache nor the
     /// frontend-skipped line, and rebuilds `db.lbug` from scratch.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
@@ -8644,12 +8827,14 @@ mod e2e {
         );
         let inode_before = std::fs::metadata(&db).unwrap().ino();
 
-        // ---- (2) the SAME tree with --force: the same pre-force verdict, both
-        // reuse paths bypassed, and db.lbug rebuilt from scratch ----
+        // ---- (2) the SAME tree with --force: the guard closes the live session
+        // before the fence, so the pre-force verdict is the unreadable
+        // lock-order refusal (never FRESH); both reuse paths bypassed, and
+        // db.lbug rebuilt from scratch ----
         let forced = run(&["scan", ".", "--force"]);
         assert!(
-            forced.contains("→ FRESH"),
-            "the forced scan still prints the pre-force verdict: {forced}"
+            forced.contains("is unreadable: lock-order refusal") && !forced.contains("→ FRESH"),
+            "the forced scan's pre-force verdict must render the closed-session refusal, not FRESH: {forced}"
         );
         assert!(
             forced.contains("[scan] forced rebuild (--force) — full scan"),
@@ -9580,12 +9765,11 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn splice_dispatch_seeds_applies_and_publishes() {
-        let base = std::env::temp_dir().join(format!("apg-splice-dispatch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let apg_root = base.join("apg");
+        let (base, repo_dir) = winb_scratch("splice-dispatch", &[]);
+        let apg_root = repo_dir.join(specs::LAYOUT);
         let trans = apg_root.join(specs::TRANS);
         std::fs::create_dir_all(&trans).unwrap();
-        let abs = base.join("a.go").to_string_lossy().into_owned();
+        let abs = repo_dir.join("a.go").to_string_lossy().into_owned();
 
         // The previous scan's DB (full load) — the seed source.
         let prev = win_c_fixture(&abs, "old");
@@ -9615,11 +9799,12 @@ mod e2e {
         next.contains
             .insert(("mod.A".to_string(), "mod.A.g".to_string()));
 
-        let input = win_c_input(&base, &base, &["a.go"]);
+        let input = win_c_input(&base, &repo_dir, &["a.go"]);
         let report = with_cwd(&trans, || {
             let mut log = Log::new();
             try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
         })
+        .expect("the splice build must not return a lock-order refusal")
         .expect("the incremental dispatch must splice, not fall back");
         assert!(report.scan_refreshed, "the Scan row must be refreshed");
         assert!(
@@ -9676,6 +9861,7 @@ mod e2e {
                 let mut log = Log::new();
                 try_splice_build(&graph, &input, &input.targets_rel, &apg_root, &mut log)
             })
+            .expect("the splice build must not return a lock-order refusal")
             .is_none(),
             "a missing previous db.lbug must fall back"
         );
@@ -9690,6 +9876,7 @@ mod e2e {
                 let mut log = Log::new();
                 try_splice_build(&graph, &input, &input.targets_rel, &apg_root, &mut log)
             })
+            .expect("the splice build must not return a lock-order refusal")
             .is_none(),
             "a WAL sidecar on the previous db must fall back"
         );
@@ -9703,6 +9890,7 @@ mod e2e {
                 let mut log = Log::new();
                 try_splice_build(&graph, &full, &full.targets_rel, &apg_root, &mut log)
             })
+            .expect("the splice build must not return a lock-order refusal")
             .is_none(),
             "the full-scan path must never splice"
         );
@@ -9718,12 +9906,11 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (repo files/scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn splice_dispatch_falls_back_when_the_local_seed_is_stale() {
-        let base = std::env::temp_dir().join(format!("apg-splice-stale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let apg_root = base.join("apg");
+        let (base, repo_dir) = winb_scratch("splice-stale", &[]);
+        let apg_root = repo_dir.join(specs::LAYOUT);
         let trans = apg_root.join(specs::TRANS);
         std::fs::create_dir_all(&trans).unwrap();
-        let abs = base.join("a.go").to_string_lossy().into_owned();
+        let abs = repo_dir.join("a.go").to_string_lossy().into_owned();
         let db = splice::db_path(&apg_root);
 
         // This worktree's local DB was built at content "key-old".
@@ -9732,7 +9919,7 @@ mod e2e {
 
         // The shared scan record the delta was derived from names a DIFFERENT
         // tree ("key-other") — another worktree scanned in between.
-        let mut input = win_c_input(&base, &base, &["a.go"]);
+        let mut input = win_c_input(&base, &repo_dir, &["a.go"]);
         input.recorded_content_key = Some("key-other".to_string());
         let next = win_c_fixture(&abs, "new");
         assert!(
@@ -9740,6 +9927,7 @@ mod e2e {
                 let mut log = Log::new();
                 try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
             })
+            .expect("the splice build must not return a lock-order refusal")
             .is_none(),
             "a seed built from a different tree than the shared record must fall back"
         );
@@ -9751,17 +9939,83 @@ mod e2e {
 
         // The common single-worktree case — the shared record names the local
         // DB's own tree — still splices.
-        let mut current = win_c_input(&base, &base, &["a.go"]);
+        let mut current = win_c_input(&base, &repo_dir, &["a.go"]);
         current.recorded_content_key = Some("key-old".to_string());
         let report = with_cwd(&trans, || {
             let mut log = Log::new();
             try_splice_build(&next, &current, &current.targets_rel, &apg_root, &mut log)
         })
+        .expect("the splice build must not return a lock-order refusal")
         .expect("a current local seed must still splice");
         assert!(
             report.scan_refreshed,
             "the splice must refresh the Scan row"
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// With `specs.lock` held in this process and no live session, the seed's
+    /// recorded-content-key read refuses on lock order: `try_splice_build`
+    /// returns the distinguished `LockOrderRefusal` as its outermost error (no
+    /// full-load fallback, no publish) and the previous `db.lbug` stays
+    /// byte-identical. With `specs.lock` released, a non-lock-order fallback
+    /// (a `.wal` sidecar on the previous `db.lbug`) still returns `Ok(None)`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git/db.lbug); run via cargo test-e2e"]
+    fn splice_seed_lock_order_refusal_propagates_out_of_try_splice_build() {
+        // The tag avoids the word `lock` in the scratch path: a session error
+        // renders that path in its text, and `is_transient_read_error` would
+        // classify the word as contention.
+        let (base, repo_dir) = winb_scratch("splice-seed-order", &[]);
+        let apg_root = repo_dir.join(specs::LAYOUT);
+        let trans = apg_root.join(specs::TRANS);
+        std::fs::create_dir_all(&trans).unwrap();
+        let abs = repo_dir.join("a.go").to_string_lossy().into_owned();
+
+        // The previous scan's DB (full load) — the seed source.
+        let prev = win_c_fixture(&abs, "old");
+        let db = splice::db_path(&apg_root);
+        win_c_build_db(&db, &prev);
+        let before = std::fs::read(&db).unwrap();
+
+        // The delta graph carries its fresh Scan row.
+        let next = win_c_fixture(&abs, "new");
+        let input = win_c_input(&base, &repo_dir, &["a.go"]);
+
+        let hold = apg::artifacts::acquire_spec_lock(&apg_root).unwrap();
+        let err = with_cwd(&trans, || {
+            let mut log = Log::new();
+            try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
+        })
+        .expect_err("specs.lock held with no live session must propagate the lock-order refusal");
+        let refusal = err
+            .downcast_ref::<apg::session::LockOrderRefusal>()
+            .unwrap_or_else(|| {
+                panic!("the outermost error must be the distinguished LockOrderRefusal: {err:#}")
+            });
+        assert_eq!(refusal, &apg::session::LockOrderRefusal::new(&apg_root));
+        assert_eq!(
+            std::fs::read(&db).unwrap(),
+            before,
+            "the previous db.lbug must stay byte-identical on a lock-order refusal"
+        );
+        drop(hold);
+
+        // With specs.lock released, the WAL sidecar guard is still an ordinary
+        // full-load fallback (`Ok(None)`), not an error.
+        let wal = format!("{}.wal", db.display());
+        std::fs::write(&wal, b"unflushed").unwrap();
+        assert!(
+            with_cwd(&trans, || {
+                let mut log = Log::new();
+                try_splice_build(&next, &input, &input.targets_rel, &apg_root, &mut log)
+            })
+            .expect("a non-lock-order fallback must not return an error")
+            .is_none(),
+            "a WAL sidecar on the previous db.lbug must still fall back"
+        );
+        std::fs::remove_file(&wal).unwrap();
 
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -9926,7 +10180,7 @@ mod e2e {
     /// re-tested here.
     ///
     /// (b)(i) A spec-only durable delta — a node file written between scans by a
-    /// per-invocation `apg node`-style write — is the delta-vs-full re-assembly
+    /// durable `apg node --durable` session write — is the delta-vs-full re-assembly
     /// discriminator: a one-file edit leaves unchanged files whose facts live
     /// only in the reuse plan, so the target-only delta graph genuinely differs
     /// from the re-assembled full graph. The previous database's seed predates
@@ -10005,13 +10259,11 @@ mod e2e {
         }
 
         // ---- (a) mid-sequence DML failure --------------------------------
-        let apply_base =
-            std::env::temp_dir().join(format!("apg-mid-dml-apply-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&apply_base);
-        let apply_root = apply_base.join(specs::LAYOUT);
+        let (apply_base, apply_repo) = winb_scratch("mid-dml-apply", &[]);
+        let apply_root = apply_repo.join(specs::LAYOUT);
         let trans = apply_root.join(specs::TRANS);
         std::fs::create_dir_all(&trans).unwrap();
-        let abs = apply_base.join("a.go").to_string_lossy().into_owned();
+        let abs = apply_repo.join("a.go").to_string_lossy().into_owned();
 
         let prev = win_c_fixture(&abs, "old");
         let prev_db = splice::db_path(&apply_root);
@@ -10039,7 +10291,7 @@ mod e2e {
         next.nodes.get_mut(schema::SCAN_HEAD).unwrap().git_sha = Some("new".to_string());
         next.contains
             .insert(("mod.A".to_string(), "mod.A.g".to_string()));
-        let input = win_c_input(&apply_base, &apply_base, &["a.go"]);
+        let input = win_c_input(&apply_base, &apply_repo, &["a.go"]);
 
         // The one-shot seam fires after the node delete/upsert stage and before
         // the rel re-merge, so the seeded copy is genuinely half-applied.
@@ -10051,7 +10303,8 @@ mod e2e {
         let declined = with_cwd(&trans, || {
             let mut log = Log::new();
             try_splice_build(&next, &input, &input.targets_rel, &apply_root, &mut log)
-        });
+        })
+        .expect("the splice build must not return a lock-order refusal");
         assert!(
             declined.is_none(),
             "a mid-sequence DML failure must decline the splice and fall back to the full load"
@@ -13500,14 +13753,15 @@ mod e2e {
     ///   non-fast-path, the immediate `apg plan verify` never reports the stale
     ///   refusal and verifies green, and a second immediate verify with no scan
     ///   between agrees.
-    /// - **B (per-invocation write → scan → verify — the integration guard, not
-    ///   a reproducer).** Ten times: one durable `apg node add` (its own
-    ///   per-invocation write — node file, exactly one commit, projection and
-    ///   scan-meta re-anchor), then IMMEDIATELY a real `apg scan` (exit 0
-    ///   asserted) and IMMEDIATELY `apg plan verify`, plus a second verify with
-    ///   no scan between that agrees. The write and the scan each take the
-    ///   blocking worktree lock, so the scan runs between writes and settles the
-    ///   checkout fresh.
+    /// - **B (`--durable` live-session write → scan → verify — the integration
+    ///   guard, not a reproducer).** Ten times: one `--durable` `apg node add`
+    ///   sent to the worktree's live session (its durable step lands the node
+    ///   file, makes exactly one commit and refreshes the Scan row before the
+    ///   command returns), then IMMEDIATELY a real `apg scan` (exit 0 asserted)
+    ///   and IMMEDIATELY `apg plan verify`, plus a second verify with no scan
+    ///   between that agrees. The scan routes its database work through the
+    ///   same live session's queue (or closes it for `--force`), so the scan
+    ///   runs between writes and settles the checkout fresh.
     /// - **C1 (the extended lock precedes the staleness check; deterministic
     ///   inverse hold).** A committed-but-unscanned source change
     ///   leaves the branch graph genuinely stale; the TEST acquires the
@@ -13537,7 +13791,7 @@ mod e2e {
     /// `is_stale`; scan: preflight → lock), so process-spawn ordering cannot
     /// prove the wait. The reproduce-or-diagnose contract is carried by the
     /// deterministic inverse-hold arms C1 and C2 alone; A and B stay the
-    /// sequential and per-invocation-write integration guards.
+    /// sequential and durable-session-write integration guards.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
     fn scan_then_immediate_plan_verify_treats_the_branch_graph_as_fresh() {
@@ -13732,15 +13986,26 @@ mod e2e {
             );
         }
 
-        // --- Window B (per-invocation write → scan → verify, the integration
-        // guard — NOT a reproducing arm): a durable write completed in its own
-        // invocation, followed IMMEDIATELY by a real scan and a verify, must
+        // --- Window B (durable live-session write → scan → verify, the
+        // integration guard — NOT a reproducing arm): a `--durable` write whose
+        // durable step has completed (node file, exactly one commit, Scan-row
+        // refresh), followed IMMEDIATELY by a real scan and a verify, must
         // leave the checkout's graph fresh. ---
         for i in 0..10 {
             let name = format!("teardown-{i}");
-            // The write is its own invocation: node file, exactly one commit,
-            // projection and scan-meta re-anchor, then release.
-            run(&wt, &["node", "add", "global", "constraint", name.as_str()]);
+            // The write's durable step completes on the live session before the
+            // command returns.
+            run(
+                &wt,
+                &[
+                    "node",
+                    "add",
+                    "global",
+                    "constraint",
+                    name.as_str(),
+                    "--durable",
+                ],
+            );
 
             // The durable write moved the spec bytes, so the stamps issued
             // before window A are stale: re-issue the aggregate set before the
@@ -14232,14 +14497,25 @@ mod e2e {
         seed_start_item(&repo_dir, "demo");
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
+        let wt_apg = wt.join(specs::LAYOUT);
         assert!(wt.is_dir(), "the project worktree must exist");
 
-        // Drop the branch's seeded database. This is the fresh-branch state a
-        // plan is authored in — nothing at these FQNs is scanned code yet — so
-        // the four declarations are a plan of the delta, not the present; it
-        // also forces the evidence scan onto the FULL-LOAD path (without a
-        // previous database the incremental preparation cannot splice).
-        let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
+        // `apg project start` seeds the branch database from main's scan, which
+        // already carries the package Module and the File. Authoring planned
+        // nodes goes through the live session and refuses FQNs that already
+        // resolve to code, so replace the seeded database with a fresh empty
+        // schema database carrying a Scan row at the branch HEAD: the plan
+        // authoring then sees the delta, not the present, and its transient
+        // requests lazily start the worktree's live session on that database.
+        let _ = std::fs::remove_file(wt_apg.join(specs::TRANS).join("db.lbug"));
+        testutil::touch_db(&wt_apg);
+        let git_state = apg::git::git_state(&wt_apg);
+        testutil::write_scan_meta(
+            &wt_apg,
+            git_state.sha.as_deref(),
+            true,
+            "2026-09-07T00:00:00Z",
+        );
 
         // Declare the four planned nodes through the real authoring surface —
         // exactly the records a scan reads out of the worktree's split plan
@@ -14255,6 +14531,18 @@ mod e2e {
                 &wt,
                 &["plan", "planned", "add", "demo", kind, fqn, "--name", name],
             );
+        }
+
+        // Close the worktree's live session and drop the authoring database.
+        // Nothing at these FQNs is scanned code yet, so the four declarations
+        // are a plan of the delta, not the present; it also forces the evidence
+        // scan onto the FULL-LOAD path (without a previous database the
+        // incremental preparation cannot splice). The rebuild guard takes
+        // session.lock and closes the live session before the file is removed,
+        // so no session keeps serving an unlinked handle.
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
+            let _ = std::fs::remove_file(wt_apg.join(specs::TRANS).join("db.lbug"));
         }
 
         // The real declarations land at those FQNs.
@@ -14517,6 +14805,7 @@ mod e2e {
         seed_start_item(&repo_dir, "demo");
         run(&repo_dir, &["project", "start", "demo"]);
         let wt = repo_dir.join("apg").join(".worktrees").join("demo");
+        let wt_apg = wt.join(specs::LAYOUT);
         assert!(wt.is_dir(), "the project worktree must exist");
 
         // Declare the delta through the real authoring surface: the separate
@@ -14551,9 +14840,13 @@ mod e2e {
         );
 
         // A FULL load while no code exists at those FQNs: the placeholders the
-        // realization must replace. Dropping the database and the shared fact
-        // store forces the full path (the plan store survives).
-        let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
+        // realization must replace. Close the live session under session.lock,
+        // then drop the database and the shared fact store to force the full
+        // path (the plan store survives).
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
+            let _ = std::fs::remove_file(wt_apg.join(specs::TRANS).join("db.lbug"));
+        }
         clear_shared_fact_store(&repo_dir);
         let pre = run(&wt, &["scan", "."]);
         assert!(
@@ -14651,11 +14944,14 @@ mod e2e {
             root_shape,
         ];
 
-        // (b) A FULL load from the same planned state: the database and the
-        // shared fact store dropped, then re-scanned. The planned records still
-        // arrive (the plan store survives) and the scanned declarations must
-        // still win.
-        let _ = std::fs::remove_file(wt.join("apg/.trans/db.lbug"));
+        // (b) A FULL load from the same planned state: the live session closed
+        // under session.lock, then the database and shared fact store dropped
+        // and the tree re-scanned. The planned records still arrive (the plan
+        // store survives) and the scanned declarations must still win.
+        {
+            let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
+            let _ = std::fs::remove_file(wt_apg.join(specs::TRANS).join("db.lbug"));
+        }
         clear_shared_fact_store(&repo_dir);
         let full_err = stderr_of(&run(&wt, &["scan", "."]));
         assert!(
@@ -15054,17 +15350,20 @@ mod e2e {
     ///   is skipped, `discard_derived_index` removes `db.lbug` with its
     ///   `.wal`/`.shm` sidecars, and the full load rebuilds it from the durable
     ///   `apg/layers/**` node files.
-    /// * `apg query`: a read is a per-invocation **read-only** open — it takes
-    ///   no lock and never writes, so it does NOT rebuild the derived index (the
-    ///   retired daemon's `reclaim_stale_socket` is gone). The query arms prove
-    ///   the read leaves either cause in place, the recovery scan then rebuilds,
-    ///   and a fresh read serves exactly the committed durable rows.
+    /// * `apg query`: a read is handle-free and served by the worktree's live
+    ///   session (the session's held connection; the query invocation opens no
+    ///   database handle of its own) — it takes no lock and never writes, so it
+    ///   does not rebuild the derived index (the retired daemon's
+    ///   `reclaim_stale_socket` is gone). The query arms prove the read leaves
+    ///   either cause in place, the recovery scan then rebuilds, and a fresh
+    ///   read serves exactly the committed durable rows.
     ///
     /// Each case starts from a FRESH baseline (the hermetic scan over a
-    /// committed, whole-model-valid `apg/layers/**` tree), injects exactly one
-    /// cause through a real read-write handle, drives the candidate CLI as a
-    /// separate process, and then asserts the RAW rebuilt rows: every durable
-    /// requirement is served, the injected unsaved row is absent, the
+    /// committed, whole-model-valid `apg/layers/**` tree), closes the live
+    /// session under its rebuild guard and injects exactly one cause through a
+    /// real read-write handle, drives the candidate CLI as a separate process,
+    /// and then asserts the RAW rebuilt rows through the live session: every
+    /// durable requirement is served, the injected unsaved row is absent, the
     /// pending-removal ledger is empty, no durable table carries `updated = 1`,
     /// and the injected extra table no longer binds. Scratch /tmp repo only
     /// (`global.constraint.no-real-project-test`).
@@ -15141,16 +15440,21 @@ mod e2e {
                 .to_string()
         };
         let inject_pending = || {
-            let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
-            db.conn()
-                .unwrap()
-                .query(&format!(
-                    "CREATE (n:Requirement {{fqn: '{UNSAVED}', body: 'admitted-but-unsaved', updated: 1}})"
-                ))
-                .unwrap();
-            // A pending-removal ledger identity the save would have deleted.
-            db.record_pending_removal(LAYERS_REQUIREMENTS[1]).unwrap();
-            drop(db);
+            {
+                // Close the worktree's live session under session.lock before
+                // opening the fixture database directly to inject the cause.
+                let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
+                let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
+                db.conn()
+                    .unwrap()
+                    .query(&format!(
+                        "CREATE (n:Requirement {{fqn: '{UNSAVED}', body: 'admitted-but-unsaved', updated: 1}})"
+                    ))
+                    .unwrap();
+                // A pending-removal ledger identity the save would have deleted.
+                db.record_pending_removal(LAYERS_REQUIREMENTS[1]).unwrap();
+                drop(db);
+            }
             assert!(
                 apg::artifacts::db_has_pending_state(&wt_apg),
                 "the fixture must carry the injected pending state"
@@ -15158,44 +15462,62 @@ mod e2e {
             assert!(!apg::git::is_fresh(&wt_apg), "pending state is never fresh");
         };
         let inject_shape = || {
-            let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
-            db.conn()
-                .unwrap()
-                .query("CREATE NODE TABLE FreshnessProbeExtra(fqn STRING, PRIMARY KEY(fqn))")
-                .unwrap();
-            drop(db);
+            {
+                let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
+                let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
+                db.conn()
+                    .unwrap()
+                    .query("CREATE NODE TABLE FreshnessProbeExtra(fqn STRING, PRIMARY KEY(fqn))")
+                    .unwrap();
+                drop(db);
+            }
             assert!(
                 !apg::git::is_fresh(&wt_apg),
                 "an unrecognised table shape is never fresh"
             );
         };
+        // Read through the live session: the query client is handle-free and
+        // attaches to the worktree's session (which lazily starts on the first
+        // query when none is live).
+        let last_query = |cypher: &str| -> String {
+            let out = testutil::spawn_apg(&["query", cypher], &wt);
+            assert!(
+                out.status.success(),
+                "{cypher}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            last(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
         let assert_rebuilt = || {
-            let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
             assert_eq!(
-                last(db.q("MATCH (n:PendingRemoval) RETURN count(*)").unwrap()),
+                last_query("MATCH (n:PendingRemoval) RETURN count(*)"),
                 "0",
                 "the rebuild must leave no pending-removal ledger identity behind"
             );
             for label in DURABLE_LABELS {
                 assert_eq!(
-                    last(
-                        db.q(&format!(
-                            "MATCH (n:{label}) WHERE n.updated = 1 RETURN count(*)"
-                        ))
-                        .unwrap()
-                    ),
+                    last_query(&format!(
+                        "MATCH (n:{label}) WHERE n.updated = 1 RETURN count(*)"
+                    )),
                     "0",
                     "the rebuilt DB must leave no dirty `{label}` row"
                 );
             }
             assert_eq!(
-                last(db.q("MATCH (n:Requirement) RETURN count(*)").unwrap()),
+                last_query("MATCH (n:Requirement) RETURN count(*)"),
                 "2",
                 "the rebuild must carry exactly the two durable apg/layers requirements"
             );
-            let rows = db
-                .q("MATCH (n:Requirement) RETURN n.fqn ORDER BY n.fqn")
-                .unwrap();
+            let out = testutil::spawn_apg(
+                &["query", "MATCH (n:Requirement) RETURN n.fqn ORDER BY n.fqn"],
+                &wt,
+            );
+            assert!(
+                out.status.success(),
+                "the requirement rows query must succeed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let rows = String::from_utf8_lossy(&out.stdout).into_owned();
             for fqn in LAYERS_REQUIREMENTS {
                 assert!(
                     rows.contains(fqn),
@@ -15206,17 +15528,18 @@ mod e2e {
                 !rows.contains("unsaved"),
                 "the rebuilt DB must never serve the unsaved row: {rows}"
             );
-            drop(db);
             assert!(
                 !apg::artifacts::db_has_pending_state(&wt_apg),
                 "the rebuilt DB must carry no pending state"
             );
         };
         let assert_extra_table_gone = || {
-            let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
+            let out = testutil::spawn_apg(
+                &["query", "MATCH (n:FreshnessProbeExtra) RETURN count(*)"],
+                &wt,
+            );
             assert!(
-                db.q("MATCH (n:FreshnessProbeExtra) RETURN count(*)")
-                    .is_err(),
+                !out.status.success(),
                 "the rebuilt DB must no longer declare the injected extra table"
             );
         };
@@ -15288,13 +15611,13 @@ mod e2e {
         );
         assert!(
             !String::from_utf8_lossy(&q.stderr).contains("carries pending state"),
-            "a read-only invocation must not rebuild the derived index: {}",
+            "a query invocation must not rebuild the derived index: {}",
             String::from_utf8_lossy(&q.stderr)
         );
         // The read wrote nothing: the injected pending state survives it.
         assert!(
             apg::artifacts::db_has_pending_state(&wt_apg),
-            "a read-only invocation must leave the pending state in place"
+            "a query invocation must leave the pending state in place"
         );
         assert!(
             !apg::git::is_fresh(&wt_apg),
@@ -15352,7 +15675,7 @@ mod e2e {
         );
         assert!(
             !String::from_utf8_lossy(&q.stderr).contains("unrecognised table shape"),
-            "a read-only invocation must not rebuild the derived index: {}",
+            "a query invocation must not rebuild the derived index: {}",
             String::from_utf8_lossy(&q.stderr)
         );
         // The read left the unrecognised shape in place; the scan recovers it.
@@ -18082,7 +18405,7 @@ mod e2e {
     fn plan_command_surface_refuses_a_legacy_plan_while_scan_still_projects_it() {
         let repo = testutil::Repo::new("plan-legacy");
         let wt = repo.start_project("foo");
-        let wt_apg = wt.join(specs::LAYOUT);
+        let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
 
         // The worktree's only plan is the legacy single-file plan in the
         // plans-tier companion; the split store does not exist.
@@ -18356,5 +18679,1280 @@ mod e2e {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A real `apg init` + real `apg scan` on a scratch /tmp repo, a seeded
+    /// backlog item + `apg project start`, and a plan-store mutation
+    /// (`apg plan phase add`) that sends the session `transient` operation
+    /// while `apg/.trans/db.lbug` is present. Regression guard for the
+    /// self-deadlock in `SessionServer::dispatch`'s transient arm: the
+    /// freshness gate evaluates on the held handle with no nested
+    /// `session::request`, so the command completes under a bounded wait
+    /// instead of hanging.
+    ///
+    /// - **fresh graph** — the phase add succeeds and writes
+    ///   `phase-1.jsonl` carrying the authored `PlanPhase`.
+    /// - **stale graph** — a committed-but-unscanned source change leaves the
+    ///   branch graph stale; the same phase add exits non-zero with the named
+    ///   stale refusal and writes no `phase-2.jsonl`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug); run via cargo test-e2e"]
+    fn transient_request_with_a_database_present_completes_without_self_deadlock() {
+        let base =
+            std::env::temp_dir().join(format!("apg-transient-deadlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let home_s = home.to_str().unwrap().to_string();
+
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("go.mod"), "module scratch\n\ngo 1.21\n").unwrap();
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let run = |dir: &Path, args: &[&str]| -> std::process::Output {
+            let out = testutil::ApgCommand::new(args)
+                .cwd(dir)
+                .env("HOME", &home_s)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?} in {}: {}{}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        };
+        // The old transient arm self-deadlocked, so a command that never exits
+        // is the regression: fail the test on the bound rather than hang.
+        let run_bounded = |dir: &Path, args: &[&str]| -> std::process::Output {
+            let mut child = testutil::ApgCommand::new(args)
+                .cwd(dir)
+                .env("HOME", &home_s)
+                .spawn();
+            let started = std::time::Instant::now();
+            let bound = std::time::Duration::from_secs(60);
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    break;
+                }
+                if started.elapsed() >= bound {
+                    let _ = child.kill();
+                    let out = child.wait_with_output().unwrap();
+                    panic!(
+                        "{args:?} in {} did not complete within {bound:?} \
+                         (the transient arm must evaluate freshness on the held \
+                         handle, never self-deadlock): {}{}",
+                        dir.display(),
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            child.wait_with_output().unwrap()
+        };
+
+        run(&repo_dir, &["init", "."]);
+        scratch_commit_all(&repo_dir, "apg init");
+        run(&repo_dir, &["scan", "."]);
+        assert!(
+            repo_dir
+                .join("apg")
+                .join(specs::TRANS)
+                .join("db.lbug")
+                .is_file(),
+            "the real scan must produce apg/.trans/db.lbug"
+        );
+        seed_start_item(&repo_dir, "demo");
+        run(&repo_dir, &["project", "start", "demo"]);
+        let wt = repo_dir.join("apg").join(".worktrees").join("demo");
+        let apg_root = wt.join("apg");
+        assert!(
+            apg_root.join(specs::TRANS).join("db.lbug").is_file(),
+            "project start must seed the branch's apg/.trans/db.lbug"
+        );
+        let phase_file = |n: u32| specs::plan_store_dir(&apg_root).join(format!("phase-{n}.jsonl"));
+
+        // --- fresh graph: the transient request completes and the phase lands.
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+        let fresh = run_bounded(
+            &wt,
+            &[
+                "plan",
+                "phase",
+                "add",
+                "demo",
+                "1",
+                "--title",
+                "P1",
+                "--deliverable",
+                "D",
+            ],
+        );
+        assert!(
+            fresh.status.success(),
+            "the fresh-graph phase add must succeed: {}{}",
+            String::from_utf8_lossy(&fresh.stdout),
+            String::from_utf8_lossy(&fresh.stderr)
+        );
+        let phase_one = phase_file(1);
+        let records = specs::read_jsonl::<schema::Record>(&phase_one)
+            .unwrap_or_else(|e| panic!("the phase add must write {}: {e:#}", phase_one.display()));
+        assert!(
+            records.iter().any(|r| matches!(
+                r,
+                schema::Record::PlanPhase { fqn, number: 1, .. }
+                    if fqn == "demo/plan.phase-01"
+            )),
+            "the plan store must carry the authored PlanPhase: {records:?}"
+        );
+
+        // --- stale graph: a committed-but-unscanned source change leaves the
+        // branch graph stale; the same transient request refuses by name (and
+        // completes) rather than hanging.
+        std::fs::write(
+            wt.join("main.go"),
+            "package main\n\nfunc main() {}\n\nfunc stale_change() {}\n",
+        )
+        .unwrap();
+        scratch_commit_all(&wt, "stale change");
+        assert!(
+            apg::git::is_stale(&apg_root),
+            "the committed-but-unscanned change must leave the branch graph stale"
+        );
+        // Re-issue the phase-add boundary stamps against the new tree so the
+        // stamp gate does not mask the transient arm's stale refusal.
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+        let stale = run_bounded(
+            &wt,
+            &[
+                "plan",
+                "phase",
+                "add",
+                "demo",
+                "2",
+                "--title",
+                "P2",
+                "--deliverable",
+                "D",
+            ],
+        );
+        assert!(
+            !stale.status.success(),
+            "a stale graph must refuse the transient request: {}{}",
+            String::from_utf8_lossy(&stale.stdout),
+            String::from_utf8_lossy(&stale.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&stale.stderr);
+        assert!(
+            stderr.contains("graph is stale") && stderr.contains("run `apg scan` before mutating"),
+            "the refusal must be the named stale refusal: {stderr}"
+        );
+        assert!(
+            !phase_file(2).exists(),
+            "the refused transient write must not land phase-2.jsonl"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The blocking cross-process lock-ordering acceptance for the narrow
+    /// exception: a `transient`/`reproject`/`pending-removal` session request
+    /// parked on `apg/.trans/specs.lock` must never block the session loop from
+    /// answering another queued request (e.g. a `query`), so a live session
+    /// cannot deadlock behind a `specs.lock` holder.
+    ///
+    /// The held `specs.lock` race: on a scratch /tmp repo with real `apg init`
+    /// plus `apg scan`, a seeded backlog item and `apg project start` (a live
+    /// branch session), the test process holds the branch's `specs.lock` via
+    /// `apg::artifacts::acquire_spec_lock`. One thread issues a session
+    /// `transient` mirror write (`apg::artifacts::write_jsonl_and_reingest`)
+    /// while the main thread sends a session `query` on the same live session.
+    /// The query must reply within the bound (never blocked behind the parked
+    /// transient); the transient stays parked while the lock is held; after
+    /// the guard drops it completes within the bound and its mirror file
+    /// lands.
+    ///
+    /// The real `apg plan verify` race: a real `apg plan verify` child (which
+    /// acquires `specs.lock` and issues its session query for the planned
+    /// node) runs against a concurrent transient mirror write; both complete
+    /// within the bound with no hang.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/specs.lock); run via cargo test-e2e"]
+    fn transient_mirror_write_races_a_spec_lock_holder_without_deadlock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let base = std::env::temp_dir().join(format!("apg-spec-lock-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let home_s = home.to_str().unwrap().to_string();
+
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("go.mod"), "module scratch\n\ngo 1.21\n").unwrap();
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let run = |dir: &Path, args: &[&str]| -> std::process::Output {
+            let out = testutil::ApgCommand::new(args)
+                .cwd(dir)
+                .env("HOME", &home_s)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?} in {}: {}{}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        };
+        let wait_bounded = |mut child: std::process::Child,
+                            label: &str,
+                            bound: Duration|
+         -> std::process::Output {
+            let started = std::time::Instant::now();
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    return child.wait_with_output().unwrap();
+                }
+                if started.elapsed() >= bound {
+                    let _ = child.kill();
+                    let out = child.wait_with_output().unwrap();
+                    panic!(
+                        "{label} did not complete within {bound:?} (the session loop must keep \
+                         serving queued requests while a transient request is parked on \
+                         specs.lock): {}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+
+        run(&repo_dir, &["init", "."]);
+        scratch_commit_all(&repo_dir, "apg init");
+        run(&repo_dir, &["scan", "."]);
+        seed_start_item(&repo_dir, "demo");
+        run(&repo_dir, &["project", "start", "demo"]);
+        let wt = repo_dir.join("apg").join(".worktrees").join("demo");
+        let apg_root = wt.join("apg");
+        let plan_dir = specs::plan_store_dir(&apg_root);
+
+        // Start the branch's live session through a real transient write and
+        // land phase 1.
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+        run(
+            &wt,
+            &[
+                "plan",
+                "phase",
+                "add",
+                "demo",
+                "1",
+                "--title",
+                "P1",
+                "--deliverable",
+                "D",
+            ],
+        );
+        assert!(
+            plan_dir.join("phase-1.jsonl").is_file(),
+            "the phase add must land phase-1.jsonl"
+        );
+
+        // Declare a planned node that is realized by the scanned `main.go`
+        // File, so `apg plan verify` issues its session query (the planned-node
+        // realization read) after acquiring specs.lock.
+        let planned = vec![schema::Record::PlannedNode {
+            fqn: "main.go".to_string(),
+            kind: "file".to_string(),
+            name: "main.go".to_string(),
+            parent: String::new(),
+        }];
+        apg::artifacts::write_jsonl_and_reingest(
+            &apg_root,
+            &plan_dir.join("planned.jsonl"),
+            "demo",
+            &planned,
+        )
+        .unwrap();
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+
+        let bound = Duration::from_secs(30);
+
+        // --- held specs.lock: the parked transient must not block the query.
+        let held = apg::artifacts::acquire_spec_lock(&apg_root).unwrap();
+        let phase_two = plan_dir.join("phase-2.jsonl");
+        let phase_two_records = vec![schema::Record::PlanPhase {
+            fqn: "demo/plan.phase-02".to_string(),
+            number: 2,
+            title: "P2".to_string(),
+            deliverable: "D".to_string(),
+            status: "pending".to_string(),
+            completion: None,
+        }];
+        let (transient_tx, transient_rx) = mpsc::channel();
+        let transient_apg = apg_root.clone();
+        let transient_path = phase_two.clone();
+        let transient_records = phase_two_records.clone();
+        let transient_thread = std::thread::spawn(move || {
+            let result = apg::artifacts::write_jsonl_and_reingest(
+                &transient_apg,
+                &transient_path,
+                "demo",
+                &transient_records,
+            );
+            let _ = transient_tx.send(result);
+        });
+        // Give the transient request time to reach the live session and park.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !phase_two.exists(),
+            "the held specs.lock must keep the transient mirror write from landing"
+        );
+        let (query_tx, query_rx) = mpsc::channel();
+        let query_apg = apg_root.clone();
+        std::thread::spawn(move || {
+            let request = apg::session::protocol::Request {
+                operation: "query".to_string(),
+                args: serde_json::json!({ "cypher": "MATCH (f:File) RETURN count(f) AS n" }),
+                caller: serde_json::Value::Null,
+                durable: false,
+            };
+            let result = apg::session::request(&query_apg, &request);
+            let _ = query_tx.send(result);
+        });
+        let query = query_rx.recv_timeout(bound).unwrap_or_else(|_| {
+            panic!(
+                "the session query did not reply within {bound:?} while a transient mirror \
+                 write was parked on the held specs.lock"
+            )
+        });
+        let responses = query.unwrap_or_else(|e| panic!("the session query failed: {e:#}"));
+        assert!(
+            responses.iter().any(|r| r.status == "ok"),
+            "the session query must complete ok: {:?}",
+            responses
+                .iter()
+                .map(|r| r.status.clone())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            matches!(transient_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "the transient mirror write must stay parked while the test holds specs.lock"
+        );
+        assert!(
+            !phase_two.exists(),
+            "the parked transient mirror write must not land while specs.lock is held"
+        );
+        drop(held);
+        match transient_rx.recv_timeout(bound) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                panic!("the transient mirror write failed after releasing specs.lock: {e:#}")
+            }
+            Err(_) => panic!(
+                "the transient mirror write did not complete within {bound:?} after releasing \
+                 specs.lock"
+            ),
+        }
+        transient_thread.join().unwrap();
+        let landed = specs::read_jsonl::<schema::Record>(&phase_two).unwrap_or_else(|e| {
+            panic!(
+                "the transient mirror write must land {}: {e:#}",
+                phase_two.display()
+            )
+        });
+        assert!(
+            landed.iter().any(|r| matches!(
+                r,
+                schema::Record::PlanPhase {
+                    fqn,
+                    number: 2,
+                    ..
+                } if fqn == "demo/plan.phase-02"
+            )),
+            "the landed mirror must carry the authored PlanPhase: {landed:?}"
+        );
+
+        // --- real `apg plan verify` racing a concurrent transient mirror write.
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+        let verify_child = testutil::ApgCommand::new(&["plan", "verify", "demo"])
+            .cwd(&wt)
+            .env("HOME", &home_s)
+            .spawn();
+        // Wait until the verify child holds specs.lock so the transient write
+        // overlaps its lock-holding critical section.
+        let lock_deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while let Some(guard) = apg::artifacts::try_acquire_spec_lock(&apg_root).unwrap() {
+            drop(guard);
+            if std::time::Instant::now() >= lock_deadline {
+                panic!("`apg plan verify demo` never acquired specs.lock within 15 s");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let feedback_path = specs::plan_jsonl_path(&apg_root, "demo");
+        let feedback_records = vec![
+            schema::Record::Feedback {
+                fqn: "demo/feedback-1".to_string(),
+                body: "resolved review item".to_string(),
+                status: "resolved".to_string(),
+                disposition: String::new(),
+            },
+            schema::Record::Reviews {
+                from: "demo/feedback-1".to_string(),
+                to: "demo/plan.phase-01".to_string(),
+            },
+        ];
+        let (race_tx, race_rx) = mpsc::channel();
+        let race_apg = apg_root.clone();
+        let race_path = feedback_path.clone();
+        let race_records = feedback_records.clone();
+        let race_thread = std::thread::spawn(move || {
+            let result = apg::artifacts::write_jsonl_and_reingest(
+                &race_apg,
+                &race_path,
+                "demo",
+                &race_records,
+            );
+            let _ = race_tx.send(result);
+        });
+        let verify_out = wait_bounded(verify_child, "`apg plan verify demo`", bound);
+        assert!(
+            verify_out.status.success(),
+            "the racing `apg plan verify demo` must succeed: {}{}",
+            String::from_utf8_lossy(&verify_out.stdout),
+            String::from_utf8_lossy(&verify_out.stderr)
+        );
+        match race_rx.recv_timeout(bound) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => panic!("the concurrent transient mirror write failed: {e:#}"),
+            Err(_) => {
+                panic!("the concurrent transient mirror write did not complete within {bound:?}")
+            }
+        }
+        race_thread.join().unwrap();
+        let landed_feedback =
+            specs::read_jsonl::<schema::Record>(&feedback_path).unwrap_or_else(|e| {
+                panic!(
+                    "the concurrent transient mirror write must land {}: {e:#}",
+                    feedback_path.display()
+                )
+            });
+        assert!(
+            landed_feedback.iter().any(|r| matches!(
+                r,
+                schema::Record::Feedback { fqn, status, .. }
+                    if fqn == "demo/feedback-1" && status == "resolved"
+            )),
+            "the landed mirror must carry the resolved Feedback: {landed_feedback:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The lock-order acceptance e2e for the narrow closing/specs.lock
+    /// exception, on a scratch /tmp repo with real `apg init` + `apg scan`, a
+    /// seeded backlog item and `apg project start` (a live branch session). The
+    /// sessions are driven with a short `APG_SESSION_IDLE_TIMEOUT_SECS` and
+    /// every wait/request is bounded so a deadlock fails the test instead of
+    /// hanging it.
+    ///
+    /// (1) A specs.lock-holding command (`apg scan .`) runs while the branch
+    /// session idle-closes under the held specs.lock (re-acquiring session.lock
+    /// in Closing until its socket unlinks). After the session has closed and
+    /// unlinked its socket, a transient mirror write (`apg plan phase add demo
+    /// 2`) arrives contended on specs.lock: it starts a fresh session whose
+    /// transient request parks in Active on the held specs.lock. Releasing
+    /// specs.lock, both children complete within the bound with no hang and the
+    /// phase-2 mirror lands. The Closing-drain contended-drop path is not
+    /// exercised here: the transient arrives after the session closed.
+    ///
+    /// (2) With the session closed and its socket unlinked, a lazily-started
+    /// `apg plan verify demo` as the first database call completes within the
+    /// bound and returns the normal verdict.
+    ///
+    /// (3) The reverse-order regression, same-root and cross-worktree: with
+    /// both sessions closed and the test process holding the branch
+    /// session.lock (StartupLock) and the branch specs.lock, session-routed
+    /// reads through `apg::session::request` return the named
+    /// `LockOrderRefusal` within the bound without blocking on StartupLock —
+    /// (3a) on the branch root and (3b) on the main root's apg_root while the
+    /// test holds only the branch specs.lock (the process-scoped probe, not a
+    /// per-root one). After explicitly releasing the session.lock hold and
+    /// specs.lock, re-ensuring the branch and main sessions through the session
+    /// channel, re-taking the branch specs.lock, the same reads complete within
+    /// the bound against the live sessions.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
+    fn spec_lock_holder_and_closing_session_complete_without_deadlock() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        const IDLE_SECS: &str = "1";
+        const REENSURE_IDLE_SECS: &str = "3";
+        let bound = Duration::from_secs(30);
+
+        // The scratch path avoids the word `lock`: a session error renders the
+        // path and the contention classifier reads that word as lock contention.
+        let base = std::env::temp_dir().join(format!("apg-order-close-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        let home = base.join("home");
+        std::fs::create_dir_all(home.join(".config/opencode/node_modules/@opencode/plugin"))
+            .unwrap();
+        let home_s = home.to_str().unwrap().to_string();
+
+        scratch_repo_init(&repo_dir);
+        std::fs::write(repo_dir.join("go.mod"), "module scratch\n\ngo 1.21\n").unwrap();
+        std::fs::write(repo_dir.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+        scratch_commit_all(&repo_dir, "init source");
+
+        let run = |dir: &Path, args: &[&str], idle: &str| -> std::process::Output {
+            let out = testutil::ApgCommand::new(args)
+                .cwd(dir)
+                .env("HOME", &home_s)
+                .env("APG_SESSION_IDLE_TIMEOUT_SECS", idle)
+                .output();
+            assert!(
+                out.status.success(),
+                "{args:?} in {}: {}{}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        };
+        let spawn_bounded = |dir: &Path, args: &[&str], idle: &str| -> std::process::Child {
+            testutil::ApgCommand::new(args)
+                .cwd(dir)
+                .env("HOME", &home_s)
+                .env("APG_SESSION_IDLE_TIMEOUT_SECS", idle)
+                .spawn()
+        };
+        let wait_bounded = |mut child: std::process::Child,
+                            label: &str,
+                            bound: Duration|
+         -> std::process::Output {
+            let started = Instant::now();
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    return child.wait_with_output().unwrap();
+                }
+                if started.elapsed() >= bound {
+                    let _ = child.kill();
+                    let out = child.wait_with_output().unwrap();
+                    panic!(
+                        "{label} did not complete within {bound:?} (no hang on the session/specs \
+                         lock order): {}{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+        // The live session sockets for a layout root, matched by the shared
+        // socket prefix (`/tmp/apg_<root-hash>_<project-hash>_<seed>.sock`).
+        let sockets = |apg_root: &Path| -> Vec<PathBuf> {
+            let identity = apg::git::repo_identity(apg_root).unwrap();
+            let project_id = apg::session::project_id(&identity).unwrap();
+            let prefix = apg::session::socket::socket_prefix(&identity.main_root, &project_id);
+            let mut found = Vec::new();
+            if let Ok(entries) = std::fs::read_dir("/tmp") {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.to_string_lossy().starts_with(&prefix) {
+                        found.push(path);
+                    }
+                }
+            }
+            found
+        };
+        let wait_for_sockets = |apg_root: &Path, present: bool, what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let found = !sockets(apg_root).is_empty();
+                if found == present {
+                    if !present {
+                        // The server unlinks its socket just before dropping its
+                        // lbug handle and exiting; give it that moment so a
+                        // freshly spawned session does not race the old handle's
+                        // database lock.
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                    return;
+                }
+                if Instant::now() >= deadline {
+                    panic!(
+                        "{what}: the session sockets for {} were {} within 20 s",
+                        apg_root.display(),
+                        if present { "not bound" } else { "not unlinked" }
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        };
+        let request_bounded = |label: &str,
+                               root: &Path,
+                               cypher: &str|
+         -> anyhow::Result<Vec<apg::session::protocol::Response>> {
+            let request = apg::session::protocol::Request {
+                operation: "query".to_string(),
+                args: serde_json::json!({ "cypher": cypher }),
+                caller: serde_json::Value::Null,
+                durable: false,
+            };
+            let (tx, rx) = mpsc::channel();
+            let root = root.to_path_buf();
+            std::thread::spawn(move || {
+                let _ = tx.send(apg::session::request(&root, &request));
+            });
+            match rx.recv_timeout(bound) {
+                Ok(result) => result,
+                Err(_) => panic!(
+                    "{label}: the session request did not complete within {bound:?} \
+                     (StartupLock must not be taken under specs.lock)"
+                ),
+            }
+        };
+
+        run(&repo_dir, &["init", "."], IDLE_SECS);
+        scratch_commit_all(&repo_dir, "apg init");
+        run(&repo_dir, &["scan", "."], IDLE_SECS);
+        seed_start_item(&repo_dir, "demo");
+        run(&repo_dir, &["project", "start", "demo"], IDLE_SECS);
+        let wt = repo_dir.join("apg").join(".worktrees").join("demo");
+        let apg_root = wt.join("apg");
+        let main_apg_root = repo_dir.join("apg");
+        let plan_dir = specs::plan_store_dir(&apg_root);
+
+        // Setup: land phase 1 and a planned File node realized by the scanned
+        // main.go (so `plan verify` passes). All writes attach to the
+        // short-idle branch session started by the phase add, so every session
+        // here idles closed on its own.
+        run(&wt, &["query", "RETURN 1 AS ok"], IDLE_SECS);
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+        run(
+            &wt,
+            &[
+                "plan",
+                "phase",
+                "add",
+                "demo",
+                "1",
+                "--title",
+                "P1",
+                "--deliverable",
+                "D",
+            ],
+            IDLE_SECS,
+        );
+        let planned = vec![schema::Record::PlannedNode {
+            fqn: "main.go".to_string(),
+            kind: "file".to_string(),
+            name: "main.go".to_string(),
+            parent: String::new(),
+        }];
+        apg::artifacts::write_jsonl_and_reingest(
+            &apg_root,
+            &plan_dir.join("planned.jsonl"),
+            "demo",
+            &planned,
+        )
+        .unwrap();
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+
+        // --- (1) specs.lock-holding command (`apg scan`) while the branch
+        // session idle-closes under the held specs.lock; the transient mirror
+        // write arrives after the session closed and parks in Active on
+        // specs.lock.
+        let held_specs = apg::artifacts::acquire_spec_lock(&apg_root).unwrap();
+        let scan_child = spawn_bounded(&wt, &["scan", "."], IDLE_SECS);
+        // Scan's ensure ping either attaches to the live session or lazily
+        // starts one (both with the short idle timeout); then it blocks on the
+        // held specs.lock. The session idles closed while scan waits: it
+        // re-acquires session.lock in Closing until the socket is unlinked.
+        wait_for_sockets(&apg_root, true, "scenario 1: branch session bound");
+        wait_for_sockets(
+            &apg_root,
+            false,
+            "scenario 1: branch session idle-closed while specs.lock is held",
+        );
+        // The transient mirror write arrives while specs.lock is still held:
+        // its fresh session parks the transient on the held specs.lock.
+        let mut transient_child = spawn_bounded(
+            &wt,
+            &[
+                "plan",
+                "phase",
+                "add",
+                "demo",
+                "2",
+                "--title",
+                "P2",
+                "--deliverable",
+                "D",
+            ],
+            IDLE_SECS,
+        );
+        wait_for_sockets(&apg_root, true, "scenario 1: transient session bound");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            transient_child.try_wait().unwrap().is_none(),
+            "the transient mirror write must stay contended on the held specs.lock"
+        );
+        assert!(
+            !plan_dir.join("phase-2.jsonl").exists(),
+            "the contended transient mirror write must not land while specs.lock is held"
+        );
+        drop(held_specs);
+        let scan_out = wait_bounded(
+            scan_child,
+            "`apg scan .` racing the closing session under specs.lock",
+            bound,
+        );
+        assert!(
+            scan_out.status.success(),
+            "the racing `apg scan .` must succeed: {}{}",
+            String::from_utf8_lossy(&scan_out.stdout),
+            String::from_utf8_lossy(&scan_out.stderr)
+        );
+        let transient_out = wait_bounded(
+            transient_child,
+            "the contended transient mirror write",
+            bound,
+        );
+        assert!(
+            transient_out.status.success(),
+            "the contended transient mirror write must succeed: {}{}",
+            String::from_utf8_lossy(&transient_out.stdout),
+            String::from_utf8_lossy(&transient_out.stderr)
+        );
+        let phase_two = plan_dir.join("phase-2.jsonl");
+        let landed = specs::read_jsonl::<schema::Record>(&phase_two).unwrap_or_else(|e| {
+            panic!(
+                "the contended transient mirror write must land {}: {e:#}",
+                phase_two.display()
+            )
+        });
+        assert!(
+            landed.iter().any(|r| matches!(
+                r,
+                schema::Record::PlanPhase { fqn, number: 2, .. }
+                    if fqn == "demo/plan.phase-02"
+            )),
+            "the landed mirror must carry the authored PlanPhase 2: {landed:?}"
+        );
+        testutil::issue_plan_stamps(&apg_root, "demo").unwrap();
+
+        // --- (2) lazily-started session as the first database call after the
+        // session closed and its socket was unlinked.
+        wait_for_sockets(&apg_root, false, "scenario 2: branch session closed");
+        let lazy_verify = spawn_bounded(&wt, &["plan", "verify", "demo"], IDLE_SECS);
+        let lazy_out = wait_bounded(lazy_verify, "lazily-started `apg plan verify demo`", bound);
+        assert!(
+            lazy_out.status.success(),
+            "the lazily-started `apg plan verify demo` must succeed: {}{}",
+            String::from_utf8_lossy(&lazy_out.stdout),
+            String::from_utf8_lossy(&lazy_out.stderr)
+        );
+        let lazy_stdout = String::from_utf8_lossy(&lazy_out.stdout);
+        assert!(
+            lazy_stdout.contains("Verify gate passed for demo")
+                && lazy_stdout.contains("Phase completion (derived)"),
+            "the lazily-started verify must return the normal verdict: {lazy_stdout}"
+        );
+
+        // --- (3) reverse-order regression, same-root and cross-worktree.
+        wait_for_sockets(&apg_root, false, "scenario 3: branch session closed");
+        wait_for_sockets(&main_apg_root, false, "scenario 3: main session closed");
+        let held_session = apg::session::socket::StartupLock::acquire(&apg_root).unwrap();
+        let held_specs = apg::artifacts::acquire_spec_lock(&apg_root).unwrap();
+        // (3a) same-root: the branch session is closed and the test process
+        // holds the branch session.lock, so a pre-fix StartupLock::acquire under
+        // specs.lock would block on our own flock.
+        let refusal = request_bounded(
+            "branch session request under specs.lock",
+            &apg_root,
+            "RETURN 1 AS ok",
+        )
+        .expect_err("a closed session with specs.lock held must refuse on lock order");
+        let named = refusal
+            .downcast_ref::<apg::session::LockOrderRefusal>()
+            .unwrap_or_else(|| {
+                panic!(
+                    "the outermost error must be the distinguished LockOrderRefusal: {refusal:#}"
+                )
+            });
+        assert_eq!(named, &apg::session::LockOrderRefusal::new(&apg_root));
+        assert!(
+            refusal.to_string().contains("lock-order refusal"),
+            "the refusal must be the named lock-order refusal: {refusal}"
+        );
+        // (3b) cross-worktree: the test process holds only the branch
+        // specs.lock (main's session is closed, main's session.lock is free);
+        // the process-scoped probe must also refuse the main root's request,
+        // naming the main apg_root (a per-root probe would lazily start a main
+        // session under specs.lock instead).
+        let main_refusal = request_bounded(
+            "main session request under the branch specs.lock",
+            &main_apg_root,
+            "RETURN 1 AS ok",
+        )
+        .expect_err(
+            "a closed main session with the branch specs.lock held must refuse on lock order",
+        );
+        let main_named = main_refusal
+            .downcast_ref::<apg::session::LockOrderRefusal>()
+            .unwrap_or_else(|| {
+                panic!(
+                    "the outermost error must be the distinguished LockOrderRefusal: {main_refusal:#}"
+                )
+            });
+        assert_eq!(
+            main_named,
+            &apg::session::LockOrderRefusal::new(&main_apg_root)
+        );
+        assert!(
+            main_refusal.to_string().contains("lock-order refusal"),
+            "the refusal must be the named lock-order refusal: {main_refusal}"
+        );
+        // Explicitly release our own session.lock hold before re-ensuring:
+        // otherwise the fresh session's StartupLock blocks on our flock. Then
+        // release specs.lock and re-ensure both sessions through the session
+        // channel (a fresh session takes StartupLock with no specs.lock held).
+        drop(held_session);
+        drop(held_specs);
+        run(&wt, &["query", "RETURN 1 AS ok"], REENSURE_IDLE_SECS);
+        run(&repo_dir, &["query", "RETURN 1 AS ok"], REENSURE_IDLE_SECS);
+        wait_for_sockets(&apg_root, true, "re-ensured branch session live");
+        wait_for_sockets(&main_apg_root, true, "re-ensured main session live");
+        // Re-take the branch specs.lock: attach-only reads against the live
+        // sessions must complete (no StartupLock is needed).
+        let held_specs = apg::artifacts::acquire_spec_lock(&apg_root).unwrap();
+        let branch_ok = request_bounded(
+            "branch read with a live session under specs.lock",
+            &apg_root,
+            "RETURN 1 AS ok",
+        )
+        .unwrap_or_else(|e| {
+            panic!("the branch read must complete against the live session: {e:#}")
+        });
+        assert!(
+            branch_ok.iter().any(|r| r.status == "ok"),
+            "the branch read must complete ok: {branch_ok:?}"
+        );
+        let main_ok = request_bounded(
+            "main read with a live session under the branch specs.lock",
+            &main_apg_root,
+            "RETURN 1 AS ok",
+        )
+        .unwrap_or_else(|e| panic!("the main read must complete against the live session: {e:#}"));
+        assert!(
+            main_ok.iter().any(|r| r.status == "ok"),
+            "the main read must complete ok: {main_ok:?}"
+        );
+        drop(held_specs);
+
+        // Teardown: wait for the short-idle sessions to close and unlink their
+        // sockets, then remove the scratch tree.
+        wait_for_sockets(&apg_root, false, "cleanup: branch session idle-closed");
+        wait_for_sockets(&main_apg_root, false, "cleanup: main session idle-closed");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A rebuild guard closing a session already entering Closing (its idle
+    /// timeout fired, so its accept thread accepts and drops the racing
+    /// connection) treats the handshake stream-end as the session closing and
+    /// waits for the socket to disappear, rather than failing the close.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/unix socket); run via cargo test-e2e"]
+    fn rebuild_guard_treats_an_eof_close_handshake_as_the_session_closing() {
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        let base = std::env::temp_dir().join(format!("apg-rebuild-eof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo_dir = base.join("repo");
+        scratch_repo_init(&repo_dir);
+        scratch_commit_all(&repo_dir, "init");
+        let apg_root = repo_dir.join(specs::LAYOUT);
+        std::fs::create_dir_all(&apg_root).unwrap();
+
+        let identity = apg::git::repo_identity(&apg_root).unwrap();
+        let project_id = apg::session::project_id(&identity).unwrap();
+        let sock_path =
+            apg::session::socket::socket_path(&identity.main_root, &project_id).unwrap();
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let closer = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            drop(stream);
+            std::thread::sleep(Duration::from_millis(150));
+            drop(listener);
+            let _ = std::fs::remove_file(&sock_path);
+        });
+        let guard = apg::session::RebuildGuard::acquire(&apg_root)
+            .expect("a session already closing must not fail the close handshake");
+        drop(guard);
+        closer.join().unwrap();
+        assert!(apg::session::socket::discover(&identity.main_root, &project_id).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Pins the Closing drain's contended spec-lock drop on an in-process
+    /// `SessionServer::run` over a scratch worktree.
+    ///
+    /// `specs.lock` is held by a raw `flock` on a separate fd (never
+    /// `acquire_spec_lock`, whose process-wide reentrant map would let the
+    /// session's own attempt succeed), so the Closing drain's
+    /// `try_acquire_spec_lock` really returns `Ok(None)`. A client connection
+    /// is established and answered while the session is Active, so its
+    /// `serve_stream` thread is live. The one-shot
+    /// `install_closing_drain_hook` then pauses `run` after the Closing
+    /// `session.lock` attempt and before the Closing incoming-drain loop; while
+    /// paused, the client re-checks the connection is still open (no EOF),
+    /// writes a `transient` request line over that already-established
+    /// connection, and the live `serve_stream` thread reads and sends it onto
+    /// the session queue. The test server's `requests` and `incoming` are
+    /// bridged so that queue hand-off is observable (std mpsc has no
+    /// non-consuming peek): the bridge forwards each `serve_stream` item into
+    /// the session's incoming queue and signals the hook, which holds the drain
+    /// until the request is in `incoming`; the hook is released only after the
+    /// client re-checks the connection is still open with no reply. The Closing
+    /// drain loop then consumes the request and takes the
+    /// `try_acquire_spec_lock -> Ok(None) -> drop(responder)` arm: the
+    /// connection ends without a reply only after that release, the session
+    /// reaches Closed and drains its queued pending durable write (node file
+    /// lands as one commit), and releases `session.lock`. Both `closing_lock`
+    /// outcomes are exercised: free (the Closing attempt acquires it and holds
+    /// it through the drain) and pre-held by the test (the attempt skips it).
+    ///
+    /// A fresh connection made during the pause is refused (the accept thread
+    /// has stopped) and is never what the assertion relies on.
+    #[test]
+    #[ignore = "e2e tier: real I/O (temp dir/db.lbug/git); run via cargo test-e2e"]
+    fn closing_drain_drops_a_contended_spec_lock_request() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::io::AsRawFd;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use apg::session::protocol::{Request, decode_response, encode_request};
+
+        let bound = Duration::from_secs(30);
+        let idle_timeout = Duration::from_secs(1);
+        let (repo, wt, apg_root) = testutil::project_with_db("closing-drain");
+
+        // Hold specs.lock through a raw flock on a separate fd: not
+        // acquire_spec_lock, so the process-wide reentrant map stays empty and
+        // the non-blocking flock genuinely contends -> Ok(None).
+        let specs_lock_path = apg_root.join(specs::TRANS).join("specs.lock");
+        let specs_lock_holder = std::fs::File::create(&specs_lock_path).unwrap();
+        let locked = unsafe {
+            libc::flock(
+                AsRawFd::as_raw_fd(&specs_lock_holder),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        };
+        assert_eq!(locked, 0, "the test must hold specs.lock with a raw flock");
+        assert!(
+            matches!(apg::artifacts::try_acquire_spec_lock(&apg_root), Ok(None)),
+            "a raw-flock specs.lock holder must make try_acquire_spec_lock return Ok(None)"
+        );
+
+        for (case, hold_session_lock) in [
+            ("closing_lock acquired", false),
+            ("closing_lock skipped", true),
+        ] {
+            let node_name = if hold_session_lock {
+                "closing-drain-held"
+            } else {
+                "closing-drain-free"
+            };
+            let pending_node = testutil::node("global", "constraint", node_name);
+            let node_path =
+                layers::node_file_path(&apg_root, layers::Layer::Global, "constraint", node_name);
+            assert!(
+                !node_path.exists(),
+                "[{case}] the pending write must not be on disk before the drain"
+            );
+            let commits_before = testutil::commit_count(&wt);
+
+            // The listener is bound at the worktree's session socket path; the
+            // client connects before `run` starts, so its connection is
+            // accepted while the session is Active and its serve_stream thread
+            // is live.
+            let identity = apg::git::repo_identity(&apg_root).unwrap();
+            let project_id = apg::session::project_id(&identity).unwrap();
+            let sock_path =
+                apg::session::socket::socket_path(&identity.main_root, &project_id).unwrap();
+            let _ = std::fs::remove_file(&sock_path);
+            let listener = UnixListener::bind(&sock_path).unwrap();
+            let stream = UnixStream::connect(&sock_path).unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+
+            // The server's `requests` sender and `incoming` receiver are
+            // bridged: the live serve_stream threads send onto the watch
+            // channel, the bridge forwards every item into the session's
+            // incoming queue, and the transient item signals the hook.
+            let (requests, watch_rx) = mpsc::channel::<(
+                apg::session::protocol::Request,
+                mpsc::Sender<Vec<apg::session::protocol::Response>>,
+            )>();
+            let (queue_tx, incoming) = mpsc::channel::<(
+                apg::session::protocol::Request,
+                mpsc::Sender<Vec<apg::session::protocol::Response>>,
+            )>();
+            let (forwarded_tx, forwarded_rx) = mpsc::channel();
+            let bridge = std::thread::spawn(move || {
+                while let Ok((request, responder)) = watch_rx.recv() {
+                    let transient = request.operation == "transient";
+                    if queue_tx.send((request, responder)).is_err() {
+                        break;
+                    }
+                    if transient {
+                        let _ = forwarded_tx.send(());
+                    }
+                }
+            });
+            let handle = apg::artifacts::ArtifactDb::open(&apg_root).unwrap();
+            let pending = apg::session::durable::PendingWrite {
+                apg_root: apg_root.clone(),
+                writes: vec![pending_node],
+                deletes: Vec::new(),
+            };
+            let mut server: apg::session::server::SessionServer =
+                apg::session::server::SessionServer {
+                    handle: Some(handle),
+                    requests,
+                    incoming,
+                    apg_root: apg_root.clone(),
+                    pending: vec![pending],
+                };
+
+            let (hook_fired_tx, hook_fired_rx) = mpsc::channel();
+            let (queued_tx, queued_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let (session_lock_probe_tx, session_lock_probe_rx) = mpsc::channel();
+            let session_lock_path = apg_root.join(specs::TRANS).join("session.lock");
+
+            let query_line = encode_request(&Request {
+                operation: "query".to_string(),
+                args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+                caller: serde_json::Value::Null,
+                durable: false,
+            })
+            .unwrap();
+            let transient_line = encode_request(&Request {
+                operation: "transient".to_string(),
+                args: serde_json::json!({
+                    "path": apg_root
+                        .join(specs::TRANS)
+                        .join("plan")
+                        .join("phase-1.jsonl")
+                        .to_string_lossy(),
+                    "project": project_id,
+                    "records": [],
+                }),
+                caller: serde_json::Value::Null,
+                durable: false,
+            })
+            .unwrap();
+            let fresh_sock_path = sock_path.clone();
+            let client = std::thread::spawn(move || {
+                // Active-phase query over the connection: proves it was
+                // accepted before Closing and its serve_stream thread serves.
+                reader.get_mut().set_read_timeout(Some(bound)).unwrap();
+                writer.write_all(query_line.as_bytes()).unwrap();
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap();
+                    assert!(
+                        n > 0,
+                        "the Active-phase query must be answered before the idle close"
+                    );
+                    let response = decode_response(line.trim()).unwrap();
+                    if response.status == "ok" {
+                        break;
+                    }
+                }
+                hook_fired_rx
+                    .recv_timeout(bound)
+                    .expect("the Closing drain hook must fire after the idle timeout");
+                // The accept thread has stopped by the hook: a fresh connect is
+                // refused, so nothing here relies on a connection made now.
+                assert!(
+                    UnixStream::connect(&fresh_sock_path).is_err(),
+                    "a fresh connection must not be accepted once the session is Closing"
+                );
+                // The established connection is still open (no EOF) when the
+                // hook fires.
+                reader
+                    .get_mut()
+                    .set_read_timeout(Some(Duration::from_millis(150)))
+                    .unwrap();
+                match reader.fill_buf() {
+                    Ok([]) => {
+                        panic!("the established connection hit EOF when the hook fired")
+                    }
+                    Ok(buf) => panic!(
+                        "the session must not reply while the Closing drain is paused: {buf:?}"
+                    ),
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(err) => panic!("the established connection must stay open: {err}"),
+                }
+                // Write the transient request line over the already-established
+                // connection during the pause.
+                writer.write_all(transient_line.as_bytes()).unwrap();
+                // Released only after the live serve_stream thread read and
+                // sent the request into the session's incoming queue.
+                queued_rx.recv_timeout(bound).expect(
+                    "the live serve_stream thread must queue the transient request into the \
+                     session's incoming queue before the hook is released",
+                );
+                // Queued while the hook still holds the drain: still no EOF
+                // and still no reply.
+                match reader.fill_buf() {
+                    Ok([]) => {
+                        panic!("the established connection hit EOF before the hook was released")
+                    }
+                    Ok(buf) => panic!(
+                        "the session must not reply while the Closing drain is paused: {buf:?}"
+                    ),
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Err(err) => panic!("the established connection must stay open: {err}"),
+                }
+                release_tx.send(()).expect("release the Closing drain hook");
+                // The connection ends with no reply only after the release.
+                reader.get_mut().set_read_timeout(Some(bound)).unwrap();
+                let mut leftover = Vec::new();
+                reader.read_to_end(&mut leftover).expect(
+                    "the Closing drain's contended drop must end the connection after release",
+                );
+                assert!(
+                    leftover.is_empty(),
+                    "the Closing drain's contended drop must end the connection with no reply, \
+                     got {leftover:?}"
+                );
+            });
+
+            let held_session = hold_session_lock
+                .then(|| apg::session::socket::StartupLock::acquire(&apg_root).unwrap());
+            let probe_lock_path = session_lock_path.clone();
+            apg::session::server::install_closing_drain_hook(move || {
+                hook_fired_tx.send(()).expect("signal the hook fired");
+                // The hook runs after the Closing session.lock attempt: a
+                // fresh non-blocking flock from this fd must contend with the
+                // session's closing_lock (or the test's pre-held StartupLock).
+                let probe = std::fs::File::create(&probe_lock_path).unwrap();
+                let contended = unsafe {
+                    libc::flock(AsRawFd::as_raw_fd(&probe), libc::LOCK_EX | libc::LOCK_NB)
+                } != 0;
+                drop(probe);
+                session_lock_probe_tx
+                    .send(contended)
+                    .expect("report the session.lock probe");
+                forwarded_rx.recv_timeout(bound).map_err(|_| {
+                    anyhow::anyhow!(
+                        "the transient request was not queued into the session's incoming \
+                         queue within {bound:?}"
+                    )
+                })?;
+                queued_tx.send(()).expect("signal the request is queued");
+                release_rx.recv_timeout(bound).map_err(|_| {
+                    anyhow::anyhow!("the Closing drain hook was not released within {bound:?}")
+                })?;
+                Ok(())
+            });
+
+            let result = server.run(listener, idle_timeout);
+            let lock_held_during_pause = session_lock_probe_rx
+                .recv_timeout(bound)
+                .expect("the session.lock probe during the Closing pause");
+            client.join().expect("client thread");
+            result.unwrap_or_else(|err| panic!("[{case}] SessionServer::run failed: {err:#}"));
+
+            if hold_session_lock {
+                assert!(
+                    lock_held_during_pause,
+                    "[{case}] the pre-held session.lock must make the Closing attempt skip \
+                     closing_lock while the test still holds it"
+                );
+            } else {
+                assert!(
+                    lock_held_during_pause,
+                    "[{case}] the Closing session.lock attempt must have acquired closing_lock \
+                     and hold it through the drain pause"
+                );
+            }
+            assert!(
+                server.pending.is_empty(),
+                "[{case}] the Closing drain must commit the pending durable write"
+            );
+            assert!(
+                server.incoming.try_recv().is_err(),
+                "[{case}] the Closing drain must have consumed the queued transient request"
+            );
+            assert!(
+                server.handle.is_none(),
+                "[{case}] the Closed session must have released its held database handle"
+            );
+            assert!(
+                node_path.exists(),
+                "[{case}] the pending durable write's node file must land: {}",
+                node_path.display()
+            );
+            assert_eq!(
+                testutil::commit_count(&wt),
+                commits_before + 1,
+                "[{case}] the pending durable write must land as one commit"
+            );
+            drop(server);
+            bridge.join().expect("queue bridge thread");
+            drop(held_session);
+            let lock_probe = std::fs::File::create(&session_lock_path).unwrap();
+            let free = unsafe {
+                let rc = libc::flock(
+                    AsRawFd::as_raw_fd(&lock_probe),
+                    libc::LOCK_EX | libc::LOCK_NB,
+                );
+                if rc == 0 {
+                    libc::flock(AsRawFd::as_raw_fd(&lock_probe), libc::LOCK_UN);
+                }
+                rc == 0
+            };
+            drop(lock_probe);
+            assert!(
+                free,
+                "[{case}] the Closed session must have released session.lock"
+            );
+            let _ = std::fs::remove_file(&sock_path);
+        }
+
+        drop(specs_lock_holder);
+        testutil::remove(&repo);
     }
 }

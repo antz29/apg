@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cli-session-single-writer-receive-order",
-  "body": "Durable writers serialise on the blocking worktree lock, so concurrent mutations queue and each is applied whole in turn.",
+  "body": "Writes enter the session's queue and its single writer handles them in sequence, so concurrent writes apply whole in turn.",
   "properties": {
     "feature": "cli-session-substrate"
   },
@@ -16,6 +16,11 @@
     {
       "kind": "driven-by",
       "source": "domain.service.cli-session-routing",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
       "properties": {}
     }
   ]

@@ -10,6 +10,7 @@ type ApgNodeInput = {
   body?: string
   properties?: string[]
   unsetProperties?: string[]
+  durable?: boolean
 }
 
 export default Plugin.define({
@@ -20,7 +21,7 @@ export default Plugin.define({
         name: "apg_node",
         options: { codemode: false },
         description:
-          "Durable node-file mutations (`apg node add|update|rm <layer> <type> <name> …`). One file per node under apg/layers/<layer>/<type>/<name>.json; the file name IS the identity and the FQN is `<layer>.<type>.<name>` (no project prefix). Layers/types: requirements (stakeholder/user/requirement/constraint), domain (group/actor/entity/value/service/constraint), solution (system/container/component/person/role/constraint), implementation (note/constraint — attach-only to code), global (constraint). `--body` carries the prose; `--property k=v` sets metadata (an entity requires kind=entity|event, a container takes kind=app|service|db|queue, a group takes attribute=core|supporting|generic and an optional root). The name is identity and is never updatable: `update` takes `--body`/`--property` only and MERGEs them (omitting `--unset-property` never drops a key; unsetting a key the node does not carry is refused, naming the present keys), preserving every incident in/out edge; `add` refuses an existing FQN (no implicit upsert — use `update` or `rm`); `rm` removes the node and strips its incident edges. Names are `[a-z0-9][a-z0-9-]*` (refused, never sanitized). Mutations are guarded — they only run inside a project worktree on the project branch. Every database access opens a per-invocation read-only session; a durable `apg node` mutation upgrades under the blocking worktree lock (waiting if held), writes its node file, makes exactly one git commit and projects the change into the database before returning, then releases back to read-only — no session is started, saved or ended and there is no pending set.",
+          "Durable node-file mutations (`apg node add|update|rm <layer> <type> <name> …`). One file per node under apg/layers/<layer>/<type>/<name>.json; the file name IS the identity and the FQN is `<layer>.<type>.<name>` (no project prefix). Layers/types: requirements (stakeholder/user/requirement/constraint), domain (group/actor/entity/value/service/constraint), solution (system/container/component/person/role/constraint), implementation (note/constraint — attach-only to code), global (constraint). `--body` carries the prose; `--property k=v` sets metadata (an entity requires kind=entity|event, a container takes kind=app|service|db|queue, a group takes attribute=core|supporting|generic and an optional root). The name is identity and is never updatable: `update` takes `--body`/`--property` only and MERGEs them (omitting `--unset-property` never drops a key; unsetting a key the node does not carry is refused, naming the present keys), preserving every incident in/out edge; `add` refuses an existing FQN (no implicit upsert — use `update` or `rm`); `rm` removes the node and strips its incident edges. Names are `[a-z0-9][a-z0-9-]*` (refused, never sanitized). Mutations are guarded — they only run inside a project worktree on the project branch. Database access goes through the worktree's live session: one long-lived `apg session serve --worktree <path>` process, lazily started by the first request, holding one `apg/.trans/db.lbug` connection that dispatches every client's requests in order and closing after its idle timeout (default 300 s; the next request lazily starts a fresh session). A mutation sends the validated change to the live session as one `write` request: the session applies it to its held connection at once (immediately queryable) and queues its durable step — writing the node file, making exactly one git commit and refreshing the Scan row — behind earlier pending writes, in apply order. Without `durable` the tool returns once the change is applied, before that step runs; nothing reaches apg/layers/** or git until the durable step does. With `durable: true` it forwards `--durable` and returns only after this write's own durable step completes.",
         input: {
           type: "object",
           properties: {
@@ -55,6 +56,11 @@ export default Plugin.define({
               items: { type: "string" },
               description: "For update: property keys to delete explicitly (repeatable). Omitting this never drops a key.",
             },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg node`: the write returns only after its own durable step completes (node file written, one commit, Scan row refreshed). Default false.",
+            },
           },
           required: ["project", "action", "layer", "type", "name"],
           additionalProperties: false,
@@ -86,6 +92,7 @@ export default Plugin.define({
           if (action === "update") {
             for (const u of input.unsetProperties ?? []) cli.push("--unset-property", u)
           }
+          if (input.durable) cli.push("--durable")
           return { content: await runInProject(merged, cli) }
         },
       })

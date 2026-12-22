@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "splice-dispatch-fixtures-spawn-real-sessions",
+  "body": "The existing splice-dispatch e2e fixtures now run on a scratch git repo (winb_scratch) and spawn a real apg session serve process (300 s idle timeout) on that repo when run in-process, because the seed's session-routed reads call repo_identity. If lingering e2e session processes become a problem, add a drain-close/teardown helper once one exists; upgrade when a session teardown helper lands or the idle timeout is lowered.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.splice_dispatch_seeds_applies_and_publishes",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -11,7 +11,7 @@ import {
   type ToolContext,
 } from "../lib/apg.ts"
 
-type ApgPlanPhasesInput = { project: string }
+type ApgPlanPhasesInput = { project: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_plan_phases",
@@ -21,13 +21,18 @@ export default Plugin.define({
         name: "apg_plan_phases",
         options: { codemode: false },
         description:
-          "Plan-phase health for a project: Gates cycles (a phase transitively gated on itself), phases with no tasks, and complete phases still carrying unresolved Feedback on the phase or its tasks. Each phase also prints its derived completion verdict — the scan-projected `PlanPhase.completion` cell, projected empty on a database built by an older binary — and its derived stage position (implement / implementation review), with `done` and `cancelled` tasks both counted as terminal.",
+          "Plan-phase health for a project: Gates cycles (a phase transitively gated on itself), phases with no tasks, and complete phases still carrying unresolved Feedback on the phase or its tasks. Each phase also prints its derived completion verdict — the scan-projected `PlanPhase.completion` cell, projected empty on a database built by an older binary — and its derived stage position (implement / implementation review), with `done` and `cancelled` tasks both counted as terminal. With `durable: true` each read carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
             project: {
               type: "string",
               description: "The registered project name (as recorded by `apg project start` / `apg init`). The tool resolves it to that project's worktree.",
+            },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
             },
           },
           required: ["project"],
@@ -66,20 +71,20 @@ export default Plugin.define({
             // table once and project an empty literal in its place. The review
             // pair is gone, and the recorded `status` answers nothing — the
             // projected cell is the whole verdict.
-            const probe = await runCypher(merged, "CALL table_info('PlanPhase') RETURN name")
+            const probe = await runCypher(merged, "CALL table_info('PlanPhase') RETURN name", { durable: input.durable })
             const columns = isQueryError(probe)
               ? new Set<string>()
               : new Set(csvToRows(probe).slice(1).map((row) => row[0]))
             const phasePrefix = `MATCH (p:PlanPhase) WHERE p.fqn STARTS WITH ${lit(pfx)} RETURN p.fqn, p.number, p.title, ${planPhaseColumn(columns)}`
             const order = " ORDER BY p.number"
-            phases = csvToRows(await runCypher(merged, `${phasePrefix}${order}`))
+            phases = csvToRows(await runCypher(merged, `${phasePrefix}${order}`, { durable: input.durable }))
             if (phases.length <= 1) return { content: `No plan for \`${project}\`.` }
 
             gates = csvToRows(
-              await runCypher(merged, `MATCH (a:PlanPhase)-[:Gates]->(b:PlanPhase) WHERE a.fqn STARTS WITH ${lit(pfx)} RETURN a.fqn, b.fqn`),
+              await runCypher(merged, `MATCH (a:PlanPhase)-[:Gates]->(b:PlanPhase) WHERE a.fqn STARTS WITH ${lit(pfx)} RETURN a.fqn, b.fqn`, { durable: input.durable }),
             ).slice(1) as Array<[string, string]>
             for (const [phase, , status] of csvToRows(
-              await runCypher(merged, `MATCH (pp:PlanPhase)-[:Contains]->(t:Task) WHERE pp.fqn STARTS WITH ${lit(pfx)} RETURN pp.fqn, t.fqn, t.status`),
+              await runCypher(merged, `MATCH (pp:PlanPhase)-[:Contains]->(t:Task) WHERE pp.fqn STARTS WITH ${lit(pfx)} RETURN pp.fqn, t.fqn, t.status`, { durable: input.durable }),
             ).slice(1)) {
               taskCount.set(phase, (taskCount.get(phase) ?? 0) + 1)
               // `cancelled` is terminal too — the Rust render's counts and stage
@@ -89,7 +94,7 @@ export default Plugin.define({
               }
             }
             for (const [, status, , target] of csvToRows(
-              await runCypher(merged, "MATCH (f:Feedback)-[:Reviews]->(n) RETURN f.fqn, f.status, f.disposition, n.fqn"),
+              await runCypher(merged, "MATCH (f:Feedback)-[:Reviews]->(n) RETURN f.fqn, f.status, f.disposition, n.fqn", { durable: input.durable }),
             ).slice(1)) {
               if (status !== "resolved" && target.startsWith(pfx)) feedbackUnderReview.add(target)
             }

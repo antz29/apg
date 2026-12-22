@@ -37,8 +37,12 @@ pub(crate) fn project_delete(args: &[String]) -> anyhow::Result<()> {
     } else {
         None
     };
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let apg_root = require_apg_root()?;
-    project_delete_at_with(&apg_root, name, dump_log, requeue)?;
+    project_delete_at_with_durable(&apg_root, name, dump_log, requeue, durable)?;
     println!(
         "Deleted project `{name}`: removed its worktree and deleted branch `{name}` (its commits were discarded)."
     );
@@ -61,7 +65,10 @@ pub(crate) fn project_delete(args: &[String]) -> anyhow::Result<()> {
 /// delete is the abandon path. This entry point is the default abandon
 /// path: it requeues nothing, so a linked `doing` backlog item lands `done`
 /// with reason `dropped` (`project_delete_at_with` is the variant that can
-/// requeue instead). On success `git::remove_worktree` +
+/// requeue instead). It delegates through [`project_delete_at_with`] to the
+/// session-closing body [`project_delete_at_with_durable`] with `durable =
+/// false`, so the default abandon path sends no durable read-side barrier
+/// request. On success `git::remove_worktree` +
 /// `git::delete_branch` remove the project and its registry row is removed
 /// best-effort; the default branch and the main checkout are never touched.
 pub fn project_delete_at(main_apg_root: &Path, name: &str) -> anyhow::Result<()> {
@@ -82,6 +89,23 @@ pub fn project_delete_at_with(
     name: &str,
     dump_log: bool,
     requeue: Option<BacklogState>,
+) -> anyhow::Result<()> {
+    project_delete_at_with_durable(main_apg_root, name, dump_log, requeue, false)
+}
+
+/// [`project_delete_at_with`] with an explicit `durable` session barrier.
+///
+/// When `durable` is true, a read-only `query` request carrying `durable: true`
+/// is sent to the project worktree's live session after the refusal preflight
+/// and before the session close, so it waits behind every earlier pending
+/// write's durable step before the worktree is removed; the barrier performs no
+/// write step of its own. When `durable` is false, no barrier request is sent.
+pub fn project_delete_at_with_durable(
+    main_apg_root: &Path,
+    name: &str,
+    dump_log: bool,
+    requeue: Option<BacklogState>,
+    durable: bool,
 ) -> anyhow::Result<()> {
     let identity = git::repo_identity(main_apg_root)?;
     if identity.is_worktree {
@@ -153,8 +177,29 @@ pub fn project_delete_at_with(
     // lock for its whole critical section (the node-file write, the one commit
     // and the database projection), so take the same lock here before removing
     // anything. Delete queues behind an in-flight write and removes the
-    // worktree between writes instead of racing one.
+    // worktree between writes instead of racing one. First close the worktree's
+    // live session under `session.lock` (session.lock before specs.lock), and
+    // hold both across the removal; declaration order drops specs.lock first.
     let wt_apg = wt_dir.join(specs::LAYOUT);
+    if durable {
+        let barrier = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+            caller: serde_json::Value::Null,
+            durable: true,
+        };
+        for response in crate::session::request(&wt_apg, &barrier)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response
+                        .error
+                        .unwrap_or_else(|| "durable session barrier query failed".to_string())
+                );
+            }
+        }
+    }
+    let _session_guard = crate::session::RebuildGuard::acquire(&wt_apg)?;
     let _lock = crate::artifacts::acquire_spec_lock(&wt_apg)?;
 
     // The worktree must have no tracked uncommitted changes: delete discards

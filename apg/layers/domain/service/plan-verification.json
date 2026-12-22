@@ -62,11 +62,6 @@
     },
     {
       "kind": "driven-by",
-      "target": "requirements.requirement.read-only-verdicts-open-the-database-read-only",
-      "properties": {}
-    },
-    {
-      "kind": "driven-by",
       "target": "requirements.requirement.transient-database-unreadability-is-retried-then-named-contention",
       "properties": {}
     },
@@ -128,6 +123,11 @@
     {
       "kind": "driven-by",
       "target": "requirements.requirement.plan-review-shared-file-overlap",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.read-only-verdicts-read-through-the-session",
       "properties": {}
     }
   ],

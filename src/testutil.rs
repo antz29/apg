@@ -1358,6 +1358,9 @@ pub fn scan_checkout(project_dir: &Path) -> anyhow::Result<()> {
 /// `set_current_dir` and corrupt the other scan's view of the cwd.
 pub fn scan_checkout_locked(project_dir: &Path) -> anyhow::Result<()> {
     let apg_root = specs::find_or_create_apg_root(project_dir);
+    // Drain/close the worktree's live session and hold session.lock across the
+    // in-process db.lbug overwrite so no session serves a pre-scan handle.
+    let _rebuild_guard = crate::session::RebuildGuard::acquire(&apg_root)?;
     let trans_dir = apg_root.join(specs::TRANS);
     std::fs::create_dir_all(&trans_dir)?;
     let state = crate::git::git_state(&apg_root);

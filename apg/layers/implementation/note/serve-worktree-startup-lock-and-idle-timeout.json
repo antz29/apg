@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "serve-worktree-startup-lock-and-idle-timeout",
+  "body": "`serve_worktree(worktree)` delegates to `serve_worktree_with_lock(worktree, false)`. `serve_worktree_with_lock(worktree, startup_lock_held)` takes the blocking `StartupLock` before the startup work (repo identity and project id via the shared `session::project_id` helper, opening `ArtifactDb`, resolving the idle timeout, binding the socket) and releases it immediately after binding the socket, before `server.run`, so a live Active session does not hold `session.lock`. When `startup_lock_held` is true — the spawned child is launched with the trailing `--startup-lock-held` argv flag because the spawner already holds `session.lock` across `spawn_detached` and the socket-discovery wait — the child skips `StartupLock::acquire` (no deadlock re-contending the spawner's lock) and releases nothing; a lock this process acquired is released after bind. The socket stays bound before `server.run` so the spawner's discovery finds it. The idle timeout is read inline from `APG_SESSION_IDLE_TIMEOUT_SECS` — positive whole seconds, default 300; an invalid or zero value fails closed with a named error. `serve_worktree_with_lock`/`serve_worktree` have no direct unit or int test (real I/O); their coverage arrives with the session e2e suite, and direct coverage applies only if either gains a pure seam.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.server.serve_worktree",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

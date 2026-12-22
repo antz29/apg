@@ -1,11 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lbug::{Connection, Database};
-
-use crate::artifacts::db::system_config;
 use crate::specs;
-use crate::splice::seed::{SeedFallback, cell, query_rows};
+use crate::splice::seed::SeedFallback;
 
 /// The git state of a directory at a point in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,12 +597,25 @@ pub enum FreshnessSnapshot {
     },
 }
 
+/// The distinguished session [`crate::session::LockOrderRefusal`] carried
+/// anywhere in `err`'s chain (downcast match, never the error's message text).
+fn lock_order_refusal(err: &anyhow::Error) -> Option<crate::session::LockOrderRefusal> {
+    err.chain()
+        .find_map(|source| source.downcast_ref::<crate::session::LockOrderRefusal>())
+        .cloned()
+}
+
 /// True when a freshness read failed on the engine's **transient lock/busy
 /// family** — the database is held open by another process (lock) or is being
 /// mutated (busy) — rather than being absent, corrupt or permanently
 /// unreadable. Pure: it scans only the error's whole message chain (`{err:#}`),
 /// so no I/O, clock or global state, and a lock failure wrapped with context
 /// still classifies.
+///
+/// A chain carrying the session's [`crate::session::LockOrderRefusal`] is
+/// **never** transient (matched by downcast), even though its wording names
+/// `specs.lock`: it is a lock-order refusal the caller releases `specs.lock`
+/// for and re-runs, not contention to retry.
 ///
 /// The freshness read's retry arm consumes this to retry a bounded number of
 /// times and then refuse as named contention
@@ -618,6 +628,9 @@ pub enum FreshnessSnapshot {
 /// cover the OS `EWOULDBLOCK`/`EBUSY` wording a wrapped lock failure can carry.
 /// Single-word markers match whole words only, so `clock` never classifies.
 pub fn is_transient_read_error(err: &anyhow::Error) -> bool {
+    if lock_order_refusal(err).is_some() {
+        return false;
+    }
     let message = format!("{err:#}").to_lowercase();
     const PHRASES: [&str; 8] = [
         "could not set lock",
@@ -711,6 +724,11 @@ impl std::error::Error for FreshnessReadFailure {
 /// exhausted — is wrapped in [`FreshnessReadFailure`] carrying the database,
 /// the waited total (zero for a terminal first read) and the last underlying
 /// error, so downstream rendering has one uniform contention value.
+///
+/// A read error whose chain carries the session's
+/// [`crate::session::LockOrderRefusal`] is returned immediately as a direct
+/// refusal — one read, no sleep, never wrapped in [`FreshnessReadFailure`] —
+/// so the caller can release `specs.lock` and re-run.
 pub fn freshness_read_retry<T>(
     database: &Path,
     mut read: impl FnMut() -> anyhow::Result<T>,
@@ -721,6 +739,9 @@ pub fn freshness_read_retry<T>(
         match read() {
             Ok(value) => return Ok(value),
             Err(source) => {
+                if let Some(refusal) = lock_order_refusal(&source) {
+                    return Err(anyhow::Error::new(refusal));
+                }
                 if !is_transient_read_error(&source) || waited >= FRESHNESS_READ_BUDGET {
                     return Err(anyhow::Error::new(FreshnessReadFailure {
                         database: database.to_path_buf(),
@@ -738,23 +759,31 @@ pub fn freshness_read_retry<T>(
 
 /// One production freshness read through the bounded retry
 /// ([`freshness_read_retry`]) with `std::thread::sleep` as the sleeper, yielding
-/// the typed [`FreshnessReadFailure`] the freshness facts carry.
+/// the typed [`FreshnessReadFailure`] the freshness facts carry, except that a
+/// chain carrying the session's [`crate::session::LockOrderRefusal`] is carried
+/// through unwrapped as a direct refusal (outermost refusal, not a
+/// [`FreshnessReadFailure`]).
 ///
-/// [`freshness_read_retry`] wraps every failure — terminal or exhausted — in
-/// that one error type, so the downcast recovers it unchanged; the fallback
-/// keeps the projection total and panic-free for any other error.
+/// [`freshness_read_retry`] wraps every non-refusal failure — terminal or
+/// exhausted — in that one error type, so the downcast recovers it unchanged;
+/// the fallback keeps the projection total and panic-free for any other error.
 fn freshness_read<T>(
     database: &Path,
     read: impl FnMut() -> anyhow::Result<T>,
-) -> Result<T, FreshnessReadFailure> {
+) -> anyhow::Result<T> {
     freshness_read_retry(database, read, std::thread::sleep).map_err(|err| {
-        err.downcast::<FreshnessReadFailure>()
-            .unwrap_or_else(|source| FreshnessReadFailure {
+        if let Some(refusal) = lock_order_refusal(&err) {
+            return anyhow::Error::new(refusal);
+        }
+        match err.downcast::<FreshnessReadFailure>() {
+            Ok(failure) => anyhow::Error::new(failure),
+            Err(source) => anyhow::Error::new(FreshnessReadFailure {
                 database: database.to_path_buf(),
                 waited: Duration::ZERO,
                 budget: FRESHNESS_READ_BUDGET,
                 source,
-            })
+            }),
+        }
     })
 }
 
@@ -763,10 +792,13 @@ fn freshness_read<T>(
 /// DB's account of itself, with an unreadable database reported as a read
 /// failure rather than as an absent row.
 ///
-/// The DB is opened **read-only** and never modified. Three outcomes:
+/// The recorded `Scan` row is read over the handle-free live session request
+/// ([`crate::session::request`] query operation), with no `Database::new`,
+/// `Connection::new` or direct lbug open; the read never modifies the DB.
+/// Three outcomes:
 ///
-/// - `Err` — the database itself could not be read: a missing, unopenable or
-///   locked DB, or a failing query;
+/// - `Err` — the database itself could not be read: a failed session request
+///   or an `error` response, or a failing query;
 /// - `Ok(None)` — the database is readable but carries no usable recorded
 ///   scan: no `Scan` row, an empty `git_sha` (a non-git scan), a `git_clean`
 ///   that is neither `"true"` nor `"false"`, or an empty `content_key` (a
@@ -781,29 +813,48 @@ fn freshness_read<T>(
 /// "unreadable now" from "nothing recorded" instead of collapsing both into an
 /// absent row. [`db_recorded_scan`] is its fail-closed legacy projection.
 pub fn db_recorded_scan_result(apg_root: &Path) -> anyhow::Result<Option<RecordedScan>> {
-    let db = Database::new(db_path(apg_root), system_config(true)?)?;
-    let conn = Connection::new(&db)?;
-    let (_, rows) = query_rows(
-        &conn,
-        "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key",
-    )?;
-    let Some(row) = rows.first() else {
+    let request = crate::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({
+            "cypher": "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key"
+        }),
+        caller: serde_json::Value::Null,
+        durable: false,
+    };
+    let mut first: Option<serde_json::Value> = None;
+    for response in crate::session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response.error.unwrap_or_else(|| "query failed".to_string())
+            );
+        }
+        if first.is_none() {
+            first = response.rows.into_iter().next();
+        }
+    }
+    let Some(serde_json::Value::Object(object)) = first else {
         return Ok(None);
     };
-    let sha = cell(row, 0);
+    let Some(sha) = object.get("git_sha").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
     if sha.is_empty() {
         return Ok(None);
     }
-    let clean = match cell(row, 1).as_str() {
-        "true" => true,
-        "false" => false,
+    let clean = match object.get("git_clean").and_then(|v| v.as_str()) {
+        Some("true") => true,
+        Some("false") => false,
         _ => return Ok(None),
     };
-    let key = cell(row, 2);
+    let key = object
+        .get("content_key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     Ok(Some(RecordedScan {
-        sha,
+        sha: sha.to_string(),
         clean,
-        content_key: (!key.is_empty()).then_some(key),
+        content_key: (!key.is_empty()).then_some(key.to_string()),
     }))
 }
 
@@ -853,10 +904,16 @@ pub fn db_presence(apg_root: &Path) -> Result<bool, FreshnessReadFailure> {
 ///
 /// The arm map:
 ///
+/// - a probe whose session-backed read was refused on lock order
+///   ([`SeedFallback::LockOrder`]) returns the distinguished
+///   [`crate::session::LockOrderRefusal`] directly as this function's anyhow
+///   error (outermost refusal, never a [`FreshnessReadFailure`]) — even when a
+///   schema mismatch was also seen — so the freshness gather caller can release
+///   `specs.lock` and re-run;
 /// - a probe that cannot open/read the database
 ///   ([`SeedFallback::Unreadable`] — unreadable, locked or corrupt) is the
-///   availability failure [`FreshnessReadFailure`], which
-///   [`freshness_snapshot`] renders as
+///   availability failure [`FreshnessReadFailure`], wrapped as this function's
+///   anyhow error, which [`freshness_snapshot`] renders as
 ///   [`Contended`](FreshnessSnapshot::Contended) — never a differing-input
 ///   label;
 /// - a schema probe on an **openable** database whose table shape differs
@@ -871,17 +928,22 @@ pub fn seed_freshness_inputs(
     database: &Path,
     schema: Result<(), SeedFallback>,
     authored: Result<bool, SeedFallback>,
-) -> Result<Vec<&'static str>, FreshnessReadFailure> {
-    let failure = |source: String| FreshnessReadFailure {
-        database: database.to_path_buf(),
-        waited: Duration::ZERO,
-        budget: Duration::ZERO,
-        source: anyhow::Error::msg(source),
+) -> anyhow::Result<Vec<&'static str>> {
+    let failure = |source: String| {
+        anyhow::Error::new(FreshnessReadFailure {
+            database: database.to_path_buf(),
+            waited: Duration::ZERO,
+            budget: Duration::ZERO,
+            source: anyhow::Error::msg(source),
+        })
     };
     let mut differing: Vec<&'static str> = Vec::new();
     let schema_broken = match schema {
         Ok(()) => false,
         Err(SeedFallback::Unreadable(source)) => return Err(failure(source)),
+        Err(SeedFallback::LockOrder(refusal)) => {
+            return Err(anyhow::Error::new(refusal.clone()));
+        }
         Err(_) => {
             differing.push("schema");
             true
@@ -896,66 +958,43 @@ pub fn seed_freshness_inputs(
         Err(SeedFallback::Unreadable(source)) if !schema_broken => {
             return Err(failure(source));
         }
+        Err(SeedFallback::LockOrder(refusal)) => {
+            return Err(anyhow::Error::new(refusal.clone()));
+        }
         Err(_) => differing.push("authored digest"),
     }
     Ok(differing)
 }
 
-/// Collects the freshness facts from **one** read-only per-invocation
-/// [`session::Session`] on `<apg_root>/.trans/db.lbug` and the caller's
-/// already-captured [`GitState`]: whether `db.lbug` exists, its own
-/// [`RecordedScan`] row (when readable) and the other DB facts (pending state,
-/// schema, authored digest), folded into the list of inputs that differ
-/// (empty = fresh).
+/// The probe-injected freshness gather: the same labels, order and verdict
+/// logic as [`freshness_facts`], with every database fact supplied by a caller
+/// probe so the session server can evaluate freshness on its held handle with
+/// no nested `crate::session::request`.
 ///
-/// The presence precondition is [`db_presence`]: `NotFound` alone is the
-/// `"database"` absence; any other metadata error is the facts' `Err`, a named
-/// read failure rather than a silent absence.
-///
-/// Only the `NotApplicable` preconditions — `"database"` and `"git sha"` — are
-/// reported alone: without them the remaining inputs cannot be evaluated. The
-/// `"recorded scan"` short-circuit still probes the tree through
-/// [`crate::splice::seed::tree_authored_identity`] and is accompanied by
-/// `"authored ingest"` when that probe errors. [`freshness_snapshot`] shares
-/// this gather, so the labels and the verdict come from one evaluation and
-/// cannot drift.
-///
-/// The recorded `Scan` row is read on the session's held **read-only** handle
-/// ([`session::Session::db`]), with no daemon round trip and no socket liveness
-/// probe, so a read cannot report a socket-only divergence. The pending-state
-/// probe runs through the bounded retry ([`freshness_read`] over
-/// [`freshness_read_retry`], with `std::thread::sleep` as the production
-/// sleeper) against the same `db.lbug` path. A terminal or budget-exhausted
-/// read failure is the facts' `Err`, which [`freshness_snapshot`] renders as
-/// [`Contended`](FreshnessSnapshot::Contended) — carrying the failure's cause
-/// and, only when the read retried, its waited/budget pair — never a
-/// differing-input label. An open failure of the session is likewise that
-/// terminal `Err`.
-///
-/// The tree authored-ingest probe
-/// ([`crate::splice::seed::tree_authored_identity`]) runs once per evaluation
-/// on every path that can reach a `Stale` verdict. When it returns `Err`, the
-/// `"authored ingest"` differing label is pushed beside the DB facts and
-/// probes folded by [`seed_freshness_inputs`].
-///
-/// The schema-shape ([`crate::splice::seed::validate_compatible`]) and authored
-/// digest ([`crate::splice::seed::seed_authored_identity`] against the tree
-/// probe) probes are folded by the pure [`seed_freshness_inputs`]: a
-/// **readable** database's mismatch stays a verdict (`"schema"`,
-/// `"authored digest"`), while a probe that cannot open/read the database
-/// ([`SeedFallback::Unreadable`]) is this function's `Err` — named contention,
-/// never a differing-input label. An `IncompatibleSchema` probe opened the
-/// database, so it stays the `"schema"` verdict.
-///
-/// The recorded-vs-current tree comparison is the backlog-blind content key
-/// ([`filtered_tree_identity`]) only; the recorded raw HEAD sha and cleanliness
-/// are **not** verdict inputs, so a commit or working-tree change confined to
-/// `apg/backlog/**` stays fresh. Any non-backlog divergence moves the key.
-fn freshness_facts(
+/// `presence` is the caller's database-presence probe (production passes
+/// [`db_presence`] over `apg_root`), so a pure unit test can supply it without
+/// filesystem I/O — `false` yields the `"database"` absence and a metadata
+/// error stays a [`FreshnessReadFailure`]. `recorded_scan` and `pending_state`
+/// run through the bounded retry ([`freshness_read`]); the schema and
+/// authored-digest probes fold through [`seed_freshness_inputs`]. The tree-side
+/// authored digest runs once per evaluation; an `Err` whose chain carries the
+/// session's [`crate::session::LockOrderRefusal`] propagates out of this gather
+/// as a direct refusal (outermost refusal, not a [`FreshnessReadFailure`]),
+/// while any other tree-probe error folds to `false` and yields the `"authored
+/// digest"` difference (and pushes the `"authored ingest"` label beside the DB
+/// facts and on the `recorded scan` short-circuit).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn freshness_facts_with_probes(
     apg_root: &Path,
     state: &GitState,
-) -> Result<(bool, Option<RecordedScan>, Vec<&'static str>), FreshnessReadFailure> {
-    if !db_presence(apg_root)? {
+    mut presence: impl FnMut() -> Result<bool, FreshnessReadFailure>,
+    mut recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
+    mut pending_state: impl FnMut() -> anyhow::Result<bool>,
+    mut schema: impl FnMut() -> Result<(), crate::splice::seed::SeedFallback>,
+    mut authored_digest: impl FnMut() -> Result<String, crate::splice::seed::SeedFallback>,
+    mut tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
+) -> anyhow::Result<(bool, Option<RecordedScan>, Vec<&'static str>)> {
+    if !presence()? {
         return Ok((false, None, vec!["database"]));
     }
     if state.sha.is_none() {
@@ -964,46 +1003,14 @@ fn freshness_facts(
     let database = db_path(apg_root);
     // One tree authored-ingest probe per evaluation: every path that can reach
     // a `Stale` verdict uses it, the `recorded scan` short-circuit included.
-    let tree_authored = crate::splice::seed::tree_authored_identity(apg_root);
+    let tree_authored = tree_authored_digest();
     let tree_ingest_failed = tree_authored.is_err();
-    let session =
-        crate::session::Session::open(apg_root).map_err(|source| FreshnessReadFailure {
-            database: database.clone(),
-            waited: Duration::ZERO,
-            budget: Duration::ZERO,
-            source,
-        })?;
-    let conn = Connection::new(session.db()).map_err(|source| FreshnessReadFailure {
-        database: database.clone(),
-        waited: Duration::ZERO,
-        budget: Duration::ZERO,
-        source: source.into(),
-    })?;
-    let Some(rec) = freshness_read(&database, || -> anyhow::Result<Option<RecordedScan>> {
-        let (_, rows) = query_rows(
-            &conn,
-            "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key",
-        )?;
-        let Some(row) = rows.first() else {
-            return Ok(None);
-        };
-        let sha = cell(row, 0);
-        if sha.is_empty() {
-            return Ok(None);
-        }
-        let clean = match cell(row, 1).as_str() {
-            "true" => true,
-            "false" => false,
-            _ => return Ok(None),
-        };
-        let key = cell(row, 2);
-        Ok(Some(RecordedScan {
-            sha,
-            clean,
-            content_key: (!key.is_empty()).then_some(key),
-        }))
-    })?
-    else {
+    if let Err(err) = &tree_authored
+        && let Some(refusal) = lock_order_refusal(err)
+    {
+        return Err(anyhow::Error::new(refusal));
+    }
+    let Some(rec) = freshness_read(&database, &mut recorded_scan)? else {
         let mut differing = vec!["recorded scan"];
         if tree_ingest_failed {
             differing.push("authored ingest");
@@ -1011,14 +1018,20 @@ fn freshness_facts(
         return Ok((true, None, differing));
     };
     let mut differing: Vec<&'static str> = Vec::new();
-    if freshness_read(&database, || {
-        crate::artifacts::db::db_has_pending_state_result(apg_root)
-    })? {
+    if freshness_read(&database, &mut pending_state)? {
         differing.push("pending state");
     }
-    let schema = crate::splice::seed::validate_compatible(&database);
-    let authored = crate::splice::seed::seed_authored_identity(&database)
-        .map(|db| tree_authored.as_ref().is_ok_and(|tree| tree == &db));
+    let schema = schema();
+    let authored = match authored_digest() {
+        Ok(db) => match &tree_authored {
+            Ok(tree) => Ok(tree == &db),
+            Err(err) => match lock_order_refusal(err) {
+                Some(refusal) => return Err(anyhow::Error::new(refusal.clone())),
+                None => Ok(false),
+            },
+        },
+        Err(fallback) => Err(fallback),
+    };
     differing.extend(seed_freshness_inputs(&database, schema, authored)?);
     if tree_ingest_failed {
         differing.push("authored ingest");
@@ -1040,6 +1053,81 @@ fn freshness_facts(
         }
     }
     Ok((true, Some(rec), differing))
+}
+
+/// Collects the freshness facts from **one** live per-worktree session on
+/// `<apg_root>/.trans/db.lbug` and the caller's already-captured [`GitState`]:
+/// whether `db.lbug` exists, its own [`RecordedScan`] row (when readable) and
+/// the other DB facts (pending state, schema, authored digest), folded into the
+/// list of inputs that differ (empty = fresh). Delegates to
+/// [`freshness_facts_with_probes`] with the session-request probes
+/// ([`db_recorded_scan_result`], [`crate::artifacts::db::db_has_pending_state_result`],
+/// [`crate::splice::seed::validate_compatible`],
+/// [`crate::splice::seed::seed_authored_identity`],
+/// [`crate::splice::seed::tree_authored_identity`]).
+///
+/// The presence precondition is [`db_presence`]: `NotFound` alone is the
+/// `"database"` absence; any other metadata error is the facts' `Err`, a named
+/// read failure rather than a silent absence.
+///
+/// Only the `NotApplicable` preconditions — `"database"` and `"git sha"` — are
+/// reported alone: without them the remaining inputs cannot be evaluated. The
+/// `"recorded scan"` short-circuit still probes the tree through
+/// [`crate::splice::seed::tree_authored_identity`] and is accompanied by
+/// `"authored ingest"` when that probe errors. [`freshness_snapshot`] shares
+/// this gather, so the labels and the verdict come from one evaluation and
+/// cannot drift.
+///
+/// The recorded `Scan` row is read over the handle-free live session request
+/// ([`crate::session::request`] query operation), with no `Session::open`,
+/// `Connection::new` or `Database::new`. The pending-state
+/// probe runs through the bounded retry ([`freshness_read`] over
+/// [`freshness_read_retry`], with `std::thread::sleep` as the production
+/// sleeper) against the same `db.lbug` path. A terminal or budget-exhausted
+/// read failure is the facts' `Err`, which [`freshness_snapshot`] renders as
+/// [`Contended`](FreshnessSnapshot::Contended) — carrying the failure's cause
+/// and, only when the read retried, its waited/budget pair — never a
+/// differing-input label. A request failure (or a failed session attach/start)
+/// is likewise that terminal `Err`.
+///
+/// The tree authored-ingest probe
+/// ([`crate::splice::seed::tree_authored_identity`]) runs once per evaluation
+/// on every path that can reach a `Stale` verdict. When it returns `Err`, the
+/// `"authored ingest"` differing label is pushed beside the DB facts and
+/// probes folded by [`seed_freshness_inputs`].
+///
+/// The schema-shape ([`crate::splice::seed::validate_compatible`]) and authored
+/// digest ([`crate::splice::seed::seed_authored_identity`] against the tree
+/// probe) probes are folded by the pure [`seed_freshness_inputs`]: a
+/// **readable** database's mismatch stays a verdict (`"schema"`,
+/// `"authored digest"`), while a probe that cannot open/read the database
+/// ([`SeedFallback::Unreadable`]) is this function's `Err` — named contention,
+/// never a differing-input label. An `IncompatibleSchema` probe opened the
+/// database, so it stays the `"schema"` verdict. A session-backed probe's
+/// distinguished [`crate::session::LockOrderRefusal`] — on any of the session
+/// reads in the gather — propagates out of this function as a direct refusal
+/// (outermost `LockOrderRefusal`), never wrapped in
+/// [`FreshnessReadFailure`].
+///
+/// The recorded-vs-current tree comparison is the backlog-blind content key
+/// ([`filtered_tree_identity`]) only; the recorded raw HEAD sha and cleanliness
+/// are **not** verdict inputs, so a commit or working-tree change confined to
+/// `apg/backlog/**` stays fresh. Any non-backlog divergence moves the key.
+fn freshness_facts(
+    apg_root: &Path,
+    state: &GitState,
+) -> anyhow::Result<(bool, Option<RecordedScan>, Vec<&'static str>)> {
+    let database = db_path(apg_root);
+    freshness_facts_with_probes(
+        apg_root,
+        state,
+        || db_presence(apg_root),
+        || db_recorded_scan_result(apg_root),
+        || crate::artifacts::db::db_has_pending_state_result(apg_root),
+        || crate::splice::seed::validate_compatible(&database),
+        || crate::splice::seed::seed_authored_identity(&database),
+        || crate::splice::seed::tree_authored_identity(apg_root),
+    )
 }
 
 /// Maps already-captured freshness facts to the [`FreshnessSnapshot`] verdict.
@@ -1074,13 +1162,81 @@ pub fn classify_freshness(
     }
 }
 
+/// The [`FreshnessSnapshot::Contended`] arm for a gather `Err`: a typed
+/// [`FreshnessReadFailure`] keeps its database, waited/budget pair and rendered
+/// cause, while any other error — a [`crate::session::LockOrderRefusal`]
+/// reaching an infallible wrapper — renders with zero waited/budget and its
+/// rendered text as the cause.
+fn contended_snapshot(
+    current: GitState,
+    database: PathBuf,
+    failure: anyhow::Error,
+) -> FreshnessSnapshot {
+    match failure.downcast::<FreshnessReadFailure>() {
+        Ok(failure) => FreshnessSnapshot::Contended {
+            current,
+            database: failure.database,
+            waited: failure.waited,
+            budget: failure.budget,
+            cause: format!("{:#}", failure.source),
+        },
+        Err(err) => FreshnessSnapshot::Contended {
+            current,
+            database,
+            waited: Duration::ZERO,
+            budget: Duration::ZERO,
+            cause: format!("{:#}", err),
+        },
+    }
+}
+
+/// The probe-injected freshness evaluation: **one** [`git_state`] read over
+/// `apg_root` plus **one** pass over the caller-supplied probes
+/// ([`freshness_facts_with_probes`]), folded by the pure
+/// [`classify_freshness`] into a [`FreshnessSnapshot`]. Mirrors
+/// [`freshness_snapshot`] so the session server can evaluate the identical
+/// verdict from its held handle with zero nested `crate::session::request`
+/// calls.
+///
+/// A facts read failure ([`FreshnessReadFailure`]) is
+/// [`Contended`](FreshnessSnapshot::Contended), carrying the captured
+/// [`GitState`], the path the read targeted, the failure's rendered cause and
+/// the waited/budget pair, exactly as in [`freshness_snapshot`].
+pub fn freshness_snapshot_with_probes(
+    apg_root: &Path,
+    recorded_scan: impl FnMut() -> anyhow::Result<Option<RecordedScan>>,
+    pending_state: impl FnMut() -> anyhow::Result<bool>,
+    schema: impl FnMut() -> Result<(), crate::splice::seed::SeedFallback>,
+    authored_digest: impl FnMut() -> Result<String, crate::splice::seed::SeedFallback>,
+    tree_authored_digest: impl FnMut() -> anyhow::Result<String>,
+) -> FreshnessSnapshot {
+    let current = git_state(apg_root);
+    match freshness_facts_with_probes(
+        apg_root,
+        &current,
+        || db_presence(apg_root),
+        recorded_scan,
+        pending_state,
+        schema,
+        authored_digest,
+        tree_authored_digest,
+    ) {
+        Ok((database_present, recorded, differing)) => {
+            classify_freshness(current, recorded, database_present, differing)
+        }
+        Err(err) => contended_snapshot(current, db_path(apg_root), err),
+    }
+}
+
 /// The single freshness evaluation the refuse-on-stale sites share: **one**
-/// [`git_state`] read plus **one** pass over the database's own facts
-/// ([`freshness_facts`]), folded by the pure [`classify_freshness`] into a
-/// [`FreshnessSnapshot`] carrying the verdict, the captured current
-/// [`GitState`] and the recorded [`RecordedScan`]. Nothing in the path
-/// re-reads, so a later projection derives its refusal message from this one
-/// capture rather than re-evaluating freshness.
+/// [`git_state`] read plus **one** pass over the database's own facts,
+/// folded by the pure [`classify_freshness`] into a [`FreshnessSnapshot`]
+/// carrying the verdict, the captured current [`GitState`] and the recorded
+/// [`RecordedScan`]. Delegates to [`freshness_snapshot_with_probes`] with the
+/// session-request probes, so a session-server caller and this client entry
+/// point evaluate the identical verdict. Nothing in the path re-reads, so a
+/// later projection derives its refusal message from this one capture rather
+/// than re-evaluating freshness.
 ///
 /// A facts read failure ([`FreshnessReadFailure`]) — a transient lock/busy read
 /// that exhausted the bounded retry, or a terminal read (or presence-probe)
@@ -1091,19 +1247,15 @@ pub fn classify_freshness(
 /// no-retry presence failure); every readable database folds through
 /// [`classify_freshness`] exactly as before.
 pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
-    let current = git_state(apg_root);
-    match freshness_facts(apg_root, &current) {
-        Ok((database_present, recorded, differing)) => {
-            classify_freshness(current, recorded, database_present, differing)
-        }
-        Err(failure) => FreshnessSnapshot::Contended {
-            current,
-            database: failure.database,
-            waited: failure.waited,
-            budget: failure.budget,
-            cause: format!("{:#}", failure.source),
-        },
-    }
+    let database = db_path(apg_root);
+    freshness_snapshot_with_probes(
+        apg_root,
+        || db_recorded_scan_result(apg_root),
+        || crate::artifacts::db::db_has_pending_state_result(apg_root),
+        || crate::splice::seed::validate_compatible(&database),
+        || crate::splice::seed::seed_authored_identity(&database),
+        || crate::splice::seed::tree_authored_identity(apg_root),
+    )
 }
 
 /// The content-identity freshness predicate: the live DB is reusable
@@ -1129,10 +1281,12 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 /// ([`freshness_facts`]); the DB↔export agreement half has retired, so
 /// `graph.jsonl` plays no part in the verdict.
 ///
-/// **Per-invocation session**: the same `Scan` row is read on the held
-/// read-only handle of one [`session::Session`] ([`freshness_facts`]), not
-/// through a daemon or a socket liveness probe, so a live daemon or a stale
-/// socket cannot make the on-disk fast path unfresh.
+/// **Live-session request path**: every database probe in [`freshness_facts`]
+/// — the `Scan` row, pending state, table shape, authored digest and the
+/// tree-side digest read — goes through the handle-free
+/// [`crate::session::request`] to the worktree's live session (one session
+/// process; each probe issues one or more query requests); none of them opens
+/// a database handle directly.
 ///
 /// **Authored/transient reconciliation**: the
 /// DB's own authored/transient digest ([`crate::splice::seed::seed_authored_identity`])
@@ -1145,7 +1299,8 @@ pub fn freshness_snapshot(apg_root: &Path) -> FreshnessSnapshot {
 ///
 /// **Pending state and table shape**: the DB must
 /// carry no pending state — no dirty row and no pending-removal identity
-/// ([`crate::artifacts::db::db_has_pending_state`]) — because a database left
+/// ([`crate::artifacts::db::db_has_pending_state_result`], over the same
+/// session-request path) — because a database left
 /// ahead of the last durable state by the retired save model must not be served
 /// by the on-disk fast path; and its tables must match this
 /// binary's schema ([`crate::splice::seed::validate_compatible`]), because a
@@ -1209,8 +1364,9 @@ pub fn is_fresh_with_state(apg_root: &Path, state: &GitState) -> bool {
 /// differing input — reaching `Stale` while a HEAD sha is present, and
 /// `NotApplicable`'s `differing` only when there is none — and may be
 /// accompanied by `"authored ingest"` when the authored-ingest probe errors.
-/// The remaining labels are collected together, each read from one read-only
-/// per-invocation session; there is no live-session read skip.
+/// The remaining labels are collected together, each probe issuing one or more
+/// query requests over [`crate::session::request`] to the live session (one
+/// session process); there is no read skip.
 pub fn freshness_differences(apg_root: &Path, state: &GitState) -> FreshnessSnapshot {
     freshness_differences_with(apg_root, state)
 }
@@ -1229,18 +1385,43 @@ pub fn freshness_differences(apg_root: &Path, state: &GitState) -> FreshnessSnap
 /// retried) is the [`Contended`](FreshnessSnapshot::Contended) arm — never a
 /// differing-input label — carrying the captured [`GitState`], the path the
 /// read targeted, the rendered cause and the waited/budget pair (both populated
-/// only by a retried read; zero for a no-retry presence failure).
+/// only by a retried read; zero for a no-retry presence failure). A
+/// distinguished [`crate::session::LockOrderRefusal`] reaching this infallible
+/// wrapper is likewise `Contended` with waited zero and the refusal text as the
+/// cause; callers that must release `specs.lock` and re-run use
+/// [`freshness_differences_with_result`].
 pub fn freshness_differences_with(apg_root: &Path, state: &GitState) -> FreshnessSnapshot {
+    freshness_differences_with_result(apg_root, state)
+        .unwrap_or_else(|err| contended_snapshot(state.clone(), db_path(apg_root), err))
+}
+
+/// The fallible collect-all freshness evaluation: the shared gather
+/// ([`freshness_facts`]) folded by [`classify_freshness`] exactly like
+/// [`freshness_differences_with`], except that a session-backed probe's
+/// distinguished [`crate::session::LockOrderRefusal`] — this process holds
+/// `specs.lock` and no live session was discovered, on the schema, DB-authored
+/// or tree-authored probe — is returned as an `Err` whose outermost error is
+/// that refusal, so the caller can release `specs.lock`, re-ensure the
+/// session, re-take `specs.lock` and re-run.
+///
+/// Every non-lock-order outcome is `Ok(...)` with the identical
+/// Fresh / Stale / NotApplicable / Contended snapshot
+/// [`freshness_differences_with`] returns (unchanged waited/budget/cause for
+/// every read failure).
+pub fn freshness_differences_with_result(
+    apg_root: &Path,
+    state: &GitState,
+) -> anyhow::Result<FreshnessSnapshot> {
     match freshness_facts(apg_root, state) {
-        Ok((database_present, recorded, differing)) => {
-            classify_freshness(state.clone(), recorded, database_present, differing)
-        }
-        Err(failure) => FreshnessSnapshot::Contended {
-            current: state.clone(),
-            database: failure.database,
-            waited: failure.waited,
-            budget: failure.budget,
-            cause: format!("{:#}", failure.source),
+        Ok((database_present, recorded, differing)) => Ok(classify_freshness(
+            state.clone(),
+            recorded,
+            database_present,
+            differing,
+        )),
+        Err(err) => match lock_order_refusal(&err) {
+            Some(refusal) => Err(anyhow::Error::new(refusal)),
+            None => Ok(contended_snapshot(state.clone(), db_path(apg_root), err)),
         },
     }
 }
@@ -1346,7 +1527,16 @@ fn state_str(sha: Option<&str>, clean: bool) -> String {
 /// `apg scan` — re-running the scan is not the fix for another process holding
 /// the database.
 pub fn refusal_message(apg_root: &Path) -> Option<String> {
-    match freshness_snapshot(apg_root) {
+    refusal_message_from_snapshot(freshness_snapshot(apg_root))
+}
+
+/// Render the refusal message from one already-captured [`FreshnessSnapshot`]
+/// — **PURE** data-in/string-out, performing no freshness read, so the session
+/// server can render the refusal from its held-handle snapshot without a
+/// second evaluation. The message shapes are exactly those of
+/// [`refusal_message`].
+pub fn refusal_message_from_snapshot(snapshot: FreshnessSnapshot) -> Option<String> {
+    match snapshot {
         FreshnessSnapshot::Stale {
             current,
             recorded,

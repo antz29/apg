@@ -423,11 +423,13 @@ fn plan_target_name(target: &str, project: &str) -> anyhow::Result<Option<StampN
 /// never the solution layer: a definition edit moves the sha while a
 /// touched-file edit, a status flip or a completion-latch write does not.
 ///
-/// An **Agent** target resolves its definition file from the branch database's
-/// located `Agent` row rather than restating the `.opencode/agents/<stem>.md`
+/// An **Agent** target resolves its definition file from the branch graph's
+/// located `Agent` row (read over the live session) rather than restating the
+/// `.opencode/agents/<stem>.md`
 /// shape, so its filing sha folds the actual definition file the graph records.
 ///
-/// The target's graph node is classified from the branch database **before**
+/// The target's graph node is classified from the branch graph over the live
+/// session **before**
 /// the path set is folded — independently of whether [`feedback_target_paths`]
 /// found a path — and a `status: planned` code node, a `Feedback` node or an
 /// `UnresolvedTarget` is refused with its **class and reason**: a planned code
@@ -460,41 +462,24 @@ pub fn feedback_target_sha(
         .collect();
     let mut paths = feedback_target_paths(target, project, code_paths, &plan_files);
     if target.starts_with("agent.") && !code_paths.contains_key(target) {
-        let db = ArtifactDb::open_read_only(apg_root)?;
-        let conn = db.conn()?;
-        let query = format!(
-            "MATCH (n:Agent {{fqn: {}}}) RETURN n.path",
-            crate::artifacts::db::lit(target)
-        );
-        for row in conn.query(&query)? {
-            let path = row.first().map(|v| v.to_string()).unwrap_or_default();
+        let rows = session_query_rows(
+            apg_root,
+            &format!(
+                "MATCH (n:Agent {{fqn: {}}}) RETURN n.path AS path",
+                crate::artifacts::db::lit(target)
+            ),
+        )?;
+        for row in rows {
+            let path = session_cell(&row, "path");
             if !path.is_empty() {
                 paths = vec![path];
             }
         }
     }
     // Classify from the graph independently of the path set: a durable-shaped
-    // UnresolvedTarget maps to a phantom node path above.
-    let classified = ArtifactDb::open_read_only(apg_root).ok().and_then(|db| {
-        if db.is_planned(target) {
-            Some((
-                "planned code",
-                "a `status: planned` code node has no source file until it is realized",
-            ))
-        } else {
-            match db.node_label(target) {
-                Some("Feedback") => Some((
-                    "a Feedback node",
-                    "a Feedback node is a review item, not a file-backed review target",
-                )),
-                Some("UnresolvedTarget") => Some((
-                    "an UnresolvedTarget",
-                    "an unresolved symbol reference has no source file",
-                )),
-                _ => None,
-            }
-        }
-    });
+    // UnresolvedTarget maps to a phantom node path above. An unavailable graph
+    // (request or query error) yields no classification, as the old `.ok()` did.
+    let classified = feedback_target_classification(apg_root, target);
     const FILABLE_TARGET_CLASSES: &str = "a review-filable target is located code (Module/File/Struct/Function), a durable layer node (<layer>.<type>.<name>), a plan-family node (<project>/plan, <project>/plan.phase-<n>, <project>/plan.phase-<n>.task-<k>), or an Agent definition (agent.<stem>)";
     if let Some((class, reason)) = classified {
         anyhow::bail!(
@@ -552,6 +537,97 @@ pub fn feedback_target_sha(
         .map(|path| entry_for_path(path, content))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(content_sha(&entries))
+}
+
+/// Runs one `query` request over the worktree's live session (the handle-free
+/// [`crate::session::request`], no database handle opened here) and returns the
+/// streamed row objects, keyed by the query's `AS` column names. A session or
+/// `error` response is refused with its message.
+fn session_query_rows(
+    apg_root: &Path,
+    cypher: &str,
+) -> anyhow::Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+    let request = crate::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({ "cypher": cypher }),
+        caller: serde_json::Value::Null,
+        durable: false,
+    };
+    let mut rows = Vec::new();
+    for response in crate::session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response.error.unwrap_or_else(|| "query failed".to_string())
+            );
+        }
+        for row in response.rows {
+            let serde_json::Value::Object(object) = row else {
+                anyhow::bail!("session query response row is not an object");
+            };
+            rows.push(object);
+        }
+    }
+    Ok(rows)
+}
+
+/// One string cell of a streamed session row, keyed by its `AS` column name.
+fn session_cell(row: &serde_json::Map<String, serde_json::Value>, key: &str) -> String {
+    row.get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Classifies a feedback target's graph node over the live session — the
+/// session-backed twin of the branch database's `is_planned` / `node_label`
+/// pair. Returns the refusal's class and reason for a planned code node, a
+/// `Feedback` node or an `UnresolvedTarget`, else `None`. An unavailable graph
+/// (session request error, `error` response or malformed row) yields `None`,
+/// preserving the old `.ok()` guard so classification never hard-fails.
+fn feedback_target_classification(
+    apg_root: &Path,
+    target: &str,
+) -> Option<(&'static str, &'static str)> {
+    let fqn = crate::artifacts::db::lit(target);
+    let planned = session_query_rows(
+        apg_root,
+        &format!(
+            "MATCH (n:Struct|Function|File|Module {{fqn: {fqn}}}) WHERE n.status = 'planned' RETURN n.fqn AS fqn LIMIT 1"
+        ),
+    )
+    .ok()?;
+    if !planned.is_empty() {
+        return Some((
+            "planned code",
+            "a `status: planned` code node has no source file until it is realized",
+        ));
+    }
+    let label_rows = session_query_rows(
+        apg_root,
+        &format!("MATCH (n) WHERE n.fqn = {fqn} RETURN label(n) AS label"),
+    )
+    .ok()?;
+    let labels: std::collections::BTreeSet<String> = label_rows
+        .iter()
+        .map(|row| session_cell(row, "label"))
+        .collect();
+    // `node_label` returns the first match in the schema's label order.
+    match crate::load::node_labels()
+        .iter()
+        .copied()
+        .find(|label| labels.contains(*label))
+    {
+        Some("Feedback") => Some((
+            "a Feedback node",
+            "a Feedback node is a review item, not a file-backed review target",
+        )),
+        Some("UnresolvedTarget") => Some((
+            "an UnresolvedTarget",
+            "an unresolved symbol reference has no source file",
+        )),
+        _ => None,
+    }
 }
 
 /// The canonical structured bytes of one durable node file — its `body`, its
@@ -1285,7 +1361,9 @@ fn planned_file_above<'a>(
 ///
 /// A planned placeholder carries no location, so it is skipped: its FQN is
 /// resolved through the plan store, never here. One `conn()` and four `MATCH`
-/// reads, no per-FQN query, and the database is only ever read.
+/// reads, no per-FQN query, and the database is only ever read. The
+/// session-backed twin for callers holding no [`ArtifactDb`] is
+/// [`branch_code_paths_at`].
 pub fn branch_code_paths(db: &ArtifactDb) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
     let conn = db.conn()?;
     let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1316,6 +1394,58 @@ pub fn branch_code_paths(db: &ArtifactDb) -> anyhow::Result<BTreeMap<String, Vec
     for row in conn.query("MATCH (m:Module)-[:Contains]->(f:File) RETURN m.fqn, f.fqn")? {
         let module = row.first().map(|v| v.to_string()).unwrap_or_default();
         let file = row.get(1).map(|v| v.to_string()).unwrap_or_default();
+        paths.entry(module).or_default().push(file);
+    }
+
+    Ok(paths)
+}
+
+/// The FQN → repo-relative file path(s) map the branch graph holds, read over
+/// the handle-free live session — the session-backed twin of
+/// [`branch_code_paths`] for callers that hold no [`ArtifactDb`]. The same four
+/// `query` requests through [`crate::session::request`] build the identical
+/// map: a `File` FQN maps to itself unless `status = 'planned'`; a located
+/// `Struct`/`Function` maps to its single `path`; a `Module` maps to the files
+/// it directly `Contains`. A session or query `error` response is refused with
+/// its message.
+pub fn branch_code_paths_at(apg_root: &Path) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+    let mut paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    // A File FQN is its own repo-relative path; a planned placeholder is not
+    // located code.
+    for row in session_query_rows(
+        apg_root,
+        "MATCH (n:File) RETURN n.fqn AS fqn, n.status AS status",
+    )? {
+        let fqn = session_cell(&row, "fqn");
+        let status = session_cell(&row, "status");
+        if status != "planned" {
+            paths.insert(fqn.clone(), vec![fqn]);
+        }
+    }
+
+    // A located Struct/Function maps to its single source path; a planned
+    // placeholder's path is empty.
+    for label in ["Struct", "Function"] {
+        for row in session_query_rows(
+            apg_root,
+            &format!("MATCH (n:{label}) RETURN n.fqn AS fqn, n.path AS path"),
+        )? {
+            let fqn = session_cell(&row, "fqn");
+            let path = session_cell(&row, "path");
+            if !path.is_empty() {
+                paths.insert(fqn, vec![path]);
+            }
+        }
+    }
+
+    // A Module maps to the files it directly contains.
+    for row in session_query_rows(
+        apg_root,
+        "MATCH (m:Module)-[:Contains]->(f:File) RETURN m.fqn AS module, f.fqn AS file",
+    )? {
+        let module = session_cell(&row, "module");
+        let file = session_cell(&row, "file");
         paths.entry(module).or_default().push(file);
     }
 

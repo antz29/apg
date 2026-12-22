@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "sweep-stale-connection-refused-only",
+  "body": "`sweep_stale` unlinks only socket entries whose connect error is `ConnectionRefused` (not arbitrary connect failures) and returns `()`. Upgrade to a richer error and classification policy when non-refused connect failures need sweeping or the caller needs propagated errors.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.socket.sweep_stale",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

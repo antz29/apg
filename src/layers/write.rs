@@ -1,15 +1,14 @@
 //! The atomic multi-file write-through and the durable-mutation orchestrator
-//! (SPEC §2.2/§4.1/§4.2): validate the complete change, write every affected
-//! node file (and delete the removed ones) in one logical mutation, commit
-//! once, and re-merge the exact delta into the worktree database.
+//! (SPEC §2.2/§4.1/§4.2): validate the complete change, apply the exact delta
+//! to the worktree database first, and then write every affected node file
+//! (and delete the removed ones) in one commit.
 //!
 //! Durable `apg node` / `apg edge` mutations run as one critical section: the
 //! per-invocation [`crate::session::Session`] holds the blocking worktree lock,
-//! and [`write_project`] validates the complete change, writes every affected
-//! node file (and deletes the removed ones) in one commit, and re-merges the
-//! exact delta into the database through that session's held write handle.
-//! [`write_set`] is the shared atomic step: one logical mutation's writes and
-//! deletes, plus exactly ONE git commit.
+//! and [`write_project`] validate-and-applies the change through that session's
+//! held write handle, then serialises every affected node file (and deletes the
+//! removed ones) in one commit. [`write_set`] is the shared atomic step: one
+//! logical mutation's writes and deletes, plus exactly ONE git commit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -22,7 +21,6 @@ use crate::schema::Record;
 use super::catalog::{LAYERS_DIR, LAYERS_TREE, Layer, StoragePolicy, TRANS_DIR};
 use super::code_refs::validate_code_refs;
 use super::node_file::{NodeFile, fqn};
-use super::tree::ingest_nodes;
 use super::validate::{
     check_edge_pairing, eval_constraint, parse_fqn, valid_name, validate_edges, validate_node,
 };
@@ -171,7 +169,9 @@ fn identity_from_path(apg_root: &Path, path: &Path) -> Option<(Layer, String, St
 /// `applies-to` edge per Language it binds), and every assembled
 /// `implemented-by` target is Real or Pending against the worktree database's
 /// scanned/planned code universes
-/// ([`code_universes`](crate::artifacts::code_universes);
+/// ([`code_universes`](crate::artifacts::code_universes), which reads over the
+/// handle-free [`crate::session::request`] to the worktree's live session and
+/// opens no database handle itself;
 /// [`validate_code_refs`]; a Drift target aborts before the write). The
 /// database is the one code-identity source: an absent database refuses the
 /// write with its own `run \`apg scan\` first` error rather than recording the
@@ -201,7 +201,7 @@ pub fn validate_change(
 /// performs no file I/O: the caller resolves them from the
 /// worktree database's
 /// [`code_universes`](crate::artifacts::code_universes)
-/// — no second handle is opened and `apg/.trans/graph.jsonl` is never read. Every
+/// — no database handle is opened and `apg/.trans/graph.jsonl` is never read. Every
 /// check is otherwise identical to [`validate_change`] — per-node uniqueness,
 /// the out-edge matrix ([`validate_edges`]), the assembled §4 rules
 /// ([`validate_assembled_rules`]), in/out edge pairing over the assembled set
@@ -336,15 +336,20 @@ pub fn validate_change_over(
 /// of every affected path, write the writes, remove the deletes, and on any
 /// failure restore every path — never leave mismatched endpoint files.
 /// [`write_through`] (the write-only primitive) passes an empty delete list;
-/// the durable-mutation orchestrator ([`write_project_with`]) passes its one
-/// logical mutation's writes and deletes — one call, one commit.
+/// the durable-mutation orchestrator ([`write_project_with`]) and the
+/// session durable step (`session::durable::commit_pending`) pass one logical
+/// mutation's writes and deletes — one call, one commit.
 ///
 /// An already-absent delete path is success, not a failure (a retried write or
 /// a partial earlier write), so the removal stays idempotent.
 ///
 /// Returns whether a git commit landed (`Ok(false)` outside a repo, or when the
 /// staged tree already matched HEAD).
-fn write_set(apg_root: &Path, writes: &[NodeFile], deletes: &[PathBuf]) -> anyhow::Result<bool> {
+pub(crate) fn write_set(
+    apg_root: &Path,
+    writes: &[NodeFile],
+    deletes: &[PathBuf],
+) -> anyhow::Result<bool> {
     // Structural pre-check: no plans layer, valid names, no duplicate write
     // path, and a path may not be both written and deleted.
     let mut write_paths: Vec<PathBuf> = Vec::with_capacity(writes.len());
@@ -448,9 +453,10 @@ fn write_set(apg_root: &Path, writes: &[NodeFile], deletes: &[PathBuf]) -> anyho
         .collect();
     let msg = git::graph_mutation_message(apg_root, &all_refs);
     match git::commit_files(apg_root, &write_refs, &delete_refs, &msg) {
-        // The durable write is now committed — the system-of-record
-        // durability point. The staleness re-anchor and the projection are
-        // the caller's (`write_project_with`), applied only AFTER this commit.
+        // The durable write is now committed — the durability point of the
+        // write-then-durable sequence (the projection apply already happened
+        // first). The `Scan`-row refresh is the caller's
+        // (`session::durable::commit_pending`).
         Ok(Some(_)) => Ok(true),
         Ok(None) => Ok(false),
         Err(e) => {
@@ -461,18 +467,17 @@ fn write_set(apg_root: &Path, writes: &[NodeFile], deletes: &[PathBuf]) -> anyho
 }
 
 /// A test-only failure-injection point on the durable mutation path, at the
-/// commit→project boundary. The durable file write + its
-/// single commit land FIRST; the projection apply follows. A test installs a
-/// one-shot hook to force a failure at exactly one boundary — not a normal
-/// projection error path.
+/// write-then-durable boundaries. The validated change is applied to lbug
+/// FIRST; the durable step (node-file serialisation + single commit) follows.
+/// A test installs a one-shot hook to force a failure at exactly one boundary —
+/// not a normal projection error path.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MutationBoundary {
-    /// After validation, BEFORE the durable file write/commit: a failure here
-    /// leaves the mutation in neither the durable store nor the projection.
+    /// BEFORE the durable step (after the lbug apply): a failure here leaves the
+    /// change applied to lbug while the durable store keeps its prior state.
     BeforeCommit,
-    /// AFTER the durable file write + commit, BEFORE the projection apply: a
-    /// failure here leaves the committed state durable while the projection
-    /// stays prior — the next rebuild reproduces the committed state.
+    /// BEFORE the projection apply (the first step): a failure here leaves the
+    /// mutation in neither the durable store nor the projection.
     BeforeProject,
 }
 
@@ -505,28 +510,6 @@ fn fire_mutation_hook(point: MutationBoundary) -> anyhow::Result<()> {
         Some(hook) => hook(),
         None => Ok(()),
     }
-}
-
-/// The exact FQN delete set a durable node/edge mutation applies to the
-/// projection: every written FQN (removed ∪ changed —
-/// detaching a written node drops its old incident edges, so the MERGE-only
-/// re-merge cannot leave a vanished edge) plus every deleted FQN. Never a
-/// whole layer-dir prefix.
-fn projection_deletes(
-    apg_root: &Path,
-    writes: &[NodeFile],
-    deletes: &[PathBuf],
-) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for n in writes {
-        out.insert(fqn(layer_of(&n.layer), &n.node_type, &n.name));
-    }
-    for path in deletes {
-        if let Some((layer, node_type, name)) = identity_from_path(apg_root, path) {
-            out.insert(fqn(layer, &node_type, &name));
-        }
-    }
-    out
 }
 
 /// The injectable projection apply `write_project_with` threads through: given
@@ -564,57 +547,48 @@ pub(super) fn required_predecessors(
     names
 }
 
+/// The write-path admission gates, shared by the durable-mutation orchestrator
+/// and the session write path: every authored layer's predecessor review must
+/// be current, then a stale worktree graph refuses the write (only when a
+/// `db.lbug` exists). The predecessor set derives from the authored layers,
+/// not from the written/deleted paths — a later-tier file rewritten only to
+/// strip an incident edge half does not demand that tier's review. The write
+/// path holds no project name, and the `LayerWrite` arms yield only tier names
+/// — project-inert shas that open no `ArtifactDb` — so the empty project is
+/// correct rather than a placeholder.
+pub fn require_write_gates(
+    apg_root: &Path,
+    authored_layers: &BTreeSet<Layer>,
+) -> anyhow::Result<()> {
+    let required = required_predecessors(authored_layers, gate::global_delta_touched(apg_root)?);
+    gate::require_predecessor(apg_root, "", &required)?;
+    if apg_root.join(TRANS_DIR).join("db.lbug").exists()
+        && let Some(msg) = git::refusal_message(apg_root)
+    {
+        anyhow::bail!("{msg}");
+    }
+    Ok(())
+}
+
 /// The durable-mutation orchestrator (SPEC §2.2/§4.1/§4.2): one logical
 /// node/edge mutation — the full set of affected node files `writes` plus the
-/// paths `deletes` to remove — run as **one critical section over a
-/// per-invocation [`crate::session::Session`]**.
+/// paths `deletes` to remove — for in-process fixture callers.
 ///
-/// The session opens the worktree database write-capable under the blocking
-/// worktree lock, taking the lock FIRST
-/// ([`crate::session::Session::open_for_write`]), and
-/// [`crate::session::Session::write_through`] runs the sequence below, with the
-/// projection re-ingested through the session's held write handle rather than a
-/// second independently-opened one. The guard is released when this call
-/// returns. The membership guard runs here BEFORE the session opens the
-/// database, so a write from the default branch keeps its project-context
-/// refusal even on a checkout with no `db.lbug` (a project-context write with
-/// no database then refuses naming `apg scan`, the scan-first
-/// error). Mirrors `artifacts::write_jsonl_and_reingest`'s envelope for node
-/// files:
-///
-/// 1. **Membership guard** — node files have no project segment, so any
-///    project context satisfies the guard (`git::require_project_context`); the
-///    touched layers' predecessor review stamps are then required before
-///    anything is written ([`gate::require_predecessor`]).
-/// 2. **Staleness gate** — refuse-on-stale when a DB exists, before any write.
-/// 3. **Validate the complete change** ([`validate_change`]) before writing.
-/// 4. **Atomic write + delete + single commit** ([`write_set`]) — the
-///    system-of-record durability point, and the ONLY step that controls the
-///    flock-guaranteed single commit: this invocation's one logical mutation
-///    (its writes plus its deletes). Nothing durable exists before that
-///    commit: the files hit disk (and git) here, inside the critical section.
-/// 5. **Capture the post-commit git state** — no `graph.jsonl` lead is
-///    re-anchored; step 7 is the one row refresh, reconciling the database's
-///    own `Scan` row to this state.
-/// 6. **Projection delta** — apply the exact durable delta
-///    ([`projection_deletes`] = removed ∪ changed FQNs, guarded for planned
-///    code FQNs) to the live DB, in one transaction, AFTER the durable commit
-///    (commit-then-project). The `implemented-by` code identities validate
-///    against the worktree database itself
-///    ([`code_universes`](crate::artifacts::code_universes)) — the one
-///    code-identity source, this step running only when that database exists —
-///    so there is no export to read and no export-absent fallback. The same
-///    transaction re-MERGEs the worktree's transient record set
-///    ([`append_transient_records`]: the plan store + the five feedback tier
-///    mirrors) so a changed-FQN DETACH cannot drop a pre-existing transient
-///    pairing (`Feedback -[:Reviews]-> <node>`). Skipped when no DB exists (the
-///    files are the durable form); a re-ingest failure leaves the committed
-///    durable state authoritative.
+/// The membership guard ([`git::require_project_context`]), the write gates
+/// ([`require_write_gates`]: predecessor review stamps, then refuse-on-stale
+/// when a `db.lbug` exists) and the session `write` request — which validates
+/// and applies the change to the session's held database handle and queues its
+/// durable step (node-file serialisation and one git commit) — belong to
+/// [`write_project_authored`] and the session server. This entry opens no
+/// database handle and takes no lock.
 ///
 /// This 3-arg fixture entry point delegates to [`write_project_authored`] with
 /// the authored layers derived from its `writes` and `deletes` (a written
 /// node's layer, a deleted path's layer when it parses), so existing callers
-/// keep the same sequence and predecessor gate.
+/// keep the same sequence and predecessor gate. It then requests the durable
+/// barrier (a `durable: true` read request): the session commits every earlier
+/// pending write — node-file serialisation and the single git commit — before
+/// replying, so this entry stays durable-synchronous for in-process callers.
 pub fn write_project(
     apg_root: &Path,
     writes: &[NodeFile],
@@ -629,45 +603,92 @@ pub fn write_project(
             authored_layers.insert(layer);
         }
     }
-    write_project_authored(apg_root, writes, deletes, &authored_layers)
+    write_project_authored(apg_root, writes, deletes, &authored_layers)?;
+    let barrier = crate::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+        caller: serde_json::Value::Null,
+        durable: true,
+    };
+    for response in crate::session::request(apg_root, &barrier)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "durable barrier failed".to_string())
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The durable-mutation orchestrator for a mutation whose authored layers are
-/// known: the same session-held sequence as [`write_project`], but the
-/// predecessor gate derives from `authored_layers` (the layers the mutation
-/// authors) rather than every written/deleted path's layer — so a later-tier
-/// node file rewritten only to strip an incident edge half does not demand that
-/// tier's predecessor review. [`write_project`]'s fixture path delegates here
-/// with the layers derived from its writes and deletes.
+/// known: the same session-routed write as the `apg node`/`apg edge` commands,
+/// but the predecessor gate derives from `authored_layers` (the layers the
+/// mutation authors) rather than every written/deleted path's layer — so a
+/// later-tier node file rewritten only to strip an incident edge half does not
+/// demand that tier's predecessor review. [`write_project`]'s fixture path
+/// delegates here with the layers derived from its writes and deletes.
+///
+/// Membership guard → write gates (predecessor stamps, then refuse-on-stale) →
+/// the session `write` operation carrying `writes` and `deletes`. The session
+/// validates and applies the change to its held handle and queues its durable
+/// step (node-file serialisation and one commit); this client opens no write
+/// handle and takes no lock.
 pub fn write_project_authored(
     apg_root: &Path,
     writes: &[NodeFile],
     deletes: &[PathBuf],
     authored_layers: &BTreeSet<Layer>,
 ) -> anyhow::Result<()> {
-    // The membership guard precedes the session's database open, so a write
-    // from the default branch refuses with the project-context wording even on
-    // a checkout with no `db.lbug`.
+    // The membership guard precedes the session request, so a write from the
+    // default branch refuses with the project-context wording even on a
+    // checkout with no `db.lbug`.
     git::require_project_context(apg_root)?;
-    let (mut session, guard) = crate::session::Session::open_for_write(apg_root)?;
-    let applied = session.write_through(&guard, writes, deletes, authored_layers);
-    // Close the write-capable handle BEFORE releasing the flock: lbug's own
-    // database lock is non-blocking, so a writer queued on the lock must not
-    // wake at release and find this process's handle still open.
-    drop(session);
-    drop(guard);
-    applied
+    // Admit the write on the layers the change authors before sending the
+    // session write request: a missing or superseded predecessor review stamp,
+    // or a stale graph, refuses the mutation before anything is applied.
+    require_write_gates(apg_root, authored_layers)?;
+    let request = crate::session::protocol::Request {
+        operation: "write".to_string(),
+        args: serde_json::json!({
+            "writes": writes,
+            "deletes": deletes,
+        }),
+        caller: serde_json::Value::Null,
+        durable: false,
+    };
+    for response in crate::session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "layer write failed".to_string())
+            );
+        }
+    }
+    Ok(())
 }
 
 /// [`write_project`]'s shared sequence with an injectable projection apply and
 /// the caller's **held write handle**. [`Session::write_through`] passes both:
 /// the closure applies the delta through the same handle, and every database
-/// read the sequence needs — the `implemented-by` code universes (steps 3 and
-/// 6) and the final `Scan`-row refresh (step 7) — runs on that handle too, so
-/// the whole write → commit → project → re-anchor sequence happens inside the
-/// one blocking-worktree-lock critical section without opening a second
-/// `db.lbug`. `authored_layers` are the layers the mutation authors; the
-/// predecessor gate derives from them, not from the written/deleted files.
+/// read the sequence needs — the `implemented-by` code universes and the final
+/// `Scan`-row refresh — runs on that handle too, so the whole write-then-durable
+/// sequence happens inside the one blocking-worktree-lock critical section
+/// without opening a second `db.lbug`. `authored_layers` are the layers the
+/// mutation authors; the predecessor gate derives from them, not from the
+/// written/deleted files.
+///
+/// Order: membership guard → write gates (predecessor gate, then staleness
+/// gate) → the validated change applied to lbug first
+/// ([`crate::session::durable::apply_write_with_pending`], with an empty
+/// pending queue so the base is the on-disk node set) → the durable step
+/// ([`crate::session::durable::commit_pending`]: node-file serialisation, one
+/// git commit, `Scan`-row refresh). The mutation hooks fire `BeforeProject`
+/// before the lbug apply and `BeforeCommit` before the durable step.
 pub fn write_project_with(
     apg_root: &Path,
     writes: &[NodeFile],
@@ -679,86 +700,43 @@ pub fn write_project_with(
     // 1. Membership guard (writes only happen inside a project context).
     git::require_project_context(apg_root)?;
 
-    // 1b. Stage precondition: every authored layer's predecessor review must be
-    //     current before any node file, commit or projection row exists. The
-    //     predecessor set derives from the authored layers, not from the
-    //     written/deleted paths — a later-tier file rewritten only to strip an
-    //     incident edge half does not demand that tier's review. The write path
-    //     holds no project name (the `project` parameter is the projection
-    //     apply), and the `LayerWrite` arms yield only tier names — project-inert
-    //     shas that open no `ArtifactDb` — so the empty project is correct
-    //     rather than a placeholder.
-    let required = required_predecessors(authored_layers, gate::global_delta_touched(apg_root)?);
-    gate::require_predecessor(apg_root, "", &required)?;
+    // 1b. Stage preconditions: predecessor review stamps, then refuse-on-stale
+    //     when a DB exists — before any projection row, node file or commit.
+    require_write_gates(apg_root, authored_layers)?;
 
-    // 2. Staleness gate (refuse-on-stale when a DB exists).
-    if apg_root.join(TRANS_DIR).join("db.lbug").exists()
-        && let Some(msg) = git::refusal_message(apg_root)
-    {
-        anyhow::bail!("{msg}");
-    }
-
-    // 3. Validate the complete change before anything is written, against the
-    //    on-disk base node set and the `implemented-by` code universes read from
-    //    the held write handle (no second database open).
-    let base = read_existing_nodes(apg_root)?;
-    let (scanned, planned) = db.code_universes_from_db()?;
-    validate_change_over(apg_root, &base, writes, deletes, &scanned, &planned)?;
-
-    // Test-only injection at the BEFORE-COMMIT boundary (the before-commit
-    // window): a failure here must leave the mutation in neither the durable
-    // store nor the projection.
-    fire_mutation_hook(MutationBoundary::BeforeCommit)?;
-
-    // 4. Atomic write + delete + single commit — the durability point. This is
-    //    the whole flock-held sequence's controlled commit: this invocation's
-    //    one logical mutation, writes and deletes together.
-    write_set(apg_root, writes, deletes)?;
-
-    // 5. Capture the post-commit git state. No `graph.jsonl` lead is re-anchored
-    //    here: step 7 is the one row refresh, reconciling the worktree DB's own
-    //    `Scan` row to this state.
-    let state = git::git_state(apg_root);
-
-    // Test-only injection at the commit→project boundary (the
-    // projection window): the durable write is committed by now; a failure here leaves
-    // the projection prior and the committed state reproducible by a rebuild.
+    // Test-only injection at the BEFORE-PROJECT boundary: not yet applied to
+    // lbug nor durable, so a failure leaves the prior complete state.
     fire_mutation_hook(MutationBoundary::BeforeProject)?;
 
-    // 6. Projection delta — applied only AFTER the durable commit
-    //    (commit-then-project). The effective node set is read back from the
-    //    just-written tree and the FQN delete set is the same
-    //    `projection_deletes`; the record set is assembled here —
-    //    `ingest_nodes` validates + converts the on-disk node set, then
-    //    `append_transient_records` re-merges the worktree's transient records
-    //    (the plan store + tier mirrors) — and handed to the partial
-    //    [`project_only`] apply. The code-identity universes come from the held
-    //    write handle, so the projection and its record build share the one
-    //    handle the critical section already owns.
-    let nodes = read_existing_nodes(apg_root)?;
-    let deletes = projection_deletes(apg_root, writes, deletes);
-    let (scanned, planned) = db.code_universes_from_db()?;
-    let mut records = ingest_nodes(&nodes, &scanned, &planned)?;
-    append_transient_records(apg_root, &mut records)?;
-    project_only(&deletes, &records, project)?;
+    // 3. Validate the complete change and apply it to the held lbug handle
+    //    FIRST — `apply_write_with_pending` validates over the on-disk base
+    //    (empty pending queue) and the handle's code universes, then re-merges
+    //    the assembled post-change node set and the worktree's transient
+    //    records, detaching the written/deleted FQNs. Nothing is durable yet:
+    //    no node file, no commit.
+    let pending = crate::session::durable::apply_write_with_pending(
+        apg_root,
+        writes,
+        deletes,
+        &[],
+        db,
+        project,
+    )?;
 
-    // 7. Reconcile the DB's own `Scan` row to the post-commit git state captured
-    //    in step 5 — the one row refresh this path performs, through the held
-    //    write handle, so the recorded state names the worktree the commit left.
-    //    A failure degrades to a warning — the durable write already landed and
-    //    the next scan rebuilds.
-    if let Err(e) = db.refresh_scan_row(
-        state.sha.as_deref(),
-        state.sha.as_ref().map(|_| state.clean),
-        state.content_key.as_deref(),
-    ) {
-        eprintln!("apg: warning: could not refresh the DB Scan row after node-file commit: {e:#}");
-    }
+    // Test-only injection at the BEFORE-COMMIT boundary: the change is queryable
+    // in lbug, while the node files and their one commit have not landed.
+    fire_mutation_hook(MutationBoundary::BeforeCommit)?;
+
+    // 4. Durable step: serialise the changed node files, make the one git
+    //    commit, capture the post-commit git state and reconcile the handle's
+    //    `Scan` row to it (warning on refresh failure). A commit failure rolls
+    //    the node files back; the applied projection stays authoritative until
+    //    the next scan.
+    crate::session::durable::commit_pending(&pending, db)?;
     Ok(())
 }
 
-/// The projection-only half of [`write_project_with`]'s step 6 — the seam the
-/// write-through critical section projects each mutation's exact delta through.
+/// The projection-only seam a caller applies a partial delta through.
 ///
 /// Callers supply `records` — a **partial** record set: the changed identities'
 /// node+out-edge records (via
@@ -767,7 +745,7 @@ pub fn write_project_with(
 /// — exactly the identities **THIS** mutation touched. It applies that delta
 /// through the caller-supplied projection closure — with NO atomic node-file
 /// write, NO git commit, and NO staleness re-check (the write-through
-/// orchestration has already validated and committed).
+/// orchestration has already validated and applied).
 ///
 /// It performs NO file I/O of its own: it never reads `.trans`
 /// (the [`append_transient_records`] append it used to do is no longer called
@@ -782,9 +760,9 @@ pub fn write_project_with(
 /// handle its critical section already holds. It is the general partial-delta
 /// projection seam, not authoring-mutation-specific.
 ///
-/// `delete_fqns` carries the same FQN semantics as [`projection_deletes`]: every
-/// identity this mutation touched (a DETACH drops its vanished incident edges)
-/// plus every deleted FQN.
+/// `delete_fqns` carries the write's exact delete set: every written FQN
+/// (removed ∪ changed — a DETACH drops its vanished incident edges) plus every
+/// deleted FQN, never a whole layer-dir prefix.
 pub fn project_only(
     delete_fqns: &BTreeSet<String>,
     records: &[Record],
@@ -808,8 +786,8 @@ pub fn project_only(
 /// only after this returns `Ok` gets all-or-nothing (nothing applied on any
 /// malformed file).
 ///
-/// One caller: [`write_project_with`]'s projection assembly (it re-merges the
-/// transient set so a changed-FQN DETACH cannot drop a
+/// One caller: [`crate::session::durable::apply_write`]'s projection assembly
+/// (it re-merges the transient set so a changed-FQN DETACH cannot drop a
 /// `Feedback -[:Reviews]-> <node>` pairing). It runs inside the write's blocking
 /// critical section and never seeds a standalone session.
 pub(crate) fn append_transient_records(

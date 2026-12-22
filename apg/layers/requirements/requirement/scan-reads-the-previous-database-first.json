@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "scan-reads-the-previous-database-first",
-  "body": "A scan reads the recorded state, code universe, and authored digest it needs from the previous database through one read-only handle ahead of replacing it.",
+  "body": "A scan reads the recorded state, code universe, and authored digest it needs from the previous database through the session's single connection ahead of replacing it.",
   "properties": {},
   "out": [],
   "in": [

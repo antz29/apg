@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "unland-merge-stale-index-discard-needs-guard-close",
+  "body": "`unland_merge`'s stale-index discard requires closing main's live session via a fresh `RebuildGuard`; if that close fails the branch is reset but the derived index is left stale and the error names both causes with the fix `run apg scan` in main; upgrade only if the discard must proceed without a `session.lock` close.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.merge.unland_merge",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -4,6 +4,7 @@ import { apgBinary, resolveProjectWorktree, sessionAncestors, type ToolContext }
 type ApgScanInput = {
   project: string
   force?: boolean
+  durable?: boolean
 }
 
 export default Plugin.define({
@@ -27,6 +28,11 @@ export default Plugin.define({
               description:
                 "Force a from-scratch rebuild: discard apg/.trans/db.lbug (with its .wal/.shm sidecars), and re-run every frontend rather than reusing the shared fact store. apg/layers and source files are left untouched.",
             },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg scan`: the scan waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project"],
           additionalProperties: false,
@@ -49,6 +55,9 @@ export default Plugin.define({
 
           if (input.force) {
             spawnArgs.push("--force")
+          }
+          if (input.durable) {
+            spawnArgs.push("--durable")
           }
 
           const proc = Bun.spawn(spawnArgs, {

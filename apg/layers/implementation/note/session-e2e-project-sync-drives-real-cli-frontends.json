@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-e2e-project-sync-drives-real-cli-frontends",
+  "body": "The project-sync scenario drives the real `apg project sync` CLI whose `real_scan` spawns whatever frontends are staged (bundled struct/agent plus any built language frontends); it is currently in the hermetic `--e2e` selection (not in `HERMETIC_E2E_EXCLUDES`) — upgrade when `project_sync_at` becomes public or the scenario is classified for the hermetic selection.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.session_e2e.e2e.project_sync_closes_the_branch_session_before_rebuilding",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

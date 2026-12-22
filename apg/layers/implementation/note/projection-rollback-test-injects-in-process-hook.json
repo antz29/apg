@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "projection-rollback-test-injects-in-process-hook",
+  "body": "The projection rollback test injects its hook at the in-process `reingest_layers` seam with the session closed, because the hook is process-local; upgrade when a session-side failure-injection seam exists.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.artifacts_e2e.e2e.projection_apply_failure_rolls_back_and_reports",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

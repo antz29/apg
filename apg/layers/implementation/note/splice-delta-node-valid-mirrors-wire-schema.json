@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "splice-delta-node-valid-mirrors-wire-schema",
+  "body": "The splice delta node-shape guard (`splice_delta_node_valid`) mirrors `protocol.rs`'s private `WireNode`/`WireNodeKind`/`WireNodeLocation` schema because task-17's edges cover only `SessionServer.dispatch`/`src/session/server.rs`; upgrade to a fallible `SpliceDeltaWire::try_into_graph` (replacing the panicking `into_graph`) when `src/session/protocol.rs` is next in an editable task — the same limit recorded in `implementation.note.splice-delta-wire-into-graph-panics-on-malformed-node`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.server.splice_delta_node_valid",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

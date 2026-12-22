@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "edge-burst-retries-conservative-refusals",
+  "body": "The node_cmd_e2e edge burst retries the conservative concurrency refusals (`graph is stale` and the superseded-base pairing refusal `has no matching out edge`) over the fresh applied base, up to 20 attempts, never retrying lock errors; upgrade when write admission / read-modify-write becomes atomic on the session's held handle.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.node_cmd_e2e.run_edge_burst",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

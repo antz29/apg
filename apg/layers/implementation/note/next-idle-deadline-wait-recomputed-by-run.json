@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "next-idle-deadline-wait-recomputed-by-run",
+  "body": "`next_idle_deadline`'s returned wait is computed from the reset deadline (`(now + idle_timeout).saturating_duration_since(now)`); `SessionServer::run` recomputes the wait from that deadline at the loop top (`deadline.saturating_duration_since(Instant::now())`) while no spec-lock-bound request is parked, and waits a short poll interval while parked requests exist, skipping `next_idle_deadline` on those poll ticks, so dispatch time still counts against `idle_timeout` as before. Upgrade if `run` should consume the returned wait directly. The current `deadline` parameter is accepted per the task signature but superseded by the reset on a received request and ignored on stop.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.server.next_idle_deadline",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

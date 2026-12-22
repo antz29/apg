@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "branch-code-paths-module-direct-files-only",
-  "body": "The module half of the map carries only a module's directly contained files, so a pure intermediate package node with no file child of its own is absent and resolves to no path. Upgrade to a transitive module-to-file subtree if a plan target ever names a module that must expand through its child modules.",
+  "body": "The module half of the map carries only a module's directly contained files (both in `branch_code_paths` and in its session-backed twin `branch_code_paths_at`), so a pure intermediate package node with no file child of its own is absent and resolves to no path. Upgrade to a transitive module-to-file subtree if a plan target ever names a module that must expand through its child modules.",
   "properties": {},
   "out": [
     {

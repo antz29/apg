@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-query-rows-type-alias",
+  "body": "`SessionIo::query_rows` (and its two impls, `ArtifactDb::query_rows` and `FakeIo::query_rows`) returns the `QueryRows` type alias `(Vec<String>, Vec<serde_json::Map<String, serde_json::Value>>)` in `src/session/server.rs` — the query result's column names in Cypher `RETURN` order plus the row objects. Clippy `-D warnings` rejects the inline tuple on the trait signature (`type_complexity`), so the seam uses the `QueryRows` alias; a second row/column type in this seam reuses the alias rather than inlining the tuple.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.server.SessionIo.query_rows",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

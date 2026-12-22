@@ -164,10 +164,11 @@ You cannot:
 - edit or commit anything; hold no `apg_plan_done`/`apg_plan_note`, no
   `apg_review_add`/`resolve`/`reject`, no `apg_node`/`apg_edge`; never run `apg_scan`; no shell beyond the allowlist.
 
-Every write you do make (`apg_plan_add`) is a **per-invocation write**: the invocation opens the
-worktree database read-only and upgrades that same invocation for writing under the **blocking**
-worktree lock — it waits if another writer holds it, never fails fast — completes one critical
-section, then releases. No session is started, saved or ended, and `apg_session` no longer exists.
+Every write you do make (`apg_plan_add`) goes through the worktree's **live session**: one
+long-lived `apg session serve` process per worktree, lazily started by the first request, holding
+one database connection that dispatches every client's requests in order (its idle close drains
+the pending writes; the next call starts a fresh one). No session is started, saved or ended, and
+`apg_session` no longer exists.
 ## Process
 ### Non-negotiable rules
 1. **Never guess from memory.** Every claim comes from a query you actually ran.

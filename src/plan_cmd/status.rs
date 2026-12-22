@@ -5,12 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::artifacts;
 use crate::artifacts::stamp::gate;
 use crate::artifacts::stamp::relevant_set::StampName;
 use crate::schema::Record;
 
-use super::{load_plan, write_through};
+use super::{load_plan, write_through_with_durable};
 
 /// The task FQNs one phase holds: the `Contains` edges whose `from` is the phase
 /// FQN and whose `to` a [`Record::Task`] names, sorted and deduplicated — the
@@ -209,19 +208,23 @@ pub(crate) fn latch_completed_phases(
 
 /// Persists the one-way completion latch after a completing stamp is issued:
 /// loads the named project's plan and writes it back through the store's one
-/// write ([`write_through`] → [`save_store`](crate::plan_cmd::store::save_store)),
+/// write ([`write_through_with_durable`] → [`save_store`](crate::plan_cmd::store::save_store)),
 /// which folds the current implementation-phase stamp evidence through
 /// [`latch_completed_phases`] and re-ingests, so a phase with a non-empty task
 /// set, every task `done` or `cancelled`, zero open Feedback and the
 /// `review:implementation-phase-<n>` stamp that just landed is stored with
 /// `completion: Some(true)` in the same invocation — no intervening plan write.
 /// Only a bucket whose bytes differ is written, so a stamp that latches nothing
-/// leaves the store untouched. Holds the reentrant spec write lock across the
-/// load and write, as the status cores do.
-pub fn persist_completion_latch(apg_root: &Path, project: &str) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+/// leaves the store untouched. The session's transient write holds
+/// `specs.lock` across the critical section, so the core takes no lock of its
+/// own.
+pub fn persist_completion_latch(
+    apg_root: &Path,
+    project: &str,
+    durable: bool,
+) -> anyhow::Result<()> {
     let records = load_plan(apg_root, project)?;
-    write_through(apg_root, project, &records)
+    write_through_with_durable(apg_root, project, &records, durable)
 }
 
 /// Whether a task may move from status `from` to status `to` — the four-value
@@ -280,7 +283,17 @@ fn refuse_latched_task_phase(
 /// phase carries its stored completion latch is refused before the transition
 /// is considered — see [`refuse_latched_task_phase`].
 pub fn plan_done_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    plan_done_at_with_durable(apg_root, project, task_fqn, false)
+}
+
+/// The durable-aware core of [`plan_done_at`]: identical done semantics,
+/// with `durable` forwarded to [`write_through_with_durable`].
+pub fn plan_done_at_with_durable(
+    apg_root: &Path,
+    project: &str,
+    task_fqn: &str,
+    durable: bool,
+) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
     refuse_latched_task_phase(&records, task_fqn, "done")?;
     let mut found = false;
@@ -301,7 +314,7 @@ pub fn plan_done_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::R
     if !found {
         anyhow::bail!("task `{task_fqn}` not found in plan `{project}`");
     }
-    write_through(apg_root, project, &records)?;
+    write_through_with_durable(apg_root, project, &records, durable)?;
     println!("Task done (assertion): {task_fqn}");
     Ok(())
 }
@@ -353,10 +366,22 @@ fn first_start(records: &[Record], phase_fqn: &str, task_fqn: &str) -> bool {
 /// current `review:phase-pre-start-<n>`. A non-first start takes no predecessor
 /// at all. The gate runs after the read-only locate-and-validate pass, so the
 /// mover still reads `planned` at the boundary and the one status write is
-/// applied immediately before [`write_through`] — a refusal leaves
-/// `progress.jsonl` byte-identical.
+/// applied immediately before [`write_through_with_durable`], which forwards
+/// `durable` — a refusal leaves `progress.jsonl` byte-identical. The session's
+/// transient write holds `specs.lock` across the critical section, so the core
+/// takes no lock of its own.
 pub fn plan_start_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    plan_start_at_with_durable(apg_root, project, task_fqn, false)
+}
+
+/// The durable-aware core of [`plan_start_at`]: identical start semantics,
+/// with `durable` forwarded to [`write_through_with_durable`].
+pub fn plan_start_at_with_durable(
+    apg_root: &Path,
+    project: &str,
+    task_fqn: &str,
+    durable: bool,
+) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
     refuse_latched_task_phase(&records, task_fqn, "started")?;
     let mut found = false;
@@ -414,7 +439,7 @@ pub fn plan_start_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::
             *status = "started".to_string();
         }
     }
-    write_through(apg_root, project, &records)?;
+    write_through_with_durable(apg_root, project, &records, durable)?;
     println!("Task started: {task_fqn}");
     Ok(())
 }
@@ -425,9 +450,21 @@ pub fn plan_start_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::
 /// [`task_status_transition_allowed`], so a `done` or already-`cancelled` task
 /// is refused rather than silently overwritten. A task whose target phase
 /// carries its stored completion latch is refused before the transition is
-/// considered — see [`refuse_latched_task_phase`].
+/// considered — see [`refuse_latched_task_phase`]. The session's transient
+/// write holds `specs.lock` across the critical section, so the core takes no
+/// lock of its own.
 pub fn plan_cancel_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    plan_cancel_at_with_durable(apg_root, project, task_fqn, false)
+}
+
+/// The durable-aware core of [`plan_cancel_at`]: identical cancel semantics,
+/// with `durable` forwarded to [`write_through_with_durable`].
+pub fn plan_cancel_at_with_durable(
+    apg_root: &Path,
+    project: &str,
+    task_fqn: &str,
+    durable: bool,
+) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
     refuse_latched_task_phase(&records, task_fqn, "cancelled")?;
     let mut found = false;
@@ -448,7 +485,7 @@ pub fn plan_cancel_at(apg_root: &Path, project: &str, task_fqn: &str) -> anyhow:
     if !found {
         anyhow::bail!("task `{task_fqn}` not found in plan `{project}`");
     }
-    write_through(apg_root, project, &records)?;
+    write_through_with_durable(apg_root, project, &records, durable)?;
     println!("Task cancelled: {task_fqn}");
     Ok(())
 }

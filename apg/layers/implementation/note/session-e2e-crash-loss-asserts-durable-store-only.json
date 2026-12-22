@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-e2e-crash-loss-asserts-durable-store-only",
+  "body": "The crash-loss case SIGKILLs an owned session after a bare write and asserts only the durable-store loss (no node file, no commit); the applied row's post-kill presence in the DB WAL is not asserted — upgrade if the crash contract pins the DB row state.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.session_e2e.e2e.crash_loss_discards_an_applied_write_whose_durable_step_never_ran",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

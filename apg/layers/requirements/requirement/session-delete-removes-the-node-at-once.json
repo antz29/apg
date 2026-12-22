@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "session-delete-removes-the-node-at-once",
-  "body": "A durable delete removes the node file and its database row in one critical section, so every later read and the committed tree agree the identity is absent.",
+  "body": "A delete removes the node's database row so every later read sees the identity absent, and the node-file removal and commit are its durable step.",
   "properties": {},
   "out": [],
   "in": [
@@ -14,6 +14,11 @@
     {
       "kind": "requires",
       "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.cli-session-substrate",
       "properties": {}
     }
   ]

@@ -411,6 +411,18 @@ fn bucket_number(path: &Path) -> Option<(bool, u32)> {
 /// a plan-level `Contains` have no bucket and are dropped (see
 /// [`bucket_records`]).
 pub fn save_store(apg_root_hint: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
+    save_store_with_durable(apg_root_hint, project, records, false)
+}
+
+/// Like [`save_store`], but forwards `durable` to
+/// [`artifacts::write_jsonl_and_reingest_with_durable`] so the caller can wait
+/// behind every earlier pending write's durable step.
+pub fn save_store_with_durable(
+    apg_root_hint: &Path,
+    project: &str,
+    records: &[Record],
+    durable: bool,
+) -> anyhow::Result<()> {
     let project_root = super::envelope::project_apg_root(apg_root_hint, project)?;
     let store_dir = project_store_dir(apg_root_hint, project)?;
     let companion = specs::plan_jsonl_path(&project_root, project);
@@ -489,7 +501,13 @@ pub fn save_store(apg_root_hint: &Path, project: &str, records: &[Record]) -> an
 
     for (path, bucket) in writes {
         if bucket_changed(&path, &bucket)? {
-            artifacts::write_jsonl_and_reingest(&project_root, &path, project, &bucket)?;
+            artifacts::write_jsonl_and_reingest_with_durable(
+                &project_root,
+                &path,
+                project,
+                &bucket,
+                durable,
+            )?;
         }
     }
 

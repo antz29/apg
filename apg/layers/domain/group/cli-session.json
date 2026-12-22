@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "group",
   "name": "cli-session",
-  "body": "The per-invocation session over the worktree's durable spec store, where every database access opens a session read-only by default and a write upgrades it under the blocking worktree lock.",
+  "body": "The per-worktree live session: one process holding a single lbug connection that serves the worktree's database reads and writes after project start's pre-session seeding, starting lazily on the first call and closing after an idle timeout.",
   "properties": {
     "attribute": "core",
     "root": "cli-session-coordinator"
@@ -26,6 +26,31 @@
     {
       "kind": "contains",
       "target": "domain.service.session-durability",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.cli-session-lifecycle",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.cli-session-project-lifecycle",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.cli-session-transport",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.cli-session-discovery",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.service.cli-session-rebuild-coordination",
       "properties": {}
     }
   ],

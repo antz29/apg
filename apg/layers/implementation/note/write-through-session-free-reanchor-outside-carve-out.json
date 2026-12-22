@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "write-through-session-free-reanchor-outside-carve-out",
+  "body": "`rust.apg.layers.write.write_through` still calls `git::reanchor_scan_meta` — a session-free direct database open outside the project-start pre-session seeding carve-out (`requirements.constraint.cli-session-mandatory`). Its only current callers are the `layers_e2e` tests; retire it or route it through the worktree session if a production caller ever appears.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.write_through",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-durable-apply-write",
+  "body": "`apply_write` validates a change with `layers::validate_change_over` over the existing node files and the code universes from the session's database, then applies the assembled post-change node set to that database through the caller-supplied `ProjectionApply` closure and returns a `PendingWrite` (apg_root, writes, deletes) for the caller to queue; no node file is written here — serialisation and the single commit are the durable step. The membership guard (`git::require_project_context`), the predecessor-stamp gate and the staleness gate stay with the caller, not inside `apply_write`; upgrade when a session write path needs them enforced at this layer. The `apply` closure is the caller's transaction boundary — production must pass a transactional apply (`reingest_layers_on`), because a failed non-transactional apply could leave partial state. The apply re-merges the full assembled durable node set on every write (like `write_project_with`), so a very large store sees a larger projection than a partial delta; tighten to a partial delta if store size makes writes hot. The injected hook is also the pure-in-memory test seam: unit tests pass fakes for the apply and validation sides instead of touching a database or files.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.durable.apply_write",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

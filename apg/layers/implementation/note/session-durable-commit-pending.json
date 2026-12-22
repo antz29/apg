@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-durable-commit-pending",
+  "body": "`commit_pending` runs the shared `layers::write::write_set` for the pending write's changed node files (one call = one serialisation + at most one git commit, with `write_set`'s rollback on failure), then captures `git::git_state(&pending.apg_root)` from the post-step tree and reconciles the passed `&ArtifactDb` handle's `Scan` row through `ArtifactDb::refresh_scan_row`; a refresh failure prints the `could not refresh the DB Scan row after node-file commit` warning and does not fail, because the durable write already landed. When there is nothing to commit (unchanged tree or outside a repo) the same post-step state is captured and reconciled — `write_set`'s bool is not propagated — exactly as `write_project_with` does. `commit_pending` derives the post-commit state from `git::git_state` rather than from `commit_files`' new-HEAD return, so a later change that threads the returned HEAD through `write_set` can substitute it for the sha capture; upgrade then if the double read becomes hot. Its callers are the `SessionIo` seam's `ArtifactDb::commit_pending` (invoked from `SessionServer::dispatch`'s durable barrier and `run`'s closing drain through `drain_pending_with`), `drain_pending`'s delegation, and the uncalled `write_project_with` (no production caller; `write_project_authored` sends the session `write` request and `Session::write_through` is retired). Limit: the real serialise/commit/`Scan`-row I/O has no pure-tier test — the pure-tier tests fake the commit step; it is asserted in the phase-07 e2e tier `tests/session_e2e.rs`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.durable.commit_pending",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

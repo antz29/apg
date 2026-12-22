@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgReviewResolveInput = { project: string; feedback: string }
+type ApgReviewResolveInput = { project: string; feedback: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_review_resolve",
@@ -23,6 +23,11 @@ export default Plugin.define({
               type: "string",
               description: "Feedback FQN, e.g. <project>/feedback-1 (required).",
             },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg review resolve`: the write returns only after its durable step completes (a durable session barrier). Default false.",
+            },
           },
           required: ["project", "feedback"],
           additionalProperties: false,
@@ -41,7 +46,9 @@ export default Plugin.define({
           merged.worktree = await resolveProjectWorktree(merged, input.project)
           const { feedback } = input
           if (!feedback) return { content: "Error: feedback is required" }
-          return { content: await runInProject(merged, ["review", "resolve", feedback]) }
+          const cli = ["review", "resolve", feedback]
+          if (input.durable) cli.push("--durable")
+          return { content: await runInProject(merged, cli) }
         },
       })
     })

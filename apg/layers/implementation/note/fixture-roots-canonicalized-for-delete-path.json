@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fixture-roots-canonicalized-for-delete-path",
+  "body": "Tests canonicalize fixture layout roots and registry worktree paths to match the session's delete-path spelling; upgrade when the session normalizes client delete paths against its own `apg_root`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.register_fixture_projects",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "spec-lock-holder-and-closing-session-e2e-limits",
+  "body": "The e2e test `rust.main_e2e.e2e.spec_lock_holder_and_closing_session_complete_without_deadlock` drives `apg scan .` as the specs.lock-holding command and `apg plan phase add demo 2` as the contended transient mirror write; the transient arrives after the session closed and unlinked its socket, not inside the Closing window, because the Active loop's parked list freezes the idle deadline so a transient arriving earlier prevents the idle close entirely — so the test does not exercise the closing-drain contended drop (a regression that re-parked a contended request in Closing would still pass); upgrade with a deterministic Closing-window hook if that path needs pinning. A session unlinks its socket just before dropping its lbug handle, so after observing the sockets absent the test waits a short settle period before spawning the next session to avoid racing the old handle's `db.lbug` lock (\"Could not set lock on file db.lbug\"); upgrade when a session-teardown ordering or a teardown helper removes the wait.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.spec_lock_holder_and_closing_session_complete_without_deadlock",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

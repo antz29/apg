@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { runCypher, lit, codeTypeCondition, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgModuleStructsInput = { project: string; fqn: string; codeType?: string; limit?: string }
+type ApgModuleStructsInput = { project: string; fqn: string; codeType?: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_module_structs",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_module_structs",
         options: { codemode: false },
         description:
-          "List every struct/class/interface/enum declared anywhere under a module (two hops through its files). Use for 'all types in a package' style questions.",
+          "List every struct/class/interface/enum declared anywhere under a module (two hops through its files). Use for 'all types in a package' style questions. With `durable: true` the read request carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -25,6 +25,11 @@ export default Plugin.define({
               description: 'Code type filter: "src", "test", "generated", "external". Defaults to "all".',
             },
             limit: { type: "string", description: "Max results (default 500, max 1000)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project", "fqn"],
           additionalProperties: false,
@@ -51,7 +56,7 @@ export default Plugin.define({
           if (ctCond) cypher += ` WHERE ${ctCond}`
           cypher += ` RETURN s.fqn, s.path, s.start_line, s.end_line, s.code_type ORDER BY s.fqn LIMIT ${limit}`
           // Column 1 is the struct's source-file `path` (stored repo-relative).
-          return { content: await runCypher(merged, cypher, { rebaseColumns: [1] }) }
+          return { content: await runCypher(merged, cypher, { rebaseColumns: [1], durable: input.durable }) }
         },
       })
     })

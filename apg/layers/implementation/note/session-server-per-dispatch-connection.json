@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-server-per-dispatch-connection",
+  "body": "`SessionServer<I: SessionIo = ArtifactDb>` holds the session I/O seam through a `handle: Option<I>` slot (`None` while no handle is open — `swap_handle` drops the old handle before reopening and a failed open leaves it `None`); production runs with `I = ArtifactDb`, and a test can inject an in-memory `SessionIo` fake (`SessionServer<FakeIo>`). All server methods (`swap_handle`, `dispatch`, `run`) live in `impl<I: SessionIo> SessionServer<I>`; `swap_handle` opens its replacement through the seam's `open_handle` hook. `dispatch` runs `query_rows` through the held handle per call — `ArtifactDb`'s `query_rows` creates a fresh `lbug::Connection` over the held handle inside every call, because `lbug::Connection` borrows its `Database` and cannot be stored beside it. `dispatch` serves `query`, `write`, `nodes`, `transient`, `reproject`, `pending-removal`, `close` and `rebuild-scan`; the handle-needing operations answer an error when no handle is open, while `close` needs no handle (idempotent `ok`) and `rebuild-scan` `full` swaps the handle (no pre-existing handle is required) while `splice` requires the held handle. The struct also carries `apg_root: PathBuf` (populated in `serve_worktree_with_lock`) as the apg layout root whose `<apg_root>/.trans/session.lock` `SessionServer::run` try-acquires non-blockingly on entering Closing, holds through the closing drain until `Closed`, and releases after Closed. Rebuilds now close the live session under `session.lock` via `RebuildGuard` before rebuilding (cmd_scan --force, project sync, project merge, project delete; `rebuild_guard_held` suppresses the fence's ensure ping), so a post-rebuild session-rooted read lazily starts a fresh session on the rebuilt handle. Upgrade to a pinned or owned connection only if the engine exposes one.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.server.SessionServer",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

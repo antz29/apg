@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "trans-copy-pays-temp-rename-for-small-files",
-  "body": "Every regular `.trans` artifact now pays `clone_or_copy`'s per-file same-directory temp plus `rename` (two extra syscalls); only `db.lbug` is large enough to benefit from the copy-on-write clone, so the tiny config/log/plan files are slightly slower than a bare `std::fs::copy`. Upgrade by restricting the helper to files above a size threshold if `.trans` ever accretes many small files.",
+  "body": "Every regular `.trans` artifact now pays `clone_or_copy`'s per-file same-directory temp plus `rename` (two extra syscalls); only `db.lbug` is large enough to benefit from the copy-on-write clone, so the tiny config/log/plan files are slightly slower than a bare `std::fs::copy`. Upgrade by restricting the helper to files above a size threshold if `.trans` ever accretes many small files. Additionally, the `.trans` seed copy skips main's top-level live-session runtime files `session.lock` and `session-stderr.log` (leaving the new worktree session-free), while `db.lbug.wal`/`db.lbug.shm` are still copied because they carry the live handle's committed WAL state; revisit if a checkpointed-at-rest copy of `db.lbug` is ever preferred (that would need a checkpoint of main's live session under `session.lock` before the copy).",
   "properties": {},
   "out": [
     {

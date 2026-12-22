@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgStampInput = { project: string; name: string }
+type ApgStampInput = { project: string; name: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_stamp",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_stamp",
         options: { codemode: false },
         description:
-          "Issue a signed stamp of a named relevant set (`apg plan stamp <project> <name>`): the binary derives the sha and records the calling agent as the signer, with attribution from the calling agent's session boundary.",
+          "Issue a signed stamp of a named relevant set (`apg plan stamp <project> <name>`): the binary derives the sha and records the calling agent as the signer, with attribution from the calling agent's session boundary. With `durable: true` it forwards `--durable` and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -22,6 +22,11 @@ export default Plugin.define({
             name: {
               type: "string",
               description: "The stamp name, `<kind>:<scope>` — e.g. `review:requirements`, `lint:domain`, `review:plan-phase-1` (required).",
+            },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg plan`: the stamp waits behind every earlier pending write's durable step before replying (a durable session barrier). Default false.",
             },
           },
           required: ["project", "name"],
@@ -41,7 +46,9 @@ export default Plugin.define({
           merged.worktree = await resolveProjectWorktree(merged, input.project)
           const { project, name } = input
           if (!project || !name) return { content: "Error: project and name are required" }
-          return { content: await runInProject(merged, ["plan", "stamp", project, name]) }
+          const cli = ["plan", "stamp", project, name]
+          if (input.durable) cli.push("--durable")
+          return { content: await runInProject(merged, cli) }
         },
       })
     })

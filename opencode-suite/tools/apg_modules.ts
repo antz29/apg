@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { runCypher, lit, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgModulesInput = { project: string; prefix?: string; limit?: string }
+type ApgModulesInput = { project: string; prefix?: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_modules",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_modules",
         options: { codemode: false },
         description:
-          "List the Module nodes in the project (packages for Java, modules for Go/C++, namespaces for C++). Optionally filter by FQN prefix.",
+          "List the Module nodes in the project (packages for Java, modules for Go/C++, namespaces for C++). Optionally filter by FQN prefix. With `durable: true` the read request carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -21,6 +21,11 @@ export default Plugin.define({
             },
             prefix: { type: "string", description: "Only return modules whose FQN contains this string" },
             limit: { type: "string", description: "Max results (default 200, max 1000)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project"],
           additionalProperties: false,
@@ -43,7 +48,7 @@ export default Plugin.define({
             cypher += ` WHERE m.fqn CONTAINS ${lit(input.prefix)}`
           }
           cypher += ` RETURN m.fqn ORDER BY m.fqn LIMIT ${limit}`
-          return { content: await runCypher(merged, cypher) }
+          return { content: await runCypher(merged, cypher, { durable: input.durable }) }
         },
       })
     })

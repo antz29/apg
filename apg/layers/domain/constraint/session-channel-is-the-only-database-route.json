@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "session-channel-is-the-only-database-route",
+  "body": "Every worktree database read/write and durable node-file write goes through the worktree's live session, except the `specs.lock`-guarded merge driver and conflict resolution writing node files, and project start's pre-session database seeding.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

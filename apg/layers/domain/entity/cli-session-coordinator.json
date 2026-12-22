@@ -2,14 +2,29 @@
   "layer": "domain",
   "type": "entity",
   "name": "cli-session-coordinator",
-  "body": "The per-invocation session that opens the worktree database read-only by default and, for a write, upgrades under the blocking worktree lock, performs the file-write, commit, and projection, then releases back to read-only.",
+  "body": "A worktree's live session: a detached `apg session serve --worktree` process holding one lbug connection that serves its reads and writes after project start's pre-session seeding, starting lazily and draining its writes durably before closing.",
   "properties": {
     "kind": "entity"
   },
   "out": [
     {
       "kind": "contains",
-      "target": "domain.value.session-access-mode",
+      "target": "domain.value.session-idle-timeout",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.session-lifecycle-state",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.session-socket-address",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "domain.value.session-durability-mode",
       "properties": {}
     }
   ],

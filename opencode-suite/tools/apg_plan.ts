@@ -32,7 +32,7 @@ export function phasesQuery(): string {
   return "MATCH (pp:PlanPhase) RETURN pp.fqn, pp.number, pp.title, pp.deliverable ORDER BY pp.number"
 }
 
-type ApgPlanInput = { project: string }
+type ApgPlanInput = { project: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_plan",
@@ -42,13 +42,18 @@ export default Plugin.define({
         name: "apg_plan",
         options: { codemode: false },
         description:
-          "Plan overview: the project's one implicit plan — its phase table (number, title, deliverable) and per-phase task progress (done/total) plus its targets — derived from each task's assigned Agent, implements Component and per-kind operation edges. A plan is born with the project worktree and lives transiently under apg/.trans/plan/ (phase-<n>.jsonl, tasks-<n>.jsonl, planned.jsonl, progress.jsonl), never committed — a store holding phases is the plan, so there is no plan-create step.",
+          "Plan overview: the project's one implicit plan — its phase table (number, title, deliverable) and per-phase task progress (done/total) plus its targets — derived from each task's assigned Agent, implements Component and per-kind operation edges. A plan is born with the project worktree and lives transiently under apg/.trans/plan/ (phase-<n>.jsonl, tasks-<n>.jsonl, planned.jsonl, progress.jsonl), never committed — a store holding phases is the plan, so there is no plan-create step. With `durable: true` each read carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
             project: {
               type: "string",
               description: "The registered project name (as recorded by `apg project start` / `apg init`). The tool resolves it to that project's worktree.",
+            },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
             },
           },
           required: ["project"],
@@ -70,9 +75,9 @@ export default Plugin.define({
           let tasks: string[][]
           let edges: string[][]
           try {
-            phases = csvToRows(await runCypher(merged, phasesQuery()))
-            tasks = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) RETURN pp.fqn, t.fqn, t.status"))
-            edges = csvToRows(await runCypher(merged, taskEdgeQuery()))
+            phases = csvToRows(await runCypher(merged, phasesQuery(), { durable: input.durable }))
+            tasks = csvToRows(await runCypher(merged, "MATCH (pp:PlanPhase)-[:Contains]->(t:Task) RETURN pp.fqn, t.fqn, t.status", { durable: input.durable }))
+            edges = csvToRows(await runCypher(merged, taskEdgeQuery(), { durable: input.durable }))
           } catch (e) {
             // Surface the verbatim `apg query failed …` message instead of an
             // opaque crash when the guard rejects a result.

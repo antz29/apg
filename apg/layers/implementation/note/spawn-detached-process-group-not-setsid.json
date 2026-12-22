@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "spawn-detached-process-group-not-setsid",
+  "body": "`spawn_detached` detaches via a new process group and null stdio rather than `setsid`. Upgrade to a true session detach if a session must survive its caller's controlling-session teardown.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.socket.spawn_detached",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "verify-stamp-arm-has-no-unit-seam",
-  "body": "The stamp-gate wiring in `plan_verify_at` has no dedicated unit or int test; its refusal assembly is exercised only through the plan-verify end-to-end scenarios, which issue stamps and assert that a missing or stale name refuses. Add an int/e2e assertion pinning the refusal wording if that wording must stay stable.",
+  "body": "The stamp-gate wiring in `plan_verify_at` has no dedicated unit or int test; its refusal assembly is exercised only through the plan-verify end-to-end scenarios, which issue stamps and assert that a missing or stale name refuses. Add an int/e2e assertion pinning the refusal wording if that wording must stay stable. After phase-04 task-30 the planned-node realization check is one session query; the gate's other session-routed reads (the freshness/recorded-scan snapshot, `gate_refusal_at`'s branch code-path and stamp reads, and `code_universes` when coverage gaps exist) each remain separate per-call session requests with no caching.",
   "properties": {},
   "out": [
     {

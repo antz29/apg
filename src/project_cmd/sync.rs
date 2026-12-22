@@ -30,10 +30,14 @@ pub(crate) fn project_sync(args: &[String]) -> anyhow::Result<()> {
     let Some(name) = p.positional.first() else {
         anyhow::bail!("usage: apg project sync <name>");
     };
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let apg_root = require_apg_root()?;
     // The production real scan is the re-scan seam; a current branch is a no-op
     // inside the core, a rebased branch is re-scanned and re-verified.
-    if project_sync_at(&apg_root, name, None)? {
+    if project_sync_at_durable(&apg_root, name, None, durable)? {
         println!("Project `{name}` synced with the default branch.");
     } else {
         println!("Project `{name}` is already current with the default branch.");
@@ -41,28 +45,61 @@ pub(crate) fn project_sync(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Core of `apg project sync` (split from the CLI wrapper so tests drive it
-/// against a fixture and inject the scan). Brings the **behind** project branch
-/// `name` current: it rebases the branch onto the default branch inside its
-/// worktree ([`rebase_branch_onto_default`]) and, when that rebase moved the
-/// branch, re-scans the branch graph (the injected `ScanFn`; the production
-/// default [`real_scan`] is a forced scan of the worktree) and re-verifies it
+/// Thin 3-arg core of `apg project sync` (split from the CLI wrapper so tests
+/// drive it against a fixture and inject the scan): it delegates to
+/// [`project_sync_at_durable`] with `durable = false`, and that function holds
+/// the three spans. Brings the **behind** project branch `name` current: it
+/// rebases the branch onto the default branch inside its worktree
+/// ([`rebase_branch_onto_default`]) and, when that rebase moved the branch,
+/// re-scans the branch graph (the injected `ScanFn`; the production default
+/// [`real_scan`] is a forced scan of the worktree) and re-verifies it
 /// ([`plan_cmd::plan_verify_at`]), so a sync that leaves the branch graph stale
 /// or unverifiable refuses. A **current** branch is a no-op: no ref moves, no
 /// scan and no verify.
 ///
-/// The branch worktree's blocking write lock is taken before the rebase and
-/// held through the re-scan and re-verify, so the three observe one settled
-/// branch state — an in-flight durable write's critical section closes first
-/// and a later one queues behind the whole sync. A conflicted or failed rebase
-/// is aborted with its named refusal (from [`rebase_branch_onto_default`]),
-/// leaving the branch, its worktree and the default branch untouched and the
-/// project retryable. Returns `true` when the rebase moved the branch and the
+/// Three spans live in [`project_sync_at_durable`], each under the close-aware
+/// session fence (`session.lock` before `specs.lock`): the rebase span holds
+/// the branch `specs.lock` across [`rebase_branch_onto_default`] (a conflicted
+/// or failed rebase is aborted with its named refusal, leaving the branch, its
+/// worktree and the default branch untouched and the project retryable); when
+/// the branch moved, the rebuild span takes the branch `RebuildGuard`
+/// (`session.lock`, closing the branch session) and runs the re-scan in-process
+/// inside the fence whose ensure ping is skipped, dropping `specs.lock` before
+/// `session.lock`; the verify span's own fence lazily starts a fresh branch
+/// session before taking the branch `specs.lock` and re-verifying the rebuilt
+/// graph. Returns `true` when the rebase moved the branch and the
 /// re-scan/re-verify ran, `false` when the branch was already current.
+///
+/// The `moved` flag is a call-local of [`project_sync_at_durable`] across its
+/// three spans: no caller carries a moved flag into sync, `apg project merge`
+/// calls [`project_sync_at`] once (its outer retries never re-enter sync), and
+/// there is no `project_sync_at_with_moved` API.
 pub(crate) fn project_sync_at(
     apg_root: &Path,
     name: &str,
     rescan: Option<&ScanFn>,
+) -> anyhow::Result<bool> {
+    project_sync_at_durable(apg_root, name, rescan, false)
+}
+
+/// [`project_sync_at`] with an explicit `durable` session barrier; holds the
+/// three-span body (rebase, rebuild only when the branch moved, verify). The
+/// `moved` flag is call-local to this function across those spans: no caller
+/// carries it in, the merge calls [`project_sync_at`] once and its outer
+/// retries never re-enter sync, and there is no `project_sync_at_with_moved`
+/// API.
+///
+/// When `durable` is true, a read-only `query` request carrying `durable: true`
+/// is sent to the branch worktree's live session before the post-rebase verify
+/// reads: the session waits behind every earlier pending write's durable step
+/// before replying, so the verify sees the durable state; the barrier performs
+/// no write step of its own. When `durable` is false, no barrier request is
+/// sent.
+pub(crate) fn project_sync_at_durable(
+    apg_root: &Path,
+    name: &str,
+    rescan: Option<&ScanFn>,
+    durable: bool,
 ) -> anyhow::Result<bool> {
     let identity = git::repo_identity(apg_root)?;
     if identity.is_worktree {
@@ -81,19 +118,69 @@ pub(crate) fn project_sync_at(
         );
     }
     let wt_apg = wt_dir.join(specs::LAYOUT);
-    // Serialise the rebase, re-scan and re-verify against durable writes: the
-    // branch worktree's blocking lock spans the whole sync.
-    let _lock = crate::artifacts::acquire_spec_lock(&wt_apg)?;
 
-    // Current branch: nothing moved, so there is nothing to re-scan or verify.
-    if !rebase_branch_onto_default(apg_root, name)? {
+    // 1. Rebase span: the close-aware fence ensures the branch worktree's live
+    // session before taking the branch `specs.lock` (session.lock before
+    // specs.lock) and holds `specs.lock` across the rebase, so an in-flight
+    // durable write's critical section closes first. `moved` is a call-local of
+    // this function shared across the three spans (no caller-carried flag, no
+    // `project_sync_at_with_moved` API, and the merge calls `project_sync_at`
+    // once so its outer retries never re-enter sync); it outlives a fence retry
+    // of this closure so the just-rebased branch is never taken as the no-op.
+    let mut moved = false;
+    crate::session::with_session_before_spec_lock(&wt_apg, || -> anyhow::Result<()> {
+        if !moved {
+            moved = rebase_branch_onto_default(apg_root, name)?;
+        }
+        Ok(())
+    })?;
+    if !moved {
         return Ok(false);
     }
 
-    // The rebase moved the branch HEAD, so the branch graph is now stale: rebuild
-    // it from the rebased worktree and re-run the coherence gate against it.
+    // 2. Rebuild span, only when the branch moved: the branch `RebuildGuard`
+    // takes `session.lock` and drains/closes the branch session (durable drain,
+    // Closed, held handle release, socket unlink) before the fence takes
+    // `specs.lock`; the fence's ensure ping is skipped because this process
+    // holds the guard. `real_scan` -> `cmd_scan --force` re-enters
+    // `RebuildGuard::acquire` for the same canonical root and gets a nested
+    // guard sharing the held `session.lock` fd, and its own fence likewise
+    // skips the ping. The guard is declared before the fence result and dropped
+    // after the fence returned: `specs.lock` drops first, `session.lock` last.
+    // A direct `LockOrderRefusal` returned from the rescan body is returned
+    // without re-running while the `RebuildGuard` is held: the fence's
+    // guard-held arm returns it (src/session.rs:466-476, 508-509), not a retry.
     let rescan = rescan.unwrap_or(&real_scan);
-    rescan(&wt_dir)?;
+    let rebuild_guard = crate::session::RebuildGuard::acquire(&wt_apg)?;
+    let rescanned = crate::session::with_session_before_spec_lock(&wt_apg, || rescan(&wt_dir));
+    drop(rebuild_guard);
+    rescanned?;
+
+    // 3. Verify span: the branch `session.lock` is free, so the verify fence's
+    // own ensure ping lazily starts a fresh branch session before taking the
+    // branch `specs.lock` and verifying the rebuilt graph through it.
+    // A durable sync waits for every earlier pending write on the branch
+    // worktree's session to become durable before the verify reads: a read-side
+    // `durable: true` query whose reply comes only after those durable steps
+    // complete (no write step of its own).
+    if durable {
+        let barrier = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+            caller: serde_json::Value::Null,
+            durable: true,
+        };
+        for response in crate::session::request(&wt_apg, &barrier)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response
+                        .error
+                        .unwrap_or_else(|| { "durable session barrier query failed".to_string() })
+                );
+            }
+        }
+    }
     plan_cmd::plan_verify_at(&wt_apg, name)?;
     Ok(true)
 }

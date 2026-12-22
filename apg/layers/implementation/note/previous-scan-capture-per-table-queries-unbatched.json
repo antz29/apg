@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "previous-scan-capture-per-table-queries-unbatched",
+  "body": "`PreviousScan::capture_with` performs the PendingRemoval ledger read plus one query per durable table, exactly as `PreviousScan::capture` did. Upgrade by batching the roster into fewer queries if this held-handle capture becomes hot.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.PreviousScan.capture_with",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

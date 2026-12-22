@@ -1,0 +1,46 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "cli-session-lifecycle",
+  "body": "The capability that runs a worktree's live session through lazy start, idle timeout and close: the first database call after idle starts it, every call resets the timeout, and a new caller waits for a closing session to reach closed.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-lazy-start",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-idle-timeout-resets-on-any-call",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-concurrent-first-call-elects-one-spawner",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-idle-close",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-idle-close-drains-durably",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.cli-session",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.cli-session-coordinator",
+      "properties": {}
+    }
+  ]
+}

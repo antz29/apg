@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "fallback-oracle-deterministic-cache-miss",
-  "body": "The full-load-fallback oracle models the fact-store cache miss deterministically through the parked-worktree-root plus cache::gc::collect path, not a naturally occurring contention or GC window; upgrade when a hermetic fixture for a natural miss exists. It asserts the freshness verdict (the refusal message) on the fallback database before any mutation, because an admitted mutation re-projects the database and would mask the divergence.",
+  "body": "The full-load-fallback oracle models the fact-store cache miss deterministically through the parked-worktree-root plus cache::gc::collect path, not a naturally occurring contention or GC window; upgrade when a hermetic fixture for a natural miss exists. It asserts the freshness verdict (the refusal message) on the fallback database before any mutation, because an admitted mutation re-projects the database and would mask the divergence. The test's pre-scan plan seeding uses `apg::specs::write_jsonl` against the documented split-store bucket layout (phase-1.jsonl / tasks-1.jsonl / planned.jsonl / progress.jsonl), duplicating the bucketing that `plan_cmd::store::save_store` performs because save_store is pub(crate) bucket + session-routed projection and no db.lbug exists before the cold scan; upgrade by exposing a store-only (non-session) bucket writer if more fixtures need pre-scan plan seeding.",
   "properties": {},
   "out": [
     {

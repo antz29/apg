@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { runCypher, lit, codeTypeCondition, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgUsesInput = { project: string; fqn: string; direction?: string; codeType?: string; limit?: string }
+type ApgUsesInput = { project: string; fqn: string; direction?: string; codeType?: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_uses",
@@ -30,6 +30,11 @@ export default Plugin.define({
                 'Code type filter on the OTHER end of the edge (the used type for "out", the user for "in"). Defaults to "all".',
             },
             limit: { type: "string", description: "Max results (default 500, max 1000)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project", "fqn"],
           additionalProperties: false,
@@ -68,7 +73,7 @@ export default Plugin.define({
             cypher += ` RETURN s.fqn as used_type, s.path, s.start_line, s.end_line, s.code_type ORDER BY s.fqn LIMIT ${limit}`
             rebaseColumns = [1]
           }
-          return { content: await runCypher(merged, cypher, { rebaseColumns }) }
+          return { content: await runCypher(merged, cypher, { rebaseColumns, durable: input.durable }) }
         },
       })
     })

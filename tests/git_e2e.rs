@@ -23,6 +23,15 @@ fn register_fixture_project(repo: &Repo, project: &str) {
     registry.put(&entry).unwrap();
 }
 
+/// Whether the worktree's live session is discoverable (its `/tmp` socket
+/// exists and accepts a connection). A connection is opened and dropped
+/// immediately; the server ends that empty stream at EOF.
+fn live_session_attached(apg_root: &Path) -> bool {
+    let identity = apg::git::repo_identity(apg_root).unwrap();
+    let project_id = apg::session::project_id(&identity).unwrap();
+    apg::session::socket::discover(&identity.main_root, &project_id).is_some()
+}
+
 fn open_worktree_sha(wt: &Path) -> String {
     git2::Repository::open(wt)
         .unwrap()
@@ -54,6 +63,16 @@ fn db_scan_row(apg: &Path) -> (String, String, String, String) {
         apg::splice::seed::cell(row, 2),
         apg::splice::seed::cell(row, 3),
     )
+}
+
+/// Runs a direct `db.lbug` fixture open/write with the worktree's live session
+/// drained and closed (the rebuild guard takes `session.lock`), so the direct
+/// exclusive handle does not collide with the session's held handle. The guard
+/// drops on return, and the next session-routed read lazily starts a fresh
+/// session over the updated database.
+fn with_session_closed<T>(apg_root: &Path, f: impl FnOnce() -> T) -> T {
+    let _guard = apg::session::RebuildGuard::acquire(apg_root).unwrap();
+    f()
 }
 
 /// A fixture repo in durable backlog mode: the committed `apg/config.json`
@@ -275,12 +294,19 @@ mod e2e {
             !is_fresh(&apg),
             "a DB with no Scan row records no scan → not fresh"
         );
-        // The DB's own Scan row brought into agreement makes it fresh.
-        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        // The preceding is_fresh lazily started the live session holding
+        // db.lbug; close it under the rebuild guard for each direct Scan-row
+        // write, and the next is_fresh lazily starts a fresh session over the
+        // written row.
+        with_session_closed(&apg, || {
+            testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        });
         assert!(is_fresh(&apg), "matching recorded state + DB → fresh");
         assert!(!is_stale(&apg));
         // A blank Scan row (empty sha) records no scan → not fresh.
-        testutil::write_scan_meta_keyed(&apg, None, false, "2026-09-07T00:00:00Z", None);
+        with_session_closed(&apg, || {
+            testutil::write_scan_meta_keyed(&apg, None, false, "2026-09-07T00:00:00Z", None);
+        });
         assert!(!is_fresh(&apg), "no recorded scan → not fresh");
         assert!(is_stale(&apg), "DB in a repo with no recorded scan → stale");
         testutil::remove(&repo);
@@ -849,7 +875,9 @@ mod e2e {
         );
         // Recorded DIRTY tree, then its dirty content changes at the same sha.
         repo.write("scratch.txt", "one");
-        testutil::write_scan_meta(&apg, Some(&sha), false, "2026-09-07T00:00:00Z");
+        with_session_closed(&apg, || {
+            testutil::write_scan_meta(&apg, Some(&sha), false, "2026-09-07T00:00:00Z");
+        });
         assert!(is_fresh(&apg));
         repo.write("scratch.txt", "two");
         let line = staleness_line(&apg, &git_state(&apg));
@@ -889,15 +917,16 @@ mod e2e {
         testutil::seed_valid_model(&apg, "fresh-dirty-row");
         testutil::scan_checkout(&wt).unwrap();
         assert!(is_fresh(&apg), "the scanned worktree starts fresh");
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.conn()
-            .unwrap()
-            .query(
-                "MATCH (n:Requirement {fqn: 'requirements.requirement.place-order'}) \
-                 SET n.updated = 1",
-            )
-            .unwrap();
-        drop(db);
+        with_session_closed(&apg, || {
+            let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
+            db.conn()
+                .unwrap()
+                .query(
+                    "MATCH (n:Requirement {fqn: 'requirements.requirement.place-order'}) \
+                     SET n.updated = 1",
+                )
+                .unwrap();
+        });
         assert!(!is_fresh(&apg), "a dirty durable row must never read fresh");
         assert!(is_stale(&apg));
         let line = staleness_line(&apg, &git_state(&apg));
@@ -915,10 +944,11 @@ mod e2e {
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(is_fresh(&apg), "the ledger fixture starts fresh");
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.record_pending_removal("requirements.requirement.refund")
-            .unwrap();
-        drop(db);
+        with_session_closed(&apg, || {
+            let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
+            db.record_pending_removal("requirements.requirement.refund")
+                .unwrap();
+        });
         assert!(
             !is_fresh(&apg),
             "a pending-removal identity must never read fresh"
@@ -938,12 +968,13 @@ mod e2e {
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(is_fresh(&apg), "the shape fixture starts fresh");
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.conn()
-            .unwrap()
-            .query("CREATE NODE TABLE FreshnessProbeExtra(fqn STRING, PRIMARY KEY(fqn))")
-            .unwrap();
-        drop(db);
+        with_session_closed(&apg, || {
+            let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
+            db.conn()
+                .unwrap()
+                .query("CREATE NODE TABLE FreshnessProbeExtra(fqn STRING, PRIMARY KEY(fqn))")
+                .unwrap();
+        });
         assert!(
             !is_fresh(&apg),
             "a table shape this binary does not recognise must never read fresh"
@@ -966,12 +997,13 @@ mod e2e {
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(is_fresh(&apg), "the dual-flip fixture starts fresh");
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
-            .unwrap();
-        db.record_pending_removal("requirements.requirement.refund")
-            .unwrap();
-        drop(db);
+        with_session_closed(&apg, || {
+            let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
+            db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
+                .unwrap();
+            db.record_pending_removal("requirements.requirement.refund")
+                .unwrap();
+        });
         let state = git_state(&apg);
         let differing = match freshness_differences(&apg, &state) {
             FreshnessSnapshot::Stale { differing, .. } => differing,
@@ -1183,7 +1215,11 @@ mod e2e {
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(refusal_message(&apg).is_none(), "the baseline is fresh");
-        testutil::write_scan_meta(&apg, Some(&sha), false, "2026-09-07T00:00:00Z");
+        // The baseline refusal check lazily started the live session; close it
+        // under the rebuild guard for the direct Scan-row write.
+        with_session_closed(&apg, || {
+            testutil::write_scan_meta(&apg, Some(&sha), false, "2026-09-07T00:00:00Z");
+        });
         assert!(
             is_fresh(&apg),
             "a recorded-dirty tree whose content key matches is content-identical → fresh"
@@ -1201,12 +1237,13 @@ mod e2e {
         testutil::touch_db(&apg);
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(refusal_message(&apg).is_none(), "the baseline is fresh");
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
-            .unwrap();
-        db.record_pending_removal("requirements.requirement.refund")
-            .unwrap();
-        drop(db);
+        with_session_closed(&apg, || {
+            let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
+            db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
+                .unwrap();
+            db.record_pending_removal("requirements.requirement.refund")
+                .unwrap();
+        });
         let state = git_state(&apg);
         let differing = match freshness_differences(&apg, &state) {
             FreshnessSnapshot::Stale { differing, .. } => differing,
@@ -2303,19 +2340,18 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Under the per-invocation session contract a run of durable node/edge
-    /// mutations is a run of separate `apg` invocations: each one takes the
-    /// blocking worktree lock, writes its node files, makes exactly ONE durable
-    /// commit and projects into the worktree database inside that critical
-    /// section, then releases. Nothing is buffered ahead of its commit — there
-    /// is no session to start, save or end and no pending set — and every commit
-    /// stages durable files only, never `apg/.trans` (the gitignored transient
-    /// store). A fresh read-only invocation observes each committed write.
+    /// Under the live-session contract a run of durable node/edge mutations is
+    /// a run of `--durable` write requests to the worktree's one lazily-started
+    /// live session: the session applies each change to its held database and
+    /// returns only after its durable step writes the node files, makes exactly
+    /// ONE durable commit and refreshes the Scan row. Every commit stages
+    /// durable files only, never `apg/.trans` (the gitignored transient store).
+    /// A fresh query invocation attaches to the same live session and observes
+    /// each committed write.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/git/process); run via cargo test-e2e"]
     fn acceptance_one_logical_mutation_is_exactly_one_durable_commit() {
         use apg::layers::{self, Layer};
-        use apg::specs;
 
         let (repo, wt, wt_apg) = testutil::project_with_db("accept-one-commit");
         // The phase-2 write gate's predecessor issuance resolves the project
@@ -2353,10 +2389,10 @@ mod e2e {
                 .collect()
         };
 
-        // One logical mutation = one invocation = exactly ONE durable commit,
-        // staging durable files only. The commit lands before the next
-        // invocation starts, so a later failure can never be masked by a
-        // buffered set.
+        // One logical mutation = one `--durable` session write = exactly ONE
+        // durable commit, staging durable files only. The durable step lands
+        // before the next request is sent, so a later failure can never be
+        // masked by a buffered set.
         let mut expected = testutil::commit_count(&wt);
         let mut mutate = |args: &[&str]| -> Vec<String> {
             // Each earlier write stales the tier name the next gated write
@@ -2364,17 +2400,19 @@ mod e2e {
             // mutating invocation. It appends to the transient
             // `apg/.trans/stamp.redb` alone, never to the durable commit.
             testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
-            run(args);
+            let mut durable: Vec<&str> = args.to_vec();
+            durable.push("--durable");
+            run(&durable);
             expected += 1;
             assert_eq!(
                 testutil::commit_count(&wt),
                 expected,
-                "{args:?} must make exactly one durable commit"
+                "{durable:?} must make exactly one durable commit"
             );
             let paths = head_diff_paths();
             assert!(
                 !paths.is_empty(),
-                "the commit must stage the durable files: {args:?}"
+                "the commit must stage the durable files: {durable:?}"
             );
             for p in &paths {
                 assert!(p.starts_with("apg/layers/"), "durable only: {p}");
@@ -2383,7 +2421,7 @@ mod e2e {
             paths
         };
 
-        // Logical mutations 1 + 2: each is its own committed write. A
+        // Logical mutations 1 + 2: each is its own durable session write. A
         // Stakeholder `requires` a Requirement is the minimal whole-model-valid
         // pair/edge (SPEC §8.1).
         let paths = mutate(&["node", "add", "requirements", "stakeholder", "one-a"]);
@@ -2462,7 +2500,7 @@ mod e2e {
             "solution.role.one-f",
         ]);
 
-        // Each committed add wrote its node file in its own invocation; no
+        // Each durable write completed its node file before returning; no
         // pending set survives that a later save would have to flush.
         for (layer, node_type, name) in [
             (Layer::Requirements, "stakeholder", "one-a"),
@@ -2470,12 +2508,12 @@ mod e2e {
         ] {
             assert!(
                 layers::node_file_path(&wt_apg, layer, node_type, name).exists(),
-                "each committed add writes the `{name}` node file in its own invocation"
+                "each durable session write lands the `{name}` node file"
             );
         }
 
-        // A fresh read-only invocation observes the committed state (read-your-
-        // writes) with no save and no scan.
+        // A fresh query invocation attaches to the live session and observes
+        // the committed state (read-your-writes) with no save and no scan.
         let read = run(&[
             "query",
             "MATCH (n:Stakeholder {fqn: 'requirements.stakeholder.one-a'}) RETURN count(n)",
@@ -2486,16 +2524,13 @@ mod e2e {
                 .last()
                 .map(str::trim),
             Some("1"),
-            "a read-only invocation must see the committed write"
+            "a query invocation must see the committed write through the live session"
         );
+        // The worktree's live session stays live and discoverable after the
+        // writes; there is no session to end.
         assert!(
-            apg::artifacts::ArtifactDb::open_read_only(&wt_apg).is_ok(),
-            "the database must open in the read-only class after the writes"
-        );
-        // No daemon, socket or pending set is left behind.
-        assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         testutil::remove(&repo);
@@ -2752,10 +2787,11 @@ mod e2e {
         assert!(is_fresh(&apg), "the agreeing row starts fresh");
 
         // Re-anchor the row to a content key the worktree does not have.
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
-            .unwrap();
-        drop(db);
+        with_session_closed(&apg, || {
+            let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
+            db.refresh_scan_row(Some(&sha), Some(true), Some("diverged-content-key"))
+                .unwrap();
+        });
         assert!(
             !is_fresh(&apg),
             "a DB content key that disagrees with the worktree git state must not be fresh"
@@ -2766,14 +2802,15 @@ mod e2e {
         // raw sha is not a verdict input, so the content-identical tree stays
         // fresh.
         let key = git_state(&apg).content_key;
-        let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
-        db.refresh_scan_row(
-            Some("0000000000000000000000000000000000000000"),
-            Some(true),
-            key.as_deref(),
-        )
-        .unwrap();
-        drop(db);
+        with_session_closed(&apg, || {
+            let db = apg::artifacts::ArtifactDb::open(&apg).unwrap();
+            db.refresh_scan_row(
+                Some("0000000000000000000000000000000000000000"),
+                Some(true),
+                key.as_deref(),
+            )
+            .unwrap();
+        });
         assert!(
             is_fresh(&apg),
             "a DB sha that disagrees but a content key that agrees is content-identical → fresh"
@@ -2781,7 +2818,9 @@ mod e2e {
         assert!(!is_stale(&apg));
 
         // Re-anchoring the row to the worktree's state restores freshness.
-        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        with_session_closed(&apg, || {
+            testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        });
         assert!(is_fresh(&apg), "an agreeing row is fresh again");
         assert!(!is_stale(&apg));
         testutil::remove(&repo);
@@ -2806,10 +2845,11 @@ mod e2e {
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
 
         // Keep the file in place (its absence is the `"database"` N/A arm) and
-        // overwrite it with bytes no engine can parse: the read-only
-        // `Database::new` returns a terminal `Err`, so this is contention, never
-        // a missing DB. Any WAL/shm sidecar the fixture's last write left is
-        // dropped so the corrupt main file is all the open can see.
+        // overwrite it with bytes no engine can parse: the session-backed
+        // freshness read's first query fails terminally (no transient lock/busy
+        // error, so no retry), so this is contention, never a missing DB. Any
+        // WAL/shm sidecar the fixture's last write left is dropped so the
+        // corrupt main file is all the open can see.
         let db_path = apg.join(specs::TRANS).join("db.lbug");
         std::fs::write(&db_path, b"not a database").unwrap();
         for suffix in ["wal", "shm"] {
@@ -2835,12 +2875,11 @@ mod e2e {
         assert_eq!(
             waited,
             std::time::Duration::ZERO,
-            "a corrupt database fails terminally on the first read (no retry)"
+            "a corrupt database fails terminally on the first session read (no retry)"
         );
         assert_eq!(
-            budget,
-            std::time::Duration::ZERO,
-            "the read-only session fails on the open, before any retried read — no retry budget is spent"
+            budget, FRESHNESS_READ_BUDGET,
+            "the session-backed freshness probe reports its 500ms retry budget even on a terminal first read"
         );
         assert!(
             !cause.is_empty(),
@@ -3145,12 +3184,11 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// A held **read-write** database handle produces no contention claim: the
-    /// per-invocation read-only freshness session opens the database beside the
-    /// writer (the engine admits the read), so an agreeing scan still reads
-    /// `Fresh` and the refusal projection is `None`. A concurrent writer — a
-    /// per-invocation durable write's own write-capable handle — must never turn
-    /// the freshness read into a contended or stale refusal.
+    /// The freshness read runs over the worktree's **live session**, which holds
+    /// the database's read-write handle. A read-only reader held beside that
+    /// writer (the engine admits the concurrent read) must not turn the
+    /// session-backed freshness read into a contended or stale refusal: an
+    /// agreeing scan still reads `Fresh` and the refusal projection is `None`.
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/fs/db.lbug); run via cargo test-e2e"]
     fn locked_database_read_stays_fresh_beside_a_held_writer() {
@@ -3161,24 +3199,220 @@ mod e2e {
         testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
         assert!(is_fresh(&apg), "the agreeing scan starts fresh");
 
-        // Hold a read-write handle on the live database for the whole
-        // evaluation — the shape a concurrent writer has.
-        let db_path = apg.join(specs::TRANS).join("db.lbug");
-        let writer = lbug::Database::new(&db_path, testutil::fixture_db_config())
-            .expect("hold a read-write fixture database");
+        // `is_fresh` lazily started the live session holding db.lbug
+        // read-write; hold a read-only reader beside that writer for the whole
+        // evaluation.
+        let reader = apg::artifacts::ArtifactDb::open_read_only(&apg)
+            .expect("hold a read-only fixture database beside the live session");
 
         match freshness_snapshot(&apg) {
             FreshnessSnapshot::Fresh { .. } => {}
             other => panic!(
-                "a held read-write writer must not make the freshness read contended or stale: {other:?}"
+                "a held reader beside the session's writer must not make the freshness read contended or stale: {other:?}"
             ),
         }
         assert!(
             refusal_message(&apg).is_none(),
-            "a held read-write writer must produce no refusal claim"
+            "a held reader beside the session's writer must produce no refusal claim"
         );
 
-        drop(writer);
+        drop(reader);
+        testutil::remove(&repo);
+    }
+
+    // ------------------------------------------------------------------
+    // Lock-order refusal out of the freshness gather (phase-05 task-73)
+    // ------------------------------------------------------------------
+
+    /// With `specs.lock` held in this process and no live session, a
+    /// session-backed freshness probe (the `Scan` row read) refuses on lock
+    /// order: the fallible gather returns the distinguished
+    /// `LockOrderRefusal` as its outermost error (not wrapped, not retried as
+    /// contention), while the infallible wrapper renders the same refusal as
+    /// `Contended` — never `Stale`, waited zero, the refusal text as the cause.
+    /// A corrupt database with no `specs.lock` held stays the ordinary
+    /// terminal `Contended` (`Ok`, waited zero, a non-empty cause) rather than
+    /// a refusal. Finally, on a scratch apg root with no `db.lbug` (the ensure
+    /// ping is skipped), `with_session_before_spec_lock` re-runs its fenced
+    /// body once on a direct refusal: the closure runs twice, holding the
+    /// re-taken `specs.lock` each time (so the guard was dropped and the lock
+    /// re-taken between the runs), and the helper returns the second run's
+    /// `Ok(())`.
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/fs/git/db.lbug); run via cargo test-e2e"]
+    fn lock_order_refusal_propagates_out_of_the_freshness_gather() {
+        // ---- specs.lock held, no live session: the distinguished refusal ---
+        // The fixture tags avoid the word `lock` in the scratch path: a failed
+        // session request renders that path in its error text, and
+        // `is_transient_read_error` would classify the word as contention.
+        let repo = fixture_repo("freshness-guard-held");
+        let sha = repo.head_sha();
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        let state = git_state(&apg);
+
+        let lock = apg::artifacts::acquire_spec_lock(&apg).expect("acquire specs.lock");
+        let err = freshness_differences_with_result(&apg, &state)
+            .expect_err("specs.lock held with no live session must be the lock-order refusal");
+        let refusal = err
+            .downcast_ref::<apg::session::LockOrderRefusal>()
+            .unwrap_or_else(|| {
+                panic!("the outermost error must be the distinguished LockOrderRefusal: {err:#}")
+            });
+        assert_eq!(refusal, &apg::session::LockOrderRefusal::new(&apg));
+        assert!(
+            err.downcast_ref::<FreshnessReadFailure>().is_none(),
+            "the refusal must not be wrapped in FreshnessReadFailure: {err:#}"
+        );
+
+        match freshness_differences_with(&apg, &state) {
+            FreshnessSnapshot::Contended {
+                database,
+                waited,
+                budget,
+                cause,
+                ..
+            } => {
+                assert_eq!(
+                    database,
+                    apg.join(specs::TRANS).join("db.lbug"),
+                    "the contention snapshot names the database the probe targeted"
+                );
+                assert_eq!(
+                    waited,
+                    std::time::Duration::ZERO,
+                    "a refusal is never retried, so the snapshot waited zero"
+                );
+                assert_eq!(
+                    budget,
+                    std::time::Duration::ZERO,
+                    "a refusal renders with zero budget"
+                );
+                assert_eq!(
+                    cause,
+                    apg::session::LockOrderRefusal::new(&apg).to_string(),
+                    "the contention cause names the lock-order refusal"
+                );
+            }
+            other => panic!(
+                "a lock-order refusal read through the infallible wrapper must be Contended, never Stale: {other:?}"
+            ),
+        }
+        drop(lock);
+        testutil::remove(&repo);
+
+        // ---- corrupt db, no specs.lock held: ordinary terminal Contended ---
+        let repo = fixture_repo("freshness-corrupt-db");
+        let sha = repo.head_sha();
+        let apg = repo.apg_root();
+        testutil::touch_db(&apg);
+        testutil::write_scan_meta(&apg, Some(&sha), true, "2026-09-07T00:00:00Z");
+        let db_path = apg.join(specs::TRANS).join("db.lbug");
+        std::fs::write(&db_path, b"not a database").unwrap();
+        for suffix in ["wal", "shm"] {
+            let _ = std::fs::remove_file(format!("{}.{suffix}", db_path.display()));
+        }
+        let state = git_state(&apg);
+        let mut attempts = 0;
+        let snapshot = loop {
+            attempts += 1;
+            match freshness_differences_with_result(&apg, &state) {
+                Ok(snapshot) => break snapshot,
+                // The process-wide specs.lock probe is not per-worktree, so a
+                // sibling test's momentary in-process lock reads as a refusal
+                // here; wait it out and retry.
+                Err(err)
+                    if err
+                        .downcast_ref::<apg::session::LockOrderRefusal>()
+                        .is_some()
+                        && attempts < 1000 =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => panic!(
+                    "a corrupt database with specs.lock free must be an ordinary Contended, not a refusal: {err:#}"
+                ),
+            }
+        };
+        match snapshot {
+            FreshnessSnapshot::Contended {
+                database,
+                waited,
+                cause,
+                ..
+            } => {
+                assert_eq!(database, db_path, "the contention snapshot names db.lbug");
+                assert_eq!(
+                    waited,
+                    std::time::Duration::ZERO,
+                    "a corrupt database fails on the first read (no retry)"
+                );
+                assert!(
+                    !cause.is_empty(),
+                    "the terminal Contended carries the underlying read failure"
+                );
+            }
+            other => panic!(
+                "a corrupt database must read Contended, never Stale or a refusal wrapper: {other:?}"
+            ),
+        }
+        testutil::remove(&repo);
+
+        // ---- with_session_before_spec_lock re-runs a direct refusal --------
+        let repo = fixture_repo("freshness-guard-retry");
+        let apg_root = repo.apg_root();
+        assert!(
+            !apg_root.join(specs::TRANS).join("db.lbug").exists(),
+            "the retry root has no db.lbug, so the ensure ping is skipped"
+        );
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let mut calls = 0;
+            let mut lock_held_during_run = Vec::new();
+            let result: anyhow::Result<()> =
+                apg::session::with_session_before_spec_lock(&apg_root, || {
+                    calls += 1;
+                    lock_held_during_run.push(apg::artifacts::db::spec_lock_held());
+                    if calls == 1 {
+                        Err(anyhow::Error::new(apg::session::LockOrderRefusal::new(
+                            &apg_root,
+                        )))
+                    } else {
+                        Ok(())
+                    }
+                });
+            match result {
+                Ok(()) => {
+                    assert_eq!(
+                        calls, 2,
+                        "a direct LockOrderRefusal re-runs the fenced body once"
+                    );
+                    assert_eq!(
+                        lock_held_during_run,
+                        vec![true, true],
+                        "specs.lock is held on both runs: the guard was dropped and re-taken between them"
+                    );
+                    break;
+                }
+                // A sibling test's momentary in-process specs.lock reads on the
+                // process-wide probe and defers the retry to the outer holder's
+                // return; start this scenario again while it clears.
+                Err(err)
+                    if calls == 1
+                        && err
+                            .downcast_ref::<apg::session::LockOrderRefusal>()
+                            .is_some()
+                        && attempts < 1000 =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => panic!(
+                    "with_session_before_spec_lock must re-run the fenced body on a direct LockOrderRefusal and return Ok(()): {err:#}"
+                ),
+            }
+        }
         testutil::remove(&repo);
     }
 

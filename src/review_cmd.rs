@@ -110,9 +110,13 @@ fn require_apg_root() -> anyhow::Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("no apg/ directory found from {}", start.display()))
 }
 
+/// `apg review <add|action|resolve|reject|list> … [--durable]` — every verb in
+/// the review family accepts `--durable` (boolean, default false). This
+/// dispatcher hands `&args[1..]` unchanged to each subcommand wrapper, and the
+/// wrapper parses `--durable` itself.
 pub fn cmd_review(args: &[String]) -> anyhow::Result<()> {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
-        anyhow::bail!("usage: apg review <add|action|resolve|reject|list> …");
+        anyhow::bail!("usage: apg review <add|action|resolve|reject|list> … [--durable]");
     };
     match sub {
         // A read is never a mutation place: `list` stays legal on main.
@@ -135,7 +139,7 @@ pub fn cmd_review(args: &[String]) -> anyhow::Result<()> {
 }
 
 /// `apg review add <target-fqn> --body … [--kind …] [--project <p>]
-/// [--checks <invariant-fqn>]*` — attach a `Feedback` (`open`) to a
+/// [--checks <invariant-fqn>]* [--durable]` — attach a `Feedback` (`open`) to a
 /// review-filable target: a located code node (Module/File/Struct/Function),
 /// a durable layer node (`<layer>.<type>.<name>`), a plan-family node
 /// (`<project>/plan`, `<project>/plan.phase-<n>` or
@@ -148,11 +152,13 @@ pub fn cmd_review(args: &[String]) -> anyhow::Result<()> {
 /// durable/code/Agent targets in `.trans/<tier>/<project>.jsonl`. Code and
 /// durable-layer targets (whose FQNs carry no project prefix) need an
 /// explicit `--project`; plan-family targets derive it from their FQN.
+/// `--durable` (boolean, default false) requests the durable barrier for the
+/// mirror write.
 fn review_add(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     if p.positional.is_empty() {
         anyhow::bail!(
-            "usage: apg review add <target-fqn> --body … [--kind …] [--project <p>] [--checks <invariant-fqn>]*\n       \
+            "usage: apg review add <target-fqn> --body … [--kind …] [--project <p>] [--checks <invariant-fqn>]* [--durable]\n       \
              <target-fqn> is a review-filable target: located code (Module/File/Struct/Function), a durable layer node \
              (<layer>.<type>.<name>), a plan-family node (<project>/plan, <project>/plan.phase-<n>, \
              <project>/plan.phase-<n>.task-<k>), or an Agent definition (agent.<stem>); planned code nodes, \
@@ -163,19 +169,11 @@ fn review_add(args: &[String]) -> anyhow::Result<()> {
         anyhow::bail!("review add requires --body");
     }
     let apg_root = require_apg_root()?;
-    let _lock = artifacts::acquire_spec_lock(&apg_root)?;
     apply_review_add(&apg_root, &p)
 }
 
 /// Core of `review add`, split from the CLI wrapper so tests can drive it
 /// against a fixture root (the `apply_invariant_add` pattern).
-///
-/// No `ArtifactDb` may stay live across the write-through: opening a second
-/// `Database` on the same `db.lbug` while a first is still open corrupts the
-/// file (lbug checkpoints from a stale buffer-manager view) — the merged
-/// Feedback node vanishes and every later write-through SIGSEGVs in the
-/// engine (`LocalNodeTable::isVisible`). Every DB handle here is scoped to a
-/// block and dropped before `write_jsonl_and_reingest`.
 ///
 /// Public so the e2e crates reach it as
 /// `apg::review_cmd::apply_review_add`.
@@ -185,6 +183,12 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     // R26 accepts `--kind`; the Feedback record has no kind column, so it is
     // accepted for CLI compatibility and ignored.
     let _ = p.get("kind");
+    // Durable mirror write: `--durable` returns once the mirror write's durable
+    // step completes; absent/false keeps the transient write.
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
 
     // Discriminate a code target from an authored (durable/plan) target. Every
     // target but one is resolved by its DB node label: code nodes (Module/
@@ -199,11 +203,8 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     // and has no node in the graph, so it is recognised before the label
     // lookup and its existence proved through the named project's plan store.
     //
-    // The routing DB is scoped so it is dropped before the write-through
-    // re-ingest below: opening a second `Database` on the same `db.lbug` while
-    // a first is still live corrupts the file (lbug checkpoint from a stale
-    // buffer-manager view) — the Feedback node vanishes and later write-throughs
-    // SIGSEGV in the engine.
+    // The target's node label is read over the worktree's live session (a
+    // `query` request; no database handle is opened here).
     let (project, tier) = if let Some(plan_project) = bare_plan_project(target) {
         // `load_plan` resolves the named project and requires a `PlanPhase`, so
         // a ghost project's (or a phase-less store's) bare target still refuses
@@ -215,8 +216,40 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
         let tier = feedback_tier(target, &proj);
         (proj, tier)
     } else {
-        let db = artifacts::ArtifactDb::open(apg_root)?;
-        match db.node_label(target) {
+        // Resolve the target's node label over the worktree's live session,
+        // keeping the old `node_label` verdict: the first label in schema order
+        // that holds the FQN.
+        let fqn = artifacts::db::lit(target);
+        let request = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({
+                "cypher": format!("MATCH (n) WHERE n.fqn = {fqn} RETURN label(n) AS label")
+            }),
+            caller: serde_json::Value::Null,
+            durable: false,
+        };
+        let mut labels: BTreeSet<String> = BTreeSet::new();
+        for response in crate::session::request(apg_root, &request)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response.error.unwrap_or_else(|| "query failed".to_string())
+                );
+            }
+            for row in response.rows {
+                let serde_json::Value::Object(object) = row else {
+                    anyhow::bail!("session query response row is not an object");
+                };
+                if let Some(label) = object.get("label").and_then(|v| v.as_str()) {
+                    labels.insert(label.to_string());
+                }
+            }
+        }
+        let label = crate::load::node_labels()
+            .iter()
+            .copied()
+            .find(|l| labels.contains(*l));
+        match label {
             Some(l) if crate::load::is_code_label(l) => {
                 let proj = p
                     .get("project")
@@ -260,7 +293,9 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     // sha its relevant set folds, resolved through the one shared feedback
     // resolver (the same fold a stamp names). A durable layer node is its own
     // node file, so it needs no graph map; scanned code and a plan target's
-    // touched-file resolution read the branch database's FQN→path map.
+    // touched-file resolution read the branch FQN→path map over the handle-free
+    // live session request (`relevant_set::branch_code_paths_at`, no
+    // `ArtifactDb::open_read_only` for that map).
     let sha = {
         let repo = git2::Repository::discover(apg_root).map_err(|e| {
             anyhow::anyhow!(
@@ -281,8 +316,7 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
         let code_paths = if crate::layers::parse_fqn(target).is_ok() {
             BTreeMap::new()
         } else {
-            let db = artifacts::ArtifactDb::open_read_only(apg_root)?;
-            relevant_set::branch_code_paths(&db)?
+            relevant_set::branch_code_paths_at(apg_root)?
         };
         relevant_set::feedback_target_sha(target, apg_root, &project, &content, &code_paths)?
     };
@@ -305,7 +339,7 @@ pub fn apply_review_add(apg_root: &Path, p: &ParsedArgs) -> anyhow::Result<()> {
     // Both halves of the relationship land in `.trans` — the tier mirror of
     // the attached node (SPEC §5). Nothing here ever touches committed node
     // files, `apg/specs/`, or `apg/notes/`.
-    let file = write_transient_feedback(apg_root, &project, tier, &[rec, edge])?;
+    let file = write_transient_feedback(apg_root, &project, tier, &[rec, edge], durable)?;
 
     // Append the `feedback-opened` event naming the filing sha through the one
     // typed append entry point, inside the existing durable-write critical
@@ -366,15 +400,17 @@ fn feedback_tier(target: &str, project: &str) -> Layer {
 /// written.
 ///
 /// **Commit-then-project**: the mirror write lands FIRST
-/// (via `write_jsonl_and_reingest`) and the exact projection delta is applied
-/// only after it, so the newly attached Feedback is immediately queryable by a
-/// separate `apg query` process with no scan. The delta is computed inside the
-/// funnel — this caller never threads a delete set.
+/// (via `write_jsonl_and_reingest_with_durable`, with `durable` forwarded) and
+/// the exact projection delta is applied only after it, so the newly attached
+/// Feedback is immediately queryable by a separate `apg query` process with no
+/// scan. The delta is computed inside the funnel — this caller never threads a
+/// delete set.
 fn write_transient_feedback(
     apg_root: &Path,
     project: &str,
     tier: Layer,
     records: &[Record],
+    durable: bool,
 ) -> anyhow::Result<PathBuf> {
     let file = specs::transient_feedback_path(apg_root, project, tier);
     let mut existing = if file.exists() {
@@ -383,7 +419,7 @@ fn write_transient_feedback(
         Vec::new()
     };
     existing.extend_from_slice(records);
-    artifacts::write_jsonl_and_reingest(apg_root, &file, project, &existing)?;
+    artifacts::write_jsonl_and_reingest_with_durable(apg_root, &file, project, &existing, durable)?;
     Ok(file)
 }
 
@@ -407,14 +443,18 @@ fn feedback_number(apg_root: &Path, project: &str) -> anyhow::Result<u64> {
     Ok(n)
 }
 
-/// `apg review action <feedback-fqn> --fix|--wont-fix [--note …]` — the
-/// coordinator actions the item (`actioned`, disposition set) after the owning
-/// writer returns an ACTIONED/WONT-FIX claim and the shallow claim-vs-change
-/// consistency check passes; reviewers never action.
+/// `apg review action <feedback-fqn> --fix|--wont-fix [--note …] [--durable]`
+/// — the coordinator actions the item (`actioned`, disposition set) after the
+/// owning writer returns an ACTIONED/WONT-FIX claim and the shallow
+/// claim-vs-change consistency check passes; reviewers never action.
+/// `--durable` (boolean, default false) requests the durable barrier for the
+/// mirror write.
 fn review_action(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(fqn) = p.positional.first() else {
-        anyhow::bail!("usage: apg review action <feedback-fqn> --fix|--wont-fix [--note …]");
+        anyhow::bail!(
+            "usage: apg review action <feedback-fqn> --fix|--wont-fix [--note …] [--durable]"
+        );
     };
     let disposition = if p.has("fix") {
         "fixed"
@@ -423,22 +463,28 @@ fn review_action(args: &[String]) -> anyhow::Result<()> {
     } else {
         anyhow::bail!("action requires --fix or --wont-fix");
     };
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     set_feedback(
         fqn,
         "actioned",
         Some(disposition.to_string()),
         p.get("note"),
+        durable,
     )
 }
 
-/// `apg review resolve <feedback-fqn>` / `reject <feedback-fqn>` — the
-/// reviewer accepts (`resolved`, terminal) or rejects the action (back to
-/// `open`, disposition `rejected`).
+/// `apg review resolve <feedback-fqn> [--durable]` / `reject <feedback-fqn>
+/// [--durable]` — the reviewer accepts (`resolved`, terminal) or rejects the
+/// action (back to `open`, disposition `rejected`). `--durable` (boolean,
+/// default false) requests the durable barrier for the mirror write.
 fn review_set(args: &[String], status: &str, disposition: Option<String>) -> anyhow::Result<()> {
     let p = parse_args(args);
     let Some(fqn) = p.positional.first() else {
         anyhow::bail!(
-            "usage: apg review {} <feedback-fqn>",
+            "usage: apg review {} <feedback-fqn> [--durable]",
             if status == "resolved" {
                 "resolve"
             } else {
@@ -446,7 +492,11 @@ fn review_set(args: &[String], status: &str, disposition: Option<String>) -> any
             }
         );
     };
-    set_feedback(fqn, status, disposition, None)
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
+    set_feedback(fqn, status, disposition, None, durable)
 }
 
 /// Locates the transient file a feedback fqn lives in (the plan store or one
@@ -456,11 +506,12 @@ fn set_feedback(
     status: &str,
     disposition: Option<String>,
     _note: Option<String>,
+    durable: bool,
 ) -> anyhow::Result<()> {
     let project = project_of(fqn)
         .ok_or_else(|| anyhow::anyhow!("feedback fqn `{fqn}` must be `<project>/feedback-<n>`"))?;
     let apg_root = require_apg_root()?;
-    set_feedback_at(&apg_root, fqn, &project, status, disposition)
+    set_feedback_at_with_durable(&apg_root, fqn, &project, status, disposition, durable)
 }
 
 /// Core of `set_feedback`: update a feedback node's status/disposition in the
@@ -512,8 +563,19 @@ pub fn set_feedback_at(
     status: &str,
     disposition: Option<String>,
 ) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    set_feedback_at_with_durable(apg_root, fqn, project, status, disposition, false)
+}
 
+/// The durable-aware core of [`set_feedback_at`]: identical semantics, with
+/// `durable` forwarded to [`artifacts::write_jsonl_and_reingest_with_durable`].
+pub fn set_feedback_at_with_durable(
+    apg_root: &Path,
+    fqn: &str,
+    project: &str,
+    status: &str,
+    disposition: Option<String>,
+    durable: bool,
+) -> anyhow::Result<()> {
     let candidates = specs::project_transient_files(apg_root, project);
     let mut file: Option<PathBuf> = None;
     for c in &candidates {
@@ -580,7 +642,9 @@ pub fn set_feedback_at(
     // The event names the target's *current* content identity, resolved through
     // the same shared fold `review add` files against. A durable layer node is
     // its own node file; scanned code and a plan target's touched-file set read
-    // the branch database's FQN→path map.
+    // the branch FQN→path map over the handle-free live session request
+    // (`relevant_set::branch_code_paths_at`, no `ArtifactDb::open_read_only` for
+    // that map).
     let sha = {
         let repo = git2::Repository::discover(apg_root).map_err(|e| {
             anyhow::anyhow!(
@@ -601,8 +665,7 @@ pub fn set_feedback_at(
         let code_paths = if crate::layers::parse_fqn(&target).is_ok() {
             BTreeMap::new()
         } else {
-            let db = artifacts::ArtifactDb::open_read_only(apg_root)?;
-            relevant_set::branch_code_paths(&db)?
+            relevant_set::branch_code_paths_at(apg_root)?
         };
         relevant_set::feedback_target_sha(&target, apg_root, project, &content, &code_paths)?
     };
@@ -672,7 +735,7 @@ pub fn set_feedback_at(
     if !found {
         anyhow::bail!("feedback `{fqn}` not found");
     }
-    artifacts::write_jsonl_and_reingest(apg_root, &file, project, &records)?;
+    artifacts::write_jsonl_and_reingest_with_durable(apg_root, &file, project, &records, durable)?;
 
     // A resolve leaves the blocking set, so the phase it reviewed may now
     // derive complete: the same invocation re-derives the latch by loading the
@@ -765,14 +828,48 @@ pub fn prune_feedback_for_departed_targets(
 /// `PlanPhase`, and reads `(removed target)` only for a phase-less store. A
 /// phase/task target resolves through the DB as before.
 ///
-/// The reviewed-target read-model is read through the **read-only** database
-/// class ([`artifacts::ArtifactDb::open_read_only`]), so listing feedback takes
-/// no exclusive read-write class a concurrent reader or writer needs.
+/// The reviewed-target existence check is resolved over the **live session**
+/// ([`crate::session::request`]) as a read-only `query` operation, so listing
+/// feedback opens no database handle of its own and takes no exclusive
+/// read-write class a concurrent reader or writer needs.
+///
+/// `--durable` (boolean, default false) sends a read-only `query` request
+/// carrying `durable: true` to the resolved worktree's live session before the
+/// transient-JSONL and node-label reads: the session waits behind every earlier
+/// pending write's durable step before replying, and the barrier performs no
+/// write step of its own.
 ///
 /// The output stays the CSV the suite's `apg_review` tool consumes — the same
 /// four columns: `f.fqn,f.status,f.disposition,n.fqn`.
 fn review_list(args: &[String]) -> anyhow::Result<()> {
-    let p = parse_args(args);
+    // Strip `--durable` before `parse_args`: its flag handler consumes every
+    // following non-`--` token, which would swallow the optional target filter.
+    let mut durable = false;
+    let mut rest: Vec<String> = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--durable" {
+            durable = true;
+            i += 1;
+            if let Some(v) = args.get(i) {
+                let lower = v.to_ascii_lowercase();
+                if matches!(lower.as_str(), "true" | "false" | "0" | "no") {
+                    durable = !matches!(lower.as_str(), "false" | "0" | "no");
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--durable=") {
+            durable = !matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "no");
+            i += 1;
+            continue;
+        }
+        rest.push(args[i].clone());
+        i += 1;
+    }
+    let p = parse_args(&rest);
     let apg_root = require_apg_root()?;
     // The env-gated project binding: a bound read lists the
     // registered project's own review state, so `APG_PROJECT` present
@@ -782,6 +879,24 @@ fn review_list(args: &[String]) -> anyhow::Result<()> {
         Some(row) => row.worktree.join(specs::LAYOUT),
         None => apg_root,
     };
+    if durable {
+        let barrier = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+            caller: serde_json::Value::Null,
+            durable: true,
+        };
+        for response in crate::session::request(&apg_root, &barrier)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response
+                        .error
+                        .unwrap_or_else(|| "durable session barrier query failed".to_string())
+                );
+            }
+        }
+    }
     let filter = p.positional.first();
 
     let project = crate::git::repo_identity(&apg_root)?
@@ -799,47 +914,91 @@ fn review_list(args: &[String]) -> anyhow::Result<()> {
         }
     }
 
-    // `review list` is a verdict read; the read-only class keeps a concurrent
-    // `apg query`/`plan verify` read unblocked.
-    let db = artifacts::ArtifactDb::open_read_only(&apg_root)?;
+    // Both halves of the relationship live in the record set: the Feedback
+    // record and the `Reviews` edge carrying its reviewed target. A record
+    // with no `Reviews` edge is still reported as `(no target)`, and an
+    // item whose target the projection cannot resolve is `(removed
+    // target)` — so the four-column CSV shape is preserved.
+    let rows: Vec<(&str, &str, &str, Option<&str>)> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Feedback {
+                fqn,
+                status,
+                disposition,
+                ..
+            } => {
+                let target = records.iter().find_map(|e| match e {
+                    Record::Reviews { from, to } if from == fqn => Some(to.as_str()),
+                    _ => None,
+                });
+                if filter.is_some_and(|t| Some(t.as_str()) != target) {
+                    return None;
+                }
+                Some((fqn.as_str(), status.as_str(), disposition.as_str(), target))
+            }
+            _ => None,
+        })
+        .collect();
     // The bare `<project>/plan` target no longer has a `Plan` node in the DB
     // projection, but the plan store's own phase records prove the plan exists.
     let bare_plan = format!("{project}/plan");
     let plan_store_has_phases = records
         .iter()
         .any(|r| matches!(r, Record::PlanPhase { .. }));
-    println!("f.fqn,f.status,f.disposition,n.fqn");
-    for r in &records {
-        let Record::Feedback {
-            fqn,
-            status,
-            disposition,
-            ..
-        } = r
-        else {
-            continue;
+    // `review list` is a verdict read; the session-backed existence query keeps
+    // a concurrent `apg query`/`plan verify` read unblocked. Resolve every
+    // reported target in one label-scoped union query, one round trip, rather
+    // than one request per Feedback row.
+    let to_resolve: BTreeSet<&str> = rows
+        .iter()
+        .filter_map(|(_, _, _, target)| *target)
+        .filter(|target| !(*target == bare_plan.as_str() && plan_store_has_phases))
+        .collect();
+    let mut present: BTreeSet<String> = BTreeSet::new();
+    if !to_resolve.is_empty() {
+        let list = to_resolve
+            .iter()
+            .map(|target| artifacts::db::lit(target))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query = crate::load::node_labels()
+            .iter()
+            .map(|label| format!("MATCH (n:{label}) WHERE n.fqn IN [{list}] RETURN n.fqn AS fqn"))
+            .collect::<Vec<_>>()
+            .join(" UNION ");
+        let request = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": query }),
+            caller: serde_json::Value::Null,
+            durable: false,
         };
-        // Both halves of the relationship live in the record set: the Feedback
-        // record and the `Reviews` edge carrying its reviewed target. A record
-        // with no `Reviews` edge is still reported as `(no target)`, and an
-        // item whose target the projection cannot resolve is `(removed
-        // target)` — so the four-column CSV shape is preserved.
-        let target = records.iter().find_map(|e| match e {
-            Record::Reviews { from, to } if from == fqn => Some(to.as_str()),
-            _ => None,
-        });
-        if filter.is_some_and(|t| Some(t.as_str()) != target) {
-            continue;
+        for response in crate::session::request(&apg_root, &request)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response.error.unwrap_or_else(|| "query failed".to_string())
+                );
+            }
+            for row in response.rows {
+                let serde_json::Value::Object(object) = row else {
+                    anyhow::bail!("session query response row is not an object");
+                };
+                if let Some(fqn) = object.get("fqn").and_then(|v| v.as_str()) {
+                    present.insert(fqn.to_string());
+                }
+            }
         }
+    }
+    println!("f.fqn,f.status,f.disposition,n.fqn");
+    for (fqn, status, disposition, target) in rows {
         let shown = match target {
             None => "(no target)".to_string(),
             Some(target) if target == bare_plan.as_str() && plan_store_has_phases => {
                 target.to_string()
             }
-            Some(target) if db.node_label(target).is_none() => {
-                format!("{target} (removed target)")
-            }
-            Some(target) => target.to_string(),
+            Some(target) if present.contains(target) => target.to_string(),
+            Some(target) => format!("{target} (removed target)"),
         };
         println!("{fqn},{status},{disposition},{shown}");
     }

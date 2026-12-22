@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { runCypher, lit, codeTypeCondition, findSymbolRebaseColumns, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgFindSymbolInput = { project: string; name: string; kind?: string; codeType?: string; limit?: string }
+type ApgFindSymbolInput = { project: string; name: string; kind?: string; codeType?: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_find_symbol",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_find_symbol",
         options: { codemode: false },
         description:
-          "Search the project's code graph for symbols whose FQN contains a string. Returns matching Modules, Files, Structs, and Functions with their locations. Use to look up an exact FQN when you only know part of a name.",
+          "Search the project's code graph for symbols whose FQN contains a string. Returns matching Modules, Files, Structs, and Functions with their locations. Use to look up an exact FQN when you only know part of a name. With `durable: true` the read request carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -29,6 +29,11 @@ export default Plugin.define({
               description: 'Code type filter: "src", "test", "generated", "external". Defaults to "all".',
             },
             limit: { type: "string", description: "Max results (default 50, max 500)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project", "name"],
           additionalProperties: false,
@@ -67,7 +72,7 @@ export default Plugin.define({
           // symbol name. `findSymbolRebaseColumns` rebases the right cell per row —
           // a blind column rebase would turn a symbol fqn into a bogus path.
           return {
-            content: await runCypher(merged, cypher, { rebaseColumns: findSymbolRebaseColumns }),
+            content: await runCypher(merged, cypher, { rebaseColumns: findSymbolRebaseColumns, durable: input.durable }),
           }
         },
       })

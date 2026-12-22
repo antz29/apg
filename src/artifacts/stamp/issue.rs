@@ -13,7 +13,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::artifacts::db::ArtifactDb;
 use crate::git::{RepoStatusSource, StatusSource};
 
 use super::event::{StampEvent, record_event};
@@ -34,12 +33,10 @@ use super::store::StampStore;
 ///
 /// The sha is derived here, never supplied, over a [`WorktreeContent`] built
 /// from the checkout at `apg_root` and its one status capture. The plan names'
-/// touched-file map is read from the branch database only when the name needs it
+/// touched-file map is read over the live session only when the name needs it
 /// ([`StampName::PlanSkeleton`], [`StampName::PlanPhase`],
 /// [`StampName::PhasePreStart`], [`StampName::PlanHolistic`]); the specification
 /// and implementation names resolve from the worktree and the plan store alone.
-/// The database handle is dropped before the append, so the stamp log's
-/// durable-write lock is taken with no reader still open.
 ///
 /// The event is appended through [`StampStore::create`] and [`record_event`], so
 /// the append takes the existing durable-write lock and the store assigns its
@@ -51,6 +48,43 @@ pub fn issue_stamp(
     project: &str,
     signer: &str,
 ) -> Result<String> {
+    issue_stamp_with_durable(name, rendered, apg_root, project, signer, false)
+}
+
+/// [`issue_stamp`] with an explicit durable session barrier.
+///
+/// When `durable` is true, a read-only `query` request with `durable: true` is
+/// sent over the worktree's live session and its responses consumed before the
+/// repo is discovered: the session's query arm drains every earlier pending
+/// write's durable step first, so the stamp is computed against the durable
+/// state. When `durable` is false, no barrier request is sent and the sequence
+/// is unchanged.
+pub fn issue_stamp_with_durable(
+    name: StampName,
+    rendered: &str,
+    apg_root: &Path,
+    project: &str,
+    signer: &str,
+    durable: bool,
+) -> Result<String> {
+    if durable {
+        let request = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+            caller: serde_json::Value::Null,
+            durable: true,
+        };
+        for response in crate::session::request(apg_root, &request)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response
+                        .error
+                        .unwrap_or_else(|| "durable session barrier query failed".to_string())
+                );
+            }
+        }
+    }
     let repo = git2::Repository::discover(apg_root).with_context(|| {
         format!(
             "stamp: discovering the repository for `{}`",
@@ -72,8 +106,7 @@ pub fn issue_stamp(
             | StampName::PhasePreStart(_)
             | StampName::PlanHolistic
     ) {
-        let db = ArtifactDb::open_read_only(apg_root)?;
-        relevant_set::branch_code_paths(&db)?
+        relevant_set::branch_code_paths_at(apg_root)?
     } else {
         BTreeMap::new()
     };

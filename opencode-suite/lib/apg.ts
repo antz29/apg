@@ -628,17 +628,27 @@ function callerEnv(context: ToolContext): Record<string, string | undefined> {
  * `apg_find_symbol`, where a File's identity is its fqn cell and a symbol's is
  * its path cell) passes a predicate `(row) => number[]` instead of a fixed
  * column list. The header row is never rebased.
+ *
+ * `opts.durable` (default false) passes `--durable` to `apg query` before the
+ * Cypher text, requesting the durable read barrier: the read waits behind
+ * every earlier pending write's durable step before replying and performs no
+ * write step of its own; absent or false leaves the command as a plain
+ * `apg query <cypher>`.
  */
 export async function runCypher(
   context: ToolContext,
   cypher: string,
-  opts?: { rebaseColumns?: number[] | ((row: string[]) => number[]) },
+  opts?: {
+    rebaseColumns?: number[] | ((row: string[]) => number[])
+    durable?: boolean
+  },
 ): Promise<string> {
   const root = context.worktree
   if (!root) {
     return MISSING_WORKTREE_ERROR
   }
-  const result = await Bun.$`${apgBinary()} query ${cypher}`.cwd(root).env(callerEnv(context)).quiet().nothrow()
+  const args = opts?.durable ? ["--durable", cypher] : [cypher]
+  const result = await Bun.$`${apgBinary()} query ${args}`.cwd(root).env(callerEnv(context)).quiet().nothrow()
   if (result.exitCode !== 0) {
     return `${QUERY_FAILED_PREFIX} (exit ${result.exitCode}):\n${result.stderr.toString().trim()}\nworktree: ${root}`
   }

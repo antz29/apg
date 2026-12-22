@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "cli-session-coordinator",
-  "body": "The per-invocation session opener: opens the worktree database read-only by default and upgrades a write under the blocking worktree lock, running the file-write, commit, and projection inside the critical section.",
+  "body": "The live session process: `apg session serve --worktree <path>` holds one lbug connection, starts lazily after project start's pre-session seeding, serves queued database reads and writes, and drains its writes durably on idle close.",
   "properties": {},
   "out": [
     {
@@ -17,12 +17,7 @@
     },
     {
       "kind": "realises",
-      "target": "domain.service.cli-session-routing",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "target": "domain.service.session-durability",
+      "target": "domain.service.cli-session-lifecycle",
       "properties": {}
     }
   ],

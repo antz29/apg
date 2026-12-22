@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "captured-shell-stub-assumes-sequential-bun-test",
+  "body": "The forwarding pin stubs the process-global `Bun.$` (restored in `finally`) and assumes `bun test` runs this file's tests sequentially with no other suite file mutating `Bun.$` concurrently. Upgrade to an injectable shell seam if `bun test` moves to concurrent same-process file execution or another suite test stubs `Bun.$`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "ts.apg-opencode-suite.lib.apg.test.withCapturedShell",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

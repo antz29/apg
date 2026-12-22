@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "tree-authored-identity-kind-resolution",
-  "body": "`tree_authored_identity` reads the previous worktree database once through `PreviousScan::capture` — the scanned/planned universes, each code FQN's recorded kind and the Agent records — so the tree digest no longer parses `graph.jsonl`; a `None` capture (an absent, unreadable, or pending-state database) contributes empty universes, kinds and agents. Limit: the function opens its own capture rather than consuming the scan's `Prepared.previous`, so a scan that also runs `is_fresh`'s authored reconciliation opens the previous database twice; upgrade by threading the single capture into the tree digest if that second read ever becomes hot.",
+  "body": "`tree_authored_identity` reads the previous worktree database once through `PreviousScan::capture_result(apg_root)?` — the scanned/planned universes, each code FQN's recorded kind and the Agent records — so the tree digest no longer parses `graph.jsonl`; a `None` capture (an absent, unreadable, or pending-state database) contributes empty universes, kinds and agents. A session `LockOrderRefusal` from a dead-session capture propagates as an outermost error (`capture_result` returns it unwrapped; `PreviousScan::capture` is the infallible `.ok().flatten()` wrapper). Limit: the function calls its own capture rather than consuming the scan's `Prepared.previous`, so a scan that also runs `is_fresh`'s authored reconciliation asks the live session for the previous database twice; upgrade by threading the single capture into the tree digest if that second read ever becomes hot.",
   "properties": {},
   "out": [
     {

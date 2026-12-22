@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-e2e-write-minimal-plan-target-less",
+  "body": "`write_minimal_plan` is target-less (phase + task with no operation edge) so plan-boundary stamp content stays stable across a real forced rescan that drops the hermetic fixture's synthetic code FQNs — upgrade when the fixture gains real scanned sources.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.session_e2e.write_minimal_plan",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

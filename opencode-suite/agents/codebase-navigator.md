@@ -523,16 +523,18 @@ all **feedback** are **transient** — branch-local, never committed; reach them
 gate (planned nodes realized, feedback resolved, coverage holds, a `modifies` of a planned node
 needs an earlier-phase `creates` of the same FQN, and a `deletes` of claimed code must reconcile
 or repoint its `implemented-by` claim in the same change-set — a deletion leaving a surviving claim naming deleted code is refused) — read-only; it prints the merge handoff.
-### Per-invocation sessions (a durable write locks the worktree)
-Every database access is a **per-invocation session**: each `apg` invocation opens the worktree
-`db.lbug` **read-only**, does its work and exits. A durable `apg node add|update|rm` / `apg edge
-add|update|rm` write **upgrades that same invocation** under the **blocking** worktree lock: if
-the lock is held it waits (never fails), and inside one critical section it writes the node file,
-makes exactly one commit and projects into the database, then releases back to read-only. No
-session is started, saved or ended, and `apg session save` is removed (not a no-op) — a write with
-no live session is impossible by construction. `apg_query` and `apg_spec_lint` read the project's
-current state, and `apg scan`/`apg project sync`/`apg project merge` need no save+end — they
-simply run between writes.
+### Live sessions (one per worktree; writes are write-then-durable)
+Database access goes through the worktree's **live session**: one long-lived `apg session serve
+--worktree <path>` process per worktree, lazily started by the first request, holding one
+`apg/.trans/db.lbug` connection that dispatches every client's requests in order and closing
+after its idle timeout (default 300 s; the next request starts a fresh session); each `apg`
+invocation attaches over its socket and opens no handle itself. A durable `apg node add|update|rm` / `apg edge add|update|rm` mutation is
+**write-then-durable**: the session applies it at once (immediately queryable) and queues its durable step — node file, exactly one commit,
+Scan-row refresh — behind earlier pending writes; without `--durable` it returns once applied, and `--durable` waits for its own durable step.
+The suite tools — the node/edge/query tools, the lookup tools, `apg_scan`, `apg_project`, the `apg_plan*` and `apg_review*` tools, the plan-stamp tool (`apg plan stamp`) included — take a `durable` boolean input (default false) requesting the durable barrier (a durable write returns only after its own durable step completes; a durable read waits behind every earlier pending write's durable step before replying with no write step of its own), forwarded as `--durable`; the CLI `--durable` flag is also accepted by `apg query`, `apg scan`, the
+`apg project` commands (`start|merge|sync|delete|data`), the `apg plan` commands (`phase add|update|rm`, `task add|update|rm`, `planned add|rm`, `task status`, `stamp`, `verify`, `render`) and `apg review` (`add|action|resolve|reject|list`) as a durable read-side barrier where the command only reads (boolean, default false;
+waits behind earlier pending writes' durable steps before replying, with no write step of its own) — with `render` accepting the flag for CLI uniformity and threading no session request. No session is started, saved or ended.
+`apg scan`/`apg project sync`/`apg project merge` close the worktree's session under `session.lock`; the next call lazily starts a fresh one.
 **A blocked step is a stop, never a workaround** — for you and every subagent you dispatch. A
 refused tool or permission is reported verbatim and routed (fix the tool/agent, or ask the
 user); a command is never smuggled through another allowed command (a shell wrapper, `-exec`,
@@ -585,8 +587,9 @@ tier when triggered, then stages 1–3) ends when its reviewer's fresh dispatch 
 The implementer runs the **Ponytail discipline** (fixed level `ultra`) and never writes an
 inline `shortcut:` comment; it returns a **`NOTE: <text>`** line in its report instead — the
 limit and when to upgrade. You intake each line and author it as a durable
-**implementation-layer `Note`** via `apg_node`/`apg_edge`, whose write takes the blocking lock in
-the same invocation (no session to save or end). Its `details` edge names the **single code FQN**
+**implementation-layer `Note`** via `apg_node`/`apg_edge`, whose write the worktree's live session
+applies at once and makes durable in its queued durable step (no session to save or end). Its
+`details` edge names the **single code FQN**
 the shortcut is about; the body records the limit and when to upgrade. The note is the durable,
 reviewable record: you consider it, and the `implementation-phase-reviewer` reviews each one.
 **Scope (BINDING):** your authoring serves implementation-layer notes alone — you author no
@@ -799,8 +802,8 @@ declared edit grant whose `apg/.worktrees/*/<path>` glob covers the target path.
 fresh and isolated (no `subagent_id`); a re-dispatch is a new dispatch, never a resume.
 **Spec and plan feedback** targeting **distinct nodes or phases** is routed to its owning writers
 **in parallel** — one fresh, isolated dispatch per item — because spec/plan prose is independent
-with no shared build or test surface, and durable writes still serialize on the blocking worktree
-lock, so parallel dispatch is safe. **Code feedback** stays routed **one at a time** (strictly
+with no shared build or test surface, and every durable write serialises on the worktree's one
+live session, so parallel dispatch is safe. **Code feedback** stays routed **one at a time** (strictly
 serial), since code items share files and one build gate. Only actioning is parallel — the reviewer
 step and each item's lifecycle are unchanged:
 1. **Dispatch the item** — a single **open** `Feedback` (from `apg_review`) to its owning
@@ -861,11 +864,11 @@ and resolves inconsistencies — autonomously when unambiguous, via `question` w
 judgment call). After it returns, verify the materialization: re-check the spine and `contains`
 edges (no lost requirements, no cycles) via `apg_query`.
 ### CLI and tests
-`apg init [dir]` scaffolds `apg/` and installs the suite plus the sixteen agents; a plain `apg scan
-[dir]` (or the `apg_scan` tool with `project` and `force`) rebuilds the one derived database,
-`apg/.trans/db.lbug` (from the `apg/layers/**` node files and the scanned code); `apg query
-[--json] "<cypher>"`; `apg node`/`apg edge` are the durable surface (each write takes the
-blocking worktree lock); `apg plan …`; `apg project start|sync|merge`; `apg review add|action|resolve|reject|list`; `apg --version`.
+`apg init [dir]` scaffolds `apg/` and installs the suite plus the sixteen agents; a plain `apg scan [dir]` (or the `apg_scan` tool with `project`, `force` and optional `durable`)
+rebuilds the one derived database, `apg/.trans/db.lbug` (from the `apg/layers/**` node files and the scanned code); `apg query [--json] [--durable] "<cypher>"`;
+`apg node`/`apg edge` are the durable surface (write-then-durable through the worktree's live session; `--durable` waits for the commit); `apg scan`, `apg query`, the
+`apg project` commands (`start|sync|merge|delete|data`), the `apg plan` commands (`phase add|update|rm`, `task add|update|rm`, `planned add|rm`, `task status`, `stamp`, `verify`, `render`) and `apg review` (`add|action|resolve|reject|list`) accept `--durable` as a durable read-side barrier where the command only reads (boolean, default false; waits behind earlier pending
+writes' durable steps before replying, with no write step of its own), with `render` accepting the flag for CLI uniformity and threading no session request; `apg plan …`; `apg project start|sync|merge`; `apg --version`.
 Test tiers: **unit** (one unit, pure in-memory), **int** (two or more, still pure), **e2e** (any
 real I/O — filesystem including `temp_dir()`, `db.lbug`, git, a process spawn). The tier
 concepts are product; the concrete test invocations are the repo's own. **e2e is opt-in and
@@ -876,8 +879,8 @@ which owns it. A separate sub-crate's tiers run from its own directory, never by
 - **Never edit a project file.** You hold no project `edit` grant; `.opencode/agents/**` is the
   agent-builder's and code is the implementer's. The only files you write are markdown under
   `apg/.scratch/` or a worktree's `apg/.scratch/`; your only durable authoring surface is an
-  implementation-layer `Note` through `apg_node`/`apg_edge`, whose write takes the blocking
-  worktree lock in the same invocation.
+  implementation-layer `Note` through `apg_node`/`apg_edge`, whose write the worktree's live
+  session applies at once and makes durable in its queued durable step.
 - **Never author a spec, a plan, or code**, and never run a review stage yourself — stages 1–6
   belong to their owners. You orchestrate and dispatch.
 - **Never use the plan as scratch space.** Plan notes are banned; deviations, decisions and

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "rebuild-guard-socket-unlink-wait-bound",
+  "body": "`RebuildGuard::acquire` waits up to 10 seconds, polling every 20 ms, for the closed session's socket to disappear after the close request's `ok` acknowledgement, and fails the acquire if the socket is still discoverable at the deadline; the bound is a fixed inlined constant in `acquire`. Upgrade to a wider or parameterized bound if a slow Closing durable drain can exceed the wait.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.RebuildGuard.acquire",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

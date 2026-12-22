@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "session-socket-address",
+  "body": "The socket a worktree's live session listens on: `/tmp/apg_<root-hash>_<project-hash>_<seed>.sock`, with 16-hex FNV-1a 64-bit hashes of the canonical main checkout path and project id and a four-character alphanumeric seed.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.cli-session-coordinator",
+      "properties": {}
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "layer": "domain",
   "type": "service",
   "name": "session-durability",
-  "body": "The capability that makes a durable write durable: the node-file serialisation, the single commit, and the database projection that a write performs inside its critical section.",
+  "body": "The capability that makes an applied write durable: node-file serialisation and one git commit after the write returns, a durable request blocking until that step completes, and an idle close draining every write via that step.",
   "properties": {},
   "out": [
     {
@@ -54,17 +54,37 @@
       "kind": "driven-by",
       "target": "requirements.requirement.dangling-code-claim-removable-through-the-write-surface",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-write-then-durable",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-crash-loses-unforced-writes",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-durable-request-blocks",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-idle-close-drains-durably",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-durable-step-is-serialisation-and-commit",
+      "properties": {}
     }
   ],
   "in": [
     {
       "kind": "contains",
       "source": "domain.group.cli-session",
-      "properties": {}
-    },
-    {
-      "kind": "realises",
-      "source": "solution.component.cli-session-coordinator",
       "properties": {}
     },
     {

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "try-acquire-spec-lock-no-dedicated-test",
+  "body": "`try_acquire_spec_lock` carries no dedicated unit or e2e test of its own: its task's operation-edge scope is src/artifacts/db.rs, and a filesystem/process lock test belongs to the e2e tier in tests/*_e2e.rs. Its behavioural coverage is the session-level e2e race test `rust.main_e2e.e2e.transient_mirror_write_races_a_spec_lock_holder_without_deadlock`, which exercises a contended transient mirror write against a held specs.lock. The upgrade is a dedicated e2e contention test (a second process holds specs.lock and the helper returns Ok(None)) when the non-blocking contract needs direct pinning.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.try_acquire_spec_lock",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

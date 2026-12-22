@@ -2,7 +2,7 @@
   "layer": "solution",
   "type": "component",
   "name": "cli-session-lifecycle-guards",
-  "body": "The blocking worktree lock is a write's critical section: a reader, scan, merge, or project delete waits while a write runs whole; a read opens the worktree database read-only, holding nothing exclusive; project-context checks precede a write.",
+  "body": "The session lock guards: `session.lock` precedes `specs.lock`, a rebuild holds `session.lock` across the session's drain and the out-of-process rebuild, and a session write holds `specs.lock` alone.",
   "properties": {},
   "out": [
     {
@@ -12,17 +12,7 @@
     },
     {
       "kind": "implemented-by",
-      "target": "rust.apg.project_cmd.delete.project_delete_at",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
       "target": "rust.apg.project_cmd.merge.project_merge_at",
-      "properties": {}
-    },
-    {
-      "kind": "implemented-by",
-      "target": "src/project_cmd/delete.rs",
       "properties": {}
     },
     {
@@ -32,17 +22,17 @@
     },
     {
       "kind": "realises",
-      "target": "domain.service.cli-session-routing",
+      "target": "domain.service.cli-session-rebuild-coordination",
       "properties": {}
     },
     {
-      "kind": "realises",
-      "target": "domain.service.project-context-guard",
+      "kind": "implemented-by",
+      "target": "rust.apg.project_cmd.sync.project_sync_at",
       "properties": {}
     },
     {
-      "kind": "realises",
-      "target": "domain.service.project-registry",
+      "kind": "implemented-by",
+      "target": "rust.apg.artifacts.db.acquire_spec_lock",
       "properties": {}
     }
   ],

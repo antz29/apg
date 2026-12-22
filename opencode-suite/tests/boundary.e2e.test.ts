@@ -1341,17 +1341,20 @@ test.skipIf(!enabled || !binary)(
   },
 )
 
-// PER-INVOCATION durable writes (Model C). There is no session daemon: a
-// durable `apg node`/`apg edge` mutation opens read-only, upgrades under the
-// worktree's blocking lock for one critical section, writes its node file,
-// makes exactly one commit and projects into db.lbug, then releases back to
-// read-only — all in the ONE invocation, with no `apg session start|save|end`
-// step anywhere. The removed `apg session` subcommand is not even dispatched,
-// so every session lifecycle call exits non-zero and writes nothing. Real I/O
-// (scratch /tmp git repo, a scanned db.lbug, git commits), so opt-in suite e2e
-// against a candidate binary (`global.constraint.no-real-project-test`).
+// LIVE-SESSION durable writes. There is no session lifecycle: database access
+// goes through the worktree's one lazily-started, long-lived `apg session
+// serve --worktree <path>` process, which holds `apg/.trans/db.lbug` behind a
+// `/tmp/apg_<root-hash>_<project-hash>_<seed>.sock` socket. A `--durable` `apg
+// node` write sends one `write` request to that live session and returns only
+// after its durable step lands the node file, makes exactly one commit and
+// refreshes the Scan row; the socket exists while the session is live, and a
+// separate `apg query` invocation attaches to that same session. Only
+// `apg session serve` is accepted, so the save/start lifecycle spellings exit
+// non-zero and write nothing. Real I/O (scratch /tmp git repo, a scanned
+// db.lbug, git commits, a live session socket), so opt-in suite e2e against a
+// candidate binary (`global.constraint.no-real-project-test`).
 test.skipIf(!enabled || !binary)(
-  "e2e: a durable apg node write lands its file, one commit and the projection in the invoking process, with no session lifecycle",
+  "e2e: a durable apg node write attaches to the live session and lands its file, one commit and the projection",
   async () => {
     const bin = binary as string
     const previousBinary = process.env.APG_BINARY
@@ -1359,7 +1362,7 @@ test.skipIf(!enabled || !binary)(
     process.env.APG_BINARY = bin
 
     const repo = scratchRepo()
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-invocation-home-"))
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "apg-suite-live-session-home-"))
     // Keep `apg init` hermetic: pre-create the plugin dir so it never shells
     // out to `bun install`, and redirect HOME so nothing reads a real
     // `~/.config/opencode` (`global.constraint.no-real-project-test`).
@@ -1368,7 +1371,9 @@ test.skipIf(!enabled || !binary)(
     })
     process.env.HOME = home
 
-    const env = { ...process.env, HOME: home }
+    // A short idle timeout lets the live session exit after the test rather
+    // than holding the deleted scratch database for the 300 s default.
+    const env = { ...process.env, HOME: home, APG_SESSION_IDLE_TIMEOUT_SECS: "30" }
     const runIn = (dir: string, args: string[], extraEnv: Record<string, string> = {}) =>
       Bun.spawnSync({
         cmd: [bin, ...args],
@@ -1383,6 +1388,23 @@ test.skipIf(!enabled || !binary)(
     const commitCount = (dir: string) =>
       Number(git(dir, ["rev-list", "--count", "HEAD"]).stdout.toString().trim())
 
+    // The session socket name hashes the canonical main checkout path and the
+    // project id (the registered project name) with FNV-1a 64-bit, matching
+    // `rust.apg.session.socket.root_hash` / `project_hash` / `socket_prefix`.
+    const fnv1a64 = (text: string) => {
+      let hash = 0xcbf29ce484222325n
+      for (const byte of Buffer.from(text, "utf8")) {
+        hash = ((hash ^ BigInt(byte)) * 0x100000001b3n) & 0xffffffffffffffffn
+      }
+      return hash.toString(16).padStart(16, "0")
+    }
+    const project = "suite-live-session"
+    const socketPrefixName = `apg_${fnv1a64(fs.realpathSync(repo))}_${fnv1a64(project)}_`
+    const sessionSockets = () =>
+      fs
+        .readdirSync("/tmp")
+        .filter((name) => name.startsWith(socketPrefixName) && name.endsWith(".sock"))
+
     try {
       expect(run(["init", "."]).exitCode).toBe(0)
       seedBacklogType(repo)
@@ -1396,8 +1418,9 @@ test.skipIf(!enabled || !binary)(
 
       // Durable mutations are legal only inside a project worktree on the
       // project branch, so start a project from the scanned main checkout and
-      // write from its worktree — the documented flow.
-      const project = "suite-invocation"
+      // write from its worktree — the documented flow. `project start` leaves
+      // the new worktree session-free: its session starts lazily on the first
+      // request.
       const seeded = run([
         "backlog",
         "add",
@@ -1416,9 +1439,10 @@ test.skipIf(!enabled || !binary)(
       }
       const worktree = path.join(repo, "apg", ".worktrees", project)
       const before = commitCount(worktree)
+      expect(sessionSockets()).toEqual([])
 
-      // (a) The durable write completes in THIS invocation — no session is
-      // started, and there is no save step to run afterwards.
+      // (a) The durable write goes through the live session: `--durable`
+      // returns only after the session's durable step has completed.
       const nodeFile = path.join(
         worktree,
         "apg",
@@ -1434,13 +1458,19 @@ test.skipIf(!enabled || !binary)(
         "constraint",
         "session-node",
         "--body",
-        "durable per-invocation write",
+        "durable live-session write",
+        "--durable",
       ])
       expect(added.exitCode).toBe(0)
       expect(added.stdout.toString().trim()).toBe("Added node global.constraint.session-node")
 
-      // (b) Write-through: the node file exists the moment the invocation
-      // returns, and the invocation made exactly one commit carrying it.
+      // (b) The session's socket exists while it is live.
+      const sockets = sessionSockets()
+      expect(sockets).toHaveLength(1)
+      expect(existsSync(path.join("/tmp", sockets[0]))).toBe(true)
+
+      // (c) Durable: the node file exists the moment the command returns, and
+      // the session's durable step made exactly one commit carrying it.
       expect(existsSync(nodeFile)).toBe(true)
       expect(commitCount(worktree)).toBe(before + 1)
       const committed = git(worktree, [
@@ -1451,23 +1481,25 @@ test.skipIf(!enabled || !binary)(
       ]).stdout.toString()
       expect(committed).toContain("apg/layers/global/constraint/session-node.json")
 
-      // (c) The projection already landed: a plain read in a fresh invocation
-      // sees the FQN, with no `apg session save` in between.
+      // (d) The projection landed in the session's held handle: a separate
+      // handle-free `apg query` invocation attaches to the same live session
+      // and sees the FQN, with no `apg session save` in between.
       const query = runIn(worktree, [
         "query",
         "MATCH (n:Constraint {fqn:'global.constraint.session-node'}) RETURN n.fqn",
       ])
       expect(query.exitCode).toBe(0)
       expect(query.stdout.toString()).toContain("global.constraint.session-node")
+      expect(sessionSockets()).toEqual(sockets)
 
-      // (d) No session lifecycle exists: the subcommand is not dispatched, so
-      // each call exits non-zero naming the unknown subcommand, prints no
-      // save/start success line, and writes nothing — no commit, clean tree,
-      // the node file still in place.
+      // (e) No session lifecycle exists: only `serve` is accepted, so each
+      // call exits non-zero naming the serve usage, prints no save/start
+      // success line, and writes nothing — no commit, clean tree, the node
+      // file still in place.
       for (const sub of ["save", "start"]) {
         const session = runIn(worktree, ["session", sub])
         expect(session.exitCode).not.toBe(0)
-        expect(session.stderr.toString()).toContain("apg: unknown subcommand: session")
+        expect(session.stderr.toString()).toContain("usage: apg session serve --worktree")
         expect(session.stdout.toString()).not.toContain("Session saved")
         expect(session.stdout.toString()).not.toContain("Session started")
         expect(commitCount(worktree)).toBe(before + 1)
@@ -1565,7 +1597,7 @@ test.skipIf(!enabled)(
   15000,
 )
 
-// The `apg_scan` tool exposes only `project` and `force`; stale/removed inputs
+// The `apg_scan` tool exposes `project`, `force` and `durable`; stale/removed inputs
 // (`dialect`, `language`, `modules`, `excludePath`, `blacklist`) are ignored and
 // never reach the spawned scan as `--std` or any removed flag. The scan CLI is
 // flagless. Mirrors the stub-argv pattern above.

@@ -12,18 +12,19 @@
 mod common;
 
 use apg::layers::{self, Layer};
-use apg::specs;
 use apg::testutil::*;
 use std::path::Path;
 
-/// Spawns one durable-write invocation and SIGKILLs it while it waits for the
-/// blocking worktree lock this process holds. The lock keeps the writer out of
-/// its critical section, so this is the pre-commit half of a per-invocation
-/// write, deterministically: the invocation opened and queued on the lock, and
-/// the kill lands before its node-file write. `while_blocked` runs while the
-/// writer is still queued (an independent observation of the committed state);
-/// a write that completes while the lock is held is a real failure — a
-/// per-invocation write must take the blocking worktree lock.
+/// Spawns one write invocation and SIGKILLs it while it waits for the
+/// worktree's blocking startup lock (`apg/.trans/session.lock`) this process
+/// holds through a rebuild guard (which closes any live session first). With no
+/// live session the lock keeps the writer out of session discovery/spawn, so
+/// this is the pre-request half of a live-session write, deterministically: the
+/// invocation queued on the startup lock, and the kill lands before its request
+/// reaches any session. `while_blocked` runs while the writer is still queued
+/// (an independent observation of the committed state); a write that completes
+/// while the lock is held is a real failure — a writer with no live session
+/// must take the blocking startup lock.
 fn kill_write_blocked_on_the_worktree_lock(
     wt: &Path,
     wt_apg: &Path,
@@ -31,7 +32,7 @@ fn kill_write_blocked_on_the_worktree_lock(
     args: &[&str],
     while_blocked: impl FnOnce(),
 ) {
-    let held = apg::artifacts::acquire_spec_lock(wt_apg).unwrap();
+    let held = apg::session::RebuildGuard::acquire(wt_apg).unwrap();
     let mut child = ApgCommand::new(args)
         .cwd(wt)
         .env("HOME", home.to_str().unwrap())
@@ -40,8 +41,8 @@ fn kill_write_blocked_on_the_worktree_lock(
     loop {
         match child.try_wait().unwrap() {
             Some(status) => panic!(
-                "the write completed while the worktree lock was held ({status}) — a \
-                 per-invocation write must take the blocking worktree lock"
+                "the write completed while the worktree startup lock was held ({status}) — a \
+                 writer with no live session must take the blocking startup lock"
             ),
             None if started.elapsed() >= std::time::Duration::from_millis(500) => break,
             None => std::thread::sleep(std::time::Duration::from_millis(10)),
@@ -58,17 +59,28 @@ fn kill_write_blocked_on_the_worktree_lock(
     drop(held);
 }
 
+/// Whether the worktree's live session is discoverable (its `/tmp` socket
+/// exists and accepts a connection). A connection is opened and dropped
+/// immediately; the server ends that empty stream at EOF.
+fn live_session_attached(apg_root: &Path) -> bool {
+    let identity = apg::git::repo_identity(apg_root).unwrap();
+    let project_id = apg::session::project_id(&identity).unwrap();
+    apg::session::socket::discover(&identity.main_root, &project_id).is_some()
+}
+
 /// Registers the fixture checkout's built-in `main` row and its `foo` worktree
 /// row — the entries `apg project start` writes, which the raw git2
 /// [`Repo::start_project`] never writes and [`issue_plan_stamps`]'s `load_store`
-/// → `project_apg_root` resolution refuses without.
+/// → `project_apg_root` resolution refuses without. The worktree path is the
+/// canonical spelling the session's project-id derivation compares against.
 fn register_fixture_projects(repo: &Repo, project: &str) {
     let registry =
         apg::registry::Registry::open(&apg::registry::registry_path(&repo.root)).unwrap();
     let mut main = apg::registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
     main.branch = Some("main".to_string());
     registry.put(&main).unwrap();
-    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
+    let worktree = repo.project_worktree_dir(project).canonicalize().unwrap();
+    let mut entry = apg::registry::RegistryEntry::new(project, worktree);
     entry.branch = Some(project.to_string());
     registry.put(&entry).unwrap();
 }
@@ -76,34 +88,41 @@ fn register_fixture_projects(repo: &Repo, project: &str) {
 mod e2e {
     use super::*;
 
-    /// The per-invocation durability contract at the testutil level.
+    /// The live-session read/write contract at the testutil level.
     ///
-    /// Every database access opens the worktree `db.lbug` read-only in its own
-    /// invocation; a durable write upgrades the SAME invocation under the
-    /// blocking worktree lock and performs node-file write -> exactly one
-    /// commit -> database projection in one critical section. There is no
-    /// daemon, socket, save step or pending set, so a SIGKILL can only ever lose
-    /// an uncommitted attempt:
+    /// Every database access goes through the worktree's one lazily-started,
+    /// long-lived session process (`apg session serve --worktree <path>`): the
+    /// session holds the worktree `db.lbug` connection and its `/tmp` socket
+    /// exists while it is live. A `--durable` `apg node add` sends one `write`
+    /// request to that session: the session applies the change to its held
+    /// connection at once (immediately queryable) and its durable step writes
+    /// the node file, makes exactly one commit and refreshes the Scan row before
+    /// the reply. There is no save step or pending set for the caller, so a
+    /// SIGKILL can only ever lose an uncommitted attempt:
     ///
-    /// (1) A COMPLETED write loses nothing. The invocation that returns has its
-    ///     node file on disk, exactly one commit and the projection; a later
-    ///     read-only invocation serves it and lands no commit of its own.
-    /// (2) A WRITE KILLED MID-INVOCATION loses nothing committed. While this
-    ///     test holds the blocking worktree lock, an independent read-only
-    ///     invocation already serves only the committed state (an uncommitted
-    ///     write is never observable), and the killed writer leaves no node
-    ///     file, no commit and no phantom projection; the next read opens
-    ///     exactly the last committed state.
+    /// (1) A COMPLETED durable write loses nothing. The command that returns has
+    ///     its node file on disk, exactly one commit and the session's held
+    ///     connection serving it; a later `apg query` attaches to the same live
+    ///     session, sees it and lands no commit of its own.
+    /// (2) A WRITE KILLED BEFORE ITS REQUEST REACHES THE SESSION loses nothing
+    ///     committed. While this test holds the blocking startup lock
+    ///     (`session.lock`, through a rebuild guard after closing any live
+    ///     session), a writer invocation with no live session queues on the
+    ///     startup lock; killing it there leaves no node file, no commit and no
+    ///     phantom projection — an unattached writer never reaches the session's
+    ///     held database. The committed state stays readable through a lock-free
+    ///     read-only open, and the next query lazily starts a session that
+    ///     serves exactly the last committed state.
     /// (3) The killed attempt leaves `apg/layers/**`, commits and HEAD at their
-    ///     last committed state and the store pairing-consistent, and a direct
-    ///     read-write open succeeds — no process holds `db.lbug`. The next
-    ///     durable write then proceeds normally, landing exactly one commit: the
-    ///     atomic-write guarantee replaces the daemon's stale-socket reclaim,
-    ///     which has no per-invocation counterpart.
+    ///     last committed state and the store pairing-consistent. The next
+    ///     `--durable` write then proceeds normally, landing exactly one commit:
+    ///     the atomic-write guarantee replaces the daemon's stale-socket
+    ///     reclaim, which has no live-session counterpart.
     #[test]
     #[ignore = "e2e tier: real I/O (spawned apg/scratch repo/db.lbug); run via cargo test-e2e"]
     fn killed_write_loses_nothing_committed_and_leaves_no_phantom_projection() {
         let (repo, wt, wt_apg) = project_with_db("session-crash");
+        let wt_apg = wt_apg.canonicalize().unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let head_sha = |dir: &std::path::Path| {
@@ -119,34 +138,37 @@ mod e2e {
 
         // --- (1) COMPLETED WRITE: durable on return. -------------------------
         let before_commits = commit_count(&wt);
-        let saved_add = ApgCommand::new(&["node", "add", "global", "constraint", "saved"])
-            .cwd(&wt)
-            .env("HOME", home.to_str().unwrap())
-            .output();
+        let saved_add =
+            ApgCommand::new(&["node", "add", "global", "constraint", "saved", "--durable"])
+                .cwd(&wt)
+                .env("HOME", home.to_str().unwrap())
+                .output();
         assert!(
             saved_add.status.success(),
             "{}",
             String::from_utf8_lossy(&saved_add.stderr)
         );
-        // The one invocation wrote its node file, landed its one commit and
-        // projected — there is no save step to defer any of it.
+        // The `--durable` session write completed its durable step: the node
+        // file is on disk, its one commit landed and the session's held
+        // connection serves it.
         let saved_file = layers::node_file_path(&wt_apg, Layer::Global, "constraint", "saved");
         assert!(
             saved_file.exists(),
-            "the write invocation must write its node file"
+            "the durable session write must write its node file"
         );
         let saved_commits = commit_count(&wt);
         let saved_head = head_sha(&wt);
         assert_eq!(
             saved_commits,
             before_commits + 1,
-            "the write invocation must land exactly one commit"
+            "the durable session write must land exactly one commit"
         );
         let saved_bytes = std::fs::read(&saved_file).unwrap();
 
-        // A SEPARATE read-only invocation sees the projection as soon as the
-        // writer exits, and commits/HEAD/node file stay put: a read has no
-        // durability point of its own and leaves no state behind.
+        // A SEPARATE `apg query` invocation attaches to the live session and
+        // sees the projection as soon as its command returns; commits/HEAD/node
+        // file stay put: a query has no durability point of its own and leaves
+        // no state behind.
         let q_saved = spawn_apg(
             &[
                 "query",
@@ -165,66 +187,61 @@ mod e2e {
                 .last()
                 .map(str::trim),
             Some("1"),
-            "the completed write must be queryable as soon as its invocation returns"
+            "the durable session write must be queryable as soon as its command returns"
         );
         assert_eq!(
             commit_count(&wt),
             saved_commits,
-            "a read-only invocation must make no commit"
+            "a query invocation must make no commit"
         );
         assert_eq!(
             head_sha(&wt),
             saved_head,
-            "a read-only invocation must not move HEAD"
+            "a query invocation must not move HEAD"
         );
         assert_eq!(
             std::fs::read(&saved_file).unwrap(),
             saved_bytes,
-            "a read-only invocation must leave the node file byte-identical"
+            "a query invocation must leave the node file byte-identical"
         );
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
-        // --- (2) WRITE KILLED MID-INVOCATION: loses nothing committed. -------
+        // --- (2) WRITE KILLED BEFORE ITS REQUEST REACHES THE SESSION: loses
+        // nothing committed. ---------------------------------------------------
         // Baseline for the durable-state assertions: commits, HEAD, and the
         // whole on-disk node-file store (exactly the COMPLETED run above).
         let before_commits = commit_count(&wt);
         let before_head = head_sha(&wt);
         let before_store = layers::read_existing_nodes(&wt_apg).unwrap();
 
-        // Hold the blocking worktree lock and let the writer queue on it: while
-        // it waits, an independent read-only invocation already serves the last
-        // committed state — an uncommitted write is never observable. The
-        // SIGKILL then lands inside its invocation, before its critical
-        // section, so there is no buffer whose phantom projection could survive
-        // it.
+        // The helper's rebuild guard closes the live session and holds the
+        // blocking startup lock (`session.lock`), so the spawned writer queues
+        // on the lock with no session to reach. While it waits, a lock-free
+        // read-only open already serves the last committed state; the SIGKILL
+        // then lands before its request reaches any session, so there is no
+        // buffer whose phantom projection could survive it.
         kill_write_blocked_on_the_worktree_lock(
             &wt,
             &wt_apg,
             &home,
             &["node", "add", "global", "constraint", "survivor"],
             || {
-                let during = spawn_apg(
-                    &[
-                        "query",
-                        "MATCH (n:Constraint {fqn: 'global.constraint.survivor'}) RETURN count(n)",
-                    ],
-                    &wt,
+                let db = apg::artifacts::ArtifactDb::open_read_only(&wt_apg).unwrap();
+                assert!(
+                    db.has_node("global.constraint.saved"),
+                    "the committed state must be readable while the writer waits"
                 );
                 assert!(
-                    during.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&during.stderr)
+                    !db.has_node("global.constraint.survivor"),
+                    "a read while the writer waits must see only the committed state"
                 );
                 assert_eq!(
-                    String::from_utf8_lossy(&during.stdout)
-                        .lines()
-                        .last()
-                        .map(str::trim),
-                    Some("0"),
-                    "a read while the writer waits must see only the committed state"
+                    commit_count(&wt),
+                    before_commits,
+                    "the waiting writer must not have created a commit"
                 );
             },
         );
@@ -278,11 +295,11 @@ mod e2e {
             "the next read must never serve a phantom projection"
         );
 
-        // No process holds `db.lbug`: a direct read-write open succeeds now (the
-        // SIGKILL released the OS lock) and the index carries only the
-        // committed node.
+        // The live session's held connection (read through a lock-free
+        // read-only open) carries only the committed node — the killed writer
+        // never reached it, so there is no phantom projection.
         {
-            let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
+            let db = apg::artifacts::ArtifactDb::open_read_only(&wt_apg).unwrap();
             assert!(
                 db.has_node("global.constraint.saved"),
                 "the index must carry the last committed node"
@@ -294,10 +311,17 @@ mod e2e {
         }
 
         // --- (3) ATOMIC WRITE AFTER THE CRASH: one commit, one projection. ---
-        let after = ApgCommand::new(&["node", "add", "global", "constraint", "after-crash"])
-            .cwd(&wt)
-            .env("HOME", home.to_str().unwrap())
-            .output();
+        let after = ApgCommand::new(&[
+            "node",
+            "add",
+            "global",
+            "constraint",
+            "after-crash",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             after.status.success(),
             "{}",
@@ -347,17 +371,20 @@ mod e2e {
             "the killed write must never resurface"
         );
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "no invocation in this scenario may leave a session socket"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         remove(&repo);
     }
 
-    /// Every write in the burst is its OWN per-invocation critical section —
-    /// node-file write -> exactly one commit -> projection — so the durable
-    /// store is never a half-written intermediate between mutations, and a
-    /// writer killed mid-invocation loses nothing committed:
+    /// Every write in the burst is a `--durable` session write: the session
+    /// applies the validated change to its held database at once (immediately
+    /// queryable) and its durable step writes the node file(s), lands exactly
+    /// ONE commit and refreshes the Scan row before the command returns; the
+    /// durable store is never a half-written intermediate between mutations, and
+    /// a writer killed before its request reaches the session loses nothing
+    /// committed:
     ///
     /// (a) two node adds and five edge adds each land exactly ONE commit, with
     ///     their node files written: there is no buffer, so the daemon's "no
@@ -366,20 +393,21 @@ mod e2e {
     ///     pairs, and BOTH halves of the routed edge are present — the burst
     ///     deliberately writes a node AND an edge (both endpoint files), so a
     ///     crash between the two halves of the edge would be caught here;
-    /// (c) a writer killed while blocked on the worktree lock leaves no partial
-    ///     file, no commit and no HEAD move — the store is exactly its last
-    ///     committed state;
-    /// (d) no process holds `db.lbug` — a direct read-write open succeeds — and
-    ///     the index carries the committed nodes, never the killed write's
-    ///     phantom projection;
-    /// (e) the next read opens the last committed state, and the next write
-    ///     then lands exactly one commit: the atomic-write guarantee replaces
-    ///     the daemon's stale-socket reclaim, which has no per-invocation
-    ///     counterpart.
+    /// (c) a writer killed while queued on the blocking startup lock (no live
+    ///     session) leaves no partial file, no commit and no HEAD move — the
+    ///     store is exactly its last committed state;
+    /// (d) the committed state is readable through a lock-free read-only open,
+    ///     and the live session's held connection carries the committed nodes,
+    ///     never the killed write's phantom projection;
+    /// (e) the next query opens the last committed state through the live
+    ///     session, and the next `--durable` write then lands exactly one
+    ///     commit: the atomic-write guarantee replaces the daemon's
+    ///     stale-socket reclaim, which has no live-session counterpart.
     #[test]
     #[ignore = "e2e tier: real I/O (spawned apg/scratch repo/db.lbug); run via cargo test-e2e"]
     fn acceptance_crash_durability_no_partial_files_no_db_holder_and_last_committed_state() {
         let (repo, wt, wt_apg) = project_with_db("accept-crash");
+        let wt_apg = wt_apg.canonicalize().unwrap();
         // The predecessor issuance resolves its project through the main
         // checkout's registry, which this raw git2 fixture never writes.
         register_fixture_projects(&repo, "foo");
@@ -396,15 +424,20 @@ mod e2e {
                 .to_string()
         };
 
+        // Every mutation in this scenario is a durable session write: the session
+        // applies it to its held connection and its durable step (node files +
+        // exactly one commit) completes before the command returns.
         let run = |args: &[&str]| -> std::process::Output {
-            ApgCommand::new(args)
+            let mut durable: Vec<&str> = args.to_vec();
+            durable.push("--durable");
+            ApgCommand::new(&durable)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output()
         };
 
-        // --- (a) One atomic invocation per mutation: exactly one commit each.
-        // Two node adds and the edge between them, plus the minimal
+        // --- (a) One durable session write per mutation: exactly one commit
+        // each. Two node adds and the edge between them, plus the minimal
         // whole-model-valid spine (SPEC §8.1/§3.4): a Stakeholder `requires` a
         // Requirement that a leaf Group's Service is `driven-by`, and that
         // Service is `realises`'d by a Component that `is-role`s a Role.
@@ -523,7 +556,8 @@ mod e2e {
             "the target in-half must be present and match the out-half"
         );
 
-        // --- (c) A writer killed mid-invocation loses nothing committed. -----
+        // --- (c) A writer killed before its request reaches the session loses
+        // nothing committed. ---------------------------------------------------
         let before_commits = commit_count(&wt);
         let before_head = head_sha(&wt);
         let before_store = layers::read_existing_nodes(&wt_apg).unwrap();
@@ -559,9 +593,10 @@ mod e2e {
             "a killed write must not move HEAD"
         );
 
-        // --- (d) No process holds `db.lbug`; no phantom projection. ---------
+        // --- (d) The committed state is readable through a lock-free read-only
+        // open; no phantom projection. ----------------------------------------
         {
-            let db = apg::artifacts::ArtifactDb::open(&wt_apg).unwrap();
+            let db = apg::artifacts::ArtifactDb::open_read_only(&wt_apg).unwrap();
             assert!(db.has_node("requirements.stakeholder.crash-a"));
             assert!(db.has_node("requirements.requirement.crash-b"));
             assert!(db.has_node("domain.service.svc"));
@@ -571,8 +606,8 @@ mod e2e {
             );
         }
 
-        // --- (e) The next read opens the last committed state; the next write
-        // is atomic on its own. ----------------------------------------------
+        // --- (e) The next query opens the last committed state through the live
+        // session; the next durable write is atomic on its own. ---------------
         let q = spawn_apg(
             &["query", "MATCH (n:Requirement) RETURN n.fqn ORDER BY n.fqn"],
             &wt,
@@ -619,10 +654,10 @@ mod e2e {
             "the next write must create a commit"
         );
 
-        // No socket, no daemon and no pending set anywhere in the scenario.
+        // The worktree's live session stays live and discoverable.
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         remove(&repo);

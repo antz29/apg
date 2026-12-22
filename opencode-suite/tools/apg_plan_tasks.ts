@@ -84,7 +84,7 @@ function operationQuery(): string {
   ].join(" UNION ALL ")
 }
 
-type ApgPlanTasksInput = { project: string; status?: string; limit?: string }
+type ApgPlanTasksInput = { project: string; status?: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_plan_tasks",
@@ -94,7 +94,7 @@ export default Plugin.define({
         name: "apg_plan_tasks",
         options: { codemode: false },
         description:
-          "List a plan's tasks with phase, title, status, the assigned Agent (the assigned-to edge), the implemented Component (the implements edge) and the per-kind operation edges (kind, verb and target, plus a renames/moves destination). A task whose assigned Agent is absent from the branch graph is marked `(drift)`. The implementation checklist view.",
+          "List a plan's tasks with phase, title, status, the assigned Agent (the assigned-to edge), the implemented Component (the implements edge) and the per-kind operation edges (kind, verb and target, plus a renames/moves destination). A task whose assigned Agent is absent from the branch graph is marked `(drift)`. The implementation checklist view. With `durable: true` each read carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -108,6 +108,11 @@ export default Plugin.define({
               description: 'Only tasks in this state: "planned", "started", "done" or "cancelled".',
             },
             limit: { type: "string", description: "Max rows (default 500)." },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project"],
           additionalProperties: false,
@@ -132,9 +137,9 @@ export default Plugin.define({
           let edges: string[][]
           try {
             rows = sortTasksByIndex(
-              csvToRows(await runCypher(merged, tasksQuery(project, input.status))).slice(1),
+              csvToRows(await runCypher(merged, tasksQuery(project, input.status), { durable: input.durable })).slice(1),
             )
-            edges = csvToRows(await runCypher(merged, operationQuery()))
+            edges = csvToRows(await runCypher(merged, operationQuery(), { durable: input.durable }))
           } catch (e) {
             // Surface the verbatim `apg query failed …` (or malformed-FQN) message
             // instead of an opaque crash (or a benign "no tasks") when the guard

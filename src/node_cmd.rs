@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::artifacts::{self, ParsedArgs, parse_args};
+use crate::artifacts::{ParsedArgs, parse_args};
 use crate::layers::{self, InEdge, Layer, NodeFile, OutEdge, fqn};
 use crate::schema::Record;
 use crate::session;
@@ -91,6 +91,40 @@ fn base_node(base: &[NodeFile], layer: Layer, node_type: &str, name: &str) -> Op
 }
 
 pub fn cmd_node(args: &[String]) -> anyhow::Result<()> {
+    // `--durable` is the mutation's durability request (boolean, default false):
+    // true sends a durable session write that blocks until the durable step
+    // (node-file serialisation and one commit) completes; false returns once
+    // the change is applied to lbug. Strip the flag (and an explicit true/false
+    // value) from the args handed to the change builders, whose `parse_args`
+    // would otherwise read a bare `--durable` as a value-bearing flag
+    // swallowing the following positionals.
+    let mut durable = false;
+    let mut stripped: Vec<String> = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--durable" {
+            durable = true;
+            i += 1;
+            match args.get(i).map(String::as_str) {
+                Some(v) if v.eq_ignore_ascii_case("true") => i += 1,
+                Some(v) if v.eq_ignore_ascii_case("false") => {
+                    durable = false;
+                    i += 1;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--durable=") {
+            durable = !matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "no");
+            i += 1;
+            continue;
+        }
+        stripped.push(args[i].clone());
+        i += 1;
+    }
+    let args = stripped.as_slice();
     let Some(_sub) = args.first().map(|s| s.as_str()) else {
         anyhow::bail!("usage: apg node <add|update|rm> …");
     };
@@ -114,67 +148,90 @@ pub fn cmd_node(args: &[String]) -> anyhow::Result<()> {
             removed = Some(fqn(layer, &pos[1], &pos[2]));
         }
     }
-    // A durable mutation runs through one per-invocation session: take the
-    // blocking worktree lock FIRST and open the worktree database write-capable
-    // under it (waiting behind a concurrent writer, never `EAGAIN`, so no
-    // read-only handle ever races another writer's checkpoint recovery), build
-    // the read-modify-write over the committed node set INSIDE that critical
-    // section, write → commit → project through the held write handle, then
-    // close the handle and release the lock. There is no liveness probe, no
-    // routed forward and no at-most-once client id: the blocking lock
-    // serialises writers.
-    let (mut session, guard) = session::Session::open_for_write(&apg_root)?;
-    let applied = build_change(&apg_root, "node", args).and_then(|change| {
-        session.write_through(
-            &guard,
-            &change.writes,
-            &change.deletes,
-            &change.authored_layers,
-        )?;
-        Ok(change)
-    });
-    // Close the write-capable handle BEFORE releasing the flock: lbug's own
-    // database lock is non-blocking, so a writer queued on the flock must not
-    // wake at release and find this process's handle still open. Dropping the
-    // session (and its database) then the guard closes the handle, then
-    // releases the lock — even when the change failed to build or write, so the
-    // original error stays primary.
-    drop(session);
-    drop(guard);
-    let change = applied?;
+    // Build the read-modify-write change over the session's applied node set
+    // (its durable base overlaid with its pending writes), then hand it to the
+    // worktree's live session as one `write` operation carrying the mutation's
+    // durable flag. The session applies the validated change to its held lbug
+    // handle and queues its durable step: a durable request blocks until that
+    // step's commit completes, a non-durable one replies once the change is
+    // applied.
+    let change = build_change_via_session(&apg_root, "node", args)?;
+    // Admit the write on the layers the change authors (not the rewritten
+    // files) before sending the session write request: a missing or superseded
+    // predecessor review stamp, or a stale graph, refuses the mutation before
+    // anything is applied or queued.
+    layers::write::require_write_gates(&apg_root, &change.authored_layers)?;
+    let request = session::protocol::Request {
+        operation: "write".to_string(),
+        args: serde_json::json!({
+            "writes": change.writes,
+            "deletes": change.deletes,
+        }),
+        caller: serde_json::Value::Null,
+        durable,
+    };
+    for response in session::Session::open(&apg_root)?.request(&request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "node write failed".to_string())
+            );
+        }
+    }
     // Feedback follows its target: the removal has landed and its write handle
     // is closed, so delete every `Feedback` whose `Reviews` edge targets the
     // removed node — the same [`feedback_reviewing`] selection `node_rm_change`
     // counted, so the counted and deleted sets cannot diverge. Only a mirror
-    // that lost records is rewritten, and only through the re-ingest funnel
-    // (never the bare `specs::write_jsonl`, which would leave the branch graph
-    // stale); no `ArtifactDb` stays live across that funnel. The removal's
+    // that lost records is rewritten, and each rewrite goes through the
+    // session's `transient` operation: the session holds `specs.lock` and runs
+    // the membership and staleness gates, the transient delta on its held
+    // handle, the atomic JSONL write and the completion reprojection — so this
+    // client takes no spec lock and opens no database handle. The removal's
     // projection already left the target absent, so no feedback can be added
     // for it between the count and this deletion.
-    if let Some(removed) = removed {
-        let _lock = artifacts::acquire_spec_lock(&apg_root)?;
-        if let Ok(identity) = crate::git::repo_identity(&apg_root)
-            && let Some(project) = identity.branch.as_deref()
-        {
-            for mirror in specs::project_transient_files(&apg_root, project) {
-                if !mirror.exists() {
-                    continue;
+    if let Some(removed) = removed
+        && let Ok(identity) = crate::git::repo_identity(&apg_root)
+        && let Some(project) = identity.branch.as_deref()
+    {
+        for mirror in specs::project_transient_files(&apg_root, project) {
+            if !mirror.exists() {
+                continue;
+            }
+            let stored = specs::read_jsonl(&mirror)?;
+            let doomed: BTreeSet<String> =
+                feedback_reviewing(&stored, &removed).into_iter().collect();
+            if doomed.is_empty() {
+                continue;
+            }
+            let kept: Vec<Record> = stored
+                .into_iter()
+                .filter(|r| match r {
+                    Record::Feedback { fqn, .. } => !doomed.contains(fqn),
+                    Record::Reviews { to, .. } => to != &removed,
+                    _ => true,
+                })
+                .collect();
+            let request = session::protocol::Request {
+                operation: "transient".to_string(),
+                args: serde_json::json!({
+                    "path": mirror,
+                    "project": project,
+                    "records": kept,
+                }),
+                caller: serde_json::Value::Null,
+                durable: false,
+            };
+            for response in session::request(&apg_root, &request)? {
+                if response.status == "error" {
+                    anyhow::bail!(
+                        "{}",
+                        response
+                            .error
+                            .unwrap_or_else(|| "feedback mirror write failed".to_string())
+                    );
                 }
-                let stored = specs::read_jsonl(&mirror)?;
-                let doomed: BTreeSet<String> =
-                    feedback_reviewing(&stored, &removed).into_iter().collect();
-                if doomed.is_empty() {
-                    continue;
-                }
-                let kept: Vec<Record> = stored
-                    .into_iter()
-                    .filter(|r| match r {
-                        Record::Feedback { fqn, .. } => !doomed.contains(fqn),
-                        Record::Reviews { to, .. } => to != &removed,
-                        _ => true,
-                    })
-                    .collect();
-                artifacts::write_jsonl_and_reingest(&apg_root, &mirror, project, &kept)?;
             }
         }
     }
@@ -183,6 +240,40 @@ pub fn cmd_node(args: &[String]) -> anyhow::Result<()> {
 }
 
 pub fn cmd_edge(args: &[String]) -> anyhow::Result<()> {
+    // `--durable` is the mutation's durability request (boolean, default false):
+    // true sends a durable session write that blocks until the durable step
+    // (node-file serialisation and one commit) completes; false returns once
+    // the change is applied to lbug. Strip the flag (and an explicit true/false
+    // value) from the args handed to the change builders, whose `parse_args`
+    // would otherwise read a bare `--durable` as a value-bearing flag
+    // swallowing the following positionals.
+    let mut durable = false;
+    let mut stripped: Vec<String> = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--durable" {
+            durable = true;
+            i += 1;
+            match args.get(i).map(String::as_str) {
+                Some(v) if v.eq_ignore_ascii_case("true") => i += 1,
+                Some(v) if v.eq_ignore_ascii_case("false") => {
+                    durable = false;
+                    i += 1;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--durable=") {
+            durable = !matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "no");
+            i += 1;
+            continue;
+        }
+        stripped.push(args[i].clone());
+        i += 1;
+    }
+    let args = stripped.as_slice();
     let Some(_sub) = args.first().map(|s| s.as_str()) else {
         anyhow::bail!("usage: apg edge <add|update|rm> …");
     };
@@ -192,34 +283,38 @@ pub fn cmd_edge(args: &[String]) -> anyhow::Result<()> {
     // checkout `edge add`, `edge update` and `edge rm` refuse as a context
     // error — never as a missing-database or absent-node/edge error.
     crate::git::require_project_context(&apg_root)?;
-    // A durable mutation runs through one per-invocation session: take the
-    // blocking worktree lock FIRST and open the worktree database write-capable
-    // under it (waiting behind a concurrent writer, never `EAGAIN`, so no
-    // read-only handle ever races another writer's checkpoint recovery), build
-    // the read-modify-write over the committed node set INSIDE that critical
-    // section, write → commit → project through the held write handle, then
-    // close the handle and release the lock. There is no liveness probe, no
-    // routed forward and no at-most-once client id: the blocking lock
-    // serialises writers.
-    let (mut session, guard) = session::Session::open_for_write(&apg_root)?;
-    let applied = build_change(&apg_root, "edge", args).and_then(|change| {
-        session.write_through(
-            &guard,
-            &change.writes,
-            &change.deletes,
-            &change.authored_layers,
-        )?;
-        Ok(change)
-    });
-    // Close the write-capable handle BEFORE releasing the flock: lbug's own
-    // database lock is non-blocking, so a writer queued on the flock must not
-    // wake at release and find this process's handle still open. Dropping the
-    // session (and its database) then the guard closes the handle, then
-    // releases the lock — even when the change failed to build or write, so the
-    // original error stays primary.
-    drop(session);
-    drop(guard);
-    let change = applied?;
+    // Build the read-modify-write change over the session's applied node set
+    // (its durable base overlaid with its pending writes), then hand it to the
+    // worktree's live session as one `write` operation carrying the mutation's
+    // durable flag. The session applies the validated change to its held lbug
+    // handle and queues its durable step: a durable request blocks until that
+    // step's commit completes, a non-durable one replies once the change is
+    // applied.
+    let change = build_change_via_session(&apg_root, "edge", args)?;
+    // Admit the write on the layers the change authors (not the rewritten
+    // files) before sending the session write request: a missing or superseded
+    // predecessor review stamp, or a stale graph, refuses the mutation before
+    // anything is applied.
+    layers::write::require_write_gates(&apg_root, &change.authored_layers)?;
+    let request = session::protocol::Request {
+        operation: "write".to_string(),
+        args: serde_json::json!({
+            "writes": change.writes,
+            "deletes": change.deletes,
+        }),
+        caller: serde_json::Value::Null,
+        durable,
+    };
+    for response in session::Session::open(&apg_root)?.request(&request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "edge write failed".to_string())
+            );
+        }
+    }
     println!("{}", change.message);
     // Write-time advisories print on the caller's stderr after the output —
     // one per line, verbatim, already beginning `apg: warning: …`. They are
@@ -257,6 +352,27 @@ pub struct Change {
     pub message: String,
 }
 
+/// The `node rm` arm's `.trans` feedback records: the worktree's feedback
+/// mirrors, named by the git branch (the project). Read ONLY for `node rm`;
+/// every other subcommand gets an empty set. A malformed `.trans` record still
+/// fails loudly through [`specs::read_jsonl`].
+fn transient_feedback(apg_root: &Path, kind: &str, args: &[String]) -> anyhow::Result<Vec<Record>> {
+    if !(kind == "node" && args.first().map(String::as_str) == Some("rm")) {
+        return Ok(Vec::new());
+    }
+    let mut records: Vec<Record> = Vec::new();
+    if let Ok(identity) = crate::git::repo_identity(apg_root)
+        && let Some(project) = identity.branch.as_deref()
+    {
+        for file in specs::project_transient_files(apg_root, project) {
+            if file.exists() {
+                records.extend(specs::read_jsonl(&file)?);
+            }
+        }
+    }
+    Ok(records)
+}
+
 /// Build the complete change for one `node`/`edge` mutation (the shared
 /// read-modify-write). It supplies `build_change_over` the on-disk node set as
 /// its base ([`layers::read_existing_nodes`]), preserving the existence checks
@@ -271,27 +387,50 @@ pub struct Change {
 /// [`specs::read_jsonl`].
 pub fn build_change(apg_root: &Path, kind: &str, args: &[String]) -> anyhow::Result<Change> {
     let base = layers::read_existing_nodes(apg_root)?;
-    // The command's own `.trans` source for the node-rm deleted-feedback count
-    // and deletion (selected through `feedback_reviewing`; moved out of
-    // `node_rm_change`). Read ONLY for `node rm`; the loud-on-malformed
-    // `read_jsonl` error still propagates.
-    let feedback: Vec<Record> = if kind == "node" && args.first().map(String::as_str) == Some("rm")
-    {
-        let mut records: Vec<Record> = Vec::new();
-        if let Ok(identity) = crate::git::repo_identity(apg_root)
-            && let Some(project) = identity.branch.as_deref()
-        {
-            for file in specs::project_transient_files(apg_root, project) {
-                if file.exists() {
-                    records.extend(specs::read_jsonl(&file)?);
-                }
-            }
-        }
-        records
-    } else {
-        Vec::new()
-    };
+    let feedback = transient_feedback(apg_root, kind, args)?;
     build_change_over(&base, &feedback, apg_root, kind, args)
+}
+
+/// Build the complete change for one `node`/`edge` mutation over the session's
+/// **applied node set** instead of the on-disk `apg/layers/**` files: it asks
+/// the worktree's live session for its `nodes` operation (the durable base
+/// overlaid with the pending queue), so the existence check, base content and
+/// incident-edge rewrite see every earlier applied-but-not-durable write. The
+/// `node rm` feedback records still come from the worktree's `.trans` mirrors
+/// ([`transient_feedback`]), and the dispatch goes through
+/// [`build_change_over`].
+pub fn build_change_via_session(
+    apg_root: &Path,
+    kind: &str,
+    args: &[String],
+) -> anyhow::Result<Change> {
+    let request = session::protocol::Request {
+        operation: "nodes".to_string(),
+        args: serde_json::Value::Null,
+        caller: serde_json::Value::Null,
+        durable: false,
+    };
+    let responses = session::Session::open(apg_root)?.request(&request)?;
+    for response in responses {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "session nodes request failed".to_string())
+            );
+        }
+        if response.status == "ok" {
+            let result = response
+                .result
+                .ok_or_else(|| anyhow::anyhow!("session nodes response carried no result"))?;
+            let base: Vec<NodeFile> = serde_json::from_value(result)
+                .map_err(|err| anyhow::anyhow!("session nodes response is malformed: {err}"))?;
+            let feedback = transient_feedback(apg_root, kind, args)?;
+            return build_change_over(&base, &feedback, apg_root, kind, args);
+        }
+    }
+    anyhow::bail!("session nodes request returned no terminal response")
 }
 
 /// Base-supplied twin of [`build_change`]: the same dispatch, but every arm

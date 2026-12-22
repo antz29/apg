@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "project-delete-session-close-e2e-coverage",
+  "body": "No dedicated e2e test covers the delete session-close: the delete changes cover only `src/project_cmd/delete.rs`, and the existing delete e2e tests (`delete_waits_for_a_write_under_the_blocking_lock`, etc.) exercise the blocking-lock path in separate processes. `project_delete_at_with_durable` acquires `RebuildGuard::acquire(&wt_apg)` before the direct `acquire_spec_lock(&wt_apg)` (`project_delete_at_with` is the `durable = false` delegate, which adds no e2e either); upgrade (add a planned e2e task) when a delete-session race is reported or the delete e2e is re-run.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.delete.project_delete_at_with",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

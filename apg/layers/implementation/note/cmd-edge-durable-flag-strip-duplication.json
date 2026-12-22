@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "cmd-edge-durable-flag-strip-duplication",
+  "body": "`cmd_edge` duplicates `cmd_node`'s `--durable` flag-strip block (bare flag, optional `true`/`false` value, `--durable=<value>` with `false`/`0`/`no` = false) rather than sharing a helper; the two parsers must be kept in step by hand, and a third command needing `--durable` is the point to factor a shared helper.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.node_cmd.cmd_edge",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

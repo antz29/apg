@@ -12,6 +12,7 @@
 //! evidence to [`gate`], and the append itself to [`issue`]. On success the
 //! content sha the event recorded is printed.
 
+use crate::artifacts::parse_args;
 use crate::artifacts::stamp::relevant_set::StampName;
 use crate::artifacts::stamp::{gate, grant, issue, relevant_set};
 use crate::schema::Record;
@@ -48,9 +49,14 @@ use crate::schema::Record;
 /// Phase 1 refuses outright: it has no predecessor phase whose completion the
 /// pre-start review could require, the holistic plan review covering it.
 pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
+    let p = parse_args(args);
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let (Some(project), Some(name)) = (
-        args.first().map(String::as_str),
-        args.get(1).map(String::as_str),
+        p.positional.first().map(String::as_str),
+        p.positional.get(1).map(String::as_str),
     ) else {
         anyhow::bail!(
             "usage: apg plan stamp <project> <name> — issue a signed stamp of `<name>`'s reviewed set in `<project>`"
@@ -209,7 +215,7 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
         gate::require_predecessor(&apg_root, project, &[StampName::PlanHolistic])?;
     }
 
-    let sha = issue::issue_stamp(stamp, name, &apg_root, project, &signer)?;
+    let sha = issue::issue_stamp_with_durable(stamp, name, &apg_root, project, &signer, durable)?;
     // A completing `review:implementation-phase-<n>` moves the tree's derived
     // authored identity, so publish the new `PlanPhase.completion` verdict in
     // the branch graph — exactly the funnel's write-less half — or the next
@@ -217,13 +223,19 @@ pub fn cmd_stamp(args: &[String]) -> anyhow::Result<()> {
     // (the funnel's own rule); a present one's failure is surfaced.
     if apg_root.join(crate::specs::TRANS).join("db.lbug").exists() {
         let records = crate::artifacts::project::assembled_records(&apg_root, project, None)?;
-        crate::artifacts::db::reproject_plan_completion(&apg_root, &records)?;
+        if durable {
+            crate::artifacts::db::reproject_plan_completion_with_durable(
+                &apg_root, &records, true,
+            )?;
+        } else {
+            crate::artifacts::db::reproject_plan_completion(&apg_root, &records)?;
+        }
     }
     // After the cell is republished (when a DB exists), persist the latch the
     // completion-cell verdict now grants through the store's one write. The
     // latch does not depend on the derived DB being present.
     if let StampName::ImplementationPhase(_) = stamp {
-        crate::plan_cmd::status::persist_completion_latch(&apg_root, project)?;
+        crate::plan_cmd::status::persist_completion_latch(&apg_root, project, durable)?;
     }
     println!("{sha}");
     Ok(())

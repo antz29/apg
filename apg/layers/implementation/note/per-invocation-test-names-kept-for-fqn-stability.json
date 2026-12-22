@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "per-invocation-test-names-kept-for-fqn-stability",
+  "body": "Test function names containing `per_invocation` were kept for FQN stability while their semantics pin the live-session contract; rename only under a rename task.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.artifacts_e2e.e2e.per_invocation_write_is_committed_once_and_immediately_projected",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

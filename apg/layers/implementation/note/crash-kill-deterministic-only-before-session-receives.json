@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "crash-kill-deterministic-only-before-session-receives",
+  "body": "The crash-durability kill is deterministic only before the write request reaches the session (writer queued on `session.lock` with no live session); a client killed after sending its request does not stop the session from applying/committing it, and there is no deterministic pause/abort hook inside the session's durable step — upgrade when the session exposes such a fault-injection seam.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.testutil_e2e.kill_write_blocked_on_the_worktree_lock",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

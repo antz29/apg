@@ -292,24 +292,24 @@ Patch only.
         // template's cap and forces a deliberate re-pin rather than silently
         // eating the slack; the corpus cap is the exact sum of the sixteen caps.
         const CAPS: [(&str, usize); 16] = [
-            ("codebase-navigator.md", 610),
-            ("requirements-writer.md", 163),
-            ("domain-writer.md", 179),
-            ("solution-writer.md", 187),
-            ("constraints-writer.md", 166),
-            ("plan-writer.md", 197),
-            ("requirements-reviewer.md", 110),
-            ("domain-reviewer.md", 117),
-            ("solution-reviewer.md", 121),
-            ("constraints-reviewer.md", 129),
+            ("codebase-navigator.md", 613),
+            ("requirements-writer.md", 166),
+            ("domain-writer.md", 182),
+            ("solution-writer.md", 190),
+            ("constraints-writer.md", 169),
+            ("plan-writer.md", 198),
+            ("requirements-reviewer.md", 111),
+            ("domain-reviewer.md", 118),
+            ("solution-reviewer.md", 122),
+            ("constraints-reviewer.md", 130),
             ("plan-review.md", 154),
             ("implementation-phase-reviewer.md", 272),
-            ("agent-builder.md", 492),
+            ("agent-builder.md", 497),
             ("migration-agent.md", 100),
             ("researcher.md", 56),
             ("conflict-resolver.md", 97),
         ];
-        const CORPUS_CAP: usize = 3_150;
+        const CORPUS_CAP: usize = 3_175;
 
         /// The template's lines, without the empty element a trailing newline
         /// would split out (so the count matches the file's line count).

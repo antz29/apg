@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "session-unit-test-local-uses",
+  "body": "The unit tests in `rust.apg.session.tests.unit` carry their own local `use` statements per test body (mirroring the existing `lifecycle_state_*` tests — e.g. `use super::server::next_idle_deadline;`) rather than consolidating imports at the `mod unit` top. Consolidate the `use` statements into `mod unit` when another session test is added.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.tests.unit",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

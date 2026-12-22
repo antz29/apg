@@ -1,0 +1,31 @@
+{
+  "layer": "domain",
+  "type": "service",
+  "name": "cli-session-transport",
+  "body": "The capability that carries client operations to the live session over its JSONL Unix-socket protocol, multiplexing simultaneous connections and serialising their operations through the session's queue.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-concurrent-clients",
+      "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-wire-protocol",
+      "properties": {}
+    }
+  ],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.group.cli-session",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.cli-session-transport",
+      "properties": {}
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "with-session-before-spec-lock-unbounded-retry",
+  "body": "The `with_session_before_spec_lock` helper loops unboundedly on repeated direct top-level `LockOrderRefusal` results: a session that dies between the ensure and `f()` re-enters the release/re-ensure/re-take/re-run cycle without a cap. The upgrade is a bounded retry loop (an attempt cap) if a session dying between ensure and `f` becomes a real case.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.with_session_before_spec_lock",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

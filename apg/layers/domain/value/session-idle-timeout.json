@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "session-idle-timeout",
+  "body": "A worktree session's idle timeout: 300 seconds by default and configurable, reset by every database call a read included, whose expiry closes the session after draining its writes durably.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.cli-session-coordinator",
+      "properties": {}
+    }
+  ]
+}

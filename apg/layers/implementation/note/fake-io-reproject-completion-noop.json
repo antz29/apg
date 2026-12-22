@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fake-io-reproject-completion-noop",
+  "body": "FakeIo::reproject_plan_completion in src/session/tests.rs is a silent no-op that records no event, so the in-memory session tests cannot observe whether a completion reprojection fired through the SessionIo seam; add a recording event or assertion seam to FakeIo when a test needs to assert the reprojection ran (for example the task wiring the dispatch reproject arm).",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.tests.int.FakeIo.reproject_plan_completion",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -23,7 +23,7 @@ fn wt_write(wt: &Path, rel: &str, content: &str) {
 /// A project context for node-file-only tests: a real git repo whose
 /// worktree `foo` on branch `foo` hosts the durable `apg/layers` store, but
 /// with NO seed code and NO scan — so no `db.lbug`/code graph and no
-/// process-wide `CWD_LOCK` hold. The per-invocation write path requires the
+/// process-wide `CWD_LOCK` hold. The session write path requires the
 /// database (it refuses without one), so this fixture deliberately creates
 /// none: a caller that needs the validated `write_project` writer must seed a
 /// database first (e.g. [`testutil::touch_db`]). Returns
@@ -31,7 +31,11 @@ fn wt_write(wt: &Path, rel: &str, content: &str) {
 fn node_store_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("nodecmd-{tag}"));
     let wt = repo.start_project("foo");
-    let wt_apg = wt.join(specs::LAYOUT);
+    // Canonical layout root: the in-process fixtures and the session they
+    // lazily start must address the same `apg_root` spelling as the CLI's
+    // `current_dir()`-derived root (macOS `/var` → `/private/var`), so client
+    // delete paths match the server's `node_file_path`.
+    let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
     register_fixture_project(&repo);
     (wt_apg, repo, wt)
 }
@@ -62,7 +66,8 @@ fn register_fixture_project(repo: &Repo) {
     let mut main = apg::registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
     main.branch = Some("main".to_string());
     registry.put(&main).unwrap();
-    let mut entry = apg::registry::RegistryEntry::new("foo", repo.project_worktree_dir("foo"));
+    let worktree = repo.project_worktree_dir("foo").canonicalize().unwrap();
+    let mut entry = apg::registry::RegistryEntry::new("foo", worktree);
     entry.branch = Some("foo".to_string());
     registry.put(&entry).unwrap();
 }
@@ -84,8 +89,7 @@ fn node(layer: &str, node_type: &str, name: &str) -> NodeFile {
 /// Creates `hub` + `leaf-0..n` requirement nodes in a single durable
 /// mutation. Setup only establishes the target nodes; the burst under test
 /// is the edge/node work, so the N+1 endpoint writes happen once here while
-/// the burst's N `apg edge add` invocations queue on the blocking worktree
-/// lock.
+/// the burst's N `apg edge add` invocations queue on the live session.
 ///
 /// A `requirements.stakeholder.owner` requiring `hub` roots the hub, and (via
 /// the burst's `contains hub -> leaf-i` edges) every leaf — so the seeded store
@@ -145,19 +149,29 @@ fn setup_hub_and_leaves(wt: &Path, n: usize) {
     // The fixture's base tree carries no parseable durable spec, so the delta is
     // fail-safe true and this requirements+domain+solution write needs all three
     // predecessors current.
-    testutil::issue_plan_stamps(&wt.join(specs::LAYOUT), "foo").unwrap();
-    layers::write_project(&wt.join(specs::LAYOUT), &nodes, &[]).unwrap();
+    let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
+    testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
+    layers::write_project(&wt_apg, &nodes, &[]).unwrap();
+    drain_session_durable(&wt_apg);
 }
 
-/// Starts N separate `apg edge add hub -> leaf-i` processes back-to-back,
-/// waits for all, and returns the `(child-index, stderr)` of every failure.
+/// Starts N separate `apg edge add --durable hub -> leaf-i` processes
+/// back-to-back, waits for all, and returns the `(child-index, stderr)` of
+/// every failure.
 ///
-/// Under Model C each child opens the worktree database read-only, upgrades
-/// under the **blocking** worktree flock (waiting behind a concurrent writer,
-/// never `EAGAIN`), performs its node-file write, exactly one commit and the
-/// database projection in one critical section, then releases. A non-empty
-/// result therefore means a writer failed to queue — the contract-violating
-/// case the burst tests assert against.
+/// Each child sends one `write` request with `durable: true` to the worktree's
+/// live session; the session applies it to its held connection and runs its
+/// durable step (node-file serialisation and exactly one commit) in queue
+/// order before replying. A non-empty result therefore means a writer failed
+/// to queue — the contract-violating case the burst tests assert against.
+///
+/// The client-side read-modify-write and the pre-write freshness snapshot are
+/// not atomic with the session's write queue: a concurrent writer landing
+/// between a child's `nodes` read and its `write` request can conservatively
+/// refuse `graph is stale` or the superseded-base pairing check (`has no
+/// matching out edge`). Each child retries only those conservative refusals
+/// over the fresh applied base (never a lock error); the final state must
+/// still carry every edge in exactly N commits.
 fn run_edge_burst(wt: &Path, home: &Path, n: usize) -> Vec<(usize, String)> {
     std::fs::create_dir_all(home).unwrap();
     let mut children = Vec::with_capacity(n);
@@ -169,6 +183,7 @@ fn run_edge_burst(wt: &Path, home: &Path, n: usize) -> Vec<(usize, String)> {
             "contains",
             "requirements.requirement.hub",
             to.as_str(),
+            "--durable",
         ])
         .cwd(wt)
         .env("HOME", home.to_str().unwrap())
@@ -177,9 +192,29 @@ fn run_edge_burst(wt: &Path, home: &Path, n: usize) -> Vec<(usize, String)> {
     }
     let mut failures = Vec::new();
     for (i, child) in children {
-        let out = child.wait_with_output().unwrap();
+        let mut out = child.wait_with_output().unwrap();
+        let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let mut retries = 0;
+        while !out.status.success()
+            && (stderr.contains("graph is stale") || stderr.contains("has no matching out edge"))
+            && retries < 20
+        {
+            retries += 1;
+            let to = format!("requirements.requirement.leaf-{i}");
+            out = testutil::ApgCommand::new(&[
+                "edge",
+                "add",
+                "contains",
+                "requirements.requirement.hub",
+                to.as_str(),
+                "--durable",
+            ])
+            .cwd(wt)
+            .env("HOME", home.to_str().unwrap())
+            .output();
+            stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        }
         if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
             eprintln!("burst[{i}] FAILED: {stderr}");
             failures.push((i, stderr));
         }
@@ -196,14 +231,11 @@ fn hub_out_edges(wt_apg: &Path) -> usize {
 }
 
 /// The complete `Constraint` FQN set, in a deterministic order, read through a
-/// **real** `apg query` child with an isolated HOME.
+/// **real** `apg query` child with an isolated HOME — a handle-free query
+/// request to the worktree's live session.
 ///
-/// Asserts the query exits 0 and printed its CSV header — the header appears
-/// only after its own database open succeeds — so a caller that runs this from
-/// inside a writer's blocking critical section gets the read-only/lock-free
-/// proof for free: a read-write open would be refused by the held writer and a
-/// `specs.lock` acquisition would wait behind it. Returns the observed
-/// identities, i.e. one whole database snapshot (never a partial row set).
+/// Asserts the query exits 0 and printed its CSV header. Returns the observed
+/// identities from the session's held connection (never a partial row set).
 fn read_constraints(wt: &Path, home: &Path) -> Vec<String> {
     let out =
         testutil::ApgCommand::new(&["query", "MATCH (n:Constraint) RETURN n.fqn ORDER BY n.fqn"])
@@ -265,6 +297,63 @@ fn assert_no_durable_trace(apg_root: &Path, checkout: &Path, before_commits: usi
     );
 }
 
+/// Whether the worktree's live session is discoverable (its `/tmp` socket
+/// exists and accepts a connection). A connection is opened and dropped
+/// immediately; the server ends that empty stream at EOF.
+fn live_session_attached(apg_root: &Path) -> bool {
+    let identity = apg::git::repo_identity(apg_root).unwrap();
+    let project_id = apg::session::project_id(&identity).unwrap();
+    apg::session::socket::discover(&identity.main_root, &project_id).is_some()
+}
+
+/// Drains every pending write on the worktree's live session through the
+/// session-wire durable barrier (a `durable: true` query): the session commits
+/// every earlier pending write in apply order before replying.
+fn drain_session_durable(apg_root: &Path) {
+    let request = apg::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+        caller: serde_json::Value::Null,
+        durable: true,
+    };
+    for response in apg::session::request(apg_root, &request)
+        .unwrap_or_else(|e| panic!("durable session barrier for {}: {e:#}", apg_root.display()))
+    {
+        assert_ne!(
+            response.status, "error",
+            "durable session barrier failed: {:?}",
+            response.error
+        );
+    }
+}
+
+/// The in-process command wrappers queue their change on the live session
+/// (a `durable: false` write); drain the durable barrier so the node files and
+/// commit have landed before the caller inspects disk or git.
+fn node_add_durable(apg_root: &Path, args: &[String]) -> anyhow::Result<()> {
+    node_add(apg_root, args)?;
+    drain_session_durable(apg_root);
+    Ok(())
+}
+
+fn node_update_durable(apg_root: &Path, args: &[String]) -> anyhow::Result<()> {
+    node_update(apg_root, args)?;
+    drain_session_durable(apg_root);
+    Ok(())
+}
+
+fn edge_add_durable(apg_root: &Path, args: &[String]) -> anyhow::Result<()> {
+    edge_add(apg_root, args)?;
+    drain_session_durable(apg_root);
+    Ok(())
+}
+
+fn edge_update_durable(apg_root: &Path, args: &[String]) -> anyhow::Result<()> {
+    edge_update(apg_root, args)?;
+    drain_session_durable(apg_root);
+    Ok(())
+}
+
 /// e2e tier -- real I/O: every test here drives real git repos, node-file
 /// writes, `db.lbug` reads or spawned `apg` processes. Each is `#[ignore]`d,
 /// so a plain `cargo test` never runs one; the only entry point is the named
@@ -282,7 +371,7 @@ mod e2e {
     fn node_and_edge_mutations_leave_pre_existing_legacy_files_untouched() {
         let repo = Repo::new("nodecmd-vi-unwritten");
         let wt = repo.start_project("foo");
-        let wt_apg = wt.join(specs::LAYOUT);
+        let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
         register_fixture_project(&repo);
         // Committed legacy durable files with sentinel content.
         std::fs::create_dir_all(wt_apg.join("specs")).unwrap();
@@ -314,7 +403,9 @@ mod e2e {
         // folds the untouched global layer and stays current.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &[node("requirements", "requirement", "r1")], &[]).unwrap();
+        drain_session_durable(&wt_apg);
         layers::write_project(&wt_apg, &[node("requirements", "requirement", "r2")], &[]).unwrap();
+        drain_session_durable(&wt_apg);
         let mut src =
             layers::read_node_file(&wt_apg, Layer::Requirements, "requirement", "r1").unwrap();
         src.out.push(OutEdge {
@@ -330,6 +421,7 @@ mod e2e {
             properties: BTreeMap::new(),
         });
         layers::write_project(&wt_apg, &[src, dst], &[]).unwrap();
+        drain_session_durable(&wt_apg);
 
         // The legacy files are byte-identical, and nothing new appeared.
         assert_eq!(
@@ -353,13 +445,13 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// A durable `node`/`edge` mutation needs NO started session: the
-    /// invocation IS the session. Each `apg node add` / `apg edge add` opens
-    /// the worktree database read-only, upgrades under the blocking worktree
-    /// lock, writes its node file(s), makes exactly one git commit, projects
-    /// the change into the database and releases. There is no
-    /// `apg session start`/`save`/`end` to run, and no unsaved buffer a later
-    /// process could be asked to flush.
+    /// A durable `node`/`edge` mutation runs against the worktree's live
+    /// session with no lifecycle to run: each `apg node add --durable` /
+    /// `apg edge add --durable` sends one session `write` request; the session
+    /// applies it to its held database and its durable step writes the node
+    /// file(s), makes exactly one git commit and refreshes the Scan row before
+    /// the command returns. There is no `apg session start`/`save`/`end` to
+    /// run, and no unsaved buffer a later process could be asked to flush.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn durable_mutations_need_no_started_session_and_land_atomically() {
@@ -370,7 +462,9 @@ mod e2e {
         let before_commits = testutil::commit_count(&wt);
 
         let run = |args: &[&str], expected: &str| {
-            let out = testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            let out = testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output();
@@ -405,8 +499,8 @@ mod e2e {
             "Added edge requires requirements.stakeholder.owner -> requirements.requirement.r1",
         );
 
-        // Each invocation landed its own durable write: the node files are on
-        // disk immediately and every invocation made exactly one commit.
+        // Each `--durable` session write completed its durable step: the node
+        // files are on disk and every write made exactly one commit.
         let owner_path =
             layers::node_file_path(&wt_apg, Layer::Requirements, "stakeholder", "owner");
         let r1_path = layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "r1");
@@ -434,10 +528,8 @@ mod e2e {
         );
         layers::check_edge_pairing(&layers::read_existing_nodes(&wt_apg).unwrap()).unwrap();
 
-        // The branch DB reflects the writes: the invocation that wrote them
-        // projected them into the held database inside that same critical
-        // section.
-        let db = ArtifactDb::open(&wt_apg).unwrap();
+        // The branch DB reflects the writes on the live session's held handle.
+        let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
         assert!(db.has_node("requirements.stakeholder.owner"));
         assert!(db.has_node("requirements.requirement.r1"));
         let out = db
@@ -449,16 +541,21 @@ mod e2e {
             "the Requires edge must be in the branch DB: {out}"
         );
         drop(db);
+        assert!(
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
+        );
 
         testutil::remove(&repo);
     }
 
-    /// `apg node add` lands ONE file per node at
-    /// `<layer>/<type>/<name>.json` immediately — the file name IS the
+    /// A `--durable` `apg node add` lands ONE file per node at
+    /// `<layer>/<type>/<name>.json` — the file name IS the
     /// identity, the FQN is derived `<layer>.<type>.<name>`, visible in the
     /// branch DB, committed on the project branch in exactly one commit, and
-    /// never creating the legacy `apg/specs/`/`apg/notes/` paths. The write is
-    /// the whole durability point: there is no save step to flush a buffer.
+    /// never creating the legacy `apg/specs/`/`apg/notes/` paths. The session
+    /// applies the write to its held connection and its durable step completes
+    /// before the command returns: there is no save step to flush a buffer.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn node_add_lands_one_file_per_node_with_identity_and_branch_db_visibility() {
@@ -466,10 +563,17 @@ mod e2e {
         let home = repo.root.join("home");
         let before_commits = testutil::commit_count(&wt);
 
-        let add = testutil::ApgCommand::new(&["node", "add", "global", "constraint", "timer"])
-            .cwd(&wt)
-            .env("HOME", home.to_str().unwrap())
-            .output();
+        let add = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "global",
+            "constraint",
+            "timer",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             add.status.success(),
             "{}",
@@ -543,19 +647,23 @@ mod e2e {
             "the node file must be committed on the project branch"
         );
 
-        let db = ArtifactDb::open(&wt_apg).unwrap();
+        let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
         assert!(db.has_node("global.constraint.timer"));
         drop(db);
+        assert!(
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
+        );
 
         testutil::remove(&repo);
     }
 
     /// A client that disconnects before reading its reply cannot corrupt the
-    /// store or orphan a lock: the per-invocation write runs to completion
-    /// before the failed reply write, so every dropped client leaves a
-    /// complete, committed, projected mutation behind and the next invocation
-    /// still proceeds. (Model C has no long-lived daemon a disconnecting
-    /// client could kill, and no socket a stale process could leave behind.)
+    /// store: the `--durable` write request is applied and its durable step
+    /// (node-file serialisation and one commit) completes in the worktree's
+    /// live session before the reply is written, so every dropped client
+    /// leaves a complete committed mutation behind and the next invocation
+    /// still proceeds. The worktree's live session stays discoverable.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn a_client_that_disconnects_before_reading_its_reply_leaves_the_write_whole() {
@@ -566,13 +674,20 @@ mod e2e {
 
         for i in 0..3 {
             let name = format!("disconnected-{i}");
-            let mut child =
-                testutil::ApgCommand::new(&["node", "add", "global", "constraint", name.as_str()])
-                    .cwd(&wt)
-                    .env("HOME", home.to_str().unwrap())
-                    .spawn();
+            let mut child = testutil::ApgCommand::new(&[
+                "node",
+                "add",
+                "global",
+                "constraint",
+                name.as_str(),
+                "--durable",
+            ])
+            .cwd(&wt)
+            .env("HOME", home.to_str().unwrap())
+            .spawn();
             // The client drops both reply streams without reading them: only
-            // the reply write can fail — the durable write already happened.
+            // its stdout/stderr reply can fail — the session's durable write
+            // already completed.
             drop(child.stdout.take());
             drop(child.stderr.take());
             let _ = child.wait();
@@ -584,8 +699,8 @@ mod e2e {
             );
         }
 
-        // Every invocation made exactly one commit, so all three writes are
-        // durable and no lock was lost.
+        // Every `--durable` write made exactly one commit, so all three writes
+        // are durable and no lock was lost.
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + 3,
@@ -608,16 +723,17 @@ mod e2e {
             Some("3"),
             "all three disconnected writes must be visible"
         );
-        // Model C has no daemon, so no live socket can be left behind.
+        // The worktree's live session stays live and discoverable.
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         testutil::remove(&repo);
     }
 
-    /// `apg edge add` writes BOTH endpoint files immediately — the out half in
+    /// A `--durable` `apg edge add` writes BOTH endpoint files through the live
+    /// session — the out half in
     /// the source's file, the matching in half in the target's, with identical
     /// properties — keeping the store pairing-consistent, landing the edge in
     /// the branch DB, and making exactly one commit for the one logical
@@ -632,7 +748,9 @@ mod e2e {
         let before_commits = testutil::commit_count(&wt);
 
         let run = |args: &[&str], expected: &str| {
-            let out = testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            let out = testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output();
@@ -692,16 +810,16 @@ mod e2e {
         // The store stays pairing-consistent.
         layers::check_edge_pairing(&layers::read_existing_nodes(&wt_apg).unwrap()).unwrap();
 
-        // Exactly ONE commit for the edge's one logical mutation (the two node
-        // adds above each made their own).
+        // Exactly ONE commit for the edge's one logical durable write (the two
+        // node adds above each made their own).
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + 3,
             "each invocation must land exactly one commit"
         );
 
-        // The edge is in the branch DB.
-        let db = ArtifactDb::open(&wt_apg).unwrap();
+        // The edge is in the live session's held branch DB.
+        let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
         let out = db
         .q("MATCH (a:Stakeholder {fqn: 'requirements.stakeholder.owner'})-[:Requires]->(b:Requirement {fqn: 'requirements.requirement.r1'}) RETURN count(*)")
         .unwrap();
@@ -737,6 +855,7 @@ mod e2e {
             &[],
         )
         .unwrap();
+        drain_session_durable(&wt_apg);
 
         // `apg edge add uses solution.person.alice solution.component.portal`
         // and `apg edge add calls domain.service.svc-a domain.service.svc-b` —
@@ -771,10 +890,11 @@ mod e2e {
         // solution+domain write needs.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &[person, component, svc_a, svc_b], &[]).unwrap();
+        drain_session_durable(&wt_apg);
 
-        // Both authored edges are in the branch DB after the write-through
-        // re-merge.
-        let db = ArtifactDb::open(&wt_apg).unwrap();
+        // Both authored edges are in the live session's held branch DB after
+        // the write-through re-merge.
+        let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
         let uses = db
         .q("MATCH (p:Person {fqn: 'solution.person.alice'})-[:Uses]->(s:Component {fqn: 'solution.component.portal'}) RETURN count(*)")
         .unwrap();
@@ -839,6 +959,7 @@ mod e2e {
             &[],
         )
         .unwrap();
+        drain_session_durable(&wt_apg);
         assert!(
             apg::git::is_fresh(&wt_apg),
             "the seeded store must leave the branch graph fresh"
@@ -852,7 +973,9 @@ mod e2e {
             .unwrap()
             .target();
         let run = |args: &[&str]| {
-            testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output()
@@ -990,7 +1113,7 @@ mod e2e {
                 .any(|e| e.kind == "calls" && e.source == "domain.service.svc-a"),
             "the valid add's matching in half must be durable"
         );
-        let db = ArtifactDb::open(&wt_apg).unwrap();
+        let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
         let calls = db
         .q("MATCH (a:Service {fqn: 'domain.service.svc-a'})-[:Calls]->(b:Service {fqn: 'domain.service.svc-b'}) RETURN count(*)")
         .unwrap();
@@ -1034,6 +1157,7 @@ mod e2e {
             &[],
         )
         .unwrap();
+        drain_session_durable(&wt_apg);
 
         let all = layers::read_existing_nodes(&wt_apg).unwrap();
         assert_eq!(all.len(), 2);
@@ -1067,6 +1191,7 @@ mod e2e {
             &[],
         )
         .unwrap();
+        drain_session_durable(&wt_apg);
         let existing_path =
             layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "existing");
         let before = std::fs::read_to_string(&existing_path).unwrap();
@@ -1114,8 +1239,10 @@ mod e2e {
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let c = node("domain", "constraint", "law");
         layers::write_project(&wt_apg, &[c], &[]).unwrap();
-        let db = ArtifactDb::open(&wt_apg).unwrap();
+        drain_session_durable(&wt_apg);
+        let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
         assert!(db.has_node("domain.constraint.law"));
+        drop(db);
 
         // The store still pairs cleanly throughout.
         layers::check_edge_pairing(&layers::read_existing_nodes(&wt_apg).unwrap()).unwrap();
@@ -1142,9 +1269,9 @@ mod e2e {
         );
         // Author r1 --contains--> r2 through the real CLI arms.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
-        node_add(&wt_apg, &av(&["requirements", "requirement", "r1"])).unwrap();
-        node_add(&wt_apg, &av(&["requirements", "requirement", "r2"])).unwrap();
-        edge_add(
+        node_add_durable(&wt_apg, &av(&["requirements", "requirement", "r1"])).unwrap();
+        node_add_durable(&wt_apg, &av(&["requirements", "requirement", "r2"])).unwrap();
+        edge_add_durable(
             &wt_apg,
             &av(&[
                 "contains",
@@ -1160,7 +1287,8 @@ mod e2e {
         let bytes_before = std::fs::read_to_string(&path).unwrap();
 
         // Re-adding r1 is refused, naming both follow-ups; nothing is written.
-        let err = node_add(&wt_apg, &av(&["requirements", "requirement", "r1"])).unwrap_err();
+        let err =
+            node_add_durable(&wt_apg, &av(&["requirements", "requirement", "r1"])).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("already exists"), "{msg}");
         assert!(msg.contains("apg node update"), "{msg}");
@@ -1172,7 +1300,7 @@ mod e2e {
         );
 
         // node update: body + merged property; every incident edge is identical.
-        node_update(
+        node_update_durable(
             &wt_apg,
             &av(&[
                 "requirements",
@@ -1199,7 +1327,8 @@ mod e2e {
         );
 
         // Updating an absent node is refused.
-        let err = node_update(&wt_apg, &av(&["requirements", "requirement", "ghost"])).unwrap_err();
+        let err = node_update_durable(&wt_apg, &av(&["requirements", "requirement", "ghost"]))
+            .unwrap_err();
         assert!(err.to_string().contains("does not exist"), "{err}");
         testutil::remove(&repo);
     }
@@ -1223,9 +1352,9 @@ mod e2e {
             "2026-09-07T00:00:00Z",
         );
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
-        node_add(&wt_apg, &av(&["requirements", "requirement", "r1"])).unwrap();
-        node_add(&wt_apg, &av(&["requirements", "requirement", "r2"])).unwrap();
-        edge_add(
+        node_add_durable(&wt_apg, &av(&["requirements", "requirement", "r1"])).unwrap();
+        node_add_durable(&wt_apg, &av(&["requirements", "requirement", "r2"])).unwrap();
+        edge_add_durable(
             &wt_apg,
             &av(&[
                 "contains",
@@ -1241,7 +1370,7 @@ mod e2e {
 
         // A duplicate triple is refused, naming both follow-ups; both halves
         // still number exactly one.
-        let err = edge_add(
+        let err = edge_add_durable(
             &wt_apg,
             &av(&[
                 "contains",
@@ -1264,7 +1393,7 @@ mod e2e {
         );
 
         // edge update --property a=1 MERGEs on BOTH halves: {a:1,b:2}.
-        edge_update(
+        edge_update_durable(
             &wt_apg,
             &av(&[
                 "contains",
@@ -1288,7 +1417,7 @@ mod e2e {
         );
 
         // --unset-property b drops exactly b on both halves: {a:1}.
-        edge_update(
+        edge_update_durable(
             &wt_apg,
             &av(&[
                 "contains",
@@ -1306,7 +1435,7 @@ mod e2e {
         assert_eq!(r2.in_edges[0].properties, expect);
 
         // Omitting --unset-property keeps every key.
-        edge_update(
+        edge_update_durable(
             &wt_apg,
             &av(&[
                 "contains",
@@ -1322,7 +1451,7 @@ mod e2e {
         assert_eq!(r1.out[0].properties.get("c").map(String::as_str), Some("3"));
 
         // Updating an absent edge is refused.
-        let err = edge_update(
+        let err = edge_update_durable(
             &wt_apg,
             &av(&[
                 "driven-by",
@@ -1335,26 +1464,31 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// The per-invocation write is a **blocking-lock critical section**: one
-    /// `apg node add` opens the worktree database read-only, upgrades under the
-    /// extended `apg/.trans/specs.lock` flock, performs its node-file write,
-    /// exactly one commit and the database projection, then releases. The lock
-    /// file the write took exists afterwards; the read-write class is free and
-    /// a read-only query coexists; and no daemon/socket survives the
-    /// invocation.
+    /// The live-session write is one session `write` request: a `--durable`
+    /// `apg node add` attaches to the worktree's live session and returns only
+    /// after its durable step writes the node file, makes exactly one commit
+    /// and refreshes the Scan row. The live session's `/tmp` socket exists
+    /// while the session is live, and a query invocation attaches to the same
+    /// session and reads the committed state.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn per_invocation_write_takes_the_blocking_lock_and_commits_once() {
         let (wt_apg, repo, wt) = mutation_fixture("write-lock");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let spec_lock = wt_apg.join(specs::TRANS).join("specs.lock");
         let before_commits = testutil::commit_count(&wt);
 
-        let out = testutil::ApgCommand::new(&["node", "add", "global", "constraint", "locked"])
-            .cwd(&wt)
-            .env("HOME", home.to_str().unwrap())
-            .output();
+        let out = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "global",
+            "constraint",
+            "locked",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             out.status.success(),
             "{}",
@@ -1365,53 +1499,53 @@ mod e2e {
             "Added node global.constraint.locked"
         );
 
-        // The write took the extended whole-durable-sequence flock (the lock
-        // file is its observable trace).
-        assert!(
-            spec_lock.exists(),
-            "the durable write must take the extended specs.lock flock: {} missing",
-            spec_lock.display()
-        );
-        // One node file, one commit, and the row projected into the DB.
+        // One node file, one commit, and the row applied to the session's
+        // held database.
         assert!(
             layers::node_file_path(&wt_apg, Layer::Global, "constraint", "locked").exists(),
-            "the write must land its node file in its own invocation"
+            "the durable session write must land its node file"
         );
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + 1,
-            "the write must land exactly one commit"
+            "the durable session write must land exactly one commit"
+        );
+        assert!(
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
-        // The critical section released: a read-write opener succeeds and a
-        // read-only query coexists.
-        let reopened = ArtifactDb::open(&wt_apg);
-        assert!(
-            reopened.is_ok(),
-            "the blocking lock must be released after the write: {:?}",
-            reopened.err()
-        );
-        drop(reopened);
+        // A query invocation attaches to the same live session and reads the
+        // committed row; the session stays live and discoverable.
         let ro = spawn_apg(&["query", "MATCH (n:Constraint) RETURN count(n)"], &wt);
         assert!(
             ro.status.success(),
-            "a read-only query must coexist with the released write: {}",
+            "a query invocation must attach to the live session: {}",
             String::from_utf8_lossy(&ro.stderr)
         );
+        assert_eq!(
+            String::from_utf8_lossy(&ro.stdout)
+                .lines()
+                .last()
+                .map(str::trim),
+            Some("1"),
+            "the query invocation must read the committed row through the session"
+        );
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the live session must still serve after the query"
         );
 
         testutil::remove(&repo);
     }
 
     /// The strict node/edge UPDATE sweep through the top-level
-    /// `cmd_node`/`cmd_edge` DISPATCH, each call its own per-invocation write.
+    /// `cmd_node`/`cmd_edge` DISPATCH, each call a `--durable` session write.
     ///
     /// The setup writes the r0 -> r1 -> r2 fixture once; every dispatch call
-    /// below is a separate invocation that reads the committed model, writes
-    /// its change, commits once and projects. Every update is edge-preserving:
+    /// below is a separate `--durable` write request to the worktree's live
+    /// session that returns only after its durable step has committed once.
+    /// Every update is edge-preserving:
     /// the node update MERGEs body/properties without dropping a key (only an
     /// explicit `--unset-property` drops one) and keeps r1's out- and in-halves;
     /// the edge update MERGEs/un-sets the same map onto BOTH halves.
@@ -1558,6 +1692,7 @@ mod e2e {
         );
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &[owner, r0, r1, r2, svc, grp, cmp, rl], &[]).unwrap();
+        drain_session_durable(&wt_apg);
         testutil::scan_checkout(&wt).unwrap();
 
         let before =
@@ -1578,6 +1713,7 @@ mod e2e {
                 "updated",
                 "--property",
                 "a=1",
+                "--durable",
             ]))
         })
         .unwrap();
@@ -1590,6 +1726,7 @@ mod e2e {
                 "r1",
                 "--unset-property",
                 "b",
+                "--durable",
             ]))
         })
         .unwrap();
@@ -1602,6 +1739,7 @@ mod e2e {
             "contains",
             "requirements.requirement.r1",
             "requirements.requirement.r2",
+            "--durable",
         ]);
         let err = with_cwd(&wt, || cmd_edge(&edge).unwrap_err());
         let msg = err.to_string();
@@ -1620,6 +1758,7 @@ mod e2e {
                 "a=1",
                 "--property",
                 "b=2",
+                "--durable",
             ]))
         })
         .unwrap();
@@ -1632,16 +1771,17 @@ mod e2e {
                 "requirements.requirement.r2",
                 "--unset-property",
                 "b",
+                "--durable",
             ]))
         })
         .unwrap();
 
-        // The four successful dispatch calls each landed their own commit (the
-        // refused duplicate landed none).
+        // The four successful `--durable` dispatch writes each completed their
+        // own durable step and commit (the refused duplicate landed none).
         assert_eq!(
             testutil::commit_count(&wt),
             commits_before + 4,
-            "each successful invocation must land exactly one commit"
+            "each successful durable write must land exactly one commit"
         );
 
         // The node update landed: body/properties merged — only the explicit
@@ -1682,12 +1822,12 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// A parallel burst of N separate `apg edge add` invocations all queue on
-    /// the **blocking** worktree flock: the lock waits (never `EAGAIN`), so
-    /// every writer takes its turn, none fails, and no update is lost. After
-    /// the burst the shared hub carries exactly N distinct out-edges — the
-    /// serial application — landed one commit per invocation, and the branch
-    /// DB equals that serial store.
+    /// A parallel burst of N separate `apg edge add --durable` invocations all
+    /// queue on the worktree's live session: its single connection dispatches
+    /// them in order, so every writer takes its turn, none fails, and no
+    /// update is lost. After the burst the shared hub carries exactly N
+    /// distinct out-edges — the serial application — landed one commit per
+    /// durable write, and the branch DB equals that serial store.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn concurrent_writers_queue_and_lose_no_update() {
@@ -1697,9 +1837,10 @@ mod e2e {
         let home = repo.root.join("home");
         let before_commits = testutil::commit_count(&wt);
 
-        // A parallel burst of N separate `apg edge add` processes: the blocking
-        // lock serialises their critical sections, so zero failures is the
-        // no-lock-error / no-lost-update evidence.
+        // A parallel burst of N separate `apg edge add --durable` processes:
+        // the live session serialises their writes on its one connection
+        // queue, so zero failures is the no-lock-error / no-lost-update
+        // evidence.
         let failures = run_edge_burst(&wt, &home, N);
         assert!(
             failures.is_empty(),
@@ -1709,7 +1850,7 @@ mod e2e {
 
         // Durable now: the hub carries exactly N distinct out-edges — one per
         // leaf, no duplicate and no lost update — landed one commit per
-        // invocation.
+        // durable write.
         assert_eq!(hub_out_edges(&wt_apg), N, "the burst lost an edge");
         let hub =
             layers::read_node_file(&wt_apg, Layer::Requirements, "requirement", "hub").unwrap();
@@ -1731,25 +1872,29 @@ mod e2e {
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + N,
-            "each queued invocation must land exactly one commit"
+            "each queued durable write must land exactly one commit"
         );
 
-        // Store == serial application, visible in the DB.
-        let db = ArtifactDb::open(&wt_apg).unwrap();
+        // Store == serial application, visible in the live session's DB.
+        let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
         let q = db
         .q("MATCH (:Requirement {fqn: 'requirements.requirement.hub'})-[:Contains]->(b) RETURN count(*)")
         .unwrap();
         assert_eq!(q.lines().last().map(str::trim), Some("8"), "{q}");
         drop(db);
+        assert!(
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
+        );
         testutil::remove(&repo);
     }
 
-    /// Every mutation is visible to a SEPARATE reader as soon as its invocation
-    /// returns: the write projects into the worktree database inside its own
-    /// critical section (there is no end-of-run flush). The DB open is **not**
-    /// amortized across mutations — each invocation opens its own read-only
-    /// handle and upgrades it under the lock — and each mutation lands its node
-    /// file plus exactly one commit. No daemon is left behind.
+    /// Every `--durable` mutation is visible to a SEPARATE reader as soon as
+    /// its invocation returns: the write attaches to the worktree's live
+    /// session, which applies it to its held connection and completes its
+    /// durable step (node file plus exactly one commit) before replying. Each
+    /// durable write's step runs once, never amortized across mutations, and
+    /// the live session stays discoverable.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn per_invocation_writes_are_visible_immediately_and_never_amortized() {
@@ -1761,22 +1906,28 @@ mod e2e {
 
         for i in 0..N {
             let name = format!("visible-{i}");
-            let add =
-                testutil::ApgCommand::new(&["node", "add", "global", "constraint", name.as_str()])
-                    .cwd(&wt)
-                    .env("HOME", home.to_str().unwrap())
-                    .output();
+            let add = testutil::ApgCommand::new(&[
+                "node",
+                "add",
+                "global",
+                "constraint",
+                name.as_str(),
+                "--durable",
+            ])
+            .cwd(&wt)
+            .env("HOME", home.to_str().unwrap())
+            .output();
             assert!(
                 add.status.success(),
                 "mutation {i}: {}",
                 String::from_utf8_lossy(&add.stderr)
             );
 
-            // Durable immediately: the node file exists and exactly one commit
-            // landed for this invocation.
+            // Durable on return: the node file exists and exactly one commit
+            // landed for this durable write.
             assert!(
                 layers::node_file_path(&wt_apg, Layer::Global, "constraint", &name).exists(),
-                "mutation {i} must write its node file in its own invocation"
+                "mutation {i} must write its node file in its own durable step"
             );
             assert_eq!(
                 testutil::commit_count(&wt),
@@ -1803,15 +1954,16 @@ mod e2e {
             );
         }
 
-        // N invocations, N commits, N durable node files — no amortized run.
+        // N durable writes, N commits, N durable node files — no amortized
+        // run, and the live session stays attached.
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + N,
-            "each invocation must commit its own mutation"
+            "each durable write must commit its own mutation"
         );
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "no daemon may survive the invocations"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
         testutil::remove(&repo);
     }
@@ -1828,7 +1980,7 @@ mod e2e {
         std::fs::create_dir_all(&home).unwrap();
         let before_commits = testutil::commit_count(&wt);
 
-        let args = ["node", "add", "global", "constraint", "once"];
+        let args = ["node", "add", "global", "constraint", "once", "--durable"];
         let first = testutil::ApgCommand::new(&args)
             .cwd(&wt)
             .env("HOME", home.to_str().unwrap())
@@ -1897,10 +2049,10 @@ mod e2e {
     }
 
     /// `apg scan` and `apg project merge` run between writes with no session to
-    /// save or end. A completed write re-anchors the scan row, so `apg scan`
-    /// takes its content-identity freshness fast path and succeeds; the merge
-    /// path is never blocked by a session gate (it proceeds to the fixture's
-    /// unrelated missing-plan refusal). Running the scan creates no commit.
+    /// save or end: a completed `--durable` write's durable step refreshes the
+    /// Scan row, so `apg scan` takes its content-identity freshness fast path
+    /// and succeeds; the merge path proceeds to the fixture's unrelated
+    /// missing-plan refusal. Running the scan creates no commit.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn scan_and_merge_run_between_writes() {
@@ -1917,6 +2069,7 @@ mod e2e {
             "between",
             "--body",
             "written between scans",
+            "--durable",
         ])
         .cwd(&wt)
         .env("HOME", home.to_str().unwrap())
@@ -1974,20 +2127,19 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// The Model C acceptance, end to end on a scratch `/tmp` git repo: a
-    /// per-invocation session makes a durable write impossible to run without
-    /// one, so no invocation can be told to `save` or `end` — and under it
+    /// The live-session acceptance, end to end on a scratch `/tmp` git repo:
+    /// the worktree's one live session is the only database access path, so no
+    /// invocation can be told to `save` or `end` — and under it
     ///
-    /// 1. concurrent durable writes from separate invocations **queue** on the
-    ///    blocking worktree lock (they wait, never `EAGAIN`), so none reports a
-    ///    lock error;
-    /// 2. every write is **durable** — no lost update: the store carries all
-    ///    N edges, each invocation landed exactly one commit, and the branch
-    ///    database equals the serial store;
-    /// 3. a durable write with **no started session** succeeds (there is no
-    ///    session to start: the invocation is the session);
+    /// 1. concurrent `--durable` writes from separate invocations **queue** on
+    ///    the session's single connection, so none reports a lock error;
+    /// 2. every `--durable` write is **durable** — no lost update: the store
+    ///    carries all N edges, each write landed exactly one commit, and the
+    ///    branch database equals the serial store;
+    /// 3. a `--durable` write lazily attaches to the live session and succeeds
+    ///    with no started session record;
     /// 4. `apg scan` and `apg project merge` run **between** writes, after
-    ///    which a further durable write still lands.
+    ///    which a further `--durable` write still lands.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn acceptance_model_c_concurrent_writers_queue_without_lock_error_or_lost_update() {
@@ -1995,28 +2147,26 @@ mod e2e {
         let (wt_apg, repo, wt) = mutation_fixture("model-c-acceptance");
         setup_hub_and_leaves(&wt, N);
         let home = repo.root.join("home");
-        let spec_lock = wt_apg.join(specs::TRANS).join("specs.lock");
         let before_commits = testutil::commit_count(&wt);
 
-        // (1) A parallel burst of N separate `apg edge add` processes: each
-        // upgrades under the blocking worktree flock and waits its turn, so a
-        // lock failure would surface as a failed child. Zero failures is the
-        // no-lock-error evidence.
+        // (1) A parallel burst of N separate `apg edge add --durable`
+        // processes: the live session applies and commits them in queue order,
+        // so a queue failure would surface as a failed child. Zero failures is
+        // the no-lock-error evidence.
         let failures = run_edge_burst(&wt, &home, N);
         assert!(
             failures.is_empty(),
-            "the burst lost {} of {N} mutations on the blocking lock: {failures:?}",
+            "the burst lost {} of {N} mutations on the session queue: {failures:?}",
             failures.len()
         );
-        // The burst actually took the blocking whole-durable-sequence flock.
         assert!(
-            spec_lock.exists(),
-            "the writers must take the blocking specs.lock flock: {} missing",
-            spec_lock.display()
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         // (2) Durable, no lost update: exactly N distinct hub -> leaf-i edges,
-        // one commit per invocation, and the branch DB equals the serial store.
+        // one commit per durable write, and the branch DB equals the serial
+        // store.
         assert_eq!(hub_out_edges(&wt_apg), N, "the burst lost an edge");
         let hub =
             layers::read_node_file(&wt_apg, Layer::Requirements, "requirement", "hub").unwrap();
@@ -2038,33 +2188,34 @@ mod e2e {
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + N,
-            "each queued invocation must land exactly one commit"
+            "each queued durable write must land exactly one commit"
         );
         {
-            let db = ArtifactDb::open(&wt_apg).unwrap();
+            let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
             let q = db
                 .q("MATCH (:Requirement {fqn: 'requirements.requirement.hub'})-[:Contains]->(b) RETURN count(*)")
                 .unwrap();
             assert_eq!(q.lines().last().map(str::trim), Some("8"), "{q}");
         }
 
-        // (3) A durable write with NO started session succeeds: nothing is
-        // started, saved or ended — the invocation is the session. It takes the
-        // blocking lock, lands its node file, exactly one commit and projection,
-        // and leaves no daemon/socket behind.
+        // (3) A `--durable` write lazily attaches to the live session and
+        // succeeds: nothing is started, saved or ended — the session is
+        // long-lived and its durable step lands the node file, exactly one
+        // commit and the projection before replying.
         let add = testutil::ApgCommand::new(&[
             "node",
             "add",
             "global",
             "constraint",
             "model-c-no-session",
+            "--durable",
         ])
         .cwd(&wt)
         .env("HOME", home.to_str().unwrap())
         .output();
         assert!(
             add.status.success(),
-            "a write with no started session must succeed: {}",
+            "a durable write with no started session must succeed: {}",
             String::from_utf8_lossy(&add.stderr)
         );
         assert_eq!(
@@ -2074,16 +2225,16 @@ mod e2e {
         assert!(
             layers::node_file_path(&wt_apg, Layer::Global, "constraint", "model-c-no-session")
                 .exists(),
-            "the session-less write must land its node file"
+            "the durable session write must land its node file"
         );
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + N + 1,
-            "the session-less write must land exactly one commit"
+            "the durable session write must land exactly one commit"
         );
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "no started session/daemon may exist"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
         let q = testutil::spawn_apg(
             &[
@@ -2094,7 +2245,7 @@ mod e2e {
         );
         assert!(
             q.status.success(),
-            "read after the session-less write: {}",
+            "read after the durable session write: {}",
             String::from_utf8_lossy(&q.stderr)
         );
         assert_eq!(
@@ -2103,13 +2254,13 @@ mod e2e {
                 .last()
                 .map(str::trim),
             Some("1"),
-            "the session-less write must be projected into the branch DB"
+            "the durable session write must be projected into the branch DB"
         );
 
         // (4) `apg scan` and `apg project merge` run between writes — no save or
         // end is needed. The scan takes its freshness fast path and commits
-        // nothing; the merge is never blocked by a session gate (it proceeds to
-        // the fixture's unrelated missing-plan refusal).
+        // nothing; the merge proceeds to the fixture's unrelated missing-plan
+        // refusal.
         let scan = testutil::ApgCommand::new(&["scan", wt.to_str().unwrap()])
             .cwd(&wt)
             .env("HOME", home.to_str().unwrap())
@@ -2134,13 +2285,19 @@ mod e2e {
             "merge must not be blocked by a session gate: {merge_err}"
         );
 
-        // A further durable write after scan/merge still lands exactly one
+        // A further `--durable` write after scan/merge still lands exactly one
         // commit, proving the between-write runs leave the write path usable.
-        let after =
-            testutil::ApgCommand::new(&["node", "add", "global", "constraint", "model-c-after"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let after = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "global",
+            "constraint",
+            "model-c-after",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             after.status.success(),
             "a write after scan/merge must succeed: {}",
@@ -2164,45 +2321,42 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// The Model C acceptance for a READ overlapping a durable WRITE, made
-    /// deterministic rather than a lucky race: the real durable-write sequence
-    /// ([`layers::write_project`]) is paused at its one-shot
-    /// `MutationBoundary::BeforeCommit` / `BeforeProject` seams while its
-    /// **blocking** `specs.lock` critical section and write-capable database
-    /// handle are held, and a real `apg query` child runs inside each window.
+    /// A READ overlapping a live-session WRITE made deterministic: reads and
+    /// writes share the worktree's one live session queue. A non-durable
+    /// `node add` applies to the session's held connection, queues its durable
+    /// step (node-file serialisation and one commit), and returns before that
+    /// step runs; a following `apg query` attaches to the same session and is
+    /// queued behind the apply, observing the complete applied state — never a
+    /// partial, mixed or empty result and never an error.
     ///
-    /// The read must, at every observed checkpoint:
-    /// 1. succeed — it opens the worktree database **read-only** and takes no
-    ///    `specs.lock` (a read-write open would be refused by the held writer, a
-    ///    flock acquisition would wait behind it, so exit 0 is the read-only,
-    ///    lock-free proof);
-    /// 2. observe a **complete committed state** — either the prior projection or
-    ///    the write's complete committed projection, never a partial, mixed or
-    ///    empty result and never an error;
-    /// 3. agree with the durable `apg/layers` store and the git HEAD: before the
-    ///    commit's node file, commit and projection are all absent; after the
-    ///    write's invocation returns all three are present.
-    ///
-    /// The commit→project window is observed too: the durable node file and its
-    /// one commit have landed while the projection stays prior, and the read
-    /// still returns the whole prior projection — commit-then-project never
-    /// exposes a half-applied one.
+    /// A durable session read (`durable: true`) is the barrier: it drains the
+    /// pending write's durable step — node file plus exactly one commit —
+    /// before replying. A following `--durable` CLI write is then accepted over
+    /// the fresh tree and commits its own durable step. All durable points
+    /// agree with `apg/layers` and git HEAD, and the live session stays
+    /// discoverable.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn acceptance_model_c_read_during_write_observes_a_complete_committed_state() {
         let (wt_apg, repo, wt) = mutation_fixture("model-c-read-during-write");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let spec_lock = wt_apg.join(specs::TRANS).join("specs.lock");
         let constraint = |name: &str| format!("global.constraint.{name}");
 
-        // A committed prior state: one node landed by its own invocation, so
-        // there is a complete state for a concurrent read to observe while the
-        // write under test runs.
-        let prior = testutil::ApgCommand::new(&["node", "add", "global", "constraint", "prior"])
-            .cwd(&wt)
-            .env("HOME", home.to_str().unwrap())
-            .output();
+        // A durable prior state through the live session, so there is a
+        // complete state for a concurrent read to observe while the write
+        // under test runs.
+        let prior = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "global",
+            "constraint",
+            "prior",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             prior.status.success(),
             "the prior state must land: {}",
@@ -2219,102 +2373,67 @@ mod e2e {
         );
         let commits_before_write = testutil::commit_count(&wt);
 
-        // --- Checkpoint 1: the write paused BEFORE its commit ----------------
-        // The hook runs inside `write_project`'s blocking flock section, with
-        // its write-capable handle held; the child read runs in that window.
-        layers::install_mutation_hook(layers::MutationBoundary::BeforeCommit, {
-            let (wt, home) = (wt.clone(), home.clone());
-            let (prior_path, during_path) = (prior_path.clone(), during_path.clone());
-            let spec_lock = spec_lock.clone();
-            move || {
-                assert!(
-                    spec_lock.exists(),
-                    "the hook must run inside the writer's blocking specs.lock critical section"
-                );
-                assert!(
-                    prior_path.exists(),
-                    "the prior committed node file must be intact"
-                );
-                assert!(
-                    !during_path.exists(),
-                    "before the commit this write's node file must not exist"
-                );
-                assert_eq!(
-                    testutil::commit_count(&wt),
-                    commits_before_write,
-                    "before the commit this write must not have committed"
-                );
-                // The read-only query completes beside the held writer and sees
-                // the prior complete state (no partial/mixed/empty result).
-                assert_eq!(
-                    read_constraints(&wt, &home),
-                    vec![constraint("prior")],
-                    "a read in the pre-commit window must observe the prior complete state"
-                );
-                Ok(())
-            }
-        });
+        // --- A non-durable write: applied first, durable step queued --------
+        // The same `write` request the CLI sends with durable: false, queued on
+        // the live session (the client-side gate runs while tree == DB).
         layers::write_project(&wt_apg, &[node("global", "constraint", "during")], &[]).unwrap();
-
-        // --- Checkpoint 2: the write's invocation returned -------------------
-        // Its node file, its one commit and its projection now all agree.
-        assert!(during_path.exists(), "the write must land its node file");
+        // Write-then-durable: the write is applied but its node file and commit
+        // have not happened yet.
+        assert!(
+            !during_path.exists(),
+            "a non-durable session write must return before its node file is serialised"
+        );
         assert_eq!(
             testutil::commit_count(&wt),
-            commits_before_write + 1,
-            "the write must land exactly one commit"
+            commits_before_write,
+            "a non-durable session write must return before its commit"
         );
+        // A read on the session queue behind the write observes the complete
+        // applied state (no partial/mixed/empty result).
         assert_eq!(
             read_constraints(&wt, &home),
             vec![constraint("during"), constraint("prior")],
-            "the read must observe the write's complete committed state"
+            "a read behind the write must observe the complete applied state"
         );
 
-        // --- Checkpoint 3: the next write paused between commit and project --
-        // The durable node file and its one commit HAVE landed; the projection
-        // has not. The read still observes the whole prior projection, never a
-        // half-applied one.
-        let commits_before_second = commits_before_write + 1;
-        layers::install_mutation_hook(layers::MutationBoundary::BeforeProject, {
-            let (wt, home) = (wt.clone(), home.clone());
-            let (after_path, spec_lock) = (after_path.clone(), spec_lock.clone());
-            move || {
-                assert!(
-                    spec_lock.exists(),
-                    "the hook must run inside the writer's blocking specs.lock critical section"
-                );
-                assert!(
-                    after_path.exists(),
-                    "the committed node file must exist before the projection apply"
-                );
-                assert_eq!(
-                    testutil::commit_count(&wt),
-                    commits_before_second + 1,
-                    "the durable write must have committed before the projection apply"
-                );
-                // Commit-then-project: a complete committed projection, not a
-                // partial node-file/commit/projection mix served to the reader.
-                assert_eq!(
-                    read_constraints(&wt, &home),
-                    vec![constraint("during"), constraint("prior")],
-                    "a read in the commit→project window must observe a complete committed projection"
-                );
-                Ok(())
-            }
-        });
-        layers::write_project(&wt_apg, &[node("global", "constraint", "after")], &[]).unwrap();
-
-        // --- Checkpoint 4: the second write's invocation returned ------------
-        // Durable store, git HEAD and the projection agree on the whole new
-        // state.
+        // --- A durable session read is the barrier: it drains the pending
+        // write's durable step (node file plus one commit) before replying. ----
+        drain_session_durable(&wt_apg);
         assert!(
-            after_path.exists(),
-            "the second write must land its node file"
+            during_path.exists(),
+            "the durable barrier must serialise the pending during node file"
         );
         assert_eq!(
             testutil::commit_count(&wt),
-            commits_before_second + 1,
-            "the second write must land exactly one commit"
+            commits_before_write + 1,
+            "the durable barrier must commit the pending write"
+        );
+        // A following `--durable` CLI write is accepted over the fresh tree and
+        // completes its own durable step.
+        let after = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "global",
+            "constraint",
+            "after",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
+        assert!(
+            after.status.success(),
+            "the durable write must complete: {}",
+            String::from_utf8_lossy(&after.stderr)
+        );
+        assert!(
+            after_path.exists(),
+            "the durable write must serialise its own node file"
+        );
+        assert_eq!(
+            testutil::commit_count(&wt),
+            commits_before_write + 2,
+            "the following durable write must commit its own durable step"
         );
         assert_eq!(
             read_constraints(&wt, &home),
@@ -2323,24 +2442,23 @@ mod e2e {
                 constraint("during"),
                 constraint("prior")
             ],
-            "the read must observe the second write's complete committed state"
+            "the read must observe the complete committed state after the durable barrier"
         );
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "no session daemon/socket may exist under per-invocation sessions"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         testutil::remove(&repo);
     }
 
-    /// A worktree with no `apg/.trans/db.lbug` cannot host a durable write —
-    /// the per-invocation session's read-only open refuses, naming `apg scan`
-    /// as the remedy, and the refusal leaves nothing behind: no node file and
-    /// no commit. The project-context guard ADMITS this project worktree, so
-    /// the refusal is pinned to the DB cause ALONE — its stderr carries
-    /// NEITHER the guard's `mutation refused` prefix NOR the `project context`
-    /// wording — and a subsequent scan then makes the same write succeed
-    /// (proving the refused invocation released the flock).
+    /// A worktree with no `apg/.trans/db.lbug` cannot host a session write —
+    /// the session request refuses the absent database, naming `apg scan` as
+    /// the remedy, and the refusal leaves nothing behind: no node file and no
+    /// commit. The project-context guard ADMITS this project worktree, so the
+    /// refusal is pinned to the DB cause ALONE — its stderr carries NEITHER
+    /// the guard's `mutation refused` prefix NOR the `project context`
+    /// wording — and a subsequent scan then makes the same write succeed.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn a_durable_write_without_a_db_refuses_naming_scan() {
@@ -2365,11 +2483,17 @@ mod e2e {
 
         // (a) The refusal: the candidate binary exits non-zero and its stderr
         // names `apg scan`.
-        let refused =
-            testutil::ApgCommand::new(&["node", "add", "requirements", "requirement", "fresh"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let refused = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "requirements",
+            "requirement",
+            "fresh",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             !refused.status.success(),
             "a durable write must refuse an absent db.lbug"
@@ -2407,13 +2531,20 @@ mod e2e {
         assert!(db.exists(), "the scan must create db.lbug");
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
 
-        // (d) The same write then succeeds — re-acquiring the flock proves the
-        // refused invocation released it — and lands its one commit.
-        let added =
-            testutil::ApgCommand::new(&["node", "add", "requirements", "requirement", "fresh"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        // (d) The same write then succeeds — the lazy session starts on the
+        // scanned DB and its durable step lands the node file and its one
+        // commit.
+        let added = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "requirements",
+            "requirement",
+            "fresh",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             added.status.success(),
             "the post-refusal write must succeed: {}",
@@ -2432,7 +2563,7 @@ mod e2e {
     }
 
     /// On the MAIN checkout every node mutation refuses for project context —
-    /// BEFORE the per-invocation session opens the database and before any
+    /// BEFORE any live-session request opens the database and before any
     /// existence resolution — so `node add`, `node update` and `node rm` never
     /// read as `apg scan` or an absent-node error, and no node file or commit
     /// lands. The guard behaves identically whether or not a `db.lbug` exists.
@@ -2617,6 +2748,7 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn detached_head_rm_refuses_context_and_the_direct_path_warns_on_nothing() {
         let (repo, wt, wt_apg) = testutil::project_with_db("detached-head-rm");
+        let wt_apg = wt_apg.canonicalize().unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -2740,11 +2872,11 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A DURABLE node that is first updated and then removed: each invocation
-    /// is its own critical section, so the update lands (one commit) before the
-    /// remove reads the committed model, and the remove then drops exactly that
-    /// node file in its own commit while leaving the untouched neighbour
-    /// byte-identical.
+    /// A DURABLE node that is first updated and then removed: the update's
+    /// `--durable` session write completes its durable step (one commit) before
+    /// the remove reads the committed model, and the remove's `--durable` write
+    /// then drops exactly that node file in its own commit while leaving the
+    /// untouched neighbour byte-identical.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn rm_of_a_saved_node_that_was_updated_leaves_no_file_and_one_commit() {
@@ -2763,12 +2895,15 @@ mod e2e {
             "2026-09-07T00:00:00Z",
         );
         layers::write_project(&wt_apg, &[node("global", "constraint", "keep")], &[]).unwrap();
+        drain_session_durable(&wt_apg);
         testutil::scan_checkout(&wt).unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
         let run = |args: &[&str], expected: &str| {
-            let out = testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            let out = testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output();
@@ -2880,11 +3015,11 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// A node CREATED and then REMOVED: both are separate per-invocation
-    /// writes, so the add lands its file and commit and the remove then deletes
-    /// that file in its own commit — the net store is empty of the ephemeral
-    /// identity, and no pending-removal ledger row exists (there is no
-    /// buffer to hold one).
+    /// A node CREATED and then REMOVED: both are separate `--durable` session
+    /// writes, so the add's durable step lands its file and commit and the
+    /// remove's durable step then deletes that file in its own commit — the net
+    /// store is empty of the ephemeral identity, and no pending-removal ledger
+    /// row exists (there is no buffer to hold one).
     ///
     /// The mirror arm — a node that was saved, then removed and re-added. The
     /// remove commits the deletion; the re-add then writes the last admitted
@@ -2899,7 +3034,9 @@ mod e2e {
         let commits_before = testutil::commit_count(&wt);
 
         let run = |args: &[&str], expected: &str| {
-            let out = testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            let out = testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output();
@@ -3056,6 +3193,7 @@ mod e2e {
              RETURN f.fqn, f.body, f.status, f.disposition";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("mutation-isolation");
+        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3184,6 +3322,7 @@ mod e2e {
             "move",
             "--body",
             "moved body",
+            "--durable",
         ])
         .cwd(&wt)
         .env("HOME", home.to_str().unwrap())
@@ -3244,8 +3383,9 @@ mod e2e {
     /// pairing sourced from `.trans`; a subsequent remove of that node deletes
     /// the Feedback and its `Reviews` edge together with it.
     ///
-    /// Both are separate per-invocation writes: the update commits its body
-    /// change, and the remove commits the node file's deletion. The Feedback
+    /// Both are separate `--durable` live-session writes: the update's durable
+    /// step commits its body change, and the remove's durable step commits the
+    /// node file's deletion. The Feedback
     /// records are transient `.trans` state that follows its target, so
     /// removing the target deletes them; this test destroys the plan store and
     /// the tier mirrors before the rm, so the removal exercises the empty case
@@ -3263,6 +3403,7 @@ mod e2e {
              RETURN n.body";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("write-projection-reviews");
+        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3317,6 +3458,7 @@ mod e2e {
             "reviewed",
             "--body",
             "updated body",
+            "--durable",
         ])
         .cwd(&wt)
         .env("HOME", home.to_str().unwrap())
@@ -3359,11 +3501,17 @@ mod e2e {
         );
         testutil::scan_checkout(&wt).unwrap();
 
-        let rm =
-            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "reviewed"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let rm = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "requirements",
+            "requirement",
+            "reviewed",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             rm.status.success(),
             "the remove must land: {}",
@@ -3406,6 +3554,7 @@ mod e2e {
         const FEEDBACK_COUNT: &str = "MATCH (f:Feedback) RETURN count(*)";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("rm-warning-trans");
+        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3466,11 +3615,17 @@ mod e2e {
         // change.
         let corrupt_mirror: Vec<u8> = b"\x00not a jsonl record\x01\nfor sure not jsonl\n".to_vec();
         std::fs::write(&mirror, &corrupt_mirror).unwrap();
-        let refused =
-            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "reviewed-a"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let refused = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "requirements",
+            "requirement",
+            "reviewed-a",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             !refused.status.success(),
             "a corrupt project mirror must refuse the rm before any write"
@@ -3529,11 +3684,17 @@ mod e2e {
         )
         .unwrap();
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
-        let rm_a =
-            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "reviewed-a"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let rm_a = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "requirements",
+            "requirement",
+            "reviewed-a",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             rm_a.status.success(),
             "the rm with an intact mirror must admit: {}",
@@ -3590,11 +3751,17 @@ mod e2e {
         std::fs::remove_file(&mirror).unwrap();
         assert!(!mirror.exists());
         testutil::scan_checkout(&wt).unwrap();
-        let rm_b =
-            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "reviewed-b"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let rm_b = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "requirements",
+            "requirement",
+            "reviewed-b",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             rm_b.status.success(),
             "the rm with an absent mirror must admit: {}",
@@ -3630,6 +3797,7 @@ mod e2e {
         const REVIEWED: &str = "requirements.requirement.reviewed";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("rm-feedback-scope");
+        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3699,11 +3867,17 @@ mod e2e {
 
         // The CLI rm succeeds, reports the deleted count, and never warns.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
-        let out =
-            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "reviewed"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let out = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "requirements",
+            "requirement",
+            "reviewed",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             out.status.success(),
             "the rm must admit: {}",
@@ -3770,6 +3944,7 @@ mod e2e {
              RETURN count(n)";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("corrupt-trans-rm");
+        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3802,11 +3977,17 @@ mod e2e {
         std::fs::create_dir_all(mirror.parent().unwrap()).unwrap();
         std::fs::write(&mirror, "garbage plan bytes {[(]} not jsonl\n").unwrap();
 
-        let refused =
-            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "seeded"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let refused = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "requirements",
+            "requirement",
+            "seeded",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             !refused.status.success(),
             "a corrupt .trans record must refuse the rm: {}",
@@ -3844,19 +4025,25 @@ mod e2e {
             "a refused rm must leave the branch DB row present"
         );
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a refused write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the refused write's session request lazily attached to the live session"
         );
 
         // Removing the corrupt file lets the same rm succeed: the refusal
         // released the flock and wrote nothing.
         std::fs::remove_file(&mirror).unwrap();
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
-        let removed =
-            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "seeded"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let removed = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "requirements",
+            "requirement",
+            "seeded",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             removed.status.success(),
             "the rm must succeed once the corrupt file is gone: {}",
@@ -3885,8 +4072,9 @@ mod e2e {
     }
 
     /// ABSENT `.trans` plan files and tier mirrors are a clean no-op for a
-    /// durable write: the invocation still opens the database, writes its node
-    /// file, makes exactly one commit, projects the row and succeeds. There is
+    /// durable write: the session write still applies to its held database and
+    /// its durable step writes the node file, makes exactly one commit and
+    /// refreshes the Scan row, so the row is queryable and succeeds. There is
     /// nothing to seed and nothing to refuse.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
@@ -3919,6 +4107,7 @@ mod e2e {
                 "created",
                 "--body",
                 "created without .trans",
+                "--durable",
             ],
             &wt,
         );
@@ -3975,6 +4164,7 @@ mod e2e {
         // cardinality minimums.
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &testutil::valid_model(), &[]).unwrap();
+        drain_session_durable(&wt_apg);
         let before_commits = testutil::commit_count(&wt);
 
         let argv = [
@@ -3985,6 +4175,7 @@ mod e2e {
             "fresh-rule",
             "--body",
             "written by the worktree's own invocation",
+            "--durable",
         ];
         let out = testutil::ApgCommand::new(&argv)
             .cwd(&wt)
@@ -4041,9 +4232,10 @@ mod e2e {
 
     /// Inside the PROJECT worktree on the project branch the guard admits a
     /// genuine project context, so all six mutation verbs —
-    /// `node add`/`update`/`rm` and `edge add`/`update`/`rm` — each succeed in
-    /// their own invocation and land durably (one commit each, projected into
-    /// the branch DB). There is no session to start, save or end.
+    /// `node add`/`update`/`rm` and `edge add`/`update`/`rm` — each succeed as
+    /// a `--durable` live-session write and land durably (one commit each,
+    /// projected into the branch DB). There is no session to start, save or
+    /// end.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn all_six_mutation_verbs_land_in_their_own_invocations() {
@@ -4057,6 +4249,7 @@ mod e2e {
         base.push(node("global", "constraint", "retire"));
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &base, &[]).unwrap();
+        drain_session_durable(&wt_apg);
         let before_commits = testutil::commit_count(&wt);
 
         let fresh_path =
@@ -4066,7 +4259,9 @@ mod e2e {
         assert!(retire_path.exists(), "the fixture must carry retire");
 
         let run = |args: &[&str], expected: &str| {
-            let out = testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            let out = testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output();
@@ -4155,11 +4350,11 @@ mod e2e {
             "Removed node global.constraint.retire (deleted 0 feedback record(s))",
         );
 
-        // Seven invocations, seven commits.
+        // Seven durable writes, seven commits.
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + 7,
-            "each mutation must land exactly one commit"
+            "each durable session write must land exactly one commit"
         );
 
         // The durable effects of all six verbs.
@@ -4257,6 +4452,7 @@ mod e2e {
             &[],
         )
         .unwrap();
+        drain_session_durable(&wt_apg);
         testutil::scan_checkout(&wt).unwrap();
 
         let before_store = layers::read_existing_nodes(&wt_apg).unwrap();
@@ -4330,6 +4526,9 @@ mod e2e {
 
         // ---- (1) DIRTY ROW + UNSAVED ROW ---------------------------------
         {
+            // Close the live session under session.lock before opening the
+            // fixture database directly to inject the cause.
+            let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
             let db = ArtifactDb::open(&wt_apg).unwrap();
             db.conn()
                 .unwrap()
@@ -4383,6 +4582,7 @@ mod e2e {
 
         // ---- (2) LEDGER IDENTITY ONLY ------------------------------------
         {
+            let _guard = apg::session::RebuildGuard::acquire(&wt_apg).unwrap();
             let db = ArtifactDb::open(&wt_apg).unwrap();
             db.record_pending_removal(KEEP_B).unwrap();
         }
@@ -4428,6 +4628,7 @@ mod e2e {
                 "created",
                 "--body",
                 "written without a scan",
+                "--durable",
             ],
             &wt,
         );
@@ -4464,7 +4665,7 @@ mod e2e {
     /// an actioned AND a resolved (closed) item reviewing the removed target
     /// all go with it — afterwards none of them appear in `apg review list`.
     /// A node with no items removes cleanly and reports zero. Every add/rm is
-    /// its own durable invocation.
+    /// its own `--durable` live-session write.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn node_rm_deletes_the_target_s_feedback_and_reports_the_count() {
@@ -4473,7 +4674,7 @@ mod e2e {
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
-        // A durable `args` run in its own invocation, asserting success.
+        // A command run in its own invocation, asserting success.
         let run = |args: &[&str]| -> std::process::Output {
             let out = testutil::ApgCommand::new(args)
                 .cwd(&wt)
@@ -4486,9 +4687,14 @@ mod e2e {
             );
             out
         };
+        let run_durable = |args: &[&str]| -> std::process::Output {
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            run(&durable_args)
+        };
 
         // --- Open + actioned feedback are deleted with their target ---
-        run(&[
+        run_durable(&[
             "node",
             "add",
             "requirements",
@@ -4519,7 +4725,7 @@ mod e2e {
 
         // The removal reports the deleted-feedback count on stdout and no
         // longer warns about feedback on stderr.
-        let rm = run(&["node", "rm", "requirements", "requirement", "gone"]);
+        let rm = run_durable(&["node", "rm", "requirements", "requirement", "gone"]);
         let stdout = String::from_utf8_lossy(&rm.stdout);
         assert_eq!(
             stdout.trim_end(),
@@ -4547,7 +4753,7 @@ mod e2e {
         // --- A resolved (closed) item is deleted too: the law is per target ---
         // The deleted items leave the store empty, so the next item takes
         // `feedback-1` again.
-        run(&[
+        run_durable(&[
             "node",
             "add",
             "requirements",
@@ -4567,7 +4773,7 @@ mod e2e {
         ]);
         run(&["review", "resolve", "foo/feedback-1"]);
         // A status-closed item still follows its removed target.
-        let rm = run(&["node", "rm", "requirements", "requirement", "calm"]);
+        let rm = run_durable(&["node", "rm", "requirements", "requirement", "calm"]);
         let stdout = String::from_utf8_lossy(&rm.stdout);
         assert_eq!(
             stdout.trim_end(),
@@ -4591,7 +4797,7 @@ mod e2e {
         );
 
         // --- No feedback → removal succeeds and reports zero ---
-        run(&[
+        run_durable(&[
             "node",
             "add",
             "requirements",
@@ -4600,7 +4806,7 @@ mod e2e {
             "--body",
             "x",
         ]);
-        let rm = run(&["node", "rm", "requirements", "requirement", "bare"]);
+        let rm = run_durable(&["node", "rm", "requirements", "requirement", "bare"]);
         let stdout = String::from_utf8_lossy(&rm.stdout);
         assert_eq!(
             stdout.trim_end(),
@@ -4620,11 +4826,11 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Sequential invocations COMPOSE: each mutation reads the state the
-    /// previous invocation committed, so an add followed by an update of the
-    /// just-added node and then an edge whose target was added earlier all
-    /// succeed. Every step lands its file + one commit, and a fresh read
-    /// observes the cumulative result.
+    /// Sequential durable writes COMPOSE over the live session: each `--durable`
+    /// write's durable step completes before it returns, so an add followed by
+    /// an update of the just-added node and then an edge whose target was added
+    /// earlier all succeed. Every step lands its file + one commit, and a fresh
+    /// read observes the cumulative result.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn sequential_invocations_compose_over_committed_state() {
@@ -4634,7 +4840,9 @@ mod e2e {
         let before_commits = testutil::commit_count(&wt);
 
         let run = |args: &[&str], expected: &str| {
-            let out = testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            let out = testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output();
@@ -4715,11 +4923,11 @@ mod e2e {
             "Added edge contains requirements.requirement.a -> requirements.requirement.b",
         );
 
-        // Five invocations, five commits.
+        // Five durable writes, five commits.
         assert_eq!(
             testutil::commit_count(&wt),
             before_commits + 5,
-            "each invocation must land exactly one commit"
+            "each durable session write must land exactly one commit"
         );
 
         // The cumulative committed result: A carries the updated body and the
@@ -4782,11 +4990,11 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// Each invocation writes EXACTLY its own rows in exactly one commit: one
-    /// `apg edge add` rewrites the source out-half's file and the target
-    /// in-half's file — and no other node file — as one commit whose parent is
-    /// the previous HEAD, so an unchanged node file stays byte-identical and no
-    /// file appears for an untouched identity.
+    /// Each `--durable` session write writes EXACTLY its own rows in exactly
+    /// one commit: one `apg edge add --durable` rewrites the source out-half's
+    /// file and the target in-half's file — and no other node file — as one
+    /// commit whose parent is the previous HEAD, so an unchanged node file
+    /// stays byte-identical and no file appears for an untouched identity.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn each_invocation_writes_its_own_rows_in_exactly_one_commit() {
@@ -4795,7 +5003,9 @@ mod e2e {
         std::fs::create_dir_all(&home).unwrap();
 
         let run = |args: &[&str], expected: &str| {
-            let out = testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            let out = testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output();
@@ -4863,7 +5073,7 @@ mod e2e {
         };
         let layer_path = |layer: Layer, node_type: &str, name: &str| -> String {
             layers::node_file_path(&wt_apg, layer, node_type, name)
-                .strip_prefix(&wt)
+                .strip_prefix(wt.canonicalize().unwrap())
                 .unwrap()
                 .to_string_lossy()
                 .into_owned()
@@ -4947,11 +5157,12 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// The per-invocation write boundary applies the per-node structure rules
-    /// and the out-edge matrix, but DEFERS the whole-model minimums to `apg spec
-    /// lint` and the merge gate: a Component that is owned and realises a
-    /// Service but carries NO Role and no `implemented-by` claim is written by
-    /// its own invocation and committed. The deferred claim stays deferred.
+    /// The session write boundary applies the per-node structure rules and the
+    /// out-edge matrix, but DEFERS the whole-model minimums to `apg spec lint`
+    /// and the merge gate: a Component that is owned and realises a Service but
+    /// carries NO Role and no `implemented-by` claim is written by its
+    /// `--durable` session write and committed. The deferred claim stays
+    /// deferred.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn the_write_path_defers_whole_model_minimums_to_lint_and_merge() {
@@ -4966,11 +5177,14 @@ mod e2e {
         // solution and solution+domain layers need a current `review:domain` /
         // `review:requirements`.
         testutil::seed_valid_model(&wt_apg, "foo");
+        drain_session_durable(&wt_apg);
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         let before_commits = testutil::commit_count(&wt);
 
         let run = |args: &[&str], expected: &str| {
-            let out = testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            let out = testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output();
@@ -5042,11 +5256,12 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// A per-invocation write has NO unsaved buffer to lose: the node file, the
-    /// one commit and the database projection all land in the invocation, so a
-    /// fresh read after the process exits opens the committed state and the
-    /// database carries no pending state (no dirty row, no pending-removal
-    /// ledger identity) and no session socket.
+    /// A `--durable` session write has NO unsaved buffer to lose: its durable
+    /// step lands the node file, the one commit and the Scan-row refresh before
+    /// the command returns, so a fresh query through the live session sees the
+    /// committed state and the database carries no pending state (no dirty row,
+    /// no pending-removal ledger identity). The worktree's live session stays
+    /// attached while it is live.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn a_per_invocation_write_leaves_no_unsaved_buffer_to_lose() {
@@ -5074,6 +5289,7 @@ mod e2e {
             &[],
         )
         .unwrap();
+        drain_session_durable(&wt_apg);
         testutil::scan_checkout(&wt).unwrap();
         assert!(
             !apg::artifacts::db_has_pending_state(&wt_apg),
@@ -5090,6 +5306,7 @@ mod e2e {
                 "added",
                 "--body",
                 "durable at once",
+                "--durable",
             ],
             &wt,
         );
@@ -5112,11 +5329,12 @@ mod e2e {
             "a completed write must leave no pending state to lose"
         );
         assert!(
-            !wt_apg.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&wt_apg),
+            "the worktree's live session socket must exist while the session is live"
         );
 
-        // A fresh read after the process exits opens the committed state.
+        // A fresh query attaches to the live session and reads the committed
+        // state.
         let q = spawn_apg(
             &["query", "MATCH (n:Requirement) RETURN n.fqn ORDER BY n.fqn"],
             &wt,
@@ -5170,6 +5388,7 @@ mod e2e {
         // write path, so "nothing written or changed" is a real claim rather
         // than a vacuous one.
         layers::write_project(&wt_apg, &[node("global", "constraint", "existing")], &[]).unwrap();
+        drain_session_durable(&wt_apg);
 
         let snapshot = |apg_root: &Path| -> BTreeMap<String, Vec<u8>> {
             let mut out = BTreeMap::new();
@@ -5282,7 +5501,7 @@ mod e2e {
     /// and the acceptance of the next durable write.
     ///
     /// The "MERGE-shaped durable write" is the production projection the CLI
-    /// runs: `layers::write_project` → `Session::write_through` →
+    /// runs: a session `write` request → `apply_projection` →
     /// [`ArtifactDb::reingest_layers_on`], which writes each edge with a
     /// label-pinned Cypher MERGE.
     #[test]
@@ -5292,7 +5511,7 @@ mod e2e {
 
         let repo = Repo::new("nodecmd-authored-digest-multipair");
         let wt = repo.start_project("foo");
-        let wt_apg = wt.join(specs::LAYOUT);
+        let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -5440,6 +5659,7 @@ mod e2e {
         }
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
         layers::write_project(&wt_apg, &components, &[]).unwrap();
+        drain_session_durable(&wt_apg);
 
         // Fixture sanity: every pair sub-table carries every component's claim
         // (label-pinned counts, so this read is immune to the bug).
@@ -5478,6 +5698,7 @@ mod e2e {
             "hub",
             "--body",
             "accepted after the multi-pair merge",
+            "--durable",
         ])
         .cwd(&wt)
         .env("HOME", home.to_str().unwrap())
@@ -5529,7 +5750,7 @@ mod e2e {
 
         let repo = Repo::new("nodecmd-details-digest");
         let wt = repo.start_project("foo");
-        let wt_apg = wt.join(specs::LAYOUT);
+        let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
 
         // The code universe: `MODULES` modules, each with one struct, one
         // function and one file — a detail target of every kind.
@@ -5680,6 +5901,16 @@ mod e2e {
             let conn = lbug::Connection::new(&db).unwrap();
             apg::load::copy_from(&conn, &dir).unwrap();
         }
+        // Re-anchor the COPY-built DB's Scan row to the current git state (the
+        // note files are untracked tree content at this point) so the session
+        // write's freshness gate sees a fresh tree.
+        let state = apg::git::git_state(&wt_apg);
+        testutil::write_scan_meta(
+            &wt_apg,
+            state.sha.as_deref(),
+            state.clean,
+            "2026-09-07T00:00:00Z",
+        );
 
         // Baseline: the COPY-built DB agrees with the tree.
         let before = apg::splice::seed::seed_authored_identity(&db_path).unwrap();
@@ -5689,52 +5920,12 @@ mod e2e {
             "the COPY-written fixture must agree with the tree before any MERGE"
         );
 
-        // The durable write-through re-projection: MERGE every Note and
-        // Details row. It changes no row (same identities, same properties), so
-        // the authored digest must not move.
-        let mut records: Vec<Record> = (0..TOTAL_NOTES)
-            .map(|i| Record::Note {
-                fqn: format!("implementation.note.n{i}"),
-                body: String::new(),
-                kind: String::new(),
-                properties: Default::default(),
-            })
-            .collect();
-        let mut push = |from: String, to: String| {
-            records.push(Record::Details {
-                from,
-                to,
-                properties: Default::default(),
-            })
-        };
-        for i in 0..FUNCTION_NOTES {
-            push(
-                format!("implementation.note.n{i}"),
-                format!("go.fixture.m{i}.S{i}.F{i}"),
-            );
-        }
-        for i in 0..FILE_NOTES {
-            push(
-                format!("implementation.note.n{}", FUNCTION_NOTES + i),
-                format!("/abs/f{i}.go"),
-            );
-        }
-        for i in 0..STRUCT_NOTES {
-            push(
-                format!("implementation.note.n{}", FUNCTION_NOTES + FILE_NOTES + i),
-                format!("go.fixture.m{i}.S{i}"),
-            );
-        }
-        for i in 0..MODULE_NOTES {
-            push(
-                format!(
-                    "implementation.note.n{}",
-                    FUNCTION_NOTES + FILE_NOTES + STRUCT_NOTES + i
-                ),
-                format!("go.fixture.m{i}"),
-            );
-        }
-        apg::artifacts::reingest_layers(&wt_apg, &BTreeSet::new(), &records).unwrap();
+        // The durable session write re-projection: the session write request's
+        // apply_projection re-MERGEs every Note and Details row on its held
+        // handle. It changes no row (same identities, same properties), so the
+        // authored digest must not move.
+        layers::write_project(&wt_apg, &notes, &[]).unwrap();
+        drain_session_durable(&wt_apg);
 
         // Immediately after the re-projection the DB's authored digest must
         // still equal the tree's: no row changed.
@@ -5751,14 +5942,14 @@ mod e2e {
     // --- The durable-write funnel's layer precondition, through the CLI ---
 
     /// `apg node add` refuses at the one durable-write funnel every `node` and
-    /// `edge` mutation passes through (`node_cmd::apply_change` →
-    /// `write_project` → `Session::write_through` → `write_project_with`): the
-    /// branch's base carries no parseable durable spec, so the delta is
-    /// fail-safe true and the requirements layer demands `review:global`; with
-    /// no event in the log it names that predecessor as missing beside the `apg
-    /// plan stamp` fix, and the refusal precedes any node file, commit or
-    /// working-tree change. Once the fixture's stamp seam issues it, the same
-    /// invocation lands its node file in exactly one commit.
+    /// `edge` mutation passes through (`node_cmd::require_write_gates` before
+    /// the live session's `write` request): the branch's base carries no
+    /// parseable durable spec, so the delta is fail-safe true and the
+    /// requirements layer demands `review:global`; with no event in the log it
+    /// names that predecessor as missing beside the `apg plan stamp` fix, and
+    /// the refusal precedes any node file, commit or working-tree change. Once
+    /// the fixture's stamp seam issues it, the same `--durable` invocation's
+    /// session write lands its node file in exactly one commit.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn node_add_refuses_at_the_write_funnel_until_its_predecessor_is_current() {
@@ -5767,7 +5958,9 @@ mod e2e {
         std::fs::create_dir_all(&home).unwrap();
         let args = ["node", "add", "requirements", "requirement", "gated"];
         let run = |args: &[&str]| {
-            testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output()
@@ -5845,6 +6038,7 @@ mod e2e {
         let mut svc = node("domain", "service", "checkout");
         svc.body = "Checkout accepts the order.".to_string();
         layers::write_project(&wt_apg, &[req, svc], &[]).unwrap();
+        drain_session_durable(&wt_apg);
 
         let commits = testutil::commit_count(&wt);
         let req_path =
@@ -5861,7 +6055,9 @@ mod e2e {
             "requirements.requirement.place-order",
         ];
         let run = |args: &[&str]| {
-            testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output()
@@ -5955,6 +6151,7 @@ mod e2e {
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         testutil::seed_valid_model(&wt_apg, "foo");
+        drain_session_durable(&wt_apg);
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
 
         // A requirements-authored body edit: its gate demands only review:global
@@ -5971,6 +6168,7 @@ mod e2e {
             &BTreeSet::from([Layer::Requirements]),
         )
         .unwrap();
+        drain_session_durable(&wt_apg);
         let refusal = {
             let records = apg::plan_cmd::store::load_store(&wt_apg, "foo").unwrap();
             let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
@@ -5989,11 +6187,17 @@ mod e2e {
         let refund_path =
             layers::node_file_path(&wt_apg, Layer::Requirements, "requirement", "refund");
         let commits = testutil::commit_count(&wt);
-        let rm =
-            testutil::ApgCommand::new(&["node", "rm", "requirements", "requirement", "refund"])
-                .cwd(&wt)
-                .env("HOME", home.to_str().unwrap())
-                .output();
+        let rm = testutil::ApgCommand::new(&[
+            "node",
+            "rm",
+            "requirements",
+            "requirement",
+            "refund",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .env("HOME", home.to_str().unwrap())
+        .output();
         assert!(
             rm.status.success(),
             "apg node rm of a referenced requirement must land without a current review:requirements: {}",
@@ -6072,6 +6276,7 @@ mod e2e {
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         testutil::seed_valid_model(&wt_apg, "foo");
+        drain_session_durable(&wt_apg);
         testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
 
         // A requirements-authored body edit: its gate demands only review:global
@@ -6088,6 +6293,7 @@ mod e2e {
             &BTreeSet::from([Layer::Requirements]),
         )
         .unwrap();
+        drain_session_durable(&wt_apg);
         let refusal = {
             let records = apg::plan_cmd::store::load_store(&wt_apg, "foo").unwrap();
             let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
@@ -6104,7 +6310,9 @@ mod e2e {
         );
 
         let run = |args: &[&str]| {
-            testutil::ApgCommand::new(args)
+            let mut durable_args = args.to_vec();
+            durable_args.push("--durable");
+            testutil::ApgCommand::new(&durable_args)
                 .cwd(&wt)
                 .env("HOME", home.to_str().unwrap())
                 .output()
@@ -6225,7 +6433,14 @@ mod e2e {
                 .output()
         };
 
-        let add = run(&["node", "add", "implementation", "note", "code-ref"]);
+        let add = run(&[
+            "node",
+            "add",
+            "implementation",
+            "note",
+            "code-ref",
+            "--durable",
+        ]);
         assert!(
             add.status.success(),
             "apg node add implementation note failed: {}",
@@ -6240,6 +6455,7 @@ mod e2e {
             "details",
             "implementation.note.code-ref",
             mistyped,
+            "--durable",
         ]);
         assert!(
             !refused.status.success(),
@@ -6270,6 +6486,7 @@ mod e2e {
             "details",
             "implementation.note.code-ref",
             real,
+            "--durable",
         ]);
         assert!(
             landed.status.success(),
@@ -6296,7 +6513,7 @@ mod e2e {
 
         // After a scan the Details edge is materialized against the scanned code.
         testutil::scan_checkout(&wt).unwrap();
-        let db = ArtifactDb::open(&wt_apg).unwrap();
+        let db = ArtifactDb::open_read_only(&wt_apg).unwrap();
         let out = db
             .q("MATCH (:Note {fqn: 'implementation.note.code-ref'})-[:Details]->(x) RETURN x.fqn")
             .unwrap();

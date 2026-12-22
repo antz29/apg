@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "project-sync-durable-flag-after-name",
+  "body": "`project_sync` reads `--durable` through the shared `parse_args`, which collects every following non-`--` token as a flag value: `apg project sync --durable <name>` puts `<name>` in `flags[\"durable\"]` and leaves `positional` empty (usage refusal), so `--durable` must follow the positional name (`apg project sync <name> --durable`). Upgrade by switching the wrapper to a stripping argument loop like `node_cmd` if flag-before-name invocation is required.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.sync.project_sync",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

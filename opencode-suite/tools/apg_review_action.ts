@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgReviewActionInput = { project: string; feedback: string; disposition: string }
+type ApgReviewActionInput = { project: string; feedback: string; disposition: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_review_action",
@@ -27,6 +27,11 @@ export default Plugin.define({
               type: "string",
               description: 'How it was handled: "fix" or "wont-fix" (required).',
             },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg review action`: the write returns only after its durable step completes (a durable session barrier). Default false.",
+            },
           },
           required: ["project", "feedback", "disposition"],
           additionalProperties: false,
@@ -48,9 +53,9 @@ export default Plugin.define({
           if (disposition !== "fix" && disposition !== "wont-fix") {
             return { content: 'Error: disposition must be "fix" or "wont-fix"' }
           }
-          return {
-            content: await runInProject(merged, ["review", "action", feedback, `--${disposition}`]),
-          }
+          const cli = ["review", "action", feedback, `--${disposition}`]
+          if (input.durable) cli.push("--durable")
+          return { content: await runInProject(merged, cli) }
         },
       })
     })

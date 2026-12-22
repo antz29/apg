@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "discover-first-connectable-socket-readdir-order",
+  "body": "`discover` returns the first connectable prefix-matching socket in `/tmp` read-dir order, without checking a `.sock` suffix or preferring a deterministic socket. Upgrade to explicit suffix matching and a deterministic preference when multiple simultaneous live sessions can share one socket prefix and must be disambiguated.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.session.socket.discover",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "splice-e2e-unreadable-exception-uses-spawn-timeout",
+  "body": "The `unreadable_previous_db_falls_back_to_full_load` exception takes ~10 s because its `Unreadable` fallback comes from the lazy session-spawn timeout (no live session can bind on a non-DB file); upgrade if a faster non-DB refusal is wanted.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.splice_e2e.e2e.unreadable_previous_db_falls_back_to_full_load",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

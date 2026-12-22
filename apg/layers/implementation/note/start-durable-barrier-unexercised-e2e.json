@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "start-durable-barrier-unexercised-e2e",
+  "body": "`project_start_at_with_durable`'s durable=true read-side barrier is compiler-checked only: no e2e test directly exercises the durable branch yet, so the barrier ordering (ahead of the freshness read) is not asserted. Add an e2e scenario pinning the barrier ordering when a task needs it.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.start.project_start_at_with_durable",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

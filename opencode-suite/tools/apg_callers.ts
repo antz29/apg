@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { runCypher, lit, codeTypeCondition, noteIfEmpty, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgCallersInput = { project: string; fqn: string; codeType?: string; limit?: string }
+type ApgCallersInput = { project: string; fqn: string; codeType?: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_callers",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_callers",
         options: { codemode: false },
         description:
-          "Find every function that calls the given function (incoming Calls edges). Include the caller's location so you can jump to each call site.",
+          "Find every function that calls the given function (incoming Calls edges). Include the caller's location so you can jump to each call site. With `durable: true` the read request carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -28,6 +28,11 @@ export default Plugin.define({
               description: 'Code type filter for callers: "src", "test", "generated", "external". Defaults to "all".',
             },
             limit: { type: "string", description: "Max results (default 500, max 1000)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project", "fqn"],
           additionalProperties: false,
@@ -53,7 +58,7 @@ export default Plugin.define({
           if (ctCond) cypher += ` WHERE ${ctCond}`
           cypher += ` RETURN c.fqn, c.path, c.start_line, c.end_line, c.code_type ORDER BY c.fqn LIMIT ${limit}`
           // Column 1 is the caller's source-file `path` (stored repo-relative).
-          const out = await runCypher(merged, cypher, { rebaseColumns: [1] })
+          const out = await runCypher(merged, cypher, { rebaseColumns: [1], durable: input.durable })
           return {
             content: noteIfEmpty(
               out,

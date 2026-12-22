@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "splice-digest-requires-captured-snapshot",
-  "body": "The splice digest now depends on the captured snapshot being populated on the incremental path; a caller that hands try_splice_build a target-only delta graph with previous: None is refused and full-loads (safe, slower), never mis-accepted. Upgrade only if such a caller becomes legitimate and the digest must be computed another way.",
+  "body": "The splice digest now depends on the captured snapshot being populated on the incremental path; a caller that hands try_splice_build a target-only delta graph with previous: None is refused and full-loads (safe, slower), never mis-accepted. Upgrade only if such a caller becomes legitimate and the digest must be computed another way. Phase-06 task-3: `try_splice_build` remains a public in-process splice helper used by existing `tests/main_e2e.rs` tests, while the session-routed pipeline no longer calls it on that path (the client builds the wire via `splice_delta_wire` and sends the `rebuild-scan` request); retire or re-pin those tests when the in-process splice reference is no longer needed.",
   "properties": {},
   "out": [
     {

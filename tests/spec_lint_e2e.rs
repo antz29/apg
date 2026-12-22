@@ -40,6 +40,15 @@ fn register_fixture_project(repo: &Repo, project: &str) {
     registry.put(&entry).unwrap();
 }
 
+/// Whether the worktree's live session is discoverable (its `/tmp` socket
+/// exists and accepts a connection). A connection is opened and dropped
+/// immediately; the server ends that empty stream at EOF.
+fn live_session_attached(apg_root: &Path) -> bool {
+    let identity = apg::git::repo_identity(apg_root).unwrap();
+    let project_id = apg::session::project_id(&identity).unwrap();
+    apg::session::socket::discover(&identity.main_root, &project_id).is_some()
+}
+
 /// Writes `content` to `<wt>/<rel>`, creating parent dirs.
 fn wt_write(wt: &Path, rel: &str, content: &str) {
     let p = wt.join(rel);
@@ -327,6 +336,7 @@ mod e2e {
             "timeless-wording",
             "--body",
             "The service will retry the request.",
+            "--durable",
         ]);
         assert!(
             out.status.success(),
@@ -356,6 +366,7 @@ mod e2e {
             "demo-code",
             "--body",
             "The retry flag is `now`; the service never retries without it.",
+            "--durable",
         ]);
         assert!(
             out.status.success(),
@@ -811,11 +822,12 @@ mod e2e {
     /// file lands — with exactly one commit and the database projection — in
     /// the same invocation.
     ///
-    /// Every durable `node` write is its own invocation: it opens read-only,
-    /// upgrades under the blocking worktree lock, writes the node file, makes
-    /// exactly one commit and projects the change. There is no session to
-    /// start, save or end, so the file/read-back assertions below observe the
-    /// write directly.
+    /// The write goes to the worktree's live session as one `--durable` `write`
+    /// request: the session applies it to its held database at once and returns
+    /// only after its durable step (node file, exactly one commit) completes,
+    /// so the file/read-back assertions below observe the write directly. The
+    /// session stays live and discoverable afterwards; there is no session to
+    /// start, save or end.
     #[test]
     #[ignore = "e2e tier: real I/O (node files/git/process); run via cargo test-e2e"]
     fn tier_scoped_constraint_with_metadata_is_authorable() {
@@ -871,6 +883,7 @@ mod e2e {
             "law",
             "--property",
             "scope=global",
+            "--durable",
         ]);
         assert!(
             out.status.success(),
@@ -917,10 +930,11 @@ mod e2e {
             "the written constraint must be in the branch database"
         );
 
-        // Per-invocation sessions leave no daemon and no session socket behind.
+        // The worktree's live session stays live and discoverable after the
+        // write; there is no session to end.
         assert!(
-            !apg_root.join(specs::TRANS).join("session.sock").exists(),
-            "a per-invocation write must leave no session socket"
+            live_session_attached(&apg_root),
+            "the worktree's live session socket must exist while the session is live"
         );
 
         testutil::remove(&repo);

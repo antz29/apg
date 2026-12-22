@@ -9,6 +9,7 @@ type ApgHunkInput = {
   endLine: string
   kind?: string
   limit?: string
+  durable?: boolean
 }
 
 export default Plugin.define({
@@ -35,6 +36,11 @@ export default Plugin.define({
               description: 'Restrict to one kind: "Struct" or "Function". Default: both.',
             },
             limit: { type: "string", description: "Max results (default 100, max 500)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project", "path", "startLine", "endLine"],
           additionalProperties: false,
@@ -74,7 +80,7 @@ export default Plugin.define({
             cypher += ` AND (labels(n) = 'Struct' OR labels(n) = 'Function')`
           }
           cypher += ` RETURN labels(n) as kind, n.fqn, n.start_line, n.end_line ORDER BY n.start_line LIMIT ${limit}`
-          return { content: await runCypher(merged, cypher) }
+          return { content: await runCypher(merged, cypher, { durable: input.durable }) }
         },
       })
     })

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "scratch-burst-retries-stale-refusal",
+  "body": "The scratch burst e2e retries the conservative `graph is stale` refusal caused by the multi-request client freshness snapshot; upgrade when write admission gates become atomic on the session held handle.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.acceptance_scratch_repo_real_init_scan_burst_read_your_writes_and_session",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

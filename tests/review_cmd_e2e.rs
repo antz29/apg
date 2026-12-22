@@ -53,7 +53,14 @@ fn plan_fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     // `db_at` does for its layer-bearing sibling.
     let (scanned, planned) = artifacts::code_universes(&apg_root).unwrap();
     let records = layers::ingest_tree(&apg_root, &scanned, &planned).unwrap();
-    artifacts::reingest_layers(&apg_root, &std::collections::BTreeSet::new(), &records).unwrap();
+    // `code_universes` reads through the worktree's live session (lazily
+    // starting one); the direct DB open below needs the session closed, so
+    // take the rebuild guard (session.lock) across it.
+    {
+        let _guard = apg::session::RebuildGuard::acquire(&apg_root).unwrap();
+        artifacts::reingest_layers(&apg_root, &std::collections::BTreeSet::new(), &records)
+            .unwrap();
+    }
     testutil::write_scan_meta(
         &apg_root,
         Some(&repo.head_sha()),
@@ -109,7 +116,13 @@ fn author_component(apg_root: &Path, name: &str) {
     write_layer_node(apg_root, layers::Layer::Solution, "component", name, "");
     let (scanned, planned) = artifacts::code_universes(apg_root).unwrap();
     let records = layers::ingest_tree(apg_root, &scanned, &planned).unwrap();
-    artifacts::reingest_layers(apg_root, &std::collections::BTreeSet::new(), &records).unwrap();
+    // `code_universes` reads through the worktree's live session (lazily
+    // starting one); the direct DB open below needs the session closed, so
+    // take the rebuild guard (session.lock) across it.
+    {
+        let _guard = apg::session::RebuildGuard::acquire(apg_root).unwrap();
+        artifacts::reingest_layers(apg_root, &std::collections::BTreeSet::new(), &records).unwrap();
+    }
     testutil::write_scan_meta(
         apg_root,
         Some(&wt_head(apg_root.parent().unwrap())),
@@ -231,7 +244,14 @@ fn db_at(dir: &Path) {
     // rows, so the detach set is empty.
     let (scanned, planned) = artifacts::code_universes(&apg_root).unwrap();
     let records = layers::ingest_tree(&apg_root, &scanned, &planned).unwrap();
-    artifacts::reingest_layers(&apg_root, &std::collections::BTreeSet::new(), &records).unwrap();
+    // `code_universes` reads through the worktree's live session (lazily
+    // starting one); the direct DB open below needs the session closed, so
+    // take the rebuild guard (session.lock) across it.
+    {
+        let _guard = apg::session::RebuildGuard::acquire(&apg_root).unwrap();
+        artifacts::reingest_layers(&apg_root, &std::collections::BTreeSet::new(), &records)
+            .unwrap();
+    }
 }
 
 /// The plan store the feedback-target-sha test folds: two phases with one task
@@ -1107,7 +1127,7 @@ mod e2e {
         );
 
         // Both round-trip into the branch DB; the 0 slot never exists.
-        let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+        let db = artifacts::ArtifactDb::open_read_only(&apg_root).unwrap();
         assert!(db.has_node("foo/feedback-1"), "feedback-1 node dropped");
         assert!(db.has_node("foo/feedback-2"), "feedback-2 node dropped");
         assert!(
@@ -1199,7 +1219,7 @@ mod e2e {
         apply_review_add(&apg_root, &p).unwrap();
 
         // The Feedback nodes round-trip WITH their Reviews edges.
-        let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+        let db = artifacts::ArtifactDb::open_read_only(&apg_root).unwrap();
         assert!(db.has_node("foo/feedback-1"), "feedback-1 node dropped");
         assert!(db.has_node("foo/feedback-2"), "feedback-2 node dropped");
         let out = db
@@ -1282,7 +1302,7 @@ mod e2e {
 
         // A fresh DB read (equivalent to a new apg_query process) sees both the
         // Feedback node and the Reviews edge to the Note.
-        let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+        let db = artifacts::ArtifactDb::open_read_only(&apg_root).unwrap();
         assert!(db.has_node("foo/feedback-1"), "feedback-1 node dropped");
         let out = db
             .conn()
@@ -1486,7 +1506,7 @@ mod e2e {
 
         // Each Reviews edge resolves to its plan target in the branch DB.
         {
-            let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+            let db = artifacts::ArtifactDb::open_read_only(&apg_root).unwrap();
             for (feedback, target) in [
                 ("foo/feedback-1", "foo/plan.phase-01"),
                 ("foo/feedback-2", "foo/plan.phase-01.task-1"),
@@ -1948,7 +1968,7 @@ mod e2e {
         // The write-throughs re-ingested every mirror: all three feedback
         // nodes + their edges are in the branch DB, and the requirement
         // review pairs against the durable node.
-        let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
+        let db = artifacts::ArtifactDb::open_read_only(&apg_root).unwrap();
         for f in ["foo/feedback-1", "foo/feedback-2", "foo/feedback-3"] {
             assert!(db.has_node(f), "{f} must survive the re-ingest");
         }
@@ -2276,13 +2296,12 @@ mod e2e {
     /// reference at all `(no target)`. The item still closes through the same
     /// `apg review reject|resolve <fqn>` surfaces as any other.
     ///
-    /// Durable mutations are per-invocation: the reviewed node's add and
-    /// removal each complete in their own invocation, inside the blocking
-    /// worktree critical section (node-file write, exactly one commit, database
-    /// projection), so no session is started, saved or ended. The transient
-    /// `apg review …` writes take the same extended flock per invocation and
-    /// need no live session either, so they run between the add (which the
-    /// review attaches to) and the removal (which leaves the item retained).
+    /// Durable node writes and transient `apg review …` writes both route
+    /// through the worktree's live session (lazily started on the first
+    /// request), whose one held connection serves every request in order, so
+    /// the reviewed node's add and removal and the review writes run between
+    /// the add (which the review attaches to) and the removal (which leaves
+    /// the item retained).
     #[test]
     #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git); run via cargo test-e2e"]
     fn review_list_marks_orphaned_target_and_closes_by_fqn() {
@@ -2879,24 +2898,71 @@ mod e2e {
         testutil::remove(&repo);
     }
 
-    /// `apg review list` opens the branch database in
-    /// the **read-only** class rather than taking the exclusive read-write class
-    /// a concurrent verdict/writer occupies. The test process holds both classes
-    /// for the whole child run — a read-only reader, and a read-write handle
-    /// that owns `db.lbug`'s exclusive lock (lbug refuses a second read-write
-    /// open with `Could not set lock … Lock is held by PID …`) — and the child
-    /// must still complete: its exit 0 plus the CSV header (printed only after
-    /// its own database open succeeds) is the proof.
+    /// `apg review list` resolves a Feedback row's reviewed target over the
+    /// worktree's **live session** — a read-only `query` request; the command
+    /// opens no database handle of its own. With a Feedback row seeded so the
+    /// list sends its session query: beside a held read-write handle the live
+    /// session cannot start (lbug refuses its read-write open with `Could not
+    /// set lock … Lock is held by PID …`), so the command fails instead of
+    /// opening the database read-only itself; with the writer released the
+    /// session opens read-write beside the held read-only reader and the list
+    /// completes through it.
     #[test]
     #[ignore = "e2e tier: real I/O (transient mirrors/db.lbug/git/process); run via cargo test-e2e"]
     fn review_list_runs_beside_a_held_read_only_database() {
         let (apg_root, repo, wt) = fixture("readonly-concurrent");
 
+        // One Feedback row with a Reviews target, written straight to the
+        // requirements mirror so no session starts here: with no rows the list
+        // sends no session request, so seeding it is what exercises routing.
+        let mirror = apg_root
+            .join(specs::TRANS)
+            .join("requirements")
+            .join("foo.jsonl");
+        std::fs::create_dir_all(mirror.parent().unwrap()).unwrap();
+        specs::write_jsonl(
+            &mirror,
+            &[
+                Record::Feedback {
+                    fqn: "foo/feedback-1".to_string(),
+                    body: "concurrent".to_string(),
+                    status: "open".to_string(),
+                    disposition: String::new(),
+                },
+                Record::Reviews {
+                    from: "foo/feedback-1".to_string(),
+                    to: "requirements.requirement.timer".to_string(),
+                },
+            ],
+        )
+        .unwrap();
+
         // A read-only reader and the exclusive read-write class, both held in
-        // this process for the whole child run. A `review list` that took the
-        // read-write class itself would fail against the held writer's lock.
+        // this process. The seeded Feedback row routes `review list` through
+        // the live session, whose own database handle is read-write, so the
+        // held writer blocks the session start: the list refuses rather than
+        // opening the database read-only itself.
         let reader = artifacts::ArtifactDb::open_read_only(&apg_root).unwrap();
         let writer = artifacts::ArtifactDb::open(&apg_root).unwrap();
+        let listed = spawn_apg(&["review", "list"], &wt);
+        assert!(
+            !listed.status.success(),
+            "review list must route through the live session, which cannot open db.lbug beside the held writer"
+        );
+        let stderr = String::from_utf8_lossy(&listed.stderr);
+        assert!(
+            stderr.contains("Could not set lock on file") || stderr.contains("Lock is held by PID"),
+            "the held writer must block the live session's read-write open: {stderr}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&listed.stdout)
+                .starts_with("f.fqn,f.status,f.disposition,n.fqn"),
+            "the list must not print its CSV header when the session cannot start"
+        );
+        drop(writer);
+
+        // With the writer released the live session opens read-write beside
+        // the held read-only reader, and the list completes through it.
         let listed = spawn_apg(&["review", "list"], &wt);
         assert!(
             listed.status.success(),
@@ -2906,9 +2972,13 @@ mod e2e {
         let out = String::from_utf8(listed.stdout).unwrap();
         assert!(
             out.starts_with("f.fqn,f.status,f.disposition,n.fqn"),
-            "the header is printed only after the concurrent reader's open: {out}"
+            "the header is printed once the session serves the list: {out}"
         );
-        drop(writer);
+        assert!(
+            out.lines()
+                .any(|l| l == "foo/feedback-1,open,,requirements.requirement.timer"),
+            "the seeded feedback must resolve its target through the live session: {out}"
+        );
         drop(reader);
 
         testutil::remove(&repo);
@@ -3303,6 +3373,7 @@ mod e2e {
         // node exercises the generic fallback refusal. Every refusal names the
         // same four review-filable target classes the usage does.
         {
+            let _guard = apg::session::RebuildGuard::acquire(&apg_root).unwrap();
             let db = artifacts::ArtifactDb::open(&apg_root).unwrap();
             let conn = db.conn().unwrap();
             for statement in [

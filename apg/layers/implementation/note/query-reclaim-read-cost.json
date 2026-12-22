@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "query-reclaim-read-cost",
-  "body": "Each direct `apg query` is one read-only per-invocation session that runs its read on the held handle, with no reclaim classification and no extra open; recovering an unclean database belongs to a scan, and a query serves or refuses the last committed state at open.",
+  "body": "`apg query` sends its Cypher through the handle-free `session::request` (no `Session` constructed, no lbug handle in the invocation) and renders the streamed rows through `render_query` from the terminal `ok` response's RETURN-order `columns`. No reclaim classification is involved: recovering an unclean database belongs to a scan, and a query serves the last committed state the session holds.",
   "properties": {},
   "out": [
     {

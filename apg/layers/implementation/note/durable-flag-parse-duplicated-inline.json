@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "durable-flag-parse-duplicated-inline",
+  "body": "The phase-12 `--durable` boolean parse (`p.get(\"durable\")` false for false|0|no, else `p.has(\"durable\")`) is duplicated inline across the plan/stamp/review CLI wrappers (the authoring/verify/render leaves, `review_action`/`review_set`/`review_list`) and the `cmd_plan` task-status leaf rather than shared; upgrade by adding a `ParsedArgs::bool_flag(name)` helper when a third call site needs the same flag parsing.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.ParsedArgs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

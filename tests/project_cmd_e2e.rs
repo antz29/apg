@@ -2512,9 +2512,12 @@ mod e2e {
         let wt = project_start_at(&repo.apg_root(), "foo").unwrap();
         let wt_apg = wt.join(specs::LAYOUT);
 
-        // mutate: author the durable spec in ONE per-invocation write — inside
-        // the blocking worktree lock the invocation writes the node file, makes
-        // exactly one commit and projects into the branch database, then exits
+        // mutate: author the durable spec in ONE per-invocation write — with
+        // `--durable` the invocation returns only after the write's durable
+        // step completes: the live session applies the change to its held
+        // database at once, then writes the node file, makes exactly one
+        // commit and refreshes the Scan row (a bare `apg node add` applies to
+        // the held database and defers node-file serialisation + commit)
         // — and author the transient plan directly (`.trans` never commits).
         // This pins that a completed write leaves the branch settled for a
         // legitimate merge, with no save step and nothing pending behind.
@@ -2530,6 +2533,7 @@ mod e2e {
             "A workitem can be started",
             "--property",
             "id=R1",
+            "--durable",
         ])
         .cwd(&wt)
         .env("HOME", home.to_str().unwrap())
@@ -2539,8 +2543,9 @@ mod e2e {
             "node add: {}",
             String::from_utf8_lossy(&add.stderr)
         );
-        // The write is WHOLE: its node file is on disk and exactly one commit
-        // landed — the invocation itself is the only durability point.
+        // Under --durable the write is WHOLE on return: its node file is on
+        // disk and exactly one commit landed — the durable step completed
+        // before the invocation replied.
         assert!(
             layers::node_file_path(&wt_apg, layers::Layer::Global, "constraint", "timer").exists(),
             "the write invocation must land its node file"
@@ -2658,7 +2663,10 @@ mod e2e {
         // Main rebuild: the main DB has the code (Store + Widget) and the
         // merged spec; the transient plan did not cross the merge.
         let main_apg = repo.apg_root();
-        let db = artifacts::ArtifactDb::open(&main_apg).unwrap();
+        // Read-only: the merge's post-rebuild validation span leaves a live
+        // main session holding main's db.lbug read-write (read-only opens
+        // take no lock).
+        let db = artifacts::ArtifactDb::open_read_only(&main_apg).unwrap();
         assert!(db.has_node("global.constraint.timer"));
         assert!(db.has_node(format!("{MOD_FQN}.Store").as_str()));
         assert!(db.has_node(format!("{MOD_FQN}.Widget").as_str()));
@@ -6206,9 +6214,11 @@ mod e2e {
     ///
     /// The defect path: `project start` seeds the branch DB from main's scan;
     /// the branch then authors a durable requirement + service + `driven-by`
-    /// edge with per-invocation writes — each `apg node`/`apg edge` invocation
-    /// writes its node files, makes exactly one commit and projects into the
-    /// branch DB inside one blocking critical section — a SPEC-ONLY change,
+    /// edge with write-then-durable writes — each `apg node`/`apg edge`
+    /// invocation applies the change to the live session's held DB at once and
+    /// queues its durable step (node files under `apg/layers/**`, one git
+    /// commit, Scan-row refresh); `--durable` makes it return only after that
+    /// step completes — a SPEC-ONLY change,
     /// with NO worktree scan, so the branch DB still matches main's seed
     /// content identity. Merging lands the change-set as exactly one squashed
     /// commit on main (single parent = main's pre-merge tip, tree = the merged
@@ -6235,7 +6245,6 @@ mod e2e {
         // to the spawned binary, so the whole pipeline is genuinely exercised).
         let (base, repo_dir, home) = warm_scratch("spec-only-merge");
         seed_start_item_at(&repo_dir, "spec-only");
-        let repo_apg = repo_dir.join(specs::LAYOUT);
 
         // Main must carry a fresh scan: `project start` seeds the branch DB
         // from it, AND the full scan records the SHARED content-addressed store
@@ -6264,10 +6273,12 @@ mod e2e {
             "start must seed the branch db.lbug"
         );
 
-        // Author the durable authored nodes + edges with per-invocation writes:
-        // each `apg node`/`apg edge` invocation writes its node files, makes
-        // exactly one commit and projects into the branch DB inside one
-        // blocking critical section, then exits — nothing is left pending.
+        // Author the durable authored nodes + edges with write-then-durable
+        // writes: each `apg node`/`apg edge` invocation sends its validated
+        // change to the live session, which applies it to its held DB at once
+        // and queues its durable step (node files, one git commit, Scan-row
+        // refresh); `--durable` makes the invocation return only after that
+        // step completes, so the next write's gate sees the landed node files.
         // SPEC-ONLY: no code edit and NO worktree scan follows, so the branch
         // DB stays at main's seed content identity (the eligibility the pre-fix
         // splice needs).
@@ -6294,6 +6305,7 @@ mod e2e {
                 "A workitem can be started",
                 "--property",
                 "id=R1",
+                "--durable",
             ],
         );
         assert!(
@@ -6306,7 +6318,14 @@ mod e2e {
             &wt,
             &home,
             &[
-                "node", "add", "domain", "service", "tick-svc", "--body", "One tick",
+                "node",
+                "add",
+                "domain",
+                "service",
+                "tick-svc",
+                "--body",
+                "One tick",
+                "--durable",
             ],
         );
         assert!(
@@ -6315,7 +6334,11 @@ mod e2e {
             String::from_utf8_lossy(&add_svc.stderr)
         );
         stamp();
-        let add_edge = warm_run(&wt, &home, &["edge", "add", "driven-by", svc_fqn, req_fqn]);
+        let add_edge = warm_run(
+            &wt,
+            &home,
+            &["edge", "add", "driven-by", svc_fqn, req_fqn, "--durable"],
+        );
         assert!(
             add_edge.status.success(),
             "edge add: {}",
@@ -6332,6 +6355,7 @@ mod e2e {
                 "owner",
                 "--body",
                 "the owner",
+                "--durable",
             ],
             vec![
                 "node",
@@ -6341,6 +6365,7 @@ mod e2e {
                 "billing",
                 "--body",
                 "the billing group",
+                "--durable",
             ],
             vec![
                 "edge",
@@ -6348,8 +6373,16 @@ mod e2e {
                 "requires",
                 "requirements.stakeholder.owner",
                 req_fqn,
+                "--durable",
             ],
-            vec!["edge", "add", "contains", "domain.group.billing", svc_fqn],
+            vec![
+                "edge",
+                "add",
+                "contains",
+                "domain.group.billing",
+                svc_fqn,
+                "--durable",
+            ],
             vec![
                 "node",
                 "add",
@@ -6358,6 +6391,7 @@ mod e2e {
                 "tick-cmp",
                 "--body",
                 "tick component",
+                "--durable",
             ],
             vec![
                 "node",
@@ -6367,6 +6401,7 @@ mod e2e {
                 "tick-role",
                 "--property",
                 "applies-to=component",
+                "--durable",
             ],
             vec![
                 "edge",
@@ -6374,6 +6409,7 @@ mod e2e {
                 "realises",
                 "solution.component.tick-cmp",
                 svc_fqn,
+                "--durable",
             ],
             vec![
                 "edge",
@@ -6381,6 +6417,7 @@ mod e2e {
                 "is-role",
                 "solution.component.tick-cmp",
                 "solution.role.tick-role",
+                "--durable",
             ],
             vec![
                 "edge",
@@ -6388,6 +6425,7 @@ mod e2e {
                 "implemented-by",
                 "solution.component.tick-cmp",
                 "go.scratch/a.A",
+                "--durable",
             ],
         ] {
             stamp();
@@ -6400,9 +6438,9 @@ mod e2e {
             );
         }
 
-        // Every write above committed inside its own invocation; the node files
-        // are on disk and the branch DB projects them, with no session to save
-        // or end.
+        // Every `--durable` write above returned only after its own durable step
+        // completed: the node files are on disk, its single commit landed, and
+        // the branch DB projects them, with no session to save or end.
 
         // A minimal transient plan that passes `apg plan verify` with NO
         // planned node: one phase plus a `modifies` task that touches the
@@ -6447,28 +6485,21 @@ mod e2e {
             "the branch must carry the authored model to merge"
         );
 
-        // Merge from the main checkout with a REAL rebuild: the rebuild seam
-        // spawns the candidate binary's `apg scan .` on main (the binary is
-        // what resolves the staged frontends; the in-process default cannot).
-        // That is the production incremental path whose win-C splice the guard
-        // must refuse.
-        // The trait object requires `'static`, so the closure owns its copy of
-        // the isolated HOME (the test keeps `home` for the later re-scan).
-        let rebuild_home = home.clone();
-        let rebuild = move |dir: &Path| -> anyhow::Result<()> {
-            let out = testutil::ApgCommand::new(&["scan", "."])
-                .cwd(dir)
-                .env("HOME", &rebuild_home.to_string_lossy())
-                .output();
-            if !out.status.success() {
-                anyhow::bail!(
-                    "main rebuild scan failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-            }
-            Ok(())
-        };
-        project_merge_at(&repo_apg, "spec-only", Some(&rebuild)).unwrap();
+        // Merge from the main checkout through the candidate binary's CLI: the
+        // child runs the main rebuild in-process (`real_scan` -> `cmd_scan
+        // --force`), where RebuildGuard::acquire is reentrant for the same
+        // canonical root and the child resolves the staged frontends. That is
+        // the production incremental path whose win-C splice the guard must
+        // refuse. (An in-process `project_merge_at` rebuild seam that spawns a
+        // child `apg scan .` cannot run: the parent holds main's session.lock
+        // and specs.lock across the rebuild closure.)
+        let merge = warm_run(&repo_dir, &home, &["project", "merge", "spec-only"]);
+        assert!(
+            merge.status.success(),
+            "project merge: {}{}",
+            String::from_utf8_lossy(&merge.stdout),
+            String::from_utf8_lossy(&merge.stderr)
+        );
 
         // THE ASSERTION THAT ISOLATES THE DEFECT: main's `db.lbug` ITSELF (the
         // query index the rebuild assembles) must carry every merged authored
@@ -6476,7 +6507,10 @@ mod e2e {
         // renders it from `apg/layers/**`. Pre-fix the splice applied only the
         // code delta and left the database without them.
         let main_apg = repo_dir.join(specs::LAYOUT);
-        let db = artifacts::ArtifactDb::open(&main_apg).unwrap();
+        // Read-only: the merge's post-rebuild validation span leaves a live
+        // main session holding main's db.lbug read-write (read-only opens take
+        // no lock).
+        let db = artifacts::ArtifactDb::open_read_only(&main_apg).unwrap();
         assert!(
             db.has_node(req_fqn),
             "main's db.lbug must carry the merged authored requirement (the splice dropped it)"
@@ -6562,7 +6596,7 @@ mod e2e {
             "post-merge re-scan: {}",
             String::from_utf8_lossy(&rescan.stderr)
         );
-        let db = artifacts::ArtifactDb::open(&main_apg).unwrap();
+        let db = artifacts::ArtifactDb::open_read_only(&main_apg).unwrap();
         assert!(
             db.has_node(req_fqn),
             "a subsequent scan must not mask the authored-row loss"
@@ -7284,7 +7318,10 @@ mod e2e {
     /// tree includes both the branch's file (rebased in) and main's new commit's
     /// file. The recording seam pins the sync's branch re-scan ahead of the
     /// post-merge main rebuild, and that the pre-landing verify read a graph
-    /// fresh for the rebased head.
+    /// fresh for the rebased head: freshness is measured when the seam runs for
+    /// the post-merge main rebuild, once the sync's verify span has lazily
+    /// started a fresh branch session (attaching to that live branch session for
+    /// the probes, even while the main rebuild span holds main's guard).
     #[test]
     #[ignore = "e2e tier: real I/O (scratch repo/worktree/rebase/scan/merge); run via cargo test-e2e"]
     fn merge_syncs_a_behind_branch_then_squashes() {
@@ -7337,18 +7374,26 @@ mod e2e {
         let main_repo = git2::Repository::open(&repo.root).unwrap();
         let pre_merge = main_repo.head().unwrap().peel_to_commit().unwrap().id();
 
-        // The merge seam records each scanned directory and, on the branch
-        // re-scan, the exact worktree state the pre-landing verify will read:
-        // the rebased head, its single parent, its tree, and the graph's
-        // freshness right after the scan.
+        // The merge seam records each scanned directory, and on the branch
+        // re-scan the exact worktree state the pre-landing verify will read:
+        // the rebased head, its single parent and its tree. The graph's
+        // freshness is measured separately, when the seam runs for the
+        // post-merge main rebuild: the branch scan happens inside the sync's
+        // branch rebuild span, where the branch session is drained/closed and
+        // its RebuildGuard holds session.lock, whereas by the main rebuild the
+        // sync's verify span has lazily started a fresh branch session, so the
+        // freshness probes attach to that live branch session.
         let scans = std::rc::Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
         let branch_seen = std::rc::Rc::new(std::cell::RefCell::new(
-            None::<(git2::Oid, git2::Oid, bool, bool, bool)>,
+            None::<(git2::Oid, git2::Oid, bool, bool)>,
         ));
+        let branch_fresh = std::rc::Rc::new(std::cell::RefCell::new(None::<bool>));
         let seam_wt = wt.clone();
         let seam_wt_apg = wt_apg.clone();
+        let seam_main_root = repo.root.canonicalize().unwrap();
         let seam_scans = std::rc::Rc::clone(&scans);
         let seam_seen = std::rc::Rc::clone(&branch_seen);
+        let seam_fresh = std::rc::Rc::clone(&branch_fresh);
         let seam = move |dir: &Path| -> anyhow::Result<()> {
             seam_scans.borrow_mut().push(dir.to_path_buf());
             testutil::scan_checkout_locked(dir)?;
@@ -7366,8 +7411,9 @@ mod e2e {
                     parent,
                     tree.get_path(Path::new("branch-only.txt")).is_ok(),
                     tree.get_path(Path::new("main-only.txt")).is_ok(),
-                    git::is_fresh(&seam_wt_apg),
                 ));
+            } else if dir == seam_main_root {
+                *seam_fresh.borrow_mut() = Some(git::is_fresh(&seam_wt_apg));
             }
             Ok(())
         };
@@ -7427,9 +7473,11 @@ mod e2e {
 
         // The branch the pre-landing verify read was the REBASED branch: a
         // single-parent commit on main's pre-merge tip carrying both sides'
-        // files, with a graph fresh for that head — so the verify that follows
-        // the scan in the sync ran on the rebased branch graph.
-        let (head, parent, has_branch, has_main, fresh) =
+        // files, with a graph fresh for that head — measured during the
+        // post-merge main rebuild against the live branch session, so the
+        // verify that follows the scan in the sync ran on the rebased branch
+        // graph.
+        let (head, parent, has_branch, has_main) =
             (*branch_seen.borrow()).expect("the sync must re-scan the project worktree");
         assert_ne!(
             head, pre_merge,
@@ -7443,6 +7491,8 @@ mod e2e {
             has_branch && has_main,
             "the rebased branch tree must carry both sides' files"
         );
+        let fresh = (*branch_fresh.borrow())
+            .expect("the post-merge main rebuild must measure the branch graph's freshness");
         assert!(
             fresh,
             "the branch graph must be fresh for the rebased head the pre-landing verify reads"

@@ -1,0 +1,15 @@
+{
+  "layer": "domain",
+  "type": "value",
+  "name": "session-lifecycle-state",
+  "body": "The state of a worktree's live session: `active`, `closing`, `closed` and `starting`, where a new caller never attaches to a closing session and a new start waits for the prior session to reach closed.",
+  "properties": {},
+  "out": [],
+  "in": [
+    {
+      "kind": "contains",
+      "source": "domain.entity.cli-session-coordinator",
+      "properties": {}
+    }
+  ]
+}

@@ -13,15 +13,22 @@ use super::envelope::{load_plan, project_apg_root, require_apg_root};
 use super::status::{phase_completion, plan_blocking_feedback};
 use super::store::task_status_or_planned;
 
-/// `apg plan render <project> [--out <path>|-]` — PLAN.md-style markdown with
-/// the phase table and each phase's tasks as a checkable list. The named
-/// project's worktree root is resolved through [`project_apg_root`], so the
-/// read renders that project's plan store from any checkout and the default
-/// `--out` path follows the resolved root.
+/// `apg plan render <project> [--out <path>|-] [--durable]` — PLAN.md-style
+/// markdown with the phase table and each phase's tasks as a checkable list.
+/// The named project's worktree root is resolved through [`project_apg_root`],
+/// so the read renders that project's plan store from any checkout and the
+/// default `--out` path follows the resolved root. `--durable` (boolean,
+/// default false; `--durable=false` opts out) is accepted for CLI uniformity:
+/// render reads only the plan store's JSONL files and the stamp log, so there
+/// is no durable request to thread.
 pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
+    let _durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let Some(project) = p.positional.first() else {
-        anyhow::bail!("usage: apg plan render <project> [--out <path>|-]");
+        anyhow::bail!("usage: apg plan render <project> [--out <path>|-] [--durable]");
     };
     let apg_root = project_apg_root(&require_apg_root()?, project)?;
     let records = load_plan(&apg_root, project)?;
@@ -134,7 +141,40 @@ pub(crate) fn plan_render(args: &[String]) -> anyhow::Result<()> {
 /// Impure: resolves the project registry, opens the stamp log and the plan
 /// store, and reads the repository.
 pub fn project_data(apg_root: &Path, project: &str) -> anyhow::Result<String> {
+    project_data_with_durable(apg_root, project, false)
+}
+
+/// [`project_data`] with an explicit `durable` session barrier.
+///
+/// When `durable` is true, a read-only `query` request carrying `durable: true`
+/// is sent to the named worktree's live session before the review-stamp read:
+/// the session waits behind every earlier pending write's durable step before
+/// replying, so the reads see the durable state; the barrier performs no write
+/// step of its own. When `durable` is false, no barrier request is sent.
+pub fn project_data_with_durable(
+    apg_root: &Path,
+    project: &str,
+    durable: bool,
+) -> anyhow::Result<String> {
     let worktree_root = project_apg_root(apg_root, project)?;
+    if durable {
+        let barrier = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+            caller: serde_json::Value::Null,
+            durable: true,
+        };
+        for response in crate::session::request(&worktree_root, &barrier)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response
+                        .error
+                        .unwrap_or_else(|| "durable session barrier query failed".to_string())
+                );
+            }
+        }
+    }
     let review_stamps =
         crate::artifacts::stamp::gate::current_review_stamps(&worktree_root, project)?;
     let records = super::store::load_store(&worktree_root, project)?;

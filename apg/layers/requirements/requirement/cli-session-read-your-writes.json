@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cli-session-read-your-writes",
-  "body": "A read observes the committed database, taking the lock as needed, so a read after a write returns sees that write and a read during a write observes a complete committed state.",
+  "body": "A read through the session sees every write the session has applied before the read, so a read after a write call returns observes that write.",
   "properties": {
     "feature": "cli-session-substrate"
   },
@@ -16,6 +16,11 @@
     {
       "kind": "driven-by",
       "source": "domain.service.cli-session-routing",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
       "properties": {}
     }
   ]

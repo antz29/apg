@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "closing-drain-e2e-split-channel-observation",
+  "body": "The e2e test `rust.main_e2e.e2e.closing_drain_drops_a_contended_spec_lock_request` observes the serve_stream → incoming queue hand-off by constructing `SessionServer` with its `requests` sender and `incoming` receiver on separate channels and a bridge thread forwarding each item into `incoming` (std mpsc has no non-consuming peek), whereas production wires `requests` and `incoming` as one channel in `serve_worktree`. Upgrade by adding a direct queue-observation seam on the server if a future change makes the split-channel construction diverge from the production wiring or a reviewer requires the exact single-channel path.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.main_e2e.e2e.closing_drain_drops_a_contended_spec_lock_request",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

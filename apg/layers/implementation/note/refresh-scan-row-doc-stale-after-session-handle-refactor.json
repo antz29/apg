@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "refresh-scan-row-doc-stale-after-session-handle-refactor",
+  "body": "`rust.apg.artifacts.db.ArtifactDb.refresh_scan_row`'s doc comment (src/artifacts/db.rs ~659-665) still describes a durable commit as re-anchoring through `git::reanchor_scan_meta` (which opens the database directly), which is stale after the session-handle refactor: the write-then-durable durable step refreshes the Scan row on the held handle via `session::durable::commit_pending`. Update the doc when an artifacts/db.rs task is available.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.artifacts.db.ArtifactDb.refresh_scan_row",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

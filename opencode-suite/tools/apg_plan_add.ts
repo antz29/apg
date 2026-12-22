@@ -66,6 +66,7 @@ type ApgPlanAddInput = {
   name?: string
   parent?: string
   force?: boolean
+  durable?: boolean
 }
 
 export default Plugin.define({
@@ -76,7 +77,7 @@ export default Plugin.define({
         name: "apg_plan_add",
         options: { codemode: false },
         description:
-          "Plan mutations (`apg plan <group> <action> <project> …`) — the strict add/update/rm surface (no implicit upsert) over the project worktree's implicit plan: one plan per branch, born with the worktree and dying with it, so `add`, `update` and `rm` take a sub-entity `kind` and no plan record can be created, retitled or removed. `action` defaults to \"add\". Sub-entities via `kind`: `phase` (number), `task` (phaseNumber + taskNumber), `planned` (fqn). `add` authors a new entity (refuses an existing one); `update` edits in place and is edge-preserving (a phase update keeps its tasks, a task update keeps status + Reviews — a planned node has no update, so remove and re-declare it) — `update phase` also sets/replaces the phase's Gates set via prereq; `rm` deletes (refuses while dependents exist unless `force`). Phase: deliverable, prereq (phase numbers). Task: assignedTo (exactly one Agent FQN `agent.<file-stem>` for the assigned-to edge; it must be in the branch graph's Agent roster), implements (exactly one Component FQN from the solution layer for the implements edge — required on add, and an empty or cleared value is refused on update), and operations — the per-kind operation edges, each `{kind, verb, target}` adding one `{kind}_{create|modify|delete|move|rename}` edge: `creates` targets a planned or still-absent FQN, `modifies` targets live scanned code or a planned node licensed by an earlier-phase `creates` of the same FQN, `deletes` targets live scanned code only, and `renames`/`moves` name the live source FQN here with the destination in `target`. A task carries at most one edge per kind and verb; an empty operations array is a target-less activity, and `target` is only valid beside a renames/moves edge. On a task update, omitting assignedTo, implements or operations leaves that edge set untouched while a supplied one replaces it (an empty operations array clears the set, while implements is exactly one Component and can never be cleared). Planned node: plannedKind (module/file/struct/function), fqn (the real code FQN where the code will land), optional name + parent. Mutations run guarded inside a project worktree on the project branch.",
+          "Plan mutations (`apg plan <group> <action> <project> …`) — the strict add/update/rm surface (no implicit upsert) over the project worktree's implicit plan: one plan per branch, born with the worktree and dying with it, so `add`, `update` and `rm` take a sub-entity `kind` and no plan record can be created, retitled or removed. `action` defaults to \"add\". Sub-entities via `kind`: `phase` (number), `task` (phaseNumber + taskNumber), `planned` (fqn). `add` authors a new entity (refuses an existing one); `update` edits in place and is edge-preserving (a phase update keeps its tasks, a task update keeps status + Reviews — a planned node has no update, so remove and re-declare it) — `update phase` also sets/replaces the phase's Gates set via prereq; `rm` deletes (refuses while dependents exist unless `force`). Phase: deliverable, prereq (phase numbers). Task: assignedTo (exactly one Agent FQN `agent.<file-stem>` for the assigned-to edge; it must be in the branch graph's Agent roster), implements (exactly one Component FQN from the solution layer for the implements edge — required on add, and an empty or cleared value is refused on update), and operations — the per-kind operation edges, each `{kind, verb, target}` adding one `{kind}_{create|modify|delete|move|rename}` edge: `creates` targets a planned or still-absent FQN, `modifies` targets live scanned code or a planned node licensed by an earlier-phase `creates` of the same FQN, `deletes` targets live scanned code only, and `renames`/`moves` name the live source FQN here with the destination in `target`. A task carries at most one edge per kind and verb; an empty operations array is a target-less activity, and `target` is only valid beside a renames/moves edge. On a task update, omitting assignedTo, implements or operations leaves that edge set untouched while a supplied one replaces it (an empty operations array clears the set, while implements is exactly one Component and can never be cleared). Planned node: plannedKind (module/file/struct/function), fqn (the real code FQN where the code will land), optional name + parent. Mutations run guarded inside a project worktree on the project branch. With `durable: true` it forwards `--durable` and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -153,6 +154,11 @@ export default Plugin.define({
               description:
                 "For rm: cascade removal of the entity and its dependents (phase-with-tasks, done/feedback task, creates-targeted planned).",
             },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg plan`: the mutation waits behind every earlier pending write's durable step before replying (a durable session barrier). Default false.",
+            },
           },
           required: ["project"],
           additionalProperties: false,
@@ -212,6 +218,7 @@ export default Plugin.define({
               cli.push(input.fqn)
             }
             if (input.force) cli.push("--force")
+            if (input.durable) cli.push("--durable")
             return { content: await runInProject(merged, cli) }
           }
 
@@ -239,6 +246,7 @@ export default Plugin.define({
               const operationError = appendOperations(cli, input, true)
               if (operationError) return { content: operationError }
             }
+            if (input.durable) cli.push("--durable")
             return { content: await runInProject(merged, cli) }
           }
 
@@ -271,6 +279,7 @@ export default Plugin.define({
             if (input.name) cli.push("--name", input.name)
             if (input.parent) cli.push("--parent", input.parent)
           }
+          if (input.durable) cli.push("--durable")
           return { content: await runInProject(merged, cli) }
         },
       })

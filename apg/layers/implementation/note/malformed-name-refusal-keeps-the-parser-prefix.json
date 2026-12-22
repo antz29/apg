@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "malformed-name-refusal-keeps-the-parser-prefix",
-  "body": "The malformed-name refusal is `parse_name`'s own `stamp: …` message kept verbatim, not the `refused: … Fix: …` house wrapper the other refusals use, because the parser owns the diagnostic. Upgrade to one uniform prefix only if a review asks for it.",
+  "body": "The malformed-name refusal is `parse_name`'s own `stamp: …` message kept verbatim, not the `refused: … Fix: …` house wrapper the other refusals use, because the parser owns the diagnostic. Upgrade to one uniform prefix only if a review asks for it. cmd_stamp keeps the non-durable `reproject_plan_completion` wrapper alive via a durable=false branch because src/artifacts/db.rs is outside its edit surface and cmd_stamp is the wrapper's only caller (clippy dead-code under -D warnings); collapse to the single `reproject_plan_completion_with_durable(..., durable)` call when a task deletes the unused wrapper in db.rs.",
   "properties": {},
   "out": [
     {

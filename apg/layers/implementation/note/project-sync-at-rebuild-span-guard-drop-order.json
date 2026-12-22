@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "project-sync-at-rebuild-span-guard-drop-order",
+  "body": "`project_sync_at_durable`'s rebuild span drops the `RebuildGuard` explicitly before propagating the rescan error so `session.lock` is released before the caller sees the error (`project_sync_at` is the `durable = false` delegate); if a future refactor introduces an early `?` on a guard-held call, keep the guard declared after any `specs.lock` guard it must outlive; upgrade only if the fence API stops guaranteeing `specs.lock` drop on return.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.sync.project_sync_at",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

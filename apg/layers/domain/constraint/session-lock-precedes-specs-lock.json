@@ -1,0 +1,9 @@
+{
+  "layer": "domain",
+  "type": "constraint",
+  "name": "session-lock-precedes-specs-lock",
+  "body": "The session lock is acquired before the spec lock: a rebuild holds `session.lock` across the session's drain and the out-of-process rebuild, and a session write holds `specs.lock` alone for its critical section.",
+  "properties": {},
+  "out": [],
+  "in": []
+}

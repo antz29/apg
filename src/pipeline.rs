@@ -1,5 +1,12 @@
 //! The ingest → cleanup → DB-build pipeline: `run_pipeline` (assembly, fact
-//! recording, and the full-load reference) plus the splice dispatch.
+//! recording, and the DB-build dispatch) plus the splice dispatch.
+//!
+//! A rebuilding scan's database work (the splice seed/apply/publish or the full
+//! load) runs on the worktree's live session's single connection
+//! (`rebuild-scan`); the client assembles the graph, writes the parquet files
+//! and computes the delta, and opens no lbug handle. A first scan, a
+//! close-and-rebuild (a held `RebuildGuard`) and the hermetic fixture entry run
+//! the in-process full-load/splice reference instead.
 //!
 //! A cohesive single-responsibility module: the ingested graph, the recorded
 //! facts, and the derived `db.lbug` database.
@@ -18,8 +25,10 @@ use crate::progress::Progress;
 use crate::scan::temp_dir;
 use crate::{cache, classify, graph, incremental, ingest, load, schema, session, splice, timing};
 
-/// Consumes the merged scanner JSONL stream, ingests it, and loads the derived
-/// `db.lbug` database (SPEC §6).
+/// Consumes the merged scanner JSONL stream, ingests it, and builds the derived
+/// `db.lbug` database (SPEC §6) — a rebuilding scan's splice or full load runs
+/// on the worktree's live session's single connection, the in-process reference
+/// serving a first scan, a close-and-rebuild and the hermetic fixture entry.
 ///
 /// `input` carries the incremental state when the scan is incremental: the
 /// cached fact units to splice into the assembly and the store to record the
@@ -380,15 +389,13 @@ pub(crate) fn run_pipeline_impl(
         .ok()
         .and_then(|cwd| cwd.parent().map(Path::to_path_buf));
 
-    // A scan REPLACES `db.lbug`, so under the per-invocation session model it
-    // is a write: it takes the blocking worktree lock for its previous-database
-    // read and the whole rebuild, so a concurrent durable write runs whole
-    // before the replacement starts (the acquire waits, never `EAGAIN`) and a
-    // later reader, write, scan or merge waits for the rebuild. `cmd_scan`
-    // already holds this lock across the scan and the acquire is reentrant
-    // within the process; the hermetic harness, which calls the pipeline
-    // directly, takes it here. The previous-database facts themselves are read
-    // read-only.
+    // A scan REPLACES `db.lbug`: the blocking worktree lock is taken for its
+    // previous-database read and the whole rebuild, so an in-flight durable
+    // write closes first and a later reader, write, scan or merge waits for the
+    // rebuild (the acquire waits, never `EAGAIN`). `cmd_scan` already holds this
+    // lock across the scan and the acquire is reentrant within the process; the
+    // hermetic harness, which calls the pipeline directly, takes it here. The
+    // previous-database facts themselves are read read-only.
     let _lock = apg_root
         .as_deref()
         .map(crate::artifacts::acquire_spec_lock)
@@ -399,10 +406,11 @@ pub(crate) fn run_pipeline_impl(
     // `artifacts::db::db_has_pending_state` answers from a fail-closed read-only
     // open — is ahead of the last durable state and must never seed the
     // `db.lbug`-reuse (splice-seed) fast path. The derived index — `db.lbug`
-    // with its `.wal`/`.shm` sidecars, the one artifact — is discarded through
-    // the ONE shared `discard_derived_index(".")` below and the full load
-    // rebuilds it from the assembled graph (`apg/layers/**` + the scanned code)
-    // rather than seeding the splice from a database ahead of the durable state.
+    // with its `.wal`/`.shm` sidecars, the one artifact — is discarded inside
+    // the full load (by the session's `rebuild-scan` `full`, or by the in-process
+    // `discard_derived_index(".")` below) and the full load rebuilds it from the
+    // assembled graph (`apg/layers/**` + the scanned code) rather than seeding
+    // the splice from a database ahead of the durable state.
     //
     // Equivalently, this verdict IS the `db.lbug`-reuse (splice-seed) fast path
     // being disabled: `force_full_load` short-circuits the `try_splice_build`
@@ -415,15 +423,38 @@ pub(crate) fn run_pipeline_impl(
         .is_some_and(crate::artifacts::db::db_has_pending_state);
     let force_full_load = pending_state;
     if pending_state {
+        // The derived index is discarded inside the full load itself — on the
+        // session (`rebuild-scan` `full`, with the old handle dropped) or by
+        // the in-process `discard_derived_index(".")` below.
         log.ln(
             "[load] database carries pending state (a database left pending by the retired save model) — discarding it and rebuilding db.lbug from apg/layers/**",
         );
-        // cwd is `.trans`, so the derived index lives at ".".
-        session::discard_derived_index(Path::new("."));
     }
 
     // ---- DB build dispatch --------------------------------------------------
     //
+    // The session's held single connection performs a rebuilding scan's database
+    // work (`rebuild-scan`): the splice gates the seed, clones and applies the
+    // delta and publishes the copy, while the full load discards the derived
+    // index and rebuilds from the client-written parquet `load_dir` — and the
+    // session swaps its own handle at publish. The client assembles the graph,
+    // writes the parquet files and computes the delta, and opens no lbug handle.
+    //
+    // A hermetic fixture entry (its own in-process engine config `db_config`), a
+    // first scan (no database for a session to serve yet), and a close-and-
+    // rebuild (a held `RebuildGuard` whose session is drained and closed —
+    // `--force`, merge, sync) run the in-process reference instead.
+    let session_client = match apg_root.as_deref() {
+        Some(root)
+            if db_config.is_none()
+                && !session::rebuild_guard_held(root)
+                && root.join(crate::specs::TRANS).join("db.lbug").exists() =>
+        {
+            Some(session::Session::open(root)?)
+        }
+        _ => None,
+    };
+
     // On the incremental path the previous `db.lbug` already holds every
     // unaffected row, so seed a copy of it, apply the delta as DML
     // (`splice`), and publish the database atomically instead of rebuilding
@@ -433,31 +464,67 @@ pub(crate) fn run_pipeline_impl(
     // exactly on the incremental path (it is `None` on every correctness
     // full-scan fallback), and the effective target scope / `removed_fqns` are
     // the SAME sets that drive the fact record.
-    let splice_report = match (input, apg_root.as_deref()) {
-        (Some(input), Some(apg_root)) if !force_full_load => try_splice_build(
-            &graph,
-            input,
-            effective_targets.as_ref().unwrap_or(&input.targets_rel),
-            apg_root,
-            log,
-        ),
-        _ => None,
-    };
+    let mut splice_report: Option<splice::SpliceReport> = None;
+    let mut spliced = false;
+    if let (Some(input), Some(apg_root)) = (input, apg_root.as_deref())
+        && !force_full_load
+    {
+        let targets = effective_targets.as_ref().unwrap_or(&input.targets_rel);
+        if let Some(client) = session_client.as_ref() {
+            if let Some(delta) = splice_delta_wire(&graph, input, targets, apg_root, log) {
+                let request = rebuild_scan_request(serde_json::json!({
+                    "mode": "splice",
+                    "delta": delta,
+                }));
+                match client.request(&request) {
+                    Ok(responses) => {
+                        spliced = true;
+                        splice_report = responses
+                            .into_iter()
+                            .next()
+                            .and_then(|response| response.result)
+                            .and_then(|value| serde_json::from_value(value).ok());
+                        if splice_report.is_none() {
+                            // An already-running older session answers the bare
+                            // pre-report `ok` shape; log the bare splice line.
+                            log.ln(
+                                "[load] splice: delta upserted on the session's held connection; full load skipped",
+                            );
+                        }
+                    }
+                    Err(err) if is_lock_order_refusal(&err) => return Err(err),
+                    Err(err) => {
+                        // A splice the session refused or failed is the
+                        // fallback signal: re-assemble the full graph and send
+                        // the `full` request.
+                        log.ln(&format!(
+                            "[load] splice: {err} — falling back to the full load"
+                        ));
+                    }
+                }
+            }
+        } else {
+            splice_report = try_splice_build(&graph, input, targets, apg_root, log)?;
+            spliced = splice_report.is_some();
+        }
+    }
     // The graph this run actually loads: the splice branch publishes the seeded
     // copy; a full-load branch loads the assembled `graph`, or — on a delta
     // scan whose splice was declined or failed — the full graph re-assembled
     // from the buffered spool and unchanged-file reuse.
     let mut full_graph: Option<graph::Graph> = None;
-    if let Some(report) = &splice_report {
-        log.ln(&format!(
-            "[load] splice: {} node(s) upserted, {} deleted, {} rel(s) re-inserted, {} unresolved GC'd, scan row refreshed: {}; database total: {} node(s); full load skipped",
-            report.nodes_upserted,
-            report.nodes_deleted,
-            report.edges_merged,
-            report.unresolved_gc,
-            report.scan_refreshed,
-            report.database_total,
-        ));
+    if spliced {
+        if let Some(report) = &splice_report {
+            log.ln(&format!(
+                "[load] splice: {} node(s) upserted, {} deleted, {} rel(s) re-inserted, {} unresolved GC'd, scan row refreshed: {}; database total: {} node(s); full load skipped",
+                report.nodes_upserted,
+                report.nodes_deleted,
+                report.edges_merged,
+                report.unresolved_gc,
+                report.scan_refreshed,
+                report.database_total,
+            ));
+        }
         // Publish (the publish narrows it to one artifact):
         // the target state flips ONE artifact — the database — atomically, so
         // the assembled full in-memory graph lands as `db.lbug` alone, with
@@ -466,9 +533,9 @@ pub(crate) fn run_pipeline_impl(
         // EVERY full-load branch of the incremental path must
         // load the FULL graph. `graph` is the target-only delta graph above, so
         // re-assemble the full graph from the buffered spool plus the
-        // unchanged-file reuse plan — covering both causes: `try_splice_build`
-        // declining (a guard refusal or a mid-sequence DML failure) and
-        // `force_full_load` short-circuiting the splice entirely.
+        // unchanged-file reuse plan — covering both causes: the splice refused
+        // or failing (the session's `error` reply, or `try_splice_build`
+        // declining) and `force_full_load` short-circuiting the splice entirely.
         log.ln(
             "[load] full-load fallback: re-assembling the full graph (buffered spool + unchanged-file reuse) — the delta graph is never loaded",
         );
@@ -516,7 +583,7 @@ pub(crate) fn run_pipeline_impl(
     // prints beside its splice counts above. A full-load fallback reports the
     // re-assembled full graph it actually loads, never the delta graph.
     let loaded = full_graph.as_ref().unwrap_or(&graph);
-    let load_path = if splice_report.is_some() {
+    let load_path = if spliced {
         "delta"
     } else if full_graph.is_some() {
         "full-load fallback"
@@ -535,39 +602,61 @@ pub(crate) fn run_pipeline_impl(
         loaded.unresolved_uses.len(),
     ));
 
-    if splice_report.is_none() {
+    if !spliced {
         let dir = temp_dir();
         std::fs::create_dir_all(&dir).unwrap();
         log.ln("[load] writing parquet load files...");
         load::build_load_files(loaded, &dir).unwrap();
         log.ln("[load] parquet files written");
 
-        // cwd is `.trans`, so the derived index lives at "."; discard the index
-        // and its sidecars (a leftover `db.lbug.wal` makes `Database::new`
-        // panic) before rebuilding.
-        session::discard_derived_index(Path::new("."));
-        if std::path::Path::new("db.lbug").exists() {
-            panic!(
-                "db.lbug still exists (a previous run is still holding it?) — kill any stray apg/java processes and retry"
-            );
-        }
-        log.ln("[load] Database::new...");
-        let db = Database::new("db.lbug", db_config.unwrap_or_default()).unwrap();
-        log.ln("[load] Database::new done");
-        let conn = Connection::new(&db).unwrap();
-        log.ln("[load] create_schema...");
-        load::create_schema(&conn).unwrap();
-        log.ln("[load] schema created");
-        log.ln("[load] copy_from...");
-        load::copy_from(&conn, &dir).unwrap();
-        log.ln("[load] copy_from done");
+        if let Some(client) = session_client.as_ref() {
+            // The session's `copy_from` resolves the load directory against the
+            // session process's cwd, so the client sends the absolute path.
+            let load_dir = match std::fs::canonicalize(&dir) {
+                Ok(path) => path,
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(err.into());
+                }
+            };
+            let request = rebuild_scan_request(serde_json::json!({
+                "mode": "full",
+                "load_dir": load_dir.to_string_lossy(),
+            }));
+            let result = client.request(&request);
+            let _ = std::fs::remove_dir_all(&dir);
+            // A failed full load fails the scan with the session's message
+            // (including a direct lock-order refusal the caller's fence retries).
+            result?;
+            log.ln("[load] db.lbug rebuilt on the session's held connection");
+        } else {
+            // cwd is `.trans`, so the derived index lives at "."; discard the
+            // index and its sidecars (a leftover `db.lbug.wal` makes
+            // `Database::new` panic) before rebuilding.
+            session::discard_derived_index(Path::new("."));
+            if std::path::Path::new("db.lbug").exists() {
+                panic!(
+                    "db.lbug still exists (a previous run is still holding it?) — kill any stray apg/java processes and retry"
+                );
+            }
+            log.ln("[load] Database::new...");
+            let db = Database::new("db.lbug", db_config.unwrap_or_default()).unwrap();
+            log.ln("[load] Database::new done");
+            let conn = Connection::new(&db).unwrap();
+            log.ln("[load] create_schema...");
+            load::create_schema(&conn).unwrap();
+            log.ln("[load] schema created");
+            log.ln("[load] copy_from...");
+            load::copy_from(&conn, &dir).unwrap();
+            log.ln("[load] copy_from done");
 
-        log.ln("[load] dropping db...");
-        drop(conn);
-        drop(db);
-        log.ln("[load] db dropped");
-        let _ = std::fs::remove_dir_all(&dir);
-        log.ln("[load] temp dir removed");
+            log.ln("[load] dropping db...");
+            drop(conn);
+            drop(db);
+            log.ln("[load] db dropped");
+            let _ = std::fs::remove_dir_all(&dir);
+            log.ln("[load] temp dir removed");
+        }
     }
     Ok(timing::PipelineTimings {
         ingest_assembly,
@@ -579,10 +668,13 @@ pub(crate) fn run_pipeline_impl(
 /// `db.lbug` from the previous scan and apply the delta as DML, then
 /// publish `db.lbug` atomically (`splice::publish`).
 ///
-/// Returns the splice report on success; `None` on any ineligibility or
+/// Returns the splice report on success; `Ok(None)` on any ineligibility or
 /// mid-sequence failure, in which case the caller runs the existing full load
 /// (the correctness reference) and the previous `db.lbug` is left in place.
-/// This function never panics: a failure is a logged fallback.
+/// A seed fallback carrying a [`crate::session::LockOrderRefusal`] propagates
+/// as `Err` with the direct refusal (no outer context) so the caller's fence
+/// can release `specs.lock`, re-ensure the session and retry. This function
+/// never panics: a failure is a logged fallback.
 ///
 /// `graph` is the **target-only delta graph** (`ingest::ingest_delta`): the
 /// re-emitted target files' units, the ingested `scan_meta`/authored/transient
@@ -604,15 +696,17 @@ pub fn try_splice_build(
     targets_rel: &BTreeSet<String>,
     apg_root: &Path,
     log: &mut Log,
-) -> Option<splice::SpliceReport> {
+) -> anyhow::Result<Option<splice::SpliceReport>> {
     // Eligibility: the incremental path (a delta/manifest exists)
     // with a previous DB to seed from. A full-scan fallback must never splice —
     // it has no target/removed set and its graph is the full universe.
-    input.reuse.as_ref()?;
+    if input.reuse.is_none() {
+        return Ok(None);
+    }
     let db = splice::db_path(apg_root);
     if !db.exists() {
         log.ln("[load] splice: no previous db.lbug to seed from — full load");
-        return None;
+        return Ok(None);
     }
     // The seed is a WHOLE-FILE copy, so a previous DB that was not
     // checkpointed/closed cleanly (a leftover WAL/SHM sidecar) could lose its
@@ -624,14 +718,14 @@ pub fn try_splice_build(
             log.ln(&format!(
                 "[load] splice: previous db.lbug has a {suffix} sidecar (not cleanly closed) — full load"
             ));
-            return None;
+            return Ok(None);
         }
     }
     // The delta refreshes the single Scan row; without the ingested scan_meta
     // there is nothing to write, so fall back rather than publish a bogus head.
     let Some(scan) = scan_row_from_graph(graph) else {
         log.ln("[load] splice: delta graph carries no Scan row — full load");
-        return None;
+        return Ok(None);
     };
     // The delete scope is the effective re-emission set the caller threaded in:
     // the prepared targets (changed ∪ cascade ∪ removed) UNION every file the
@@ -659,9 +753,12 @@ pub fn try_splice_build(
         &assembled_authored,
     ) {
         splice::SeedDecision::Seed(seeded) => seeded,
+        splice::SeedDecision::FullLoad(splice::SeedFallback::LockOrder(refusal)) => {
+            return Err(anyhow::Error::new(refusal.clone()));
+        }
         splice::SeedDecision::FullLoad(reason) => {
             log.ln(&format!("[load] splice: {} — full load", reason.describe()));
-            return None;
+            return Ok(None);
         }
     };
 
@@ -698,7 +795,7 @@ pub fn try_splice_build(
                 "[load] splice: delta application failed ({e:#}) — discarding seed, full load"
             ));
             let _ = seeded.discard();
-            return None;
+            return Ok(None);
         }
     };
     if let Err(e) = seeded
@@ -709,18 +806,18 @@ pub fn try_splice_build(
             "[load] splice: unresolved re-resolution failed ({e:#}) — discarding seed, full load"
         ));
         let _ = seeded.discard();
-        return None;
+        return Ok(None);
     }
 
     match splice::publish(seeded) {
-        Ok(()) => Some(report),
+        Ok(()) => Ok(Some(report)),
         Err(e) => {
             // A reported `publish` failure leaves the single published database
             // at its previous bytes, with no second target to roll back.
             log.ln(&format!(
                 "[load] splice: publish failed ({e:#}) — falling back to the full load"
             ));
-            None
+            Ok(None)
         }
     }
 }
@@ -736,4 +833,110 @@ pub(crate) fn scan_row_from_graph(graph: &graph::Graph) -> Option<splice::ScanRo
         content_key: node.content_key.clone(),
         scanned_at: node.scanned_at.clone().unwrap_or_default(),
     })
+}
+
+/// Builds the client-side `rebuild-scan` wire delta from the same values the
+/// in-process [`try_splice_build`] computes, or `None` when the splice is
+/// ineligible (no reuse plan, no previous database, no `Scan` row in the delta
+/// graph, or a node the wire cannot encode). The session gates the seed itself
+/// (`recorded_scan`, `schema_compatible`, `authored_digest`) over its held
+/// handle; no `.wal`/`.shm` sidecar stat happens here because the live session
+/// handle keeps the sidecars beside `db.lbug`, and `swap_handle` checkpoints
+/// and closes it before the seed clone.
+fn splice_delta_wire(
+    graph: &graph::Graph,
+    input: &incremental::PipelineInput,
+    targets_rel: &BTreeSet<String>,
+    apg_root: &Path,
+    log: &mut Log,
+) -> Option<session::protocol::SpliceDeltaWire> {
+    input.reuse.as_ref()?;
+    let db = splice::db_path(apg_root);
+    if !db.exists() {
+        log.ln("[load] splice: no previous db.lbug to seed from — full load");
+        return None;
+    }
+    let Some(scan) = scan_row_from_graph(graph) else {
+        log.ln("[load] splice: delta graph carries no Scan row — full load");
+        return None;
+    };
+    let targets: BTreeSet<String> = targets_rel
+        .iter()
+        .flat_map(|rel| [rel.clone(), incremental::absolute(&input.scan_root, rel)])
+        .collect();
+    let assembled_authored =
+        splice::assembled_authored_identity_with_previous(graph, input.previous.as_ref());
+    let previous_scanned = input.previous.as_ref().map(|p| &p.scanned);
+    let newly_real: BTreeSet<String> = graph
+        .nodes
+        .iter()
+        .filter(|(fqn, node)| {
+            matches!(
+                node.kind,
+                graph::NodeKind::Function | graph::NodeKind::Struct
+            ) && node.status.as_deref().is_none_or(str::is_empty)
+                && previous_scanned.is_none_or(|scanned| !scanned.contains(*fqn))
+        })
+        .map(|(fqn, _)| fqn.clone())
+        .collect();
+    let mut nodes = std::collections::HashMap::with_capacity(graph.nodes.len());
+    for (fqn, node) in &graph.nodes {
+        match serde_json::to_value(node) {
+            Ok(value) => {
+                nodes.insert(fqn.clone(), value);
+            }
+            Err(err) => {
+                log.ln(&format!(
+                    "[load] splice: delta node `{fqn}` cannot be encoded for the session ({err}) — full load"
+                ));
+                return None;
+            }
+        }
+    }
+    let uses_properties = graph
+        .edge_properties
+        .iter()
+        .filter(|((kind, _, _), _)| *kind == "uses")
+        .map(|((_, from, to), properties)| (from.clone(), to.clone(), properties.clone()))
+        .collect();
+    Some(session::protocol::SpliceDeltaWire {
+        nodes,
+        contains: graph.contains.clone(),
+        calls: graph.calls.clone(),
+        uses: graph.uses.clone(),
+        unresolved_calls: graph.unresolved_calls.clone(),
+        unresolved_uses: graph.unresolved_uses.clone(),
+        uses_properties,
+        targets,
+        removed_fqns: input.removed_fqns.clone(),
+        git_sha: scan.git_sha,
+        git_clean: scan.git_clean,
+        content_key: scan.content_key,
+        scanned_at: scan.scanned_at,
+        newly_real,
+        expected_content_key: input.recorded_content_key.clone(),
+        assembled_authored,
+    })
+}
+
+/// One `rebuild-scan` session request carrying its mode object; always
+/// non-durable (the session drains its pending writes itself before rebuilding).
+fn rebuild_scan_request(args: serde_json::Value) -> session::protocol::Request {
+    session::protocol::Request {
+        operation: "rebuild-scan".to_string(),
+        args,
+        caller: serde_json::Value::Null,
+        durable: false,
+    }
+}
+
+/// Whether `err` is the distinguished direct [`session::LockOrderRefusal`] (the
+/// fence's retry signal) rather than a session failure: it is propagated
+/// unchanged so the caller's fence can release `specs.lock`, re-ensure the
+/// session and retry.
+fn is_lock_order_refusal(err: &anyhow::Error) -> bool {
+    err.chain()
+        .next()
+        .and_then(|source| source.downcast_ref::<session::LockOrderRefusal>())
+        .is_some()
 }

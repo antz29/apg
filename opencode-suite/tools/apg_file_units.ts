@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import path from "node:path"
 import { runCypher, lit, resolveProjectPath, resolveProjectWorktree, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgFileUnitsInput = { project: string; path: string; limit?: string }
+type ApgFileUnitsInput = { project: string; path: string; limit?: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_file_units",
@@ -12,7 +12,7 @@ export default Plugin.define({
         name: "apg_file_units",
         options: { codemode: false },
         description:
-          "List everything declared in a source file (structs and functions) with their line ranges. Use as the file-scoped view for reviews.",
+          "List everything declared in a source file (structs and functions) with their line ranges. Use as the file-scoped view for reviews. With `durable: true` the read request carries durable=true and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -22,6 +22,11 @@ export default Plugin.define({
             },
             path: { type: "string", description: "Absolute path of the file, e.g. /abs/src/Graph.java (required)" },
             limit: { type: "string", description: "Max results (default 500, max 1000)" },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, the read request carries durable=true: it waits behind every earlier pending write's durable step before replying and performs no write step of its own. Default false.",
+            },
           },
           required: ["project", "path"],
           additionalProperties: false,
@@ -50,7 +55,7 @@ export default Plugin.define({
           const cypher =
             `MATCH (f:File {fqn: ${lit(stored)}})-[:Contains]->(n) ` +
             `RETURN labels(n) as kind, n.fqn, n.start_line, n.end_line ORDER BY n.start_line LIMIT ${limit}`
-          return { content: await runCypher(merged, cypher) }
+          return { content: await runCypher(merged, cypher, { durable: input.durable }) }
         },
       })
     })

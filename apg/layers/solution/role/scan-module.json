@@ -402,6 +402,21 @@
       "kind": "is-role",
       "source": "solution.component.project-data-read",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.cli-session-discovery",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.cli-session-project-lifecycle",
+      "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.cli-session-transport",
+      "properties": {}
     }
   ]
 }

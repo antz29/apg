@@ -9,6 +9,7 @@ use apg::testutil::{fixture_db_config, schema_db_at};
 use lbug::{Connection, Database};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 /// A scratch directory unique to `name` (tests run in parallel threads of
 /// one process, so the test name disambiguates).
@@ -17,6 +18,94 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// A scratch git repo whose `apg/.trans/db.lbug` holds the seed fixture DB,
+/// plus the candidate binary's live session answering the session-routed seed
+/// reads (`recorded_content_key`, `validate_compatible`,
+/// `seed_authored_identity`).
+struct SeedFixture {
+    root: PathBuf,
+    apg_root: PathBuf,
+    session: Option<SeedSession>,
+}
+
+/// The candidate `apg session serve --worktree <root>` child: killed and its
+/// stale socket swept when the fixture drops.
+struct SeedSession {
+    child: std::process::Child,
+    main_root: PathBuf,
+    project_id: String,
+}
+
+impl Drop for SeedSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        apg::session::socket::sweep_stale(&self.main_root, &self.project_id);
+    }
+}
+
+impl SeedFixture {
+    /// A fresh scratch git repo with an empty `<root>/apg/.trans/`; build the
+    /// fixture DB at [`db_path`](Self::db_path) before calling
+    /// [`start`](Self::start).
+    fn new(name: &str) -> SeedFixture {
+        let root = scratch(name);
+        git2::Repository::init(&root).expect("init scratch seed git repo");
+        let apg_root = root.join(apg::specs::LAYOUT);
+        std::fs::create_dir_all(apg_root.join(apg::specs::TRANS)).unwrap();
+        SeedFixture {
+            root,
+            apg_root,
+            session: None,
+        }
+    }
+
+    /// The fixture's previous database: `<root>/apg/.trans/db.lbug`.
+    fn db_path(&self) -> PathBuf {
+        self.apg_root.join(apg::specs::TRANS).join("db.lbug")
+    }
+
+    /// Spawns the candidate binary's hidden `apg session serve --worktree
+    /// <root>` on the fixture DB and waits until its `/tmp` socket accepts a
+    /// connection.
+    fn start(&mut self) {
+        assert!(
+            self.session.is_none(),
+            "seed fixture session already started"
+        );
+        let root = self.root.to_string_lossy().into_owned();
+        let mut cmd = common::ApgCommand::new(&["session", "serve", "--worktree", &root]).command();
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        let child = cmd
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn session serve for {}: {e}", self.root.display()));
+        let identity = apg::git::repo_identity(&self.apg_root)
+            .unwrap_or_else(|e| panic!("repo identity for {}: {e:#}", self.root.display()));
+        let project_id = apg::session::project_id(&identity)
+            .unwrap_or_else(|e| panic!("project id for {}: {e:#}", self.root.display()));
+        let main_root = identity.main_root;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if apg::session::socket::discover(&main_root, &project_id).is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for the session socket of {}",
+                self.root.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        self.session = Some(SeedSession {
+            child,
+            main_root,
+            project_id,
+        });
+    }
 }
 
 /// A minimal graph exercising several node tables and every code rel table,
@@ -515,13 +604,15 @@ struct WideOutcome {
 /// `SeededDb::discard` (proving the previous DB is byte-identical and the
 /// temp removed) and once published for the oracle.
 fn wide_splice(n: usize) -> WideOutcome {
-    let dir = scratch(&format!("batch-{n}"));
-    let prev_path = dir.join("db.lbug");
+    let mut fixture = SeedFixture::new(&format!("batch-{n}"));
+    let dir = fixture.root.clone();
+    let prev_path = fixture.db_path();
     // Previous: every file. Assembled: the same tree minus the LAST file
     // (the removed file), every surviving unit re-emitted (a body change).
     let previous = wide_tree(n, n, "oldsha", "oldkey");
     let assembled = wide_tree(n, n - 1, "newsha", "newkey");
     build_db(&prev_path, &previous);
+    fixture.start();
     let before = std::fs::read(&prev_path).unwrap();
     let targets: BTreeSet<String> = (0..n).map(|i| format!("/w/f{i}.go")).collect();
     let removed: BTreeSet<String> = BTreeSet::new();
@@ -560,6 +651,7 @@ fn wide_splice(n: usize) -> WideOutcome {
         expected_scan: scan_row_of(&expected_path),
         previous_bytes_preserved,
     };
+    drop(fixture);
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -1152,6 +1244,13 @@ fn cs_records(
     out
 }
 
+/// Closes the worktree's live session (if any) and waits for its socket to
+/// disappear, so a direct read-write DB open in the test can take the file
+/// lock the session would otherwise hold.
+fn stop_live_session(apg_root: &Path) {
+    drop(apg::session::RebuildGuard::acquire(apg_root).unwrap());
+}
+
 /// One candidate `apg` invocation in `dir` with an isolated `HOME`; fails
 /// loudly on a non-zero exit and returns the output.
 fn apg_ok(dir: &Path, home: &str, args: &[&str]) -> std::process::Output {
@@ -1484,9 +1583,11 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn seed_copy_preserves_every_table_and_row() {
-        let dir = scratch("preserve");
-        let prev = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("preserve");
+        let dir = fixture.root.clone();
+        let prev = fixture.db_path();
         build_db(&prev, &fixture_graph());
+        fixture.start();
 
         let before_schema = {
             let db = Database::new(&prev, fixture_db_config().read_only(true)).unwrap();
@@ -1552,8 +1653,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn missing_previous_db_falls_back_to_full_load() {
-        let dir = scratch("missing");
-        let prev = dir.join("db.lbug");
+        let fixture = SeedFixture::new("missing");
+        let dir = fixture.root.clone();
+        let prev = fixture.db_path();
         assert!(!prev.exists());
 
         match seed(&prev) {
@@ -1572,8 +1674,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn incompatible_schema_falls_back_to_full_load() {
-        let dir = scratch("schema");
-        let prev = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("schema");
+        let dir = fixture.root.clone();
+        let prev = fixture.db_path();
         {
             let db = Database::new(&prev, fixture_db_config()).unwrap();
             let conn = Connection::new(&db).unwrap();
@@ -1583,6 +1686,7 @@ mod e2e {
             drop(conn);
             drop(db);
         }
+        fixture.start();
 
         match seed(&prev) {
             SeedDecision::FullLoad(SeedFallback::IncompatibleSchema(_)) => {}
@@ -1600,8 +1704,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn unreadable_previous_db_falls_back_to_full_load() {
-        let dir = scratch("format");
-        let prev = dir.join("db.lbug");
+        let fixture = SeedFixture::new("format");
+        let dir = fixture.root.clone();
+        let prev = fixture.db_path();
         std::fs::write(&prev, b"this is definitely not a db").unwrap();
 
         match seed(&prev) {
@@ -1626,14 +1731,16 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn delta_application_matches_a_full_rebuild() {
-        let dir = scratch("delta");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("delta");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
         let c = "/x/c.go".to_string();
 
         let previous = previous_graph(&a, &b, &c);
         build_db(&prev_path, &previous);
+        fixture.start();
 
         let seeded = match seed(&prev_path) {
             SeedDecision::Seed(s) => s,
@@ -1744,8 +1851,9 @@ mod e2e {
         use apg::cache::{CacheKey, Manifest, ScanConfigKey};
         use apg::delta::ScanRecord;
 
-        let dir = scratch("stale-seed");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("stale-seed");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
         let c = "/x/c.go".to_string();
@@ -1754,6 +1862,7 @@ mod e2e {
         // It carries an authored/transient row (a requirement + its edge) so the
         // authored-identity guard has something to agree on.
         build_db(&prev_path, &with_authored_row(previous_graph(&a, &b, &c)));
+        fixture.start();
 
         // The ASSEMBLED graph for this worktree's CURRENT tree, and its full
         // rebuild (the same graph loaded whole) — the correctness reference.
@@ -1876,13 +1985,15 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn spec_only_delta_cannot_diverge_from_full_rebuild() {
-        let dir = scratch("spec-only-splice");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("spec-only-splice");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
 
         // The seed DB: fixture code + authored rows (`req`) + `Scan` row, built
         // through the same full load the scan path uses.
         let seed_graph = seeded_authored_graph(fixture_graph());
         build_db(&prev_path, &seed_graph);
+        fixture.start();
         let seed_authored = seed_authored_identity(&prev_path).unwrap();
 
         // The assembled graph: the same code, one EXTRA authored requirement —
@@ -1931,8 +2042,10 @@ mod e2e {
         // (3) The full-load reference: the guard's fallback loads the assembled
         // graph whole, so the resulting DB carries exactly the assembled
         // authored/transient rows — no divergence is possible.
-        let full_path = dir.join("full.lbug");
+        let mut full_fixture = SeedFixture::new("spec-only-splice-full");
+        let full_path = full_fixture.db_path();
         build_db(&full_path, &assembled);
+        full_fixture.start();
         assert_eq!(
             seed_authored_identity(&full_path).unwrap(),
             assembled_authored,
@@ -1946,6 +2059,9 @@ mod e2e {
         assert_eq!(full_counts.get("Service"), Some(&1));
         assert_eq!(full_counts.get("DrivenBy"), Some(&2));
 
+        let full_root = full_fixture.root.clone();
+        drop(full_fixture);
+        let _ = std::fs::remove_dir_all(&full_root);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1956,10 +2072,10 @@ mod e2e {
     ///
     /// 1. A scratch project worktree carries an authored `Requirement` under
     ///    `apg/layers/**`; a hermetic scan builds `db.lbug` in sync with it.
-    /// 2. A durable write completes inside its own invocation — under the
-    ///    blocking worktree lock it writes the node file, makes exactly one
-    ///    commit and projects into `db.lbug` — re-anchoring the DB's own `Scan`
-    ///    row to the current state: the trap the guard must catch.
+    /// 2. A `--durable` write returns only after its durable step — the live
+    ///    session writes the node file, makes exactly one commit and refreshes
+    ///    the DB's own `Scan` row — re-anchoring that row to the current state:
+    ///    the trap the guard must catch.
     /// 3. Re-anchoring done, the authored row is dropped from `db.lbug` ONLY
     ///    (the tree still carries it), producing a DB the tree contradicts while
     ///    the re-anchored Scan row still names the current git state. The drop must
@@ -2076,20 +2192,26 @@ mod e2e {
             "a scan carrying an authored row must be fresh"
         );
 
-        // 2. A durable write completes inside its own invocation: under the
-        //    blocking worktree lock it writes the node file, makes exactly one
-        //    commit and projects into `db.lbug`, then exits — re-anchoring the
-        //    DB's own `Scan` row to the current (post-commit) state. There is no
-        //    session to start, save or end.
+        // 2. A durable write returns only after its own durable step: the live
+        //    session applies the change to its held DB at once and queues the
+        //    durable step (write the node file, make exactly one commit, refresh
+        //    the Scan row) — `--durable` waits for that step — re-anchoring the
+        //    DB's own `Scan` row to the current (post-commit) state.
         //
         //    The branch's base carries no parseable `apg/layers/**`, so
         //    `global_delta_touched` is fail-safe true and this requirements write
         //    needs a current `review:global`.
         testutil::issue_plan_stamps(&apg_root, "foo").unwrap();
-        let add =
-            testutil::ApgCommand::new(&["node", "add", "requirements", "requirement", "req2"])
-                .cwd(&wt)
-                .output();
+        let add = testutil::ApgCommand::new(&[
+            "node",
+            "add",
+            "requirements",
+            "requirement",
+            "req2",
+            "--durable",
+        ])
+        .cwd(&wt)
+        .output();
         assert!(
             add.status.success(),
             "node add: {}",
@@ -2104,6 +2226,7 @@ mod e2e {
             "contains",
             "requirements.requirement.req",
             "requirements.requirement.req2",
+            "--durable",
         ])
         .cwd(&wt)
         .output();
@@ -2121,6 +2244,7 @@ mod e2e {
             "driven-by",
             "domain.service.svc",
             "requirements.requirement.req2",
+            "--durable",
         ])
         .cwd(&wt)
         .output();
@@ -2143,6 +2267,10 @@ mod e2e {
             (state.sha.clone(), state.clean, state.content_key.clone()),
             "the durability write must leave the DB Scan row re-anchored to the current state"
         );
+
+        // The direct `detach_node` open below needs the `--durable` writes'
+        // live session closed under session.lock; the guard drops immediately.
+        stop_live_session(&apg_root);
 
         // 3. Drop the authored `req` row from `db.lbug` ONLY — the tree still
         //    carries it. The re-anchored, agreeing Scan-row pair now hides the
@@ -2197,12 +2325,14 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn module_scaffolding_survives_a_partial_scan_that_skips_a_language() {
-        let dir = scratch("skipped-lang");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("skipped-lang");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let changed = "/x/go/changed.go".to_string();
         let skipped = "/x/csharp/Tests.cs".to_string();
 
         build_db(&prev_path, &multi_lang_previous(&changed, &skipped));
+        fixture.start();
         let seeded = match seed(&prev_path) {
             SeedDecision::Seed(s) => s,
             SeedDecision::FullLoad(f) => panic!("expected a seed, got: {}", f.describe()),
@@ -2685,12 +2815,14 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn removed_fqns_are_detached_even_outside_the_target_paths() {
-        let dir = scratch("removed-fqns");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("removed-fqns");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
         let c = "/x/c.go".to_string();
         build_db(&prev_path, &previous_graph(&a, &b, &c));
+        fixture.start();
 
         let seeded = match seed(&prev_path) {
             SeedDecision::Seed(s) => s,
@@ -2740,12 +2872,14 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn publish_swaps_the_database_and_leaves_no_debris() {
-        let dir = scratch("publish-ok");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("publish-ok");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
         let c = "/x/c.go".to_string();
         build_db(&prev_path, &previous_graph(&a, &b, &c));
+        fixture.start();
 
         // The happy path: the database flips to the spliced graph.
         let (seeded, _) = seed_and_splice(&prev_path, &a, &b, &c);
@@ -2765,13 +2899,14 @@ mod e2e {
             "the removed unit is gone: {snap:?}"
         );
 
+        let db_dir = prev_path.parent().unwrap();
         assert!(
-            transient_entries(&dir).is_empty(),
+            transient_entries(db_dir).is_empty(),
             "no temp/backup debris: {:?}",
-            transient_entries(&dir)
+            transient_entries(db_dir)
         );
         assert!(
-            !dir.join("db.lbug.wal").exists() && !dir.join("db.lbug.shm").exists(),
+            !db_dir.join("db.lbug.wal").exists() && !db_dir.join("db.lbug.shm").exists(),
             "the closed DB must have no WAL/shm sidecar"
         );
 
@@ -2793,8 +2928,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn spliced_and_full_rebuild_agree_on_every_table_count() {
-        let dir = scratch("counts");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("counts");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
         let c = "/x/c.go".to_string();
@@ -2871,6 +3007,7 @@ mod e2e {
         authored_rows(&mut assembled);
 
         build_db(&prev_path, &prev);
+        fixture.start();
 
         // The seed's own account of its authored rows is READ FROM THE DATABASE
         // and must equal the assembled graph's authored/transient identity —
@@ -3071,12 +3208,14 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn persisting_fqn_is_upserted_and_incoming_edges_survive() {
-        let dir = scratch("incoming");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("incoming");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
         let c = "/x/c.go".to_string();
         build_db(&prev_path, &previous_graph(&a, &b, &c));
+        fixture.start();
 
         let seeded = match seed(&prev_path) {
             SeedDecision::Seed(s) => s,
@@ -3183,8 +3322,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn unresolved_target_lifecycle_survives_gc_and_dedup() {
-        let dir = scratch("unresolved-life");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("unresolved-life");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
 
@@ -3225,6 +3365,7 @@ mod e2e {
             scan_node("oldsha", "oldkey", "2026-01-01T00:00:00Z"),
         );
         build_db(&prev_path, &prev);
+        fixture.start();
 
         // assembled: only a.go is re-emitted (targets = {a}); `m.A.f` now
         // references the delta-first `ext.Brand`; b.go is a cached unit, so
@@ -3324,12 +3465,14 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn published_database_equals_a_full_rebuild() {
-        let dir = scratch("export-roundtrip");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("export-roundtrip");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
         let c = "/x/c.go".to_string();
         build_db(&prev_path, &previous_graph(&a, &b, &c));
+        fixture.start();
 
         let (seeded, assembled) = seed_and_splice(&prev_path, &a, &b, &c);
         publish(seeded).unwrap();
@@ -3369,8 +3512,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn added_file_and_new_package_land_like_a_full_rebuild() {
-        let dir = scratch("add-file-module");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("add-file-module");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let d = "/x/d.go".to_string();
         let e = "/x/n/e.go".to_string();
@@ -3398,6 +3542,7 @@ mod e2e {
             scan_node("oldsha", "oldkey", "2026-01-01T00:00:00Z"),
         );
         build_db(&prev_path, &prev);
+        fixture.start();
 
         // assembled: the WHOLE new tree — `m` gains `d.go`, plus a NEW package
         // `m.N` holding `n/e.go`.
@@ -3526,13 +3671,15 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn spliced_scan_carries_the_agent_node_set_of_a_full_rebuild() {
-        let dir = scratch("agent-set");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("agent-set");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let alpha = ".opencode/agents/alpha.md".to_string();
         let beta = ".opencode/agents/beta.md".to_string();
         let gamma = ".opencode/agents/gamma.md".to_string();
 
         build_db(&prev_path, &agent_previous());
+        fixture.start();
         let seeded = seed_or_panic(&prev_path);
         let assembled = agent_assembled();
         // The tree's exact Agent set: alpha carries its re-emitted span, gamma
@@ -4199,7 +4346,13 @@ mod e2e {
             .collect();
         let layer_records =
             apg::layers::ingest_tree(&apg_root, &BTreeSet::new(), &planned).unwrap();
-        artifacts::reingest_layers(&apg_root, &BTreeSet::new(), &layer_records).unwrap();
+        {
+            // The direct `reingest_layers` open needs the live session closed
+            // under session.lock; the guard is dropped before the next
+            // session-routed call.
+            let _rebuild_guard = apg::session::RebuildGuard::acquire(&apg_root).unwrap();
+            artifacts::reingest_layers(&apg_root, &BTreeSet::new(), &layer_records).unwrap();
+        }
         let layer_paths: Vec<&str> = layer_files.iter().map(String::as_str).collect();
         wt_commit(&wt, &layer_paths, "author the incident-edge spec rows");
 
@@ -4718,7 +4871,13 @@ mod e2e {
                 .collect();
         let layer_records =
             apg::layers::ingest_tree(&apg_root, &BTreeSet::new(), &planned).unwrap();
-        artifacts::reingest_layers(&apg_root, &BTreeSet::new(), &layer_records).unwrap();
+        {
+            // The direct `reingest_layers` open needs the live session closed
+            // under session.lock; the guard is dropped before the next
+            // session-routed call.
+            let _rebuild_guard = apg::session::RebuildGuard::acquire(&apg_root).unwrap();
+            artifacts::reingest_layers(&apg_root, &BTreeSet::new(), &layer_records).unwrap();
+        }
         let layer_paths: Vec<&str> = layer_files.iter().map(String::as_str).collect();
         wt_commit(&wt, &layer_paths, "author the still-planned spec rows");
 
@@ -5199,9 +5358,11 @@ mod e2e {
             "the assembled-absent boundary requires the Function to be missing entirely"
         );
 
-        let dir = scratch("heal-seed-row");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("heal-seed-row");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         build_db(&prev_path, &seed);
+        fixture.start();
 
         // Fixture sanity: the four rows really are planned, location-less seed
         // rows, and the no-code Module's incident family exists before the
@@ -6098,8 +6259,9 @@ mod e2e {
         // dangling (no node for the seed-only helper), while a still-planned and
         // a genuinely unknown target keep their `UnresolvedTarget` placeholder
         // row and their `UnresolvedCall` edge.
-        let dir = scratch("cross-cut-reference");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("cross-cut-reference");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
         let module = || Node {
@@ -6148,6 +6310,7 @@ mod e2e {
             scan_node("oldsha", "oldkey", "2026-01-01T00:00:00Z"),
         );
         build_db(&prev_path, &prev);
+        fixture.start();
 
         // The target-only delta graph (only `a.go` re-emitted) as the finalizer
         // leaves it: the `Calls` edge has no target node, and both unresolved
@@ -6749,8 +6912,9 @@ mod e2e {
             out
         }
 
-        let dir = scratch("delta-graph-every-table");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("delta-graph-every-table");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/m/a.go".to_string();
         let b = "/x/n/b.go".to_string();
 
@@ -6888,6 +7052,7 @@ mod e2e {
             scan_node("oldsha", "oldkey", "2026-01-01T00:00:00Z"),
         );
         build_db(&prev_path, &prev);
+        fixture.start();
 
         // ---- The target-only delta graph -----------------------------------
         // The edited package `m` re-emits `a.go` with the new `m.A.h` and the
@@ -7122,8 +7287,9 @@ mod e2e {
             out
         }
 
-        let dir = scratch("partial-module");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("partial-module");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
 
         let a = "/x/m/a.go".to_string();
         let b = "/x/m/b.go".to_string();
@@ -7193,6 +7359,7 @@ mod e2e {
             scan_node("oldsha", "oldkey", "2026-01-01T00:00:00Z"),
         );
         build_db(&prev_path, &prev);
+        fixture.start();
 
         // The target-only delta re-emits exactly `a.go` (under the partially
         // targeted `m`) and `g1.go` (under the fully targeted `gone`); `b.go`,
@@ -7647,8 +7814,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn seed_unresolved_edges_resolve_to_newly_real_delta_fqns() {
-        let dir = scratch("seed-unresolved-newly-real");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("seed-unresolved-newly-real");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
 
@@ -7701,6 +7869,7 @@ mod e2e {
             scan_node("oldsha", "oldkey", "2026-01-01T00:00:00Z"),
         );
         build_db(&prev_path, &prev);
+        fixture.start();
 
         // The seed DB really carries the four unresolved targets `b.go` names.
         let seeded_unresolved = unresolved_rows(&prev_path);
@@ -7956,10 +8125,11 @@ mod e2e {
                    named_ns: Option<&str>,
                    named_h: bool|
          -> (BTreeSet<String>, Graph) {
-            let sub = dir.join(name);
-            std::fs::create_dir_all(&sub).unwrap();
-            let prev = sub.join("db.lbug");
+            let mut fixture = SeedFixture::new(&format!("lang-file-{name}"));
+            let sub = fixture.root.clone();
+            let prev = fixture.db_path();
             build_db(&prev, &v1);
+            fixture.start();
             let reuse = Reuse {
                 store: &store,
                 cache_key: &key,
@@ -8008,7 +8178,10 @@ mod e2e {
                 table_counts(&reference),
                 "{name}: every table's row count equals a full rebuild"
             );
-            (spliced, assembled)
+            let result = (spliced, assembled);
+            drop(fixture);
+            let _ = std::fs::remove_dir_all(&sub);
+            result
         };
 
         // (b) Only Named.cs changes; Top.cs's unit is reused from the store.
@@ -8091,8 +8264,9 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/fs); run via cargo test-e2e"]
     fn cached_edge_to_a_renamed_away_fqn_is_dropped_without_a_fabricated_target() {
-        let dir = scratch("renamed-away-edge");
-        let prev_path = dir.join("db.lbug");
+        let mut fixture = SeedFixture::new("renamed-away-edge");
+        let dir = fixture.root.clone();
+        let prev_path = fixture.db_path();
         let a = "/x/a.go".to_string();
         let b = "/x/b.go".to_string();
 
@@ -8135,6 +8309,7 @@ mod e2e {
             scan_node("oldsha", "oldkey", "2026-01-01T00:00:00Z"),
         );
         build_db(&prev_path, &prev);
+        fixture.start();
 
         // The delta re-emits ONLY a.go: `m.A.f` is renamed `m.A.f2`, so the old
         // FQN vanishes while b.go stays a cached, non-re-emitted unit holding
@@ -8415,65 +8590,98 @@ mod e2e {
         // The branch-local plan store (gitignored, so not part of the git delta
         // between the scans): two Agent-assigned tasks, a real-code `modify`, a
         // planned `create`, and one `implements` onto the Component.
-        let plan_records = [
-            Record::PlanPhase {
-                fqn: "adf/plan.phase-01".into(),
-                number: 1,
-                title: "P1".into(),
-                deliverable: "d".into(),
-                status: "pending".into(),
-                completion: None,
-            },
-            Record::Task {
-                fqn: TASK1.into(),
-                title: "Reproduce".into(),
-                status: "planned".into(),
-            },
-            Record::Contains {
-                from: "adf/plan.phase-01".into(),
-                to: TASK1.into(),
-                properties: NodeProperties::default(),
-            },
-            Record::Task {
-                fqn: TASK2.into(),
-                title: "Verify".into(),
-                status: "planned".into(),
-            },
-            Record::Contains {
-                from: "adf/plan.phase-01".into(),
-                to: TASK2.into(),
-                properties: NodeProperties::default(),
-            },
-            Record::AssignedTo {
-                from: TASK1.into(),
-                to: AGENT.into(),
-            },
-            Record::AssignedTo {
-                from: TASK2.into(),
-                to: AGENT.into(),
-            },
-            Record::Implements {
-                from: TASK1.into(),
-                to: COMPONENT.into(),
-            },
-            Record::FunctionModify {
-                from: TASK1.into(),
-                to: TARGET.into(),
-            },
-            Record::PlannedNode {
+        //
+        // Seeded directly into the split store's bucket files in the exact
+        // layout `save_store` writes: there is no cold-scan `db.lbug` yet, so
+        // the store's session-routed `save_store` would fail before the scan
+        // that must publish these rows.
+        let store_dir = apg::specs::plan_store_dir(&apg_root);
+        apg::specs::write_jsonl(
+            &store_dir.join("phase-1.jsonl"),
+            &[
+                Record::PlanPhase {
+                    fqn: "adf/plan.phase-01".into(),
+                    number: 1,
+                    title: "P1".into(),
+                    deliverable: "d".into(),
+                    status: "pending".into(),
+                    completion: None,
+                },
+                Record::Contains {
+                    from: "adf/plan.phase-01".into(),
+                    to: TASK1.into(),
+                    properties: NodeProperties::default(),
+                },
+                Record::Contains {
+                    from: "adf/plan.phase-01".into(),
+                    to: TASK2.into(),
+                    properties: NodeProperties::default(),
+                },
+            ],
+        )
+        .unwrap();
+        apg::specs::write_jsonl(
+            &store_dir.join("tasks-1.jsonl"),
+            &[
+                Record::Task {
+                    fqn: TASK1.into(),
+                    title: "Reproduce".into(),
+                    status: String::new(),
+                },
+                Record::Task {
+                    fqn: TASK2.into(),
+                    title: "Verify".into(),
+                    status: String::new(),
+                },
+                Record::AssignedTo {
+                    from: TASK1.into(),
+                    to: AGENT.into(),
+                },
+                Record::AssignedTo {
+                    from: TASK2.into(),
+                    to: AGENT.into(),
+                },
+                Record::Implements {
+                    from: TASK1.into(),
+                    to: COMPONENT.into(),
+                },
+                Record::FunctionModify {
+                    from: TASK1.into(),
+                    to: TARGET.into(),
+                },
+                Record::FunctionCreate {
+                    from: TASK2.into(),
+                    to: PLANNED.into(),
+                },
+            ],
+        )
+        .unwrap();
+        apg::specs::write_jsonl(
+            &store_dir.join("planned.jsonl"),
+            &[Record::PlannedNode {
                 fqn: PLANNED.into(),
                 kind: "function".into(),
                 name: "New".into(),
                 parent: "go.scratch/a".into(),
-            },
-            Record::FunctionCreate {
-                from: TASK2.into(),
-                to: PLANNED.into(),
-            },
-        ];
-        // Seeded through the store's one writer: it buckets the records into the
-        // phase/task/planned files and the status-bearing `progress.jsonl`.
-        apg::plan_cmd::store::save_store(&apg_root, PROJECT, &plan_records).unwrap();
+            }],
+        )
+        .unwrap();
+        apg::specs::write_jsonl(
+            &store_dir.join("progress.jsonl"),
+            &[
+                Record::Task {
+                    fqn: TASK1.into(),
+                    title: "Reproduce".into(),
+                    status: "planned".into(),
+                },
+                Record::Task {
+                    fqn: TASK2.into(),
+                    title: "Verify".into(),
+                    status: "planned".into(),
+                },
+            ],
+        )
+        .unwrap();
 
         wt_commit_paths(&wt, &["."], "fixture: source, spec and the branch plan");
 
@@ -9013,6 +9221,7 @@ mod e2e {
 
         // ---- (3) A diverged DB is still declared stale and recovers ---------
         // Drop one authored row from `db.lbug` ONLY; the tree still carries it.
+        stop_live_session(&apg_root);
         let deleted = apg::testutil::detach_node(&apg_root, "solution.component.late-cmp");
         assert_eq!(deleted, 1, "exactly one authored row must be dropped");
         let state = apg::git::git_state(&apg_root);
@@ -9058,6 +9267,7 @@ mod e2e {
             "the recovered DB must be fresh again: {recover_log}"
         );
 
+        stop_live_session(&apg_root);
         let _ = std::fs::remove_dir_all(&repo.root);
         let _ = std::fs::remove_dir_all(&home);
     }

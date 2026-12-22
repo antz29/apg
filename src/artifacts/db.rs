@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -5,15 +6,13 @@ use std::sync::{Mutex, OnceLock};
 
 use lbug::{Connection, Database, SystemConfig};
 
-use crate::git;
 #[cfg(test)]
 use crate::layers::NodeProperties;
 use crate::load;
 use crate::schema::Record;
+use crate::session;
 use crate::specs;
 use crate::splice::seed::{cell, query_rows};
-
-use super::project::{assembled_records, reingest_project_with, transient_delta};
 
 /// The four Implementation labels a plan can declare as a **planned** node. A
 /// planned placeholder carries `status = 'planned'`; when a branch scan realizes
@@ -96,6 +95,38 @@ impl Drop for SpecLockGuard {
 /// twice does not deadlock; the flock is released only when the outermost guard
 /// drops. The flock lives on `apg/.trans/specs.lock`.
 pub fn acquire_spec_lock(apg_root: &Path) -> anyhow::Result<SpecLockGuard> {
+    acquire_spec_lock_inner(apg_root, true)?
+        .ok_or_else(|| anyhow::anyhow!("blocking spec lock acquire returned no guard"))
+}
+
+/// Non-blocking variant of [`acquire_spec_lock`]: attempts the same exclusive
+/// cross-process `specs.lock` flock through the same process-wide reentrant
+/// [`SPEC_LOCK`] map. Returns `Ok(Some(guard))` when acquired (reentrantly
+/// shared when this process already holds the lock), `Ok(None)` on contention
+/// (`EAGAIN`/`EWOULDBLOCK`) without waiting, and `Err` on any other failure.
+pub fn try_acquire_spec_lock(apg_root: &Path) -> anyhow::Result<Option<SpecLockGuard>> {
+    acquire_spec_lock_inner(apg_root, false)
+}
+
+/// Process-scoped probe for the extended write lock: `true` when this
+/// process's [`SPEC_LOCK`] map holds any worktree's `specs.lock` flock, `false`
+/// when it holds none. A local read of the in-process map — no flock and no
+/// waiting.
+pub fn spec_lock_held() -> bool {
+    let Some(holder) = SPEC_LOCK.get() else {
+        return false;
+    };
+    let state = holder.lock().unwrap_or_else(|e| e.into_inner());
+    !state.held.is_empty()
+}
+
+/// Shared reentrant-map acquisition path for [`acquire_spec_lock`] (blocking
+/// `LOCK_EX`) and [`try_acquire_spec_lock`] (`LOCK_EX | LOCK_NB`). `Ok(None)`
+/// is returned only for a contended non-blocking attempt.
+fn acquire_spec_lock_inner(
+    apg_root: &Path,
+    blocking: bool,
+) -> anyhow::Result<Option<SpecLockGuard>> {
     let holder = SPEC_LOCK.get_or_init(|| Mutex::new(SpecLockState::default()));
     let mut state = holder.lock().unwrap_or_else(|e| e.into_inner());
     let dir = apg_root.join(".trans");
@@ -106,27 +137,38 @@ pub fn acquire_spec_lock(apg_root: &Path) -> anyhow::Result<SpecLockGuard> {
     if let Some((_, depth)) = state.held.get_mut(&lock_path) {
         // Reentrant: share the existing fd, just add a nesting level.
         *depth += 1;
-        return Ok(SpecLockGuard { lock_path });
+        return Ok(Some(SpecLockGuard { lock_path }));
     }
     let f = File::create(&lock_path)?;
     #[cfg(unix)]
     {
+        let op = if blocking {
+            libc::LOCK_EX
+        } else {
+            libc::LOCK_EX | libc::LOCK_NB
+        };
         // SAFETY: `f` is a just-created live file whose fd is valid for the call and kept in
         // `state.held` for its lifetime.
-        let rc = unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&f), libc::LOCK_EX) };
+        let rc = unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&f), op) };
         if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if !blocking
+                && matches!(err.raw_os_error(), Some(code) if code == libc::EAGAIN || code == libc::EWOULDBLOCK)
+            {
+                return Ok(None);
+            }
             anyhow::bail!("could not acquire write lock {}", lock_path.display());
         }
     }
+    #[cfg(not(unix))]
+    let _ = blocking;
     state.held.insert(lock_path.clone(), (f, 1));
-    Ok(SpecLockGuard { lock_path })
+    Ok(Some(SpecLockGuard { lock_path }))
 }
 
-/// Writes `records` to `path` and re-ingests the project into the live DB.
-/// A missing DB (no scan yet) is not an error — the JSONL is the durable
-/// form — but a re-ingest failure when the DB exists is a hard error: the
-/// mutation must be visible in the query index, and silently dropping it is
-/// what let the authoring agents believe writes had landed when they had not.
+/// Writes `records` to `path` and re-ingests the project into the live DB by
+/// sending the worktree session's `transient` operation carrying the path, the
+/// project and the records, and returns the server's ok/error.
 ///
 /// This is the **central mutation funnel** for the project's transient
 /// bookkeeping — the per-worktree plan store's bucket files
@@ -136,232 +178,116 @@ pub fn acquire_spec_lock(apg_root: &Path) -> anyhow::Result<SpecLockGuard> {
 /// feedback tier mirrors, plus the shared `_invariants.jsonl` ledger. Durable
 /// `apg node` / `apg edge` mutations do NOT route through here: they are
 /// node-file writes owned by
-/// [`layers::write_project`](crate::layers::write_project). The funnel is
-/// database-only — one atomic JSONL write, one commit for a durable target, one
-/// projection transaction into `db.lbug` — with no write-back buffer and no
-/// export step anywhere on the path, so the two gates beside each other cover
-/// every write that reaches it:
+/// [`layers::write_project`](crate::layers::write_project).
 ///
-/// 1. **Membership guard** (R3): writes only happen inside a project context —
-///    the project's worktree at `<main>/apg/.worktrees/<project>`, on the
-///    project's branch. A refused mutation names which membership half failed
-///    plus one fix line (exit 1 at the CLI). Reads are always unguarded; main
-///    is never a mutation place. Universal-scope targets (the shared
-///    `_invariants.jsonl` ledger) require any project context — scope is
-///    orthogonal to mutation context (R3).
-///
-/// 2. **Refuse-on-stale gate** (agent-loop hardening): when a DB exists **and**
-///    the DB is stale (`is_stale` — the tree moved on since the scan that
-///    built it), the mutation bails *before* any JSONL write or re-ingest.
-///    Missing-DB and non-git paths stay allowed (non-git paths cannot pass
-///    the membership guard anyway).
-///
-/// **Auto-commit** (R8): after the durable write lands (and before the
-/// projection), a durable target this funnel serves (anything outside the
-/// gitignored `apg/.trans/`) is committed on the project branch via git2,
-/// single-file diffs, and the database's own `Scan` row is re-anchored to the
-/// new state through that commit (DB and tree in sync by construction;
-/// consecutive mutations do not each demand a rescan). Transient `.trans`
-/// writes never commit:
-/// `apg/.trans` is gitignored and transient by design.
-/// An auto-commit failure degrades to a warning on stderr: the mutation already
-/// landed, and the staleness gate will demand a scan before the next one (the
-/// same degradation as a hand-committed change).
-///
-/// **Commit-then-project**: the durable/transient file
-/// write and its commit land FIRST — the system-of-record durability point —
-/// and only then is the exact projection delta applied to `db.lbug` in one
-/// transaction. The delta is computed HERE, inside the funnel, from the
-/// assembled transient record set before and after this write (no per-caller
-/// threading): the delete set is exactly the removed ∪ changed FQNs plus the
-/// sources of vanished edges ([`transient_delta`]), never a `<project>/` prefix.
-/// A crash between the write and the projection is reproduced by the next
-/// rebuild as the committed state, never the uncommitted projection. The rename
-/// is still atomic (a sibling temp swapped over `path`) for a non-empty set, so
-/// a crash mid-write never leaves half a JSONL.
-///
-/// An **empty** record set removes `path` instead: no parent directory is
-/// created, no temp is written and nothing is renamed (a missing `path` is a
-/// successful no-op), and the projection still runs, so an emptied bucket
-/// deletes its file and its nodes fall out of the branch graph.
+/// The session server runs the membership and refuse-on-stale gates, the
+/// before/after delta computation, the atomic JSONL write (or empty-set file
+/// removal), the held-handle projection and the `PlanPhase` completion
+/// reprojection on its single connection under `specs.lock`. The client opens
+/// no database handle and takes no client-side spec lock.
 pub fn write_jsonl_and_reingest(
     apg_root: &Path,
     path: &Path,
     project: &str,
     records: &[Record],
 ) -> anyhow::Result<()> {
-    // Membership guard (R3): every write happens inside a project context.
-    // Universal-scope targets (the `_invariants.jsonl` shared ledger) have no
-    // project of their own — any project context satisfies the guard.
-    let universal = path.file_name().is_some_and(|n| n == "_invariants.jsonl");
-    if universal {
-        git::require_project_context(apg_root)?;
-    } else {
-        git::require_membership(apg_root, project)?;
-    }
-    let has_db = apg_root.join(specs::TRANS).join("db.lbug").exists();
-    if has_db && let Some(msg) = git::refusal_message(apg_root) {
-        anyhow::bail!("{msg}");
-    }
+    write_jsonl_and_reingest_with_durable(apg_root, path, project, records, false)
+}
 
-    // The exact delta, computed while the committed file still holds the old
-    // content. `after` substitutes the in-memory records for this file; every
-    // other transient file is read as-is. A durable target (the shared
-    // `_invariants.jsonl` ledger) is not part of the transient set: merge
-    // exactly the records written.
-    let delta = if has_db && path.starts_with(apg_root.join(specs::TRANS)) {
-        let before = assembled_records(apg_root, project, None)?;
-        let after = assembled_records(apg_root, project, Some((path, records)))?;
-        Some((transient_delta(&before, &after), after))
-    } else if has_db {
-        Some((BTreeSet::new(), records.to_vec()))
-    } else {
-        None
+/// Like [`write_jsonl_and_reingest`], but sets `Request.durable = durable` on
+/// the session's `transient` request: when `durable` is true the reply waits
+/// behind every earlier pending write's durable step.
+pub fn write_jsonl_and_reingest_with_durable(
+    apg_root: &Path,
+    path: &Path,
+    project: &str,
+    records: &[Record],
+    durable: bool,
+) -> anyhow::Result<()> {
+    let request = session::protocol::Request {
+        operation: "transient".to_string(),
+        args: serde_json::json!({
+            "path": path,
+            "project": project,
+            "records": records,
+        }),
+        caller: serde_json::Value::Null,
+        durable,
     };
-
-    // 1. Durable file write (the commit): atomic temp + rename for a non-empty
-    //    set; an empty bucket removes its file (no parent dir, no temp, no
-    //    rename) and an absent path is a no-op.
-    if records.is_empty() {
-        specs::write_jsonl(path, records)?;
-    } else {
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        let tmp = PathBuf::from(tmp);
-        specs::write_jsonl(&tmp, records)?;
-        std::fs::rename(&tmp, path)?;
-    }
-
-    // 2. Auto-commit durable targets, then re-anchor the database's own `Scan`
-    //    row. The re-anchor itself lands the post-commit git state on that row,
-    //    so the projection below is database-only — no export step follows.
-    if !path.starts_with(apg_root.join(specs::TRANS)) {
-        match git::auto_commit(apg_root, path) {
-            Ok(Some(_)) => {
-                let state = git::git_state(apg_root);
-                if let Err(e) = git::reanchor_scan_meta(apg_root, &state) {
-                    eprintln!(
-                        "apg: warning: could not re-anchor scan_meta after auto-commit: {e:#}"
-                    );
-                }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                eprintln!(
-                    "apg: warning: mutation landed but auto-commit failed ({e:#}): the staleness gate will demand a scan before the next mutation"
-                );
-            }
+    for response in session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "transient mirror write failed".to_string())
+            );
         }
     }
-
-    // 3. Projection delta AFTER the commit. A failure rolls the projection
-    //    transaction back and reports failure; the committed file is the system
-    //    of record and the next rebuild reproduces it.
-    if let Some((deletes, after)) = delta {
-        reingest_project_with(apg_root, &deletes, &after)?;
-        // A status-only `progress.jsonl` write or a feedback-mirror write
-        // carries no `PlanPhase` itself, but the assembled set still holds the
-        // store's phase files, so the derived verdict refreshes on the same
-        // invocation that lands the status change.
-        if after.iter().any(|r| matches!(r, Record::PlanPhase { .. })) {
-            reproject_plan_completion(apg_root, &after)?;
-        }
-    }
-
     Ok(())
 }
 
 /// Re-projects each `PlanPhase` node's derived `completion` column from the
-/// assembled transient record set the funnel has just merged.
+/// assembled transient record set by sending the worktree session's `reproject`
+/// operation carrying the records, and returns the server's ok/error.
 ///
-/// The verdict derives exactly as the scan's ingest derives it: every task's
-/// status is folded last-wins through the store's own `fold_progress` /
-/// `task_status_or_planned` pair (the store serialises each task twice — its
-/// status-less definition line and its status-bearing `progress.jsonl` line,
-/// which `specs::plan_files` orders last), then `plan_blocking_feedback` and
-/// `phase_completion` judge every phase over the phase→task `Contains` records
-/// and the valid implementation-phase stamp evidence
-/// ([`crate::artifacts::stamp::gate::implementation_phase_stamps`], read here
-/// for this same `apg_root`'s own stamp log), so a funnel invocation publishes
-/// exactly the verdict the scan projection publishes for this worktree — no
-/// rescan.
-///
-/// One transaction writes every phase's cell. A database built before the
-/// column existed carries no `completion` property and must still take the
-/// write, so a `table_info('PlanPhase')` probe skips the projection only when
-/// the column is genuinely absent.
+/// The session server runs the reprojection on its held handle under
+/// `specs.lock`; the client opens no database handle.
 pub(crate) fn reproject_plan_completion(apg_root: &Path, records: &[Record]) -> anyhow::Result<()> {
-    let statuses = crate::plan_cmd::store::fold_progress(
-        records
-            .iter()
-            .filter_map(|r| match r {
-                Record::Task { fqn, status, .. } => Some(crate::plan_cmd::store::ProgressRecord {
-                    fqn: fqn.clone(),
-                    status: status.clone(),
-                }),
-                _ => None,
-            })
-            .collect(),
-    );
-    let mut plan_records: Vec<Record> = records.to_vec();
-    for record in &mut plan_records {
-        if let Record::Task { fqn, status, .. } = record {
-            *status = crate::plan_cmd::store::task_status_or_planned(
-                statuses.get(fqn).map(String::as_str).unwrap_or(""),
-            )
-            .to_string();
+    reproject_plan_completion_with_durable(apg_root, records, false)
+}
+
+/// Like [`reproject_plan_completion`], but sets `Request.durable = durable` on
+/// the session's `reproject` request: when `durable` is true the reply waits
+/// behind every earlier pending write's durable step.
+pub(crate) fn reproject_plan_completion_with_durable(
+    apg_root: &Path,
+    records: &[Record],
+    durable: bool,
+) -> anyhow::Result<()> {
+    let request = session::protocol::Request {
+        operation: "reproject".to_string(),
+        args: serde_json::json!({ "records": records }),
+        caller: serde_json::Value::Null,
+        durable,
+    };
+    for response in session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "plan-completion reprojection failed".to_string())
+            );
         }
     }
+    Ok(())
+}
 
-    let blocking = crate::plan_cmd::status::plan_blocking_feedback(&plan_records);
-    let phases: BTreeMap<u32, String> = plan_records
-        .iter()
-        .filter_map(|r| match r {
-            Record::PlanPhase { fqn, number, .. } => Some((*number, fqn.clone())),
-            _ => None,
-        })
-        .collect();
-    if phases.is_empty() {
-        return Ok(());
-    }
-
-    let db = ArtifactDb::open(apg_root)?;
-    let conn = db.conn()?;
-    let (_, columns) = query_rows(&conn, "CALL table_info('PlanPhase') RETURN name")?;
-    if !columns.iter().any(|row| cell(row, 0) == "completion") {
-        return Ok(());
-    }
-
-    let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
-
-    conn.query("BEGIN TRANSACTION")?;
-    let result = (|| -> anyhow::Result<()> {
-        for (number, fqn) in &phases {
-            let complete = crate::plan_cmd::status::phase_completion(
-                &plan_records,
-                &blocking,
-                &stamps,
-                *number,
-            )
-            .is_ok();
-            conn.query(&format!(
-                "MATCH (n:PlanPhase {{fqn: {}}}) SET n.completion = {}",
-                lit(fqn),
-                lit(if complete { "true" } else { "false" })
-            ))?;
-        }
-        Ok(())
-    })();
-    match result {
-        Ok(()) => {
-            conn.query("COMMIT")?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.query("ROLLBACK");
-            Err(e)
+/// Records one identity on the worktree session's pending-removal ledger by
+/// sending the session's `pending-removal` operation carrying the `fqn`, and
+/// returns the server's ok/error.
+///
+/// The session server runs the `MERGE` on its held handle under `specs.lock`;
+/// the client opens no database handle.
+pub fn record_pending_removal(apg_root: &Path, fqn: &str) -> anyhow::Result<()> {
+    let request = session::protocol::Request {
+        operation: "pending-removal".to_string(),
+        args: serde_json::json!({ "fqn": fqn }),
+        caller: serde_json::Value::Null,
+        durable: false,
+    };
+    for response in session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response
+                    .error
+                    .unwrap_or_else(|| "pending-removal record failed".to_string())
+            );
         }
     }
+    Ok(())
 }
 
 pub struct ArtifactDb {
@@ -727,9 +653,10 @@ impl ArtifactDb {
     ///   [`crate::artifacts::code_universes`]'s union without touching the
     ///   transient plan files.
     ///
-    /// Unlike the free [`crate::artifacts::code_universes`] (which opens its own
-    /// read-only handle), this borrows the caller's held handle, so the
-    /// write-through reuses ONE open. `UnresolvedTarget` is
+    /// Unlike the free [`crate::artifacts::code_universes`] (which reads over the
+    /// handle-free [`crate::session::request`] to the worktree's live session
+    /// and opens no database handle itself), this borrows the caller's held
+    /// handle, so the write-through reuses ONE open. `UnresolvedTarget` is
     /// deliberately excluded — an unresolved reference is not code.
     pub fn code_universes_from_db(&self) -> anyhow::Result<(BTreeSet<String>, BTreeSet<String>)> {
         let conn = self.conn()?;
@@ -796,6 +723,140 @@ impl ArtifactDb {
         Ok(())
     }
 
+    /// Reads the single `Scan` row on the **already-open** database — the
+    /// held-handle twin of [`crate::git::state::db_recorded_scan_result`]:
+    /// the same query and the same field parsing (an empty `git_sha` is
+    /// `Ok(None)`, `git_clean` is `"true"`/`"false"`, an empty `content_key`
+    /// parses to `content_key: None`), with a read error propagating as `Err`.
+    ///
+    /// Runs on the caller's held handle through [`conn`](Self::conn), so the
+    /// session server reads its own `Scan` row with no second
+    /// `ArtifactDb::open` and no `crate::session::request`.
+    pub fn recorded_scan_from_db(&self) -> anyhow::Result<Option<crate::git::RecordedScan>> {
+        let conn = self.conn()?;
+        let (_, rows) = query_rows(
+            &conn,
+            "MATCH (s:Scan) RETURN s.git_sha AS git_sha, s.git_clean AS git_clean, s.content_key AS content_key",
+        )?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let sha = cell(row, 0);
+        if sha.is_empty() {
+            return Ok(None);
+        }
+        let clean = match cell(row, 1).as_str() {
+            "true" => true,
+            "false" => false,
+            _ => return Ok(None),
+        };
+        let key = cell(row, 2);
+        Ok(Some(crate::git::RecordedScan {
+            sha,
+            clean,
+            content_key: (!key.is_empty()).then_some(key),
+        }))
+    }
+
+    /// Re-projects each `PlanPhase` node's derived `completion` column from the
+    /// assembled transient record set the funnel has just merged, on this
+    /// handle's own connection (`self.conn()`, no `ArtifactDb::open`).
+    ///
+    /// The verdict derives exactly as the scan's ingest derives it: every task's
+    /// status is folded last-wins through the store's own `fold_progress` /
+    /// `task_status_or_planned` pair (the store serialises each task twice — its
+    /// status-less definition line and its status-bearing `progress.jsonl` line,
+    /// which `specs::plan_files` orders last), then `plan_blocking_feedback` and
+    /// `phase_completion` judge every phase over the phase→task `Contains` records
+    /// and the valid implementation-phase stamp evidence
+    /// ([`crate::artifacts::stamp::gate::implementation_phase_stamps`], read here
+    /// for this same `apg_root`'s own stamp log), so a funnel invocation publishes
+    /// exactly the verdict the scan projection publishes for this worktree — no
+    /// rescan.
+    ///
+    /// One transaction writes every phase's cell. A database built before the
+    /// column existed carries no `completion` property and must still take the
+    /// write, so a `table_info('PlanPhase')` probe skips the projection only when
+    /// the column is genuinely absent.
+    pub(crate) fn reproject_plan_completion_on(
+        &self,
+        apg_root: &Path,
+        records: &[Record],
+    ) -> anyhow::Result<()> {
+        let statuses = crate::plan_cmd::store::fold_progress(
+            records
+                .iter()
+                .filter_map(|r| match r {
+                    Record::Task { fqn, status, .. } => {
+                        Some(crate::plan_cmd::store::ProgressRecord {
+                            fqn: fqn.clone(),
+                            status: status.clone(),
+                        })
+                    }
+                    _ => None,
+                })
+                .collect(),
+        );
+        let mut plan_records: Vec<Record> = records.to_vec();
+        for record in &mut plan_records {
+            if let Record::Task { fqn, status, .. } = record {
+                *status = crate::plan_cmd::store::task_status_or_planned(
+                    statuses.get(fqn).map(String::as_str).unwrap_or(""),
+                )
+                .to_string();
+            }
+        }
+
+        let blocking = crate::plan_cmd::status::plan_blocking_feedback(&plan_records);
+        let phases: BTreeMap<u32, String> = plan_records
+            .iter()
+            .filter_map(|r| match r {
+                Record::PlanPhase { fqn, number, .. } => Some((*number, fqn.clone())),
+                _ => None,
+            })
+            .collect();
+        if phases.is_empty() {
+            return Ok(());
+        }
+
+        let conn = self.conn()?;
+        let (_, columns) = query_rows(&conn, "CALL table_info('PlanPhase') RETURN name")?;
+        if !columns.iter().any(|row| cell(row, 0) == "completion") {
+            return Ok(());
+        }
+
+        let stamps = crate::artifacts::stamp::gate::implementation_phase_stamps(apg_root)?;
+
+        conn.query("BEGIN TRANSACTION")?;
+        let result = (|| -> anyhow::Result<()> {
+            for (number, fqn) in &phases {
+                let complete = crate::plan_cmd::status::phase_completion(
+                    &plan_records,
+                    &blocking,
+                    &stamps,
+                    *number,
+                )
+                .is_ok();
+                conn.query(&format!(
+                    "MATCH (n:PlanPhase {{fqn: {}}}) SET n.completion = {}",
+                    lit(fqn),
+                    lit(if complete { "true" } else { "false" })
+                ))?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                conn.query("COMMIT")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.query("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     /// Insert-or-replace one identity on the **held handle**'s pending-removal
     /// ledger: `MERGE (n:PendingRemoval {fqn})`, keyed on the
     /// table's primary key, so recording the same identity twice is idempotent
@@ -838,13 +899,73 @@ impl ArtifactDb {
             &ledger,
         )
     }
+
+    /// Answer whether the **held handle** carries pending state — the
+    /// held-handle twin of [`db_has_pending_state_result`], reading the
+    /// `PendingRemoval` ledger and each durable node table's `updated = 1` row
+    /// count over `self.conn()` through [`query_rows`] and folding the answers
+    /// through [`pending_state_present`]. It opens no second database handle
+    /// and makes no session request.
+    ///
+    /// An unreadable connection or ledger query is an `Err`, never a silent
+    /// pending; a per-table probe error stays pending, matching the free twin
+    /// (that table's shape differs — e.g. no `updated` column — which
+    /// `validate_compatible` labels).
+    pub fn pending_state_result_from_db(&self) -> anyhow::Result<bool> {
+        let conn = self.conn()?;
+        let (_, ledger_rows) = query_rows(
+            &conn,
+            "MATCH (n:PendingRemoval) RETURN n.fqn ORDER BY n.fqn",
+        )?;
+        let ledger: Vec<PendingRemoval> = ledger_rows
+            .into_iter()
+            .map(|row| PendingRemoval { fqn: cell(&row, 0) })
+            .collect();
+        Ok(pending_state_present(
+            |table| {
+                query_rows(
+                    &conn,
+                    &format!("MATCH (n:{table}) WHERE n.updated = 1 RETURN count(*)"),
+                )
+                .map(|(_, rows)| rows.first().is_none_or(|row| cell(row, 0) != "0"))
+                .unwrap_or(true)
+            },
+            &ledger,
+        ))
+    }
+
+    /// The held-handle twin of [`PreviousScan::capture`]: reads the previous
+    /// scan's snapshot (pending-state ledger and dirty counts, code universes
+    /// and kinds, `Agent` rows, `Scan` content key) over `self.conn()` through
+    /// [`query_rows`] and delegates to [`PreviousScan::capture_with`], failing
+    /// closed to `None` on any read error or pending state. Opens no second
+    /// database handle and makes no session request.
+    pub fn capture_previous_scan_from_db(&self) -> Option<PreviousScan> {
+        let conn = self.conn().ok()?;
+        PreviousScan::capture_with(|cypher| {
+            let (names, rows) = query_rows(&conn, cypher).ok()?;
+            Some(
+                rows.into_iter()
+                    .map(|row| {
+                        let mut object = serde_json::Map::new();
+                        for (index, name) in names.iter().enumerate() {
+                            object
+                                .insert(name.clone(), serde_json::Value::String(cell(&row, index)));
+                        }
+                        object
+                    })
+                    .collect(),
+            )
+        })
+    }
 }
 
 /// The **previous scan's database**, read once and carried forward by a rebuild:
 /// the two code universes, the recorded Implementation kind of every code FQN,
 /// and the `Agent` records the scan must re-emit. It owns **no** database
-/// handle — [`PreviousScan::capture`] drops the one read-only handle it opens
-/// before returning it — so the next scan is free to replace `db.lbug`.
+/// handle — [`PreviousScan::capture`] opens no handle of its own, reading the
+/// rows over the handle-free live session request — so the next scan is free to
+/// replace `db.lbug`.
 ///
 /// Every field mirrors the previous database's rows:
 #[derive(Debug, Clone, PartialEq)]
@@ -873,67 +994,187 @@ pub struct PreviousScan {
 }
 
 impl PreviousScan {
-    /// Capture the previous database's snapshot over **one** read-only handle on
-    /// `apg/.trans/db.lbug`: the scanned and planned code universes (via
-    /// [`ArtifactDb::code_universes_from_db`]), every code row's label as its
-    /// kind, and every `Agent` row. This is the scan's snapshot of the database
-    /// it is about to replace — the source for the previous-database
+    /// Capture the previous database's snapshot over handle-free `query`
+    /// operations through the live session ([`crate::session::request`]) on
+    /// `apg/.trans/db.lbug` — no `Database::new`, no database handle of its
+    /// own: the scanned and planned code universes, every code row's label as
+    /// its kind, and every `Agent` row. This is the scan's snapshot of the
+    /// database it is about to replace — the source for the previous-database
     /// read, splice eligibility, the kind map a rebuild carries for planned
     /// nodes, and the Agent records it re-emits.
     ///
-    /// **Fails closed.** An absent database, an unopenable or unreadable one, a
-    /// database carrying pending state (a dirty row or a pending-removal
-    /// identity — a database left that way by the retired save model never seeds
-    /// a rebuild), or
-    /// any failed read yields `None`: never a partial snapshot and never a hard
-    /// error, so the incremental/splice path cannot seed from an untrustworthy
-    /// previous database.
+    /// **Fails closed.** An absent database, an unreadable one, a database
+    /// carrying pending state (a dirty row or a pending-removal identity — a
+    /// database left that way by the retired save model never seeds a rebuild),
+    /// or any failed read yields `None`: never a partial snapshot and never a
+    /// hard error, so the incremental/splice path cannot seed from an
+    /// untrustworthy previous database.
     ///
-    /// The handle is local to this call and is dropped before the caller's scan
-    /// replaces the file; the returned struct holds no `Database`.
+    /// The returned struct holds no `Database`, and the read opens no handle of
+    /// its own, so the caller's scan is free to replace the file.
+    ///
+    /// Delegates to [`PreviousScan::capture_result`] and folds its error
+    /// (including a session [`crate::session::LockOrderRefusal`]) to `None`;
+    /// callers that must distinguish the refusal use `capture_result`.
     pub fn capture(apg_root: &Path) -> Option<PreviousScan> {
+        Self::capture_result(apg_root).ok().flatten()
+    }
+
+    /// The fallible twin of [`PreviousScan::capture`]: the same capture over
+    /// the handle-free session request, except that a session
+    /// [`crate::session::LockOrderRefusal`] — matched by downcast anywhere in
+    /// the request error's chain — is returned unwrapped as the outermost
+    /// error instead of being folded to `None`, so the caller can release
+    /// `specs.lock`, re-ensure the session and retry. Every other outcome —
+    /// an absent database, a non-`ok` response, a malformed row, pending
+    /// state, or any other session error — keeps the fail-closed `Ok(None)`.
+    pub fn capture_result(apg_root: &Path) -> anyhow::Result<Option<PreviousScan>> {
         let db_path = apg_root.join(specs::TRANS).join("db.lbug");
         if !db_path.exists() {
+            return Ok(None);
+        }
+        let refusal: RefCell<Option<session::LockOrderRefusal>> = RefCell::new(None);
+        let snapshot = Self::capture_with(|cypher| {
+            let request = crate::session::protocol::Request {
+                operation: "query".to_string(),
+                args: serde_json::json!({ "cypher": cypher }),
+                caller: serde_json::Value::Null,
+                durable: false,
+            };
+            let responses = match crate::session::request(apg_root, &request) {
+                Ok(responses) => responses,
+                Err(err) => {
+                    if let Some(found) = err
+                        .chain()
+                        .find_map(|source| source.downcast_ref::<session::LockOrderRefusal>())
+                    {
+                        *refusal.borrow_mut() = Some(found.clone());
+                    }
+                    return None;
+                }
+            };
+            let mut rows = Vec::new();
+            for response in responses {
+                if response.status == "error" {
+                    return None;
+                }
+                for row in response.rows {
+                    rows.push(row.as_object()?.clone());
+                }
+            }
+            Some(rows)
+        });
+        match refusal.into_inner() {
+            Some(refusal) => Err(refusal.into()),
+            None => Ok(snapshot),
+        }
+    }
+
+    /// The query-transport-independent capture core: performs the ledger,
+    /// pending-state, code-universe, per-label kind, `Agent` and `Scan` reads
+    /// through `run` (the row-map shape the session's `query_rows` seam
+    /// produces), failing closed to `None` on any read failure or pending
+    /// state.
+    pub(crate) fn capture_with(
+        run: impl Fn(&str) -> Option<Vec<serde_json::Map<String, serde_json::Value>>>,
+    ) -> Option<PreviousScan> {
+        let ledger_rows = run("MATCH (n:PendingRemoval) RETURN n.fqn AS fqn ORDER BY n.fqn")?;
+        let ledger: Vec<PendingRemoval> = ledger_rows
+            .iter()
+            .map(|row| PendingRemoval {
+                fqn: row
+                    .get("fqn")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+            .collect();
+        let pending = pending_state_present(
+            |table| {
+                run(&format!(
+                    "MATCH (n:{table}) WHERE n.updated = 1 RETURN count(*) AS n"
+                ))
+                .map(|rows| {
+                    rows.first().is_none_or(|row| {
+                        row.get("n").and_then(|v| v.as_str()).unwrap_or_default() != "0"
+                    })
+                })
+                .unwrap_or(true)
+            },
+            &ledger,
+        );
+        if pending {
             return None;
         }
-        let db = Database::new(&db_path, system_config(true).ok()?).ok()?;
-        let artifact = ArtifactDb { db };
-        if artifact.has_pending_state() {
-            return None;
+        let labels = PLANNED_CODE_LABELS.join("|");
+        let rows = run(&format!(
+            "MATCH (n:{labels}) RETURN n.fqn AS fqn, n.status AS status"
+        ))?;
+        let mut scanned = BTreeSet::new();
+        let mut planned = BTreeSet::new();
+        for row in rows {
+            let fqn = row
+                .get("fqn")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let status = row
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if status == "planned" {
+                planned.insert(fqn);
+            } else {
+                scanned.insert(fqn);
+            }
         }
-        let (scanned, planned) = artifact.code_universes_from_db().ok()?;
-        let conn = artifact.conn().ok()?;
         let mut kinds = BTreeMap::new();
         for label in PLANNED_CODE_LABELS {
-            let (_, rows) = query_rows(&conn, &format!("MATCH (n:{label}) RETURN n.fqn")).ok()?;
+            let rows = run(&format!("MATCH (n:{label}) RETURN n.fqn AS fqn"))?;
             for row in rows {
-                let fqn = cell(&row, 0);
+                let fqn = row.get("fqn").and_then(|v| v.as_str()).unwrap_or_default();
                 if !fqn.is_empty() {
-                    kinds.insert(fqn, label.to_ascii_lowercase());
+                    kinds.insert(fqn.to_string(), label.to_ascii_lowercase());
                 }
             }
         }
-        let (_, rows) = query_rows(
-            &conn,
-            "MATCH (n:Agent) RETURN n.fqn, n.path, n.start_line, n.end_line ORDER BY n.fqn",
-        )
-        .ok()?;
+        let rows = run(
+            "MATCH (n:Agent) RETURN n.fqn AS fqn, n.path AS path, n.start_line AS start_line, n.end_line AS end_line ORDER BY n.fqn",
+        )?;
         let mut agents = Vec::with_capacity(rows.len());
         for row in rows {
-            let fqn = cell(&row, 0);
+            let fqn = row.get("fqn").and_then(|v| v.as_str()).unwrap_or_default();
             let Some(name) = fqn.strip_prefix("agent.") else {
                 continue;
             };
             agents.push(Record::Agent {
                 name: name.to_string(),
-                path: cell(&row, 1),
-                start_line: cell(&row, 2).parse().unwrap_or(0),
-                end_line: cell(&row, 3).parse().unwrap_or(0),
+                path: row
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                start_line: row
+                    .get("start_line")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .parse()
+                    .unwrap_or(0),
+                end_line: row
+                    .get("end_line")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .parse()
+                    .unwrap_or(0),
             });
         }
-        let (_, rows) =
-            query_rows(&conn, "MATCH (s:Scan) RETURN s.content_key AS content_key").ok()?;
-        let content_key = rows.first().map(|r| cell(r, 0)).filter(|s| !s.is_empty());
+        let rows = run("MATCH (s:Scan) RETURN s.content_key AS content_key")?;
+        let content_key = rows
+            .first()
+            .and_then(|row| row.get("content_key"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         Some(PreviousScan {
             scanned,
             planned,
@@ -1132,13 +1373,15 @@ where
 /// Answer whether the database under an `apg/` layout root carries **pending
 /// state** — the same question [`ArtifactDb::has_pending_state`] answers from a
 /// held handle — with an **unreadable database reported as a read failure**
-/// rather than as pending state. Three outcomes:
+/// rather than as pending state. It reads the pending-removal ledger and the
+/// per-table dirty counts over the handle-free live session request
+/// ([`crate::session::request`] `query` operations) — no `Database::new`, no
+/// `Connection::new`, no direct lbug handle. Three outcomes:
 ///
 /// - `Ok(false)` — an **absent** `db.lbug`: there is nothing to discard, so
 ///   this is not an error and not a reason to refuse a scan;
-/// - `Err` — the database cannot be read at all: a refused
-///   [`system_config(true)`], a failed open, a refused connection, or a refused
-///   pending-removal ledger read;
+/// - `Err` — the database cannot be read at all: a failed session request or an
+///   `error` response on the pending-removal ledger read;
 /// - `Ok(decision)` — the database is readable, and the ledger plus the
 ///   per-table row answers fold through the shared pure rule
 ///   [`pending_state_present`] — the same roster walk that rule drives for the
@@ -1147,32 +1390,55 @@ where
 /// A **per-table probe error stays pending** (the `unwrap_or(true)` below): a
 /// probe that errors means that table's *shape* differs (e.g. no `updated`
 /// column), which the separate `validate_compatible` check labels. It does not
-/// mean the database is unreadable, so only the open/connect/ledger failures
-/// above are read failures. Dirty means exactly `updated = 1`; a row whose
-/// `updated` is NULL is not pending. Opens no write handle and touches no
-/// `apg/layers/**` file.
+/// mean the database is unreadable, so only the failed session request or the
+/// `error` response on the ledger read above are read failures. Dirty means
+/// exactly `updated = 1`; a row whose `updated` is NULL is not pending. Opens
+/// no write handle and touches no `apg/layers/**` file.
 pub fn db_has_pending_state_result(apg_root: &Path) -> anyhow::Result<bool> {
     let db_path = apg_root.join(specs::TRANS).join("db.lbug");
     if !db_path.exists() {
         return Ok(false);
     }
-    let db = Database::new(&db_path, system_config(true)?)?;
-    let conn = Connection::new(&db)?;
-    let (_, rows) = query_rows(
-        &conn,
-        "MATCH (n:PendingRemoval) RETURN n.fqn ORDER BY n.fqn",
-    )?;
+    let run = |cypher: &str| -> anyhow::Result<Vec<serde_json::Value>> {
+        let request = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({ "cypher": cypher }),
+            caller: serde_json::Value::Null,
+            durable: false,
+        };
+        let mut rows = Vec::new();
+        for response in crate::session::request(apg_root, &request)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response.error.unwrap_or_else(|| "query failed".to_string())
+                );
+            }
+            rows.extend(response.rows);
+        }
+        Ok(rows)
+    };
+    let rows = run("MATCH (n:PendingRemoval) RETURN n.fqn AS fqn ORDER BY n.fqn")?;
     let ledger: Vec<PendingRemoval> = rows
         .into_iter()
-        .map(|row| PendingRemoval { fqn: cell(&row, 0) })
+        .map(|row| PendingRemoval {
+            fqn: row
+                .get("fqn")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        })
         .collect();
     Ok(pending_state_present(
         |table| {
-            query_rows(
-                &conn,
-                &format!("MATCH (n:{table}) WHERE n.updated = 1 RETURN count(*)"),
-            )
-            .map(|(_, rows)| rows.first().is_none_or(|row| cell(row, 0) != "0"))
+            run(&format!(
+                "MATCH (n:{table}) WHERE n.updated = 1 RETURN count(*) AS n"
+            ))
+            .map(|rows| {
+                rows.first().is_none_or(|row| {
+                    row.get("n").and_then(|v| v.as_str()).unwrap_or_default() != "0"
+                })
+            })
             .unwrap_or(true)
         },
         &ledger,

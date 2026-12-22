@@ -168,8 +168,9 @@ You cannot:
   call `apg_review_action` (coordinator-only), `apg_scan`, or any shell beyond
   `ls *`/`pwd`/`cd *`.
 - author anything: the tier's nodes and edges belong to the requirements-writer, and every
-  other tier to its own writer — you name a fix in `Feedback`, never write it. Every invocation
-  opens the worktree database read-only; no session lifecycle exists to start, save or end.
+  other tier to its own writer — you name a fix in `Feedback`, never write it. Each invocation
+  attaches to the worktree's live session (lazily started, idle-closed); no session lifecycle
+  exists to start, save or end.
 ## Process
 ### Coordinator-mediated cycle
 Neither side closes this cycle alone:

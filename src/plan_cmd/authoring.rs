@@ -10,7 +10,7 @@ use crate::layers::NodeProperties;
 use crate::schema::Record;
 use crate::specs;
 
-use super::{load_plan, plan_project, require_apg_root, store, write_through};
+use super::{load_plan, plan_project, require_apg_root, store, write_through_with_durable};
 
 /// `apg plan phase update <project> <n> [--title …] [--deliverable …]
 /// [--prereq <n>]*` /
@@ -24,8 +24,9 @@ use super::{load_plan, plan_project, require_apg_root, store, write_through};
 /// title is edited there). A planned node is revised by removing and
 /// re-declaring it, so the grouped surface advertises no planned-node update.
 /// The wrapper resolves the named project's worktree root through
-/// [`super::envelope::project_apg_root`], so the store read/write and the spec
-/// lock all live in that project's worktree rather than the cwd checkout's.
+/// [`super::envelope::project_apg_root`], so the store read/write live in that
+/// project's worktree rather than the cwd checkout's (the session's transient
+/// write holds `specs.lock` across the critical section).
 ///
 /// A missing flag leaves that dimension unchanged: the phase/task arms update in
 /// place (every phase/task and every edge survives — except the phase's replaced
@@ -40,6 +41,10 @@ use super::{load_plan, plan_project, require_apg_root, store, write_through};
 /// `apg plan phase update <project> <n> --prereq <n>`.
 pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let Some(project) = p.positional.first() else {
         anyhow::bail!(
             "usage: apg plan phase update <project> <n> … | apg plan task update <project> <phase> <k> …"
@@ -54,7 +59,6 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
         );
     };
     let apg_root = super::envelope::project_apg_root(&require_apg_root()?, project)?;
-    let _lock = artifacts::acquire_spec_lock(&apg_root)?;
     let mut records = load_plan(&apg_root, project)?;
     match kind {
         "phase" => {
@@ -72,7 +76,7 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
                 p.get("deliverable").as_deref(),
                 prereqs.as_deref(),
             )?;
-            write_through(&apg_root, project, &records)?;
+            write_through_with_durable(&apg_root, project, &records, durable)?;
             println!("Updated phase {n} of plan {project}");
         }
         "task" => {
@@ -110,7 +114,7 @@ pub(crate) fn plan_update(args: &[String]) -> anyhow::Result<()> {
                 implements.as_deref(),
                 operations.as_deref(),
             )?;
-            write_through(&apg_root, project, &records)?;
+            write_through_with_durable(&apg_root, project, &records, durable)?;
             println!("Updated task {k} in plan.phase-{phase} of {project}");
         }
         other => anyhow::bail!("unknown plan update kind `{other}` — phase|task"),
@@ -350,10 +354,10 @@ pub fn plan_update_planned_at(
     if crate::layers::classify_code_ref(fqn, &scanned, &planned)
         == crate::layers::CodeRefStatus::Real
     {
-        let label = artifacts::ArtifactDb::open(apg_root)
+        let label = session_impl_label(apg_root, fqn)
             .ok()
-            .and_then(|db| db.impl_label(fqn))
-            .unwrap_or("code");
+            .flatten()
+            .unwrap_or_else(|| "code".to_string());
         anyhow::bail!(
             "planned node `{fqn}` already resolves to a `{label}` code node — a plan never plans existing code (plan the delta, not the present)"
         );
@@ -409,6 +413,10 @@ pub fn plan_update_planned_at(
 /// in its worktree rather than the cwd checkout's.
 pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let Some(project) = p.positional.first() else {
         anyhow::bail!("usage: apg plan phase|task|planned rm <project> … [--force]");
     };
@@ -424,7 +432,7 @@ pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
             let Some(n) = p.positional.get(2).and_then(|s| s.parse::<u32>().ok()) else {
                 anyhow::bail!("usage: apg plan phase rm <project> <n> [--force]");
             };
-            plan_rm_phase_at(&apg_root, project, n, force)
+            plan_rm_phase_at_with_durable(&apg_root, project, n, force, durable)
         }
         "task" => {
             let (Some(phase), Some(k)) = (
@@ -433,13 +441,13 @@ pub(crate) fn plan_rm(args: &[String]) -> anyhow::Result<()> {
             ) else {
                 anyhow::bail!("usage: apg plan task rm <project> <phase> <k> [--force]");
             };
-            plan_rm_task_at(&apg_root, project, phase, k, force)
+            plan_rm_task_at_with_durable(&apg_root, project, phase, k, force, durable)
         }
         "planned" => {
             let Some(fqn) = p.positional.get(2) else {
                 anyhow::bail!("usage: apg plan planned rm <project> <fqn> [--force]");
             };
-            plan_rm_planned_at(&apg_root, project, fqn, force)
+            plan_rm_planned_at_with_durable(&apg_root, project, fqn, force, durable)
         }
         other => anyhow::bail!("unknown plan rm kind `{other}` — phase|task|planned"),
     }
@@ -498,7 +506,12 @@ pub(crate) fn cascade_remove(records: &mut Vec<Record>, fqns: &[String]) {
 /// mirror that lost records. The store's own files and the plans-tier companion
 /// are skipped: the write-through below owns them. The count removed (store +
 /// mirrors) is reported here, the one point all four `rm` arms share.
-fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Result<()> {
+fn persist_rm(
+    apg_root: &Path,
+    project: &str,
+    records: &[Record],
+    durable: bool,
+) -> anyhow::Result<()> {
     let store_dir = specs::plan_store_dir(apg_root);
     let companion = specs::plan_jsonl_path(apg_root, project);
     fn plan_family(r: &Record) -> Option<&str> {
@@ -567,12 +580,14 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
             })
             .collect();
         deleted += lost;
-        artifacts::write_jsonl_and_reingest(apg_root, &mirror, project, &kept)?;
+        artifacts::write_jsonl_and_reingest_with_durable(
+            apg_root, &mirror, project, &kept, durable,
+        )?;
     }
 
     println!("Deleted {deleted} feedback record(s) reviewing removed plan nodes");
 
-    write_through(apg_root, project, records)?;
+    write_through_with_durable(apg_root, project, records, durable)?;
     Ok(())
 }
 
@@ -585,9 +600,21 @@ fn persist_rm(apg_root: &Path, project: &str, records: &[Record]) -> anyhow::Res
 /// edge, and [`persist_rm`] reports the count; the `--force` path also removes
 /// the phase's tasks. A phase whose only dependents are Feedback/Note is
 /// removable WITHOUT `--force` (the guard counts tasks only). An absent phase is
-/// an error.
+/// an error. The session's transient write holds `specs.lock` across the
+/// critical section, so the core takes no lock of its own.
 pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    plan_rm_phase_at_with_durable(apg_root, project, n, force, false)
+}
+
+/// Like [`plan_rm_phase_at`], but forwards `durable` to [`persist_rm`] so a
+/// durable caller waits behind every earlier pending write's durable step.
+pub fn plan_rm_phase_at_with_durable(
+    apg_root: &Path,
+    project: &str,
+    n: u32,
+    force: bool,
+    durable: bool,
+) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
     let phase_fqn = format!("{project}/plan.phase-{n:02}");
     if !records
@@ -631,7 +658,7 @@ pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> 
         remove.extend(tasks);
     }
     cascade_remove(&mut records, &remove);
-    persist_rm(apg_root, project, &records)
+    persist_rm(apg_root, project, &records, durable)
 }
 
 /// Core of the `task rm` arm: refuse a task whose target phase carries its
@@ -642,7 +669,9 @@ pub fn plan_rm_phase_at(apg_root: &Path, project: &str, n: u32, force: bool) -> 
 /// `--force` cascades the task, its Contains edge, and any Note orphaned by the
 /// removal, then deletes each Feedback whose `Reviews` target was the removed
 /// task, together with that `Reviews` edge, and [`persist_rm`] reports the
-/// count. An absent task is an error.
+/// count. An absent task is an error. The session's transient write holds
+/// `specs.lock` across the critical section, so the core takes no lock of its
+/// own.
 pub fn plan_rm_task_at(
     apg_root: &Path,
     project: &str,
@@ -650,7 +679,19 @@ pub fn plan_rm_task_at(
     k: u32,
     force: bool,
 ) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    plan_rm_task_at_with_durable(apg_root, project, phase, k, force, false)
+}
+
+/// Like [`plan_rm_task_at`], but forwards `durable` to [`persist_rm`] so a
+/// durable caller waits behind every earlier pending write's durable step.
+pub fn plan_rm_task_at_with_durable(
+    apg_root: &Path,
+    project: &str,
+    phase: u32,
+    k: u32,
+    force: bool,
+    durable: bool,
+) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
     let fqn = format!("{project}/plan.phase-{phase:02}.task-{k}");
     let Some(status) = records.iter().find_map(|r| match r {
@@ -701,13 +742,15 @@ pub fn plan_rm_task_at(
         }
     }
     cascade_remove(&mut records, &[fqn]);
-    persist_rm(apg_root, project, &records)
+    persist_rm(apg_root, project, &records, durable)
 }
 
 /// Core of the `planned rm` arm: refuse while a `creates` task still targets
 /// the FQN (naming the task and the `--force` escape); `--force` removes the
 /// PlannedNode plus its parent Contains edge (and every other incident edge).
-/// An absent planned node is an error.
+/// An absent planned node is an error. The session's transient write holds
+/// `specs.lock` across the critical section, so the core takes no lock of its
+/// own.
 ///
 /// A creating task is recognised by the `{kind}_create` operation edge it
 /// carries (SCHEMA.md task edges).
@@ -717,7 +760,18 @@ pub fn plan_rm_planned_at(
     fqn: &str,
     force: bool,
 ) -> anyhow::Result<()> {
-    let _lock = artifacts::acquire_spec_lock(apg_root)?;
+    plan_rm_planned_at_with_durable(apg_root, project, fqn, force, false)
+}
+
+/// Like [`plan_rm_planned_at`], but forwards `durable` to [`persist_rm`] so a
+/// durable caller waits behind every earlier pending write's durable step.
+pub fn plan_rm_planned_at_with_durable(
+    apg_root: &Path,
+    project: &str,
+    fqn: &str,
+    force: bool,
+    durable: bool,
+) -> anyhow::Result<()> {
     let mut records = load_plan(apg_root, project)?;
     if !records
         .iter()
@@ -748,7 +802,7 @@ pub fn plan_rm_planned_at(
         );
     }
     cascade_remove(&mut records, &[fqn.to_string()]);
-    persist_rm(apg_root, project, &records)
+    persist_rm(apg_root, project, &records, durable)
 }
 
 /// The per-kind operation-edge flags: `--<kind>-<verb> <fqn>` builds the
@@ -823,14 +877,19 @@ fn task_operations_supplied(p: &artifacts::ParsedArgs) -> bool {
 /// a plan-level add (no kind positional) is a named
 /// refusal naming the three sub-entity forms; there is no plan record to
 /// create. The wrapper resolves the named project's worktree root through
-/// [`super::envelope::project_apg_root`] before locking, so the spec lock, the
-/// assignment/operation validation universes and the save all live in that
-/// project's worktree rather than the cwd checkout's. The sub-entity arms read
+/// [`super::envelope::project_apg_root`], so the assignment/operation
+/// validation universes and the save all live in that project's worktree
+/// rather than the cwd checkout's (the session's transient write holds
+/// `specs.lock` across the critical section). The sub-entity arms read
 /// the project's split store through [`super::store::load_store`], where an
 /// empty store is the valid starting point (the first phase creates the plan),
 /// and keep every existing refusal.
 pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
     let p = parse_args(args);
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let Some(project) = p.positional.first() else {
         anyhow::bail!("usage: apg plan phase|task|planned add <project> …");
     };
@@ -843,7 +902,6 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
         );
     };
     let apg_root = super::envelope::project_apg_root(&require_apg_root()?, project)?;
-    let _lock = artifacts::acquire_spec_lock(&apg_root)?;
     let mut records = super::store::load_store(&apg_root, project)?;
     let plan_fqn = format!("{project}/plan");
     match kind {
@@ -863,7 +921,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                 &p.get("name").unwrap_or_default(),
                 p.get("parent").as_deref(),
             )?;
-            write_through(&apg_root, project, &records)?;
+            write_through_with_durable(&apg_root, project, &records, durable)?;
             println!("Added planned {node_kind} `{fqn}` to plan {project}");
         }
         "phase" => {
@@ -893,7 +951,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                 p.get("deliverable").unwrap_or_default().as_str(),
                 &prereqs,
             )?;
-            write_through(&apg_root, project, &records)?;
+            write_through_with_durable(&apg_root, project, &records, durable)?;
             println!("Added phase {n} to plan {project}");
         }
         "task" => {
@@ -929,7 +987,7 @@ pub(crate) fn plan_add(args: &[String]) -> anyhow::Result<()> {
                 implements.as_deref(),
                 &operations,
             )?;
-            write_through(&apg_root, project, &records)?;
+            write_through_with_durable(&apg_root, project, &records, durable)?;
             println!("Added task {k} to plan.phase-{phase} of {project}");
         }
         other => anyhow::bail!("unknown plan add kind `{other}` — phase|task|planned"),
@@ -1137,10 +1195,10 @@ pub fn plan_add_planned_at(
     let (scanned, planned) = task_verb_universes(apg_root, records)?;
     let status = crate::layers::classify_code_ref(fqn, &scanned, &planned);
     if status == crate::layers::CodeRefStatus::Real {
-        let label = artifacts::ArtifactDb::open(apg_root)
+        let label = session_impl_label(apg_root, fqn)
             .ok()
-            .and_then(|db| db.impl_label(fqn))
-            .unwrap_or("code");
+            .flatten()
+            .unwrap_or_else(|| "code".to_string());
         anyhow::bail!(
             "planned node `{fqn}` already resolves to a `{label}` code node — a plan never plans existing code (plan the delta, not the present)"
         );
@@ -1169,6 +1227,45 @@ pub fn plan_add_planned_at(
         });
     }
     Ok(())
+}
+
+/// The **Implementation** label of `fqn` over the live session — the first of
+/// `Function`, `Struct`, `File`, `Module` with a node at the FQN, or `None`.
+/// Read as one `query` request through the handle-free session, so the refusal
+/// label opens no database handle of its own.
+fn session_impl_label(apg_root: &Path, fqn: &str) -> anyhow::Result<Option<String>> {
+    let request = crate::session::protocol::Request {
+        operation: "query".to_string(),
+        args: serde_json::json!({
+            "cypher": format!(
+                "MATCH (n:Function|Struct|File|Module {{fqn: {}}}) RETURN label(n) AS label",
+                artifacts::db::lit(fqn)
+            )
+        }),
+        caller: serde_json::Value::Null,
+        durable: false,
+    };
+    let mut labels = BTreeSet::new();
+    for response in crate::session::request(apg_root, &request)? {
+        if response.status == "error" {
+            anyhow::bail!(
+                "{}",
+                response.error.unwrap_or_else(|| "query failed".to_string())
+            );
+        }
+        for row in response.rows {
+            let serde_json::Value::Object(object) = row else {
+                anyhow::bail!("session query response row is not an object");
+            };
+            if let Some(label) = object.get("label").and_then(|v| v.as_str()) {
+                labels.insert(label.to_string());
+            }
+        }
+    }
+    Ok(["Function", "Struct", "File", "Module"]
+        .into_iter()
+        .find(|label| labels.contains(*label))
+        .map(str::to_string))
 }
 
 /// One per-kind operation edge a task carries: `<kind>_<verb>` from the task to
@@ -1460,12 +1557,30 @@ fn task_assignment_universes(
 ) -> anyhow::Result<(BTreeSet<String>, BTreeSet<String>)> {
     let mut agents = BTreeSet::new();
     if apg_root.join(specs::TRANS).join("db.lbug").exists() {
-        let db = artifacts::ArtifactDb::open(apg_root)?;
-        let conn = db.conn()?;
-        for row in conn.query("MATCH (n:Agent) RETURN n.fqn")? {
-            let fqn = row.first().map(|v| v.to_string()).unwrap_or_default();
-            if !fqn.is_empty() {
-                agents.insert(fqn);
+        let request = crate::session::protocol::Request {
+            operation: "query".to_string(),
+            args: serde_json::json!({
+                "cypher": "MATCH (n:Agent) RETURN n.fqn AS fqn"
+            }),
+            caller: serde_json::Value::Null,
+            durable: false,
+        };
+        for response in crate::session::request(apg_root, &request)? {
+            if response.status == "error" {
+                anyhow::bail!(
+                    "{}",
+                    response.error.unwrap_or_else(|| "query failed".to_string())
+                );
+            }
+            for row in response.rows {
+                let serde_json::Value::Object(object) = row else {
+                    anyhow::bail!("session query response row is not an object");
+                };
+                if let Some(fqn) = object.get("fqn").and_then(|v| v.as_str())
+                    && !fqn.is_empty()
+                {
+                    agents.insert(fqn.to_string());
+                }
             }
         }
     }

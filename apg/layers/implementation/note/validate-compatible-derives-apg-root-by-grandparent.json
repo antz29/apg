@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "validate-compatible-derives-apg-root-by-grandparent",
+  "body": "`validate_compatible` derives the apg layout root as the grandparent of the previous path without validating the `.trans/db.lbug` suffix; upgrade if a non-layout path must be refused locally with a distinct message rather than via the session's repo-identity refusal. It issues one session `query` request for `CALL show_tables()`, then one `table_info` request per table and one `show_connection` request per REL table — each a separate `crate::session::request` IPC round-trip with no batching or caching; upgrade by batching if the schema probe becomes hot.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.splice.seed.validate_compatible",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "session-save-serialises-pending-rows",
-  "body": "A durable write lands its changed node files and its database projection in one critical section and exactly one commit, and a mutation that changes nothing writes nothing.",
+  "body": "A write's durable step serialises the pending changed rows to their node files and makes exactly one git commit, and a mutation that changes nothing writes nothing.",
   "properties": {},
   "out": [],
   "in": [
@@ -14,6 +14,11 @@
     {
       "kind": "requires",
       "source": "requirements.user.cli-session-operator",
+      "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.cli-session-substrate",
       "properties": {}
     }
   ]

@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "project-data-ignores-unknown-flags",
+  "body": "`cmd_project`'s `data` branch parses only `--durable` (via `parse_args`) and ignores unknown flags and extra positionals. Like the other `parse_args` wrappers, `parse_args` collects every following non-`--` token as a flag value: `apg project data --durable <project>` puts `<project>` in `flags[\"durable\"]` and leaves `positional` empty (usage refusal), so `--durable` must follow the positional name (`apg project data <project> --durable`). Upgrade if `apg project data` gains more options, should reject unknown flags, or should switch to a stripping argument loop like `cmd_query`.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.project_cmd.cmd_project",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

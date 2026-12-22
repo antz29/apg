@@ -6,11 +6,12 @@ use super::state::{GitState, canonical_allow_missing, discover_repo};
 // ---------------------------------------------------------------------------
 // Durable-commit helpers (R8): stage a caller-supplied change set and make
 // exactly one commit — the shared one-commit primitive underlying the JSONL
-// funnel's single-file `auto_commit` and a per-invocation durable mutation's
-// write-through — then re-anchor the stale gate's recorded scan_meta so DB and
-// tree stay in sync by construction. A durable `apg node`/`apg edge` mutation
-// commits exactly once, inside the same blocking critical section that writes
-// its node files and projects the delta into the worktree database.
+// funnel's single-file `auto_commit` and the deferred durable step of a
+// write-then-durable mutation (`session::durable::commit_pending` via
+// `layers::write::write_set`) — then re-anchor the stale gate's recorded
+// scan_meta so DB and tree stay in sync by construction. A write-then-durable
+// mutation applies its change to lbug first and commits its node files exactly
+// once afterwards, inside the same blocking critical section.
 // ---------------------------------------------------------------------------
 
 /// The shared one-commit primitive: commits all `writes` (created/modified
@@ -20,20 +21,26 @@ use super::state::{GitState, canonical_allow_missing, discover_repo};
 /// [`commit_file`]: writes are staged with `index.add_path` and deletes with
 /// `index.remove_path` (`add_path` stats the file and cannot stage a deletion —
 /// a removed path fails with a libgit2 `NotFound`), the trees are compared, and
-/// a single commit is created when anything changed. The per-invocation
-/// write-through reaches it through `layers::write::write_set`; the JSONL
-/// funnel reaches the single-file path through [`auto_commit`].
+/// a single commit is created when anything changed. The write-then-durable
+/// callers reach it through `layers::write::write_set` (`write_through` and the
+/// deferred durable step `session::durable::commit_pending`, which stages and
+/// commits a pending write's node files AFTER the write was applied to lbug);
+/// the JSONL funnel reaches the single-file path through [`auto_commit`].
 ///
 /// The index write (`repo.index()` / `index.write()`, i.e. `.git/index.lock`)
 /// is **already inside the caller's extended whole-durable-sequence flock**:
-/// `cmd_node`/`cmd_edge` hold [`crate::artifacts::acquire_spec_lock`] across
-/// validate → write → commit → projection, so no internal acquire is needed and
-/// a parallel burst never contends on `.git/index.lock`. Deletion-capable
-/// staging (`add_path` for writes, `remove_path` for deletes) is preserved.
+/// [`crate::session::Session::open_for_write`] holds
+/// [`crate::artifacts::acquire_spec_lock`] across validate → apply to lbug →
+/// durable step, so no internal acquire is needed and a parallel burst never
+/// contends on `.git/index.lock`. Deletion-capable staging (`add_path` for
+/// writes, `remove_path` for deletes) is preserved.
 ///
 /// Returns `Ok(Some(sha))` with the new HEAD sha when a commit was created, or
 /// `Ok(None)` when the staged tree already matches HEAD (nothing to commit —
-/// e.g. an idempotent re-write). Errors when any path sits outside the
+/// e.g. an idempotent re-write). [`write_set`](crate::layers::write::write_set)
+/// currently discards this value (it maps it to a bool), so
+/// `session::durable::commit_pending` re-reads `git::git_state` for the
+/// post-commit `Scan`-row refresh. Errors when any path sits outside the
 /// checkout or git refuses the commit.
 pub fn commit_files(
     apg_root: &Path,
@@ -124,10 +131,10 @@ pub fn graph_mutation_message(apg_root: &Path, paths: &[&Path]) -> String {
 /// `commit_file` with the standard graph-mutation message — the JSONL
 /// funnel's commit for a durable (non-`.trans`) write
 /// ([`write_jsonl_and_reingest`](crate::artifacts::write_jsonl_and_reingest)).
-/// This is not the durable node/edge mutation path: that path writes its node
-/// files and makes its single commit through
-/// [`write_set`](crate::layers::write::write_set), inside the mutation's own
-/// blocking critical section.
+/// This is not the durable node/edge mutation path: that path applies the
+/// change to lbug first and makes its single node-file commit in its durable
+/// step through [`write_set`](crate::layers::write::write_set), inside the
+/// mutation's own blocking critical section.
 pub fn auto_commit(apg_root: &Path, path: &Path) -> anyhow::Result<Option<String>> {
     commit_file(apg_root, path, &graph_mutation_message(apg_root, &[path]))
 }
@@ -139,22 +146,28 @@ pub fn in_repo(apg_root: &Path) -> bool {
     discover_repo(apg_root).is_ok()
 }
 
-/// Re-anchors the staleness gate's recorded scan state after a durable commit
-/// (the JSONL funnel's per-write commit or the write-only
-/// [`write_through`](crate::layers::write::write_through) primitive): refreshes
-/// the worktree database's own `Scan` row to the post-commit git state, so
-/// every durability point lands exactly one row in the index the tree's
-/// identities live in and [`is_stale`](crate::git::is_stale) agrees with the
-/// tree by construction. The code graph itself is untouched — the commit
-/// carries exactly the mutated node/mirror content.
+/// Re-anchors the staleness gate's recorded scan state by directly opening the
+/// worktree database at `apg_root` and rewriting its own `Scan` row to the
+/// given git state (sha, clean, content key), preserving `scanned_at`, so
+/// [`is_stale`](crate::git::is_stale) agrees with the tree by construction. The
+/// code graph itself is untouched. An absent database has nothing to re-anchor
+/// and is a no-op.
 ///
-/// The per-invocation write-through critical section does NOT call this: it
-/// refreshes the same row on the write handle it already holds
-/// ([`ArtifactDb::refresh_scan_row`], `layers::write::write_project_with` step
-/// 7), so it never opens a second handle and nothing here probes a session
-/// socket or liveness. This path-based helper remains for the callers that own
-/// no held handle. An absent database has nothing to
-/// re-anchor and is a no-op.
+/// This direct, session-free open is the project-start pre-session
+/// database-seeding carve-out of
+/// `requirements.constraint.cli-session-mandatory` (per
+/// `requirements.requirement.cli-session-project-start-no-session`):
+/// `project_start_at_with` calls it on the freshly seeded new worktree database
+/// inside the main-root fence, before the new worktree's first database call,
+/// leaving that worktree session-free. It must not be routed through the
+/// session channel, which would start a session on the new worktree. Nothing
+/// here probes a session socket or liveness.
+///
+/// The write-then-durable durable step does NOT call this: it refreshes the
+/// same row on the write handle it already holds
+/// ([`ArtifactDb::refresh_scan_row`], `session::durable::commit_pending`). The
+/// write-only [`write_through`](crate::layers::write::write_through) primitive
+/// (test-only callers) still calls it after its commit.
 pub fn reanchor_scan_meta(apg_root: &Path, state: &GitState) -> anyhow::Result<()> {
     let db_path = apg_root.join(crate::specs::TRANS).join("db.lbug");
     if !db_path.exists() {

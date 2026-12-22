@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "fixture-repos-removed-while-session-attached",
+  "body": "Tests remove fixture repos while detached live sessions may still be attached (same pattern as main_e2e/node_cmd_e2e); the sessions idle-close after 300 s.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "tests/artifacts_e2e.rs",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

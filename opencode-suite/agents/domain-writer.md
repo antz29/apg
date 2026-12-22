@@ -179,24 +179,27 @@ Operate **inside the project worktree** — cwd inside it, so the suite tools' w
 finds the worktree's own branch DB. Mutations are guarded: they run only inside a project
 worktree, on the project branch — main is never a mutation place. Pass the **required registered
 project name**; the tool resolves that project's worktree.
-A durable `apg node`/`apg edge` mutation is a self-contained per-invocation write — see
-*Per-invocation writes* below. You never run git yourself.
+A durable `apg node`/`apg edge` mutation is a live-session write-then-durable step — see
+*Live writes* below. You never run git yourself.
 **A blocked step is a stop, never a workaround** — never route it through another allowed command (a shell wrapper, `-exec`); report the refusal.
-### Per-invocation writes (no session to manage)
-Every `apg` invocation opens the worktree `apg/.trans/db.lbug` **read-only**, does its work and exits;
-`apg_query` opens the same database read-only and sees every committed write.
-An `apg_node`/`apg_edge` mutation **upgrades that same invocation** for writing under the
-**blocking** worktree lock: if another writer holds it your call **waits**, it never fails fast.
-Inside one critical section the invocation writes the node file, makes **exactly one git commit**
-and projects into the database, then releases the lock — there is no admission/pending state and
-no save to flush later, so a write with no "started session" is impossible by construction.
-The two mutation forms are one invocation each:
+### Live writes (one session per worktree)
+Database access goes through the worktree's **live session**: one long-lived `apg session serve`
+process per worktree, lazily started by the first request, holding one `apg/.trans/db.lbug`
+connection and dispatching every client's requests in order on it; each `apg` invocation attaches
+over the socket and opens no database handle. An `apg_node`/`apg_edge` mutation is
+**write-then-durable**: the session applies the validated change to its held database at once
+(immediately queryable, so `apg_query` sees it) and queues its durable step — write the node
+file, make **exactly one git commit**, refresh the Scan row — behind earlier pending writes in
+apply order. Without `durable` the call returns once applied; `durable: true` returns only after
+this write's own durable step completes. There is no session lifecycle to start, save or end —
+durability is that durable step, and the session's idle close drains every pending write.
+The two mutation forms are one call each:
 - `apg node add|update|rm <layer> <type> <name> [--body …] [--property k=v]* [--unset-property k]*`
   — the name is identity and is never updatable; `update` merges body/properties and is edge-preserving.
 - `apg edge add|update|rm <kind> <from> <to> [--property k=v]* [--unset-property k]*`
   — `add` refuses a duplicate edge, `update` is properties-only, and both endpoint files are one mutation.
-`apg_spec_lint` reads the durable node files, so lint **after** your write; `apg scan` /
-`apg project merge` run between writes and need no save or end.
+`apg_spec_lint` reads the durable node files, so lint **after** your write; `apg scan` and
+`apg project merge` close the session, and the next call lazily starts a fresh one.
 ### File access (strict)
 All graph state is reached only through the apg tools you hold: `apg_query` for the durable spec
 and the code graph, `apg_node`/`apg_edge` for the domain layer, the read-only `apg_review` for
@@ -295,7 +298,7 @@ researcher owns it.
 - The domain tier as durable authored nodes, through the tools.
 - Every Service driven by a Requirement and placed in a leaf group, with the entities it reads and writes mapped, so the solution tier can realise it.
 ## Hard limits
-- You **write no file**, never commit, never mutate code or another tier: `apg_node`/`apg_edge` scoped to `apg/layers/domain/**` is your only authoring surface — each call opens the worktree database read-only and, for its own write, upgrades under the blocking lock to write the node file, make its one commit and project it.
+- You **write no file**, never commit, never mutate code or another tier: `apg_node`/`apg_edge` scoped to `apg/layers/domain/**` is your only authoring surface — each call attaches to the worktree's live session; a write is applied at once and its durable step writes the node file, makes its one commit and refreshes the Scan row (`durable: true` waits for it).
 - You never run `apg_scan`, never `apg project *`, never `apg_plan*`, and never action Feedback.
 - Author present truth only — no change-log, no superseded annotation, no decision/provenance note; never invent a law the spec does not need.
 - Never fabricate an FQN, a path, or a service; a blocked step is a stop and a report, never a workaround.

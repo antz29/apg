@@ -15,6 +15,11 @@
       "kind": "requires",
       "source": "requirements.user.cli-session-operator",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "source": "requirements.requirement.cli-session-substrate",
+      "properties": {}
     }
   ]
 }

@@ -23,8 +23,12 @@ pub(crate) fn project_start(args: &[String]) -> anyhow::Result<()> {
     if cache_copy.is_none() && p.has("cache-copy") {
         anyhow::bail!("usage: `--cache-copy` needs a value (auto, clone, copy or skip)");
     }
+    let durable = match p.get("durable") {
+        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no"),
+        None => p.has("durable"),
+    };
     let apg_root = require_apg_root()?;
-    let path = project_start_at_with(&apg_root, name, cache_copy.as_deref())?;
+    let path = project_start_at_with_durable(&apg_root, name, cache_copy.as_deref(), durable)?;
     println!("Project `{name}` started at {}", path.display());
     Ok(())
 }
@@ -52,7 +56,19 @@ pub fn project_start_at(apg_root: &Path, name: &str) -> anyhow::Result<PathBuf> 
 /// [`project_start_at`] with the `--cache-copy` CLI value (the highest-priority
 /// cache-copy policy source). Takes the spec lock before the freshness gate and
 /// holds it through the `.trans` seed copy and the cache materialisation, so a
-/// running scan is waited out rather than mis-read as stale.
+/// running scan is waited out rather than mis-read as stale. The lock is taken
+/// under the session fence: the main worktree's live session is ensured before
+/// `specs.lock` is acquired (session.lock-before-specs.lock), and a session that
+/// closed under the lock re-runs this body from the freshness gate.
+///
+/// The new worktree is seeded from main's scan with no session: the `.trans`
+/// copy is a direct filesystem copy and the seeded `Scan` row is re-anchored by
+/// a direct database write inside this fence — the project-start pre-session
+/// database-seeding carve-out of
+/// `requirements.constraint.cli-session-mandatory`, per
+/// `requirements.requirement.cli-session-project-start-no-session` — so the new
+/// worktree stays session-free and its live session starts lazily on its first
+/// database call.
 ///
 /// Claims the backlog item whose id is the positional `name` — the name is BOTH
 /// the project name and the item id — after the freshness gate and the layout
@@ -84,6 +100,23 @@ pub fn project_start_at_with(
     apg_root: &Path,
     name: &str,
     cache_copy: Option<&str>,
+) -> anyhow::Result<PathBuf> {
+    project_start_at_with_durable(apg_root, name, cache_copy, false)
+}
+
+/// [`project_start_at_with`] with an explicit durable session barrier.
+///
+/// When `durable` is true, a read-only `query` request with `durable: true` is
+/// sent over the main worktree's live session and its responses consumed before
+/// the freshness read: the session's query arm waits behind every earlier pending
+/// write's durable step before replying, so the freshness gate sees the durable
+/// state. When `durable` is false, no barrier request is sent. The new worktree
+/// stays session-free in both cases.
+pub fn project_start_at_with_durable(
+    apg_root: &Path,
+    name: &str,
+    cache_copy: Option<&str>,
+    durable: bool,
 ) -> anyhow::Result<PathBuf> {
     // Identity first: non-git dirs refuse here (R2: suggest apg init).
     let identity = git::repo_identity(apg_root)?;
@@ -151,263 +184,299 @@ pub fn project_start_at_with(
     // start must not hold it) and BEFORE the freshness gate, held through the
     // seed copy and the cache materialisation. A running scan holds the same
     // flock, so start waits it out instead of reading a half-written scan as
-    // stale and refusing.
-    let _lock = crate::artifacts::acquire_spec_lock(apg_root)?;
+    // stale and refusing. The fence helper ensures the main worktree's live
+    // session before taking `specs.lock` (session.lock-before-specs.lock), and
+    // on a direct lock-order refusal drops the lock, re-ensures the session,
+    // re-takes the lock and re-runs this body from the freshness gate.
+    crate::session::with_session_before_spec_lock(apg_root, || -> anyhow::Result<PathBuf> {
+        let main_apg_root = identity.main_root.join(specs::LAYOUT);
 
-    let main_apg_root = identity.main_root.join(specs::LAYOUT);
+        // Legacy two-doing queue: two or more `doing` items with no explicit
+        // sub-state each read as `doing.active`, so this refuses before the
+        // single-active slot guard and names every legacy id and the fix.
+        let main_items = crate::backlog::load_dir(&main_apg_root.join("backlog"))?;
+        let legacy = crate::backlog::legacy_doing_ids(&main_items);
+        if legacy.len() >= 2 {
+            let named: Vec<String> = legacy
+                .iter()
+                .map(|id| format!("`{id}` (`apg/backlog/{id}.md`)"))
+                .collect();
+            anyhow::bail!(
+                "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or abandon the extra project with `apg project delete <id>` (its item lands `done` with reason `dropped`; a fresh claim needs a fresh item: `apg backlog add <new-id> --kind <stem> --state now`, then `apg project start <new-id>`), then re-run `apg project start {name}`.",
+                named.join(", ")
+            );
+        }
 
-    // Legacy two-doing queue: two or more `doing` items with no explicit
-    // sub-state each read as `doing.active`, so this refuses before the
-    // single-active slot guard and names every legacy id and the fix.
-    let main_items = crate::backlog::load_dir(&main_apg_root.join("backlog"))?;
-    let legacy = crate::backlog::legacy_doing_ids(&main_items);
-    if legacy.len() >= 2 {
-        let named: Vec<String> = legacy
-            .iter()
-            .map(|id| format!("`{id}` (`apg/backlog/{id}.md`)"))
-            .collect();
-        anyhow::bail!(
-            "refused: the main checkout's backlog queue has two or more `doing` items with no explicit sub-state (each reads as `doing.active`): {} — a checkout holds at most one `doing.active` item. Fix: declare each item's sub-state explicitly in its `apg/backlog/<id>.md` file so at most one is active, or abandon the extra project with `apg project delete <id>` (its item lands `done` with reason `dropped`; a fresh claim needs a fresh item: `apg backlog add <new-id> --kind <stem> --state now`, then `apg project start <new-id>`), then re-run `apg project start {name}`.",
-            named.join(", ")
-        );
-    }
+        // Single-active doing slot: inside the same spec lock (reentrant for the
+        // claim's own `with_doing_slot` below) so the active-count read, the claim
+        // and the registry write sit in one critical section — two concurrent
+        // starts cannot both win. Refuses naming the other active item, its owner
+        // and its worktree, before any branch, worktree, registry row or main
+        // mutation.
+        super::backlog::refuse_other_active(&main_apg_root, name)?;
 
-    // Single-active doing slot: inside the same spec lock (reentrant for the
-    // claim's own `with_doing_slot` below) so the active-count read, the claim
-    // and the registry write sit in one critical section — two concurrent
-    // starts cannot both win. Refuses naming the other active item, its owner
-    // and its worktree, before any branch, worktree, registry row or main
-    // mutation.
-    super::backlog::refuse_other_active(&main_apg_root, name)?;
+        // A durable start waits for every earlier pending write on the main
+        // worktree's session to become durable before the freshness read: the
+        // barrier is a read-side `durable: true` query whose reply comes only
+        // after those durable steps complete, so the freshness gate sees the
+        // durable state.
+        if durable {
+            let barrier = crate::session::protocol::Request {
+                operation: "query".to_string(),
+                args: serde_json::json!({ "cypher": "RETURN 1 AS ok" }),
+                caller: serde_json::Value::Null,
+                durable: true,
+            };
+            for response in crate::session::request(apg_root, &barrier)? {
+                if response.status == "error" {
+                    anyhow::bail!(
+                        "{}",
+                        response
+                            .error
+                            .unwrap_or_else(|| "durable session barrier query failed".to_string())
+                    );
+                }
+            }
+        }
 
-    // Freshness gate: start seeds the branch DB by copying main's scan, so
-    // main must have a CURRENT scan for main's HEAD. One snapshot decides the
-    // three outcomes. `Fresh` proceeds. `Contended` — a main-database read
-    // failure — splits on the retry: a transient lock/busy read retried to
-    // the budget is refused as named contention, claiming `waited`/`budget`
-    // (another process holds it), while a terminal first read names the
-    // database and its underlying cause with no contention claim. Neither is
-    // stale or missing, so a stale-graph `apg scan` is not the fix. `Stale`
-    // names every differing input (`differing: <labels>`) and appends the
-    // `apg scan` remedy only when the labels lack `authored ingest`; when they
-    // include it (the tree's authored-ingest probe errored, so a scan of the
-    // checkout cannot succeed) the refusal ends after the differing labels.
-    // `NotApplicable` (no `db.lbug`/HEAD at all) keeps the stale-or-missing
-    // refusal asking for `apg scan` in main. This sits AFTER `refuse_start`
-    // (dirty/collision/in-worktree refusals keep precedence) and the version
-    // gate, and BEFORE the gitignore self-heal, so a refusal never mutates
-    // the main checkout and never creates a branch/worktree.
-    match git::freshness_snapshot(apg_root) {
-        git::FreshnessSnapshot::Fresh { .. } => {}
-        git::FreshnessSnapshot::Contended {
-            database,
-            waited,
-            budget,
-            cause,
-            ..
-        } => {
-            // A terminal first read never retried, so a contention claim would misstate it.
-            if waited.is_zero() {
+        // Freshness gate: start seeds the branch DB by copying main's scan, so
+        // main must have a CURRENT scan for main's HEAD. One snapshot decides the
+        // three outcomes. `Fresh` proceeds. `Contended` — a main-database read
+        // failure — splits on the retry: a transient lock/busy read retried to
+        // the budget is refused as named contention, claiming `waited`/`budget`
+        // (another process holds it), while a terminal first read names the
+        // database and its underlying cause with no contention claim. Neither is
+        // stale or missing, so a stale-graph `apg scan` is not the fix. `Stale`
+        // names every differing input (`differing: <labels>`) and appends the
+        // `apg scan` remedy only when the labels lack `authored ingest`; when they
+        // include it (the tree's authored-ingest probe errored, so a scan of the
+        // checkout cannot succeed) the refusal ends after the differing labels.
+        // `NotApplicable` (no `db.lbug`/HEAD at all) keeps the stale-or-missing
+        // refusal asking for `apg scan` in main. This sits AFTER `refuse_start`
+        // (dirty/collision/in-worktree refusals keep precedence) and the version
+        // gate, and BEFORE the gitignore self-heal, so a refusal never mutates
+        // the main checkout and never creates a branch/worktree.
+        match git::freshness_differences_with_result(apg_root, &git::git_state(apg_root))? {
+            git::FreshnessSnapshot::Fresh { .. } => {}
+            git::FreshnessSnapshot::Contended {
+                database,
+                waited,
+                budget,
+                cause,
+                ..
+            } => {
+                // A terminal first read never retried, so a contention claim would misstate it.
+                if waited.is_zero() {
+                    anyhow::bail!(
+                        "refused: the main checkout's scan is not stale or missing — its database at `{}` is unreadable: {cause}",
+                        database.display()
+                    );
+                }
                 anyhow::bail!(
-                    "refused: the main checkout's scan is not stale or missing — its database at `{}` is unreadable: {cause}",
+                    "refused: the main checkout's scan is not stale or missing — its database at `{}` is unreadable because another process holds it (waited {waited:?} of a {budget:?} budget for the contention to clear). Fix: retry `apg project start {name}` once that process finishes; a stale-graph `apg scan` is not the fix.",
                     database.display()
+                )
+            }
+            git::FreshnessSnapshot::Stale { differing, .. } => {
+                let labels = differing.join(", ");
+                let remedy = if differing.contains(&"authored ingest") {
+                    String::new()
+                } else {
+                    format!(
+                        ". Fix: run `apg scan` in the main checkout, then re-run `apg project start {name}`"
+                    )
+                };
+                anyhow::bail!(
+                    "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan (differing: {labels}){remedy}"
                 );
             }
-            anyhow::bail!(
-                "refused: the main checkout's scan is not stale or missing — its database at `{}` is unreadable because another process holds it (waited {waited:?} of a {budget:?} budget for the contention to clear). Fix: retry `apg project start {name}` once that process finishes; a stale-graph `apg scan` is not the fix.",
-                database.display()
-            )
+            git::FreshnessSnapshot::NotApplicable { .. } => {
+                anyhow::bail!(
+                    "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan. Fix: run `apg scan` in the main checkout, then re-run `apg project start {name}`."
+                );
+            }
         }
-        git::FreshnessSnapshot::Stale { differing, .. } => {
-            let labels = differing.join(", ");
-            let remedy = if differing.contains(&"authored ingest") {
-                String::new()
-            } else {
-                format!(
-                    ". Fix: run `apg scan` in the main checkout, then re-run `apg project start {name}`"
-                )
-            };
-            anyhow::bail!(
-                "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan (differing: {labels}){remedy}"
-            );
-        }
-        git::FreshnessSnapshot::NotApplicable { .. } => {
-            anyhow::bail!(
-                "refused: the main checkout's scan is stale or missing — `apg project start` copies main's scan into the branch, so main must have a current scan. Fix: run `apg scan` in the main checkout, then re-run `apg project start {name}`."
-            );
-        }
-    }
 
-    // Self-heal (R9): when either apg layout location — the worktree dir or
-    // the main checkout's scratch dir — is not gitignored (the repo .gitignore
-    // dropped the `apg/.worktrees/` or `apg/.scratch/` entry, or the repo was
-    // cloned before it existed), scaffold the apg layout entries and commit
-    // the scaffold on the current branch. The dirty-main refusal above
-    // guarantees the tree was clean at entry, and a dropped entry must not
-    // leave the main checkout dirty (a later start would refuse it). If a
-    // location still is not ignored after the scaffold (e.g. an explicit
-    // negation shadowing the entries), refuse naming the actual state. The
-    // `.worktrees/` dir itself is created below (libgit2's worktree add does
-    // not create intermediate dirs; `apg init` scaffolds it, start heals it).
-    //
-    // The main checkout's scratch dir is healed HERE, before the probe (as the
-    // worktrees parent is healed before the worktree add below): a gitignored
-    // directory is never cloned, so a fresh clone carries the committed
-    // `apg/.scratch/` entry but no directory — and libgit2 matches a dir-only
-    // ignore entry only against a directory that exists, so probing an absent
-    // `.scratch` reads "not ignored", the scaffold finds nothing missing, and
-    // start would refuse over a negation that is not there (or, with the entry
-    // also dropped, commit the scaffold and then refuse anyway). Creating it
-    // first makes all three states converge: both present (no-op), entry
-    // without dir (probe passes, no commit), neither (the scaffold writes the
-    // entries and commits once).
-    std::fs::create_dir_all(identity.main_root.join(specs::LAYOUT).join(specs::SCRATCH))?;
-    let probes = [
-        git::project_worktree_dir(&identity.main_root, name),
-        identity.main_root.join(specs::LAYOUT).join(specs::SCRATCH),
-    ];
-    let unignored = || {
-        probes
-            .iter()
-            .filter(|probe| !git::path_is_ignored(&identity.main_root, probe))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    if !unignored().is_empty() {
-        if crate::scaffold_gitignore(&identity.main_root)? {
+        // Self-heal (R9): when either apg layout location — the worktree dir or
+        // the main checkout's scratch dir — is not gitignored (the repo .gitignore
+        // dropped the `apg/.worktrees/` or `apg/.scratch/` entry, or the repo was
+        // cloned before it existed), scaffold the apg layout entries and commit
+        // the scaffold on the current branch. The dirty-main refusal above
+        // guarantees the tree was clean at entry, and a dropped entry must not
+        // leave the main checkout dirty (a later start would refuse it). If a
+        // location still is not ignored after the scaffold (e.g. an explicit
+        // negation shadowing the entries), refuse naming the actual state. The
+        // `.worktrees/` dir itself is created below (libgit2's worktree add does
+        // not create intermediate dirs; `apg init` scaffolds it, start heals it).
+        //
+        // The main checkout's scratch dir is healed HERE, before the probe (as the
+        // worktrees parent is healed before the worktree add below): a gitignored
+        // directory is never cloned, so a fresh clone carries the committed
+        // `apg/.scratch/` entry but no directory — and libgit2 matches a dir-only
+        // ignore entry only against a directory that exists, so probing an absent
+        // `.scratch` reads "not ignored", the scaffold finds nothing missing, and
+        // start would refuse over a negation that is not there (or, with the entry
+        // also dropped, commit the scaffold and then refuse anyway). Creating it
+        // first makes all three states converge: both present (no-op), entry
+        // without dir (probe passes, no commit), neither (the scaffold writes the
+        // entries and commits once).
+        std::fs::create_dir_all(identity.main_root.join(specs::LAYOUT).join(specs::SCRATCH))?;
+        let probes = [
+            git::project_worktree_dir(&identity.main_root, name),
+            identity.main_root.join(specs::LAYOUT).join(specs::SCRATCH),
+        ];
+        let unignored = || {
+            probes
+                .iter()
+                .filter(|probe| !git::path_is_ignored(&identity.main_root, probe))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if !unignored().is_empty() {
+            if crate::scaffold_gitignore(&identity.main_root)? {
+                git::commit_file(
+                    &identity.main_root,
+                    &identity.main_root.join(".gitignore"),
+                    "apg: scaffold .gitignore entries for the apg layout",
+                )?;
+            }
+            if let Some(probe) = unignored().first() {
+                anyhow::bail!(
+                    "refused: {} is still not gitignored after scaffolding the apg layout entries — an explicit .gitignore negation must be shadowing them. Fix: remove the negation (or append the matching apg layout entry — `apg/.worktrees/` or `apg/.scratch/` — at the end of the .gitignore), then re-run `apg project start {name}`.",
+                    probe.display()
+                );
+            }
+        }
+
+        // Merge-driver self-heal (R9 sibling of the gitignore one above): bind
+        // `apg/layers/**` to the durable-spec merge driver and register its command
+        // repo-locally, then commit the `.gitattributes` change so a dropped
+        // binding never leaves the main checkout dirty. Idempotent — returns false
+        // when the binding is already present.
+        if crate::install::scaffold_merge_driver(&identity.main_root)? {
             git::commit_file(
                 &identity.main_root,
-                &identity.main_root.join(".gitignore"),
-                "apg: scaffold .gitignore entries for the apg layout",
+                &identity.main_root.join(".gitattributes"),
+                "apg: scaffold .gitattributes merge-driver binding for the durable spec",
             )?;
         }
-        if let Some(probe) = unignored().first() {
-            anyhow::bail!(
-                "refused: {} is still not gitignored after scaffolding the apg layout entries — an explicit .gitignore negation must be shadowing them. Fix: remove the negation (or append the matching apg layout entry — `apg/.worktrees/` or `apg/.scratch/` — at the end of the .gitignore), then re-run `apg project start {name}`.",
-                probe.display()
-            );
+
+        // Backlog-layout self-heal (R9 sibling of the two above): heal the backlog
+        // queue to the repository's committed durability mode (`apg/config.json`'s
+        // `durable` flag) — config, `.gitignore`, and the whole `apg/backlog/`
+        // tracked set — then commit the result so a dropped or stale layout never
+        // leaves the main checkout dirty. The scaffold stages/untracks the items in
+        // the on-disk index and makes no commit itself, so `commit_files` (which
+        // reads that index and commits the whole tree) captures the item tracking
+        // change in this one commit alongside the config/gitignore writes.
+        // Idempotent — returns false when the layout already matches the mode.
+        if crate::install::scaffold_backlog_layout(&identity.main_root)? {
+            git::commit_files(
+                &identity.main_root,
+                &[
+                    &identity.main_root.join(".gitignore"),
+                    &identity.main_root.join("apg/config.json"),
+                ],
+                &[],
+                "apg: scaffold the backlog layout for the committed durability mode",
+            )?;
         }
-    }
 
-    // Merge-driver self-heal (R9 sibling of the gitignore one above): bind
-    // `apg/layers/**` to the durable-spec merge driver and register its command
-    // repo-locally, then commit the `.gitattributes` change so a dropped
-    // binding never leaves the main checkout dirty. Idempotent — returns false
-    // when the binding is already present.
-    if crate::install::scaffold_merge_driver(&identity.main_root)? {
-        git::commit_file(
-            &identity.main_root,
-            &identity.main_root.join(".gitattributes"),
-            "apg: scaffold .gitattributes merge-driver binding for the durable spec",
-        )?;
-    }
+        // Claim the backlog item whose id is the project name (the positional name
+        // is BOTH the project name and the item id): after the freshness gate and
+        // the layout self-heals, and before the worktree is created, so the new
+        // branch is cut from the commit that carries the claim. In durable mode the
+        // claim makes exactly one local commit on the default branch (never
+        // pushed); in local mode the item is gitignored and is written with no
+        // commit. A missing or already-claimed item refuses, naming the
+        // `apg/backlog/` queue and the `now` bucket.
+        super::backlog::claim(&identity.main_root.join(specs::LAYOUT), name)?;
 
-    // Backlog-layout self-heal (R9 sibling of the two above): heal the backlog
-    // queue to the repository's committed durability mode (`apg/config.json`'s
-    // `durable` flag) — config, `.gitignore`, and the whole `apg/backlog/`
-    // tracked set — then commit the result so a dropped or stale layout never
-    // leaves the main checkout dirty. The scaffold stages/untracks the items in
-    // the on-disk index and makes no commit itself, so `commit_files` (which
-    // reads that index and commits the whole tree) captures the item tracking
-    // change in this one commit alongside the config/gitignore writes.
-    // Idempotent — returns false when the layout already matches the mode.
-    if crate::install::scaffold_backlog_layout(&identity.main_root)? {
-        git::commit_files(
-            &identity.main_root,
-            &[
-                &identity.main_root.join(".gitignore"),
-                &identity.main_root.join("apg/config.json"),
-            ],
-            &[],
-            "apg: scaffold the backlog layout for the committed durability mode",
-        )?;
-    }
+        // Create branch + worktree (git2 only; the worktree's own HEAD is set to
+        // the new branch and the branch tree is checked out into it). libgit2's
+        // worktree add creates the branch itself (like `git worktree add <path>`
+        // branches off the last path component) at the main checkout's HEAD —
+        // refuse_start already guaranteed the branch does not exist.
+        let main_repo = git2::Repository::open(&identity.main_root)?;
+        if let Some(parent) = wt_dir.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        main_repo.worktree(name, &wt_dir, None)?;
+        let wt_repo = git2::Repository::open(&wt_dir)?;
+        wt_repo.set_head(&format!("refs/heads/{name}"))?;
+        wt_repo.checkout_head(Some(&mut git2::build::CheckoutBuilder::new().force()))?;
 
-    // Claim the backlog item whose id is the project name (the positional name
-    // is BOTH the project name and the item id): after the freshness gate and
-    // the layout self-heals, and before the worktree is created, so the new
-    // branch is cut from the commit that carries the claim. In durable mode the
-    // claim makes exactly one local commit on the default branch (never
-    // pushed); in local mode the item is gitignored and is written with no
-    // commit. A missing or already-claimed item refuses, naming the
-    // `apg/backlog/` queue and the `now` bucket.
-    super::backlog::claim(&identity.main_root.join(specs::LAYOUT), name)?;
-
-    // Create branch + worktree (git2 only; the worktree's own HEAD is set to
-    // the new branch and the branch tree is checked out into it). libgit2's
-    // worktree add creates the branch itself (like `git worktree add <path>`
-    // branches off the last path component) at the main checkout's HEAD —
-    // refuse_start already guaranteed the branch does not exist.
-    let main_repo = git2::Repository::open(&identity.main_root)?;
-    if let Some(parent) = wt_dir.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    main_repo.worktree(name, &wt_dir, None)?;
-    let wt_repo = git2::Repository::open(&wt_dir)?;
-    wt_repo.set_head(&format!("refs/heads/{name}"))?;
-    wt_repo.checkout_head(Some(&mut git2::build::CheckoutBuilder::new().force()))?;
-
-    // Seed the worktree's own `apg/.trans/` by copying the main checkout's
-    // scan verbatim: the graph stores repo-relative paths (`path`/File FQNs)
-    // and the worktree's tree equals main's HEAD, so main's DB is valid as-is
-    // in the branch — no scan, no frontend spawns. Copying (not scanning) also
-    // guarantees the fresh `apg/.trans` marker exists, which is what
-    // disambiguates this worktree's layout root from the main checkout's
-    // during walk-up discovery.
-    let wt_apg = wt_dir.join(specs::LAYOUT);
-    copy_trans_artifacts(&apg_root.join(specs::TRANS), &wt_apg.join(specs::TRANS))?;
-    // The branch was created at the post-self-heal HEAD, but main's copied scan
-    // was recorded before those commits, so the seed is born stale and the
-    // first durable write refuses. The self-heals touch no source: re-anchor
-    // the seeded scan row to the branch's HEAD/tree instead of paying a scan.
-    let state = git::git_state(&wt_dir);
-    if let Err(e) = git::reanchor_scan_meta(&wt_apg, &state) {
-        eprintln!("apg: warning: could not re-anchor the seeded branch scan_meta: {e:#}");
-    }
-    // Materialise the worktree's toolchain cache from the main checkout's by
-    // the policy resolved CLI > `APG_CACHE_COPY` > `apg/config.json`
-    // `cache.project-start` > auto. A missing source cache or an existing
-    // destination is a no-op; a clone/copy failure fails the start (the
-    // materialiser leaves no partial destination behind).
-    let src_cache = apg_root.join(specs::TRANS).join("cache");
-    let dst_cache = wt_apg.join(specs::TRANS).join("cache");
-    let env_value = std::env::var("APG_CACHE_COPY")
-        .ok()
-        .filter(|v| !v.trim().is_empty());
-    let config_value = crate::classify::ApgConfig::load(&identity.main_root)
-        .and_then(|c| c.cache)
-        .and_then(|s| s.project_start)
-        .filter(|v| !v.trim().is_empty());
-    let policy = resolve_policy(cache_copy, env_value.as_deref(), config_value.as_deref())?;
-    materialise(&src_cache, &dst_cache, policy)?;
-    // Seed the new worktree's fact-store rows from the main checkout's, under
-    // the spec lock: refs/scan/deps rows are per-worktree, so without this the
-    // worktree's landing scan finds no recorded scan for its own id and
-    // full-scans. A store that cannot be resolved or a missing main row is a
-    // graceful no-op — the landing scan then full-scans as before.
-    seed_fact_rows(apg_root, &identity.main_root, &wt_dir)?;
-    // The copy only seeds `.trans`; the worktree also needs the scratch dir
-    // the researcher writes its result markdown into.
-    std::fs::create_dir_all(wt_apg.join(specs::SCRATCH))?;
-    // Register the project's row: the one index a bare name resolves through,
-    // carrying the worktree, the branch libgit2 just created, and the calling
-    // session as owner (a raw CLI call has none). A registry write failure
-    // fails the start rather than leaving an unregistered context behind.
-    let wt_root = std::fs::canonicalize(&wt_dir).unwrap_or_else(|_| wt_dir.clone());
-    let mut entry = crate::registry::RegistryEntry::new(name, wt_root);
-    entry.branch = Some(name.to_string());
-    entry.owner = std::env::var("APG_CALLER_SESSION")
-        .ok()
-        .filter(|v| !v.trim().is_empty());
-    crate::registry::Registry::open(&registry_path)?
-        .put(&entry)
-        .with_context(|| {
-            format!(
-                "registering project `{name}` in the project registry at {}",
-                registry_path.display()
-            )
-        })?;
-    Ok(wt_dir)
+        // Seed the worktree's own `apg/.trans/` by copying the main checkout's
+        // scan verbatim: the graph stores repo-relative paths (`path`/File FQNs)
+        // and the worktree's tree equals main's HEAD, so main's DB is valid as-is
+        // in the branch — no scan, no frontend spawns. Copying (not scanning) also
+        // guarantees the fresh `apg/.trans` marker exists, which is what
+        // disambiguates this worktree's layout root from the main checkout's
+        // during walk-up discovery.
+        let wt_apg = wt_dir.join(specs::LAYOUT);
+        copy_trans_artifacts(&apg_root.join(specs::TRANS), &wt_apg.join(specs::TRANS))?;
+        // The branch was created at the post-self-heal HEAD, but main's copied scan
+        // was recorded before those commits, so the seed is born stale and the
+        // first durable write refuses. The self-heals touch no source: re-anchor
+        // the seeded scan row to the branch's HEAD/tree instead of paying a scan.
+        //
+        // This direct write to the new worktree's freshly seeded database is the
+        // project-start pre-session database-seeding carve-out of
+        // `requirements.constraint.cli-session-mandatory` (per
+        // `requirements.requirement.cli-session-project-start-no-session`): it
+        // runs inside the main-root fence, before the new worktree's first database
+        // call, and starts no session there. Do not route it through the session
+        // channel — that would start a session on the new worktree instead of
+        // leaving it session-free until its first database call.
+        let state = git::git_state(&wt_dir);
+        if let Err(e) = git::reanchor_scan_meta(&wt_apg, &state) {
+            eprintln!("apg: warning: could not re-anchor the seeded branch scan_meta: {e:#}");
+        }
+        // Materialise the worktree's toolchain cache from the main checkout's by
+        // the policy resolved CLI > `APG_CACHE_COPY` > `apg/config.json`
+        // `cache.project-start` > auto. A missing source cache or an existing
+        // destination is a no-op; a clone/copy failure fails the start (the
+        // materialiser leaves no partial destination behind).
+        let src_cache = apg_root.join(specs::TRANS).join("cache");
+        let dst_cache = wt_apg.join(specs::TRANS).join("cache");
+        let env_value = std::env::var("APG_CACHE_COPY")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let config_value = crate::classify::ApgConfig::load(&identity.main_root)
+            .and_then(|c| c.cache)
+            .and_then(|s| s.project_start)
+            .filter(|v| !v.trim().is_empty());
+        let policy = resolve_policy(cache_copy, env_value.as_deref(), config_value.as_deref())?;
+        materialise(&src_cache, &dst_cache, policy)?;
+        // Seed the new worktree's fact-store rows from the main checkout's, under
+        // the spec lock: refs/scan/deps rows are per-worktree, so without this the
+        // worktree's landing scan finds no recorded scan for its own id and
+        // full-scans. A store that cannot be resolved or a missing main row is a
+        // graceful no-op — the landing scan then full-scans as before.
+        seed_fact_rows(apg_root, &identity.main_root, &wt_dir)?;
+        // The copy only seeds `.trans`; the worktree also needs the scratch dir
+        // the researcher writes its result markdown into.
+        std::fs::create_dir_all(wt_apg.join(specs::SCRATCH))?;
+        // Register the project's row: the one index a bare name resolves through,
+        // carrying the worktree, the branch libgit2 just created, and the calling
+        // session as owner (a raw CLI call has none). A registry write failure
+        // fails the start rather than leaving an unregistered context behind.
+        let wt_root = std::fs::canonicalize(&wt_dir).unwrap_or_else(|_| wt_dir.clone());
+        let mut entry = crate::registry::RegistryEntry::new(name, wt_root);
+        entry.branch = Some(name.to_string());
+        entry.owner = std::env::var("APG_CALLER_SESSION")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        crate::registry::Registry::open(&registry_path)?
+            .put(&entry)
+            .with_context(|| {
+                format!(
+                    "registering project `{name}` in the project registry at {}",
+                    registry_path.display()
+                )
+            })?;
+        Ok(wt_dir.clone())
+    })
 }
 
 /// Seeds the new worktree's fact-store rows from the main checkout's so the
@@ -458,7 +527,9 @@ fn seed_fact_rows(main_apg_root: &Path, main_root: &Path, wt_dir: &Path) -> anyh
 /// worktree's `apg/.trans` (files and nested directories), skipping the
 /// **top-level** `cache` entry — the toolchain cache is materialised separately
 /// by the cache-copy policy (a nested directory merely named `cache` is an
-/// ordinary scan artifact and still copies). Each file is staged through
+/// ordinary scan artifact and still copies) — and the main checkout's
+/// live-session runtime files (`session.lock`, `session-stderr.log`), so the
+/// new worktree is left session-free. Each file is staged through
 /// [`crate::splice::clone_or_copy`] (the seeded `db.lbug` included), so a CoW
 /// clone is used where the filesystem supports one and a byte copy otherwise.
 /// Reads only the `.trans` tree — never the source tree — creates `dst`, and is
@@ -467,6 +538,9 @@ fn copy_trans_artifacts(src: &Path, dst: &Path) -> anyhow::Result<()> {
     copy_trans_contents(src, dst, true)
 }
 
+/// The copy is a direct filesystem copy: it opens no database handle and
+/// starts no session on either worktree, so the new worktree's session starts
+/// lazily on its first database call.
 fn copy_trans_contents(src: &Path, dst: &Path, top_level: bool) -> anyhow::Result<()> {
     if src == dst {
         return Ok(());
@@ -474,10 +548,18 @@ fn copy_trans_contents(src: &Path, dst: &Path, top_level: bool) -> anyhow::Resul
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
-        if top_level && entry.file_name().as_os_str() == std::ffi::OsStr::new("cache") {
+        let name = entry.file_name();
+        // `session.lock` and `session-stderr.log` belong to the main checkout's
+        // live session; the copy leaves the new worktree session-free.
+        if top_level
+            && matches!(
+                name.to_str(),
+                Some("cache" | "session.lock" | "session-stderr.log")
+            )
+        {
             continue;
         }
-        let to = dst.join(entry.file_name());
+        let to = dst.join(&name);
         if entry.file_type()?.is_dir() {
             copy_trans_contents(&entry.path(), &to, false)?;
         } else {

@@ -2,7 +2,7 @@
   "layer": "implementation",
   "type": "note",
   "name": "current-review-stamps-no-fold-cache",
-  "body": "`current_review_stamps` recomputes each recorded review name's sha with no cross-name fold cache (Requirements, Domain and Solution share a layer set), mirroring `gate_refusal`; upgrade to a fold cache if the `apg project data` read's latency on a stamp-heavy worktree becomes hot. Its plan-review branch (the branch DB read-only open when the log records a plan review name) is not yet pinned by an e2e scenario; add one if that branch needs pinning.",
+  "body": "`current_review_stamps` recomputes each recorded review name's sha with no cross-name fold cache (Requirements, Domain and Solution share a layer set), mirroring `gate_refusal`; upgrade to a fold cache if the `apg project data` read's latency on a stamp-heavy worktree becomes hot. Its plan-review branch (`relevant_set::branch_code_paths_at` over the handle-free live session request, run only when the log records a plan review name) is not yet pinned by an e2e scenario; add one if that branch needs pinning.",
   "properties": {},
   "out": [
     {

@@ -2,7 +2,7 @@
   "layer": "requirements",
   "type": "requirement",
   "name": "cli-session-required-for-durable-mutations",
-  "body": "A durable mutation reaches the worktree database only by opening its own per-invocation session, which is the sole opener.",
+  "body": "The session channel is the worktree's only route for lbug access and durable writes, except the `specs.lock`-guarded non-session merge driver and conflict resolution writing node files, and project start's seeding of a new worktree's database.",
   "properties": {
     "feature": "cli-session-substrate"
   },
@@ -16,6 +16,11 @@
     {
       "kind": "driven-by",
       "source": "domain.service.cli-session-routing",
+      "properties": {}
+    },
+    {
+      "kind": "requires",
+      "source": "requirements.user.cli-session-operator",
       "properties": {}
     }
   ]

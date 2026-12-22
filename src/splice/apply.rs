@@ -112,7 +112,7 @@ pub struct SpliceDelta<'a> {
 
 /// What the delta application touched — logged by the pipeline and asserted by
 /// the unit tests.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SpliceReport {
     /// Nodes MERGE-upserted in place (delta code units + modules + first-
     /// referenced UnresolvedTargets).

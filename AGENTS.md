@@ -460,7 +460,7 @@ The project builds a single `apg` binary (package `apg`):
   least one `### Migration` section was sliced — and dispatches nothing: the
   navigator reads the advice and dispatches the named agents (a same-version
   no-op prints no advice). Like `apg init`, it is a main-checkout operation.
-- `apg scan [dir] [--no-progress] [--force]`
+- `apg scan [dir] [--no-progress] [--force] [--durable]`
   — run the pipeline over the whole scan root; produces `apg/.trans/db.lbug`
   (derived from the durable `apg/layers/**` node files and the scanned code)
   and `apg/.trans/apg-frontend.log`. Every installed frontend runs, and their
@@ -486,16 +486,24 @@ The project builds a single `apg` binary (package `apg`):
   store's warm-cache and incremental fact reuse — so every frontend re-runs
   rather than assembling from recorded facts; the store itself and
   `apg/layers/**` (the system of record) are left untouched, and without the
-  flag both reuse paths behave exactly as before.
+  flag both reuse paths behave exactly as before. `--durable` (boolean, default
+  false; `--durable=false` opts out) is a durable read-side barrier: it waits
+  behind earlier pending writes' durable steps before replying and performs no
+  write step of its own.
   When stderr is a terminal, scan streams live progress to
   stderr (never `apg-frontend.log`): a `Scan running...` start line, one kind
   symbol per node — 🌍 Language, 📦 Module, 📄 File, 🧱 Struct, ⚙️ Function — and
   a closing per-language/per-kind summary carrying that legend inline; piped or
   redirected stderr is silent, and `--no-progress` silences the start line, the
   symbols and the summary.
-- `apg query [--json] "<cypher>"` — read-only Cypher over `apg/.trans/db.lbug`
-  (found by walking up from cwd); CSV with header row by default, `--json` for
-  JSON rows.
+- `apg query [--json] [--durable] "<cypher>"` — read-only Cypher over `apg/.trans/db.lbug`
+  (found by walking up from cwd), served as a handle-free `query` request to
+  the worktree's live session; CSV with header row by default, `--json` for
+  JSON rows. `--durable` (boolean, default false; `--durable=false` opts out)
+  is a durable read-side barrier: it waits behind earlier pending writes'
+  durable steps before replying and performs no write step of its own. The
+  suite `apg_query` tool takes a `durable` boolean input (default false)
+  requesting the durable barrier (see *Sessions (per-worktree live)* below).
 - `apg node <sub> …` / `apg edge <sub> …` — the durable mutation surface:
   `node add|update|rm <layer> <type> <name>` writes/updates/removes one node
   file under `apg/layers/` (the file name is the identity; `add` refuses an
@@ -504,10 +512,15 @@ The project builds a single `apg` binary (package `apg`):
   endpoint files as one mutation (the out half in the source's file, the
   matching in half in the target's; `add` refuses a duplicate, `update` is
   properties-only). Guarded — requires a project context (a project worktree on
-  its branch) and never runs on the repo's default branch. A durable mutation
-  writes its node file, makes exactly one git commit and projects into the
-  worktree database inside the blocking critical section of that one invocation
-  — see *Sessions: per-invocation, read-only by default* below.
+  its branch) and never runs on the repo's default branch. The validated change
+  goes to the worktree's live session as one `write` request: the session
+  applies it to its held database at once and queues its durable step (write
+  the node file(s) under `apg/layers/**`, make exactly one git commit, refresh
+  the Scan row) behind earlier pending writes, in apply order. Without
+  `--durable` the command returns once the change is applied, before that step
+  runs; `--durable` (boolean, default false; `--durable=false` opts out) makes
+  the write return only after its own durable step completes — see *Sessions
+  (per-worktree live)* below.
 - `apg plan <sub> …` — the phased execution plan (transient, branch-local):
   one implicit plan per worktree, born with the worktree and dying with its
   branch, held in the per-worktree split store under `apg/.trans/plan/` —
@@ -527,6 +540,12 @@ The project builds a single `apg` binary (package `apg`):
   <project> <name>` issues a signed stamp of the named relevant set as the
   calling agent, printing the content sha it recorded; `render` and `verify`
   (the pre-merge coherence gate; the binary applies nothing) are the reads.
+  `phase add|update|rm`, `task add|update|rm`, `planned add|rm`, `task status`,
+  `stamp`, `verify` and `render` accept `--durable` (boolean, default false),
+  threaded into their command's session request to request the durable barrier
+  — the read-side barrier where the command only reads (`verify`) — with
+  `render` accepting the flag for CLI uniformity and threading no session
+  request; see *Sessions (per-worktree live)* below.
   The plan-level `add`/`update`/`rm`/`start`/`done`/`cancel`/`note`/
   `review` spellings are refused by name, naming the grouped forms: a plan is
   implicit — one per worktree, never created, completed or reviewed as a
@@ -551,15 +570,19 @@ The project builds a single `apg` binary (package `apg`):
   or cleared value is refused (see *Plans, tasks & feedback*).
 - `apg project <sub> …` — project contexts (worktrees, git2-operated), resolved
   through the main checkout's binary-owned project registry
-  (`<main>/apg/.trans/projects.db`):
-  `start <name>` (from the main checkout: worktree + branch + branch DB off
-  the default branch, prints `apg/.worktrees/<name>`), `sync <name>` (from the
+  (`<main>/apg/.trans/projects.db`); `start`, `sync`, `merge`, `delete` and
+  `data` accept `--durable` (boolean, default false; `--durable=false` opts
+  out) as a durable read-side barrier: it waits behind earlier pending
+  writes' durable steps before replying and performs no write step of its
+  own:
+  `start <name> [--durable]` (from the main checkout: worktree + branch + branch DB off
+  the default branch, prints `apg/.worktrees/<name>`), `sync <name> [--durable]` (from the
   main checkout: bring a behind project branch current by rebasing it onto the
   default branch inside its own worktree, then re-scan and re-verify the branch
   graph; a branch already current is a no-op; a conflicted or failed rebase is
   aborted with a named refusal, leaving the default branch, the project branch
   and its worktree unchanged and the project retryable; it never touches the
-  default branch or removes the worktree), `merge <name>` (from
+  default branch or removes the worktree), `merge <name> [--durable]` (from
   the main checkout: sync the branch first — the same rebase → re-scan →
   re-verify, a current branch a no-op — then verify gate → merge-strength
   validation → squashed landing → unconditional main rebuild; the change-set
@@ -575,7 +598,7 @@ The project builds a single `apg` binary (package `apg`):
   branch and worktree stay so re-running `apg project merge <name>` retries,
   with no manual main scan; a verify-gate staleness refusal names every
   differing freshness input as `differing: …`),
-  `delete <name> [--dump-log] [--requeue <now|next|later>]` (from the main
+  `delete <name> [--dump-log] [--requeue <now|next|later>] [--durable]` (from the main
   checkout: abandon a project — remove its worktree, delete its branch,
   discarding the branch's commits, and remove the registry row; the default
   lands the linked `doing` backlog item `done` with reason `dropped`, while
@@ -587,6 +610,12 @@ The project builds a single `apg` binary (package `apg`):
   invalid name, the default branch, a branch the main checkout has checked
   out, a missing project or mismatched worktree, and tracked uncommitted
   changes in the worktree),
+  `data <project> [--durable]` (print the fixed TSV header `project`,
+  `stage_number`, `stage_name` and one row carrying the project name and its
+  derived staged-flow stage — the number 1..6 and canonical name, both empty
+  where the worktree carries no change-set data; `--durable` requests the
+  durable read-side barrier through the named worktree's live session before
+  the staged-flow reads),
   `claim <name>` (transfer an ownerless — or taken-over — project row's
   ownership to the calling session and print the previous owner, `none` when
   absent; an ownerless project refuses every project-bound use until claimed;
@@ -602,7 +631,11 @@ The project builds a single `apg` binary (package `apg`):
   feedback cycle over the transient `.trans` mirrors: `add`, `action`,
   `resolve`, `reject`, `list`. The owning writer returns an ACTIONED/WONT-FIX
   claim; the coordinator runs `action` after the shallow consistency check;
-  only the reviewer resolves/rejects.
+  only the reviewer resolves/rejects. `add`, `action`, `resolve`, `reject` and
+  `list` accept `--durable` (boolean, default false), threaded into their
+  command's session request to request the durable barrier — the read-side
+  barrier for `list`, which only reads — see *Sessions (per-worktree live)*
+  below.
 - `apg spec <sub> …` — the durable-spec lint and git merge tooling:
   `lint [--tier requirements|domain|solution]` reads the durable node files
   and reports, as errors, the R3 rule (a node holds at most one note), the R4
@@ -736,30 +769,81 @@ row's owning session or a session in that session's parentID chain; the
 built-in `main` row is readable by every session, and an ownerless row refuses
 project-bound use until `apg project claim`.
 
-#### Sessions: per-invocation, read-only by default
+#### Sessions (per-worktree live)
 
-Every database access goes through a **per-invocation session**: each `apg`
-invocation opens the worktree `apg/.trans/db.lbug` **read-only**, does its work
-and exits. There is no daemon, no socket and no `apg session` subcommand — the
-invocation itself is the session, and it is the only opener.
+Database access goes through the worktree's **live session**: one long-lived
+`apg session serve --worktree <path>` process per worktree — a hidden
+subcommand, named in `apg --help`'s Sessions prose but not as a command entry,
+titled `apg-session <project>` — that holds the worktree `apg/.trans/db.lbug`
+connection. Its Unix-domain socket is
+`/tmp/apg_<root-hash>_<project-hash>_<seed>.sock`; the prefix names the main
+checkout and the project id (`main` on the main checkout, else the registered
+project name, else the branch, else the checkout directory name). A session
+client is handle-free: it attaches to the socket for the length of its
+invocation and opens no database handle itself.
 
-- **A durable write upgrades the same invocation.** `apg node add|update|rm` /
-  `apg edge add|update|rm` reopens the database for writing under the
-  **blocking** worktree flock: if another writer holds it the command **waits**
-  (never `EAGAIN`/fail-fast), so concurrent writers queue instead of failing.
-- **One critical section.** Inside the lock the invocation performs the
-  node-file write, then **exactly one git commit**, then the database
-  projection — in that order — and releases the lock, dropping back to
-  read-only (or exiting). Nothing is written to `apg/layers/**` or the database
-  outside that critical section, and there is no save/pending state to flush
-  later.
+- **Lazy start.** No session starts ahead of time: the first request discovers
+  the live socket and attaches. When no socket is found the caller takes the
+  blocking `apg/.trans/session.lock` startup flock, re-runs discovery, and then
+  sweeps stale sockets and spawns the detached `apg session serve --worktree
+  <path>`; it keeps the lock until the spawned socket is bound, so concurrent
+  first callers attach to the one elected session instead of spawning a
+  second. A stream that ends before a terminal response (the idle-close race)
+  re-discovers, re-sends the same request, up to three attempts.
+- **One connection, one queue.** Every client connection pushes its requests
+  onto a single shared queue that the session dispatches in order on its one
+  held connection, so all clients see one consistent, serialised graph.
+- **Idle close.** Every dispatched request resets the idle timeout (default
+  300 s; `APG_SESSION_IDLE_TIMEOUT_SECS` overrides it with a positive whole
+  number of seconds, an invalid value refused by name). On expiry the session
+  enters Closing: it stops accepting new connections, drains the already-queued
+  requests, drains every pending durable write, releases its held connection
+  and its socket, and exits; the next request lazily starts a fresh session.
+- **Write-then-durable.** `apg node add|update|rm` and `apg edge add|update|rm`
+  send the validated change to the live session as one `write` request. The
+  session applies it to its held connection at once — immediately queryable, a
+  delete's row removed at once — and queues its durable step (write the node
+  file(s) under `apg/layers/**`, make exactly one git commit, refresh the Scan
+  row) behind every earlier pending write, in apply order. Without `--durable`
+  the command returns once the change is applied, before that step runs;
+  nothing reaches `apg/layers/**` or git until the durable step does.
+- **`--durable`.** `apg node` and `apg edge` take `--durable` (boolean, default
+  false; `--durable=false` opts out): a durable write returns only after its
+  own durable step completes. `apg query`, `apg scan`, the `apg project`
+  commands (`start`, `sync`, `merge`, `delete`, `data`), the `apg plan`
+  commands (`phase add|update|rm`, `task add|update|rm`, `planned add|rm`,
+  `task status`, `stamp`, `verify`, `render`) and the `apg review` commands
+  (`add`, `action`, `resolve`, `reject`, `list`) also take `--durable`
+  (boolean, default false; `--durable=false` opts out) for the durable barrier
+  — the read-side barrier where the command only reads (`verify`,
+  `review list`), with `render` accepting the flag for CLI uniformity and
+  threading no session request. On the session wire
+  the `durable` flag rides on reads too: a durable read waits behind every
+  earlier pending write's durable step before replying and performs no write
+  step of its own. The suite tools — `apg_node`, `apg_edge`, `apg_query`,
+  `apg_scan`, the lookup tools, `apg_project`, the `apg_plan*` and
+  `apg_review*` tools, `apg_stamp` included — take a `durable` boolean input
+  (default false) requesting the durable barrier: a durable write returns only
+  after its own durable step completes, and a durable read waits behind every
+  earlier pending write's durable step before replying with no write step of
+  its own.
+- **Lock order.** `session.lock` is always taken before `specs.lock`. The
+  active session holds no `session.lock`; its `transient`, `reproject` and
+  `pending-removal` operations take the worktree's `specs.lock` (a contended
+  one is parked and retried without blocking the rest of the queue).
 - **No lifecycle.** There is no `apg session start|save|end|abort`, no
   `apg_session` suite tool, and `apg session save` is removed (not a no-op):
-  the commit is part of the write. A write with no "started session" is
-  impossible by construction, because the session is the only opener.
-- **Scan and merge run between writes.** `apg scan` and `apg project merge`
-  need no save+end — they simply run between writes, and the branch graph's
-  freshness check is against the last commit.
+  durability is the durable step, not a session save. The only `apg session`
+  spelling is the hidden `apg session serve --worktree <path>`.
+- **Scan, merge, sync and delete close the session.** A non-force `apg scan`
+  over an existing `db.lbug` routes its database work to the live session as
+  one exclusive `rebuild-scan` request on the session's queue (a first scan and
+  `--force` rebuild in-process, `--force` closing the session first under
+  `session.lock`); `apg project merge`, `apg project sync` and `apg project
+  delete` close the worktree's live session under `session.lock` before their
+  rebuild or removal. A close drains every pending durable write, and the next
+  database call lazily starts a fresh session. `apg project start` leaves the
+  new worktree session-free. Freshness is judged against the last commit.
 
 ## Test tiers & the tier-separable harness
 
@@ -1485,9 +1569,9 @@ Type conversions in Go (`[]byte(x)`, `protoimpl.Pointer(x)`, `(*T)(nil)`) are ro
 The **durable spec** is a node-file store, not a JSONL: one file per node under
 `apg/layers/`, authored via `apg node add|rm` / `apg edge add|rm` (never by
 editing files by hand — the binary validates the schema, the pairings, and the
-references; each durable mutation writes its node file, makes exactly one git
-commit and projects into the worktree database inside the blocking critical
-section of the one invocation). FQN = **`<layer>.<type>.<name>`**,
+references; each mutation is applied to the worktree's live session at once and
+its durable step writes its node file(s), makes exactly one git commit and
+refreshes the Scan row). FQN = **`<layer>.<type>.<name>`**,
 no project prefix, no `spec.<id>` vocabulary; the **file name IS the identity**
 and the node-file's `layer`/`type`/`name` fields must match the path. Both
 halves of every edge live in the node files (out in the source's file, the
@@ -1678,7 +1762,10 @@ An `apg/config.json` (or a legacy `apg.json` at the project root) carries the sc
   under each solution module listing it; FQNs are module-prefixed so they stay unique
   across modules.
   The `apg_scan` suite tool scans the project's whole worktree base: its inputs
-  are `project` and `force`; frontend options live in `apg/config.json`'s
+  are `project`, `force` and optional `durable` (boolean, default false),
+  requesting the durable barrier: a durable read waits behind every earlier
+  pending write's durable step before replying with no write step of its own;
+  frontend options live in `apg/config.json`'s
   `frontends.<id>` maps and are forwarded to each frontend through
   `APG_CONFIG` (see [`SCANNER.md`](SCANNER.md)).
 - **Multi-language repos** (a Go backend + TS frontend, say): every installed

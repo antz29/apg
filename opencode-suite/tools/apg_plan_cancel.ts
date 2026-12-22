@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { resolveProjectWorktree, runInProject, sessionAncestors, type ToolContext } from "../lib/apg.ts"
 
-type ApgPlanCancelInput = { project: string; task: string }
+type ApgPlanCancelInput = { project: string; task: string; durable?: boolean }
 
 export default Plugin.define({
   id: "apg_plan_cancel",
@@ -11,7 +11,7 @@ export default Plugin.define({
         name: "apg_plan_cancel",
         options: { codemode: false },
         description:
-          "Abandon a plan task: `apg plan task status <project> <task-fqn> cancelled`. Moves a `planned` or `started` task to `cancelled`; every other source status is refused. `cancelled` is terminal.",
+          "Abandon a plan task: `apg plan task status <project> <task-fqn> cancelled`. Moves a `planned` or `started` task to `cancelled`; every other source status is refused. `cancelled` is terminal. With `durable: true` it forwards `--durable` and waits behind every earlier pending write's durable step before replying; default false.",
         input: {
           type: "object",
           properties: {
@@ -23,6 +23,11 @@ export default Plugin.define({
               type: "string",
               description:
                 "Task FQN or short id, e.g. <project>/plan.phase-01.task-1 or plan.phase-01.task-1 (required).",
+            },
+            durable: {
+              type: "boolean",
+              description:
+                "When true, forward --durable to `apg plan`: the mutation waits behind every earlier pending write's durable step before replying (a durable session barrier). Default false.",
             },
           },
           required: ["project", "task"],
@@ -43,7 +48,9 @@ export default Plugin.define({
           const { project, task } = input
           if (!project || !task) return { content: "Error: project and task are required" }
           const fqn = task.includes("/") ? task : `${project}/${task}`
-          return { content: await runInProject(merged, ["plan", "task", "status", project, fqn, "cancelled"]) }
+          const cli = ["plan", "task", "status", project, fqn, "cancelled"]
+          if (input.durable) cli.push("--durable")
+          return { content: await runInProject(merged, cli) }
         },
       })
     })
