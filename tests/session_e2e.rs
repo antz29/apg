@@ -13,14 +13,12 @@ use apg::schema::Record;
 use apg::testutil::{ApgCommand, Repo};
 
 /// A scratch git repo with a linked project worktree `foo` — the standard
-/// [`Repo`] fixture — plus the worktree's canonical layout root the session
-/// helpers address. Returns `(wt_apg_root, repo, wt_root)`.
+/// [`Repo`] fixture — plus the worktree's layout root the session helpers
+/// address. Returns `(wt_apg_root, repo, wt_root)`.
 fn session_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("session-{tag}"));
     let wt = repo.start_project("foo");
-    // Canonical layout root: the helpers and the CLI's `current_dir()`-derived
-    // root must be the same spelling (macOS `/var` → `/private/var`).
-    let wt_apg = wt.join(apg::specs::LAYOUT).canonicalize().unwrap();
+    let wt_apg = wt.join(apg::specs::LAYOUT);
     (wt_apg, repo, wt)
 }
 
@@ -795,9 +793,9 @@ mod e2e {
     fn project_merge_closes_main_session_before_rebuild_and_branch_session_before_removal() {
         let _serial = serial();
         let repo = seeded_repo("merge", &["foo"]);
-        let main_apg = repo.apg_root().canonicalize().unwrap();
+        let main_apg = repo.apg_root();
         let wt = apg::project_cmd::project_start_at(&repo.apg_root(), "foo").unwrap();
-        let wt_apg = wt.join(apg::specs::LAYOUT).canonicalize().unwrap();
+        let wt_apg = wt.join(apg::specs::LAYOUT);
 
         // The branch's change-set: a durable node write that keeps the branch
         // graph fresh for its head, and the live session that serves it.
@@ -878,9 +876,9 @@ mod e2e {
     fn project_sync_closes_the_branch_session_before_rebuilding() {
         let _serial = serial();
         let repo = seeded_repo("sync", &["foo"]);
-        let main_apg = repo.apg_root().canonicalize().unwrap();
+        let main_apg = repo.apg_root();
         let wt = apg::project_cmd::project_start_at(&repo.apg_root(), "foo").unwrap();
-        let wt_apg = wt.join(apg::specs::LAYOUT).canonicalize().unwrap();
+        let wt_apg = wt.join(apg::specs::LAYOUT);
         write_minimal_plan(&wt_apg, "foo");
         apg::testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
 
@@ -941,12 +939,12 @@ mod e2e {
      {
         let _serial = serial();
         let repo = seeded_repo("lifecycle", &["foo", "bar"]);
-        let main_apg = repo.apg_root().canonicalize().unwrap();
+        let main_apg = repo.apg_root();
 
         // `apg project start` seeds the new worktree's db with no session: the
         // new worktree stays session-free until its first database call.
         let wt = apg::project_cmd::project_start_at(&repo.apg_root(), "foo").unwrap();
-        let wt_apg = wt.join(apg::specs::LAYOUT).canonicalize().unwrap();
+        let wt_apg = wt.join(apg::specs::LAYOUT);
         assert!(
             !live_session_attached(&wt_apg),
             "project start leaves the new worktree session-free"
@@ -981,7 +979,7 @@ mod e2e {
         // start made on the default branch, then start the next project.
         apg::testutil::scan_checkout(&repo.root).unwrap();
         let bar = apg::project_cmd::project_start_at(&repo.apg_root(), "bar").unwrap();
-        let bar_apg = bar.join(apg::specs::LAYOUT).canonicalize().unwrap();
+        let bar_apg = bar.join(apg::specs::LAYOUT);
         assert!(bar.is_dir());
         assert!(
             !live_session_attached(&bar_apg),
@@ -997,6 +995,82 @@ mod e2e {
         );
 
         close_live_session(&main_apg, Duration::from_secs(10));
+        apg::testutil::remove(&repo);
+    }
+
+    #[test]
+    #[ignore = "e2e tier: real I/O (scratch repo/spawned apg/db.lbug/fs locks); run via cargo test-e2e"]
+    fn delete_succeeds_through_a_symlinked_layout_root() {
+        let _serial = serial();
+        let (wt_apg, repo, wt) = scanned_session_fixture("symlink-delete");
+        let file = global_constraint_file(&wt_apg, "doomed");
+        let before = apg::testutil::commit_count(&wt);
+
+        // Seed a node through the canonical layout root and drain its durable
+        // step so the node file and graph row exist before the delete.
+        apg_ok(
+            &wt,
+            &["node", "add", "global", "constraint", "doomed", "--durable"],
+        );
+        assert!(
+            file.exists(),
+            "the seeded node file lands under the canonical layout root"
+        );
+        assert_eq!(
+            query_value(
+                &wt,
+                "MATCH (n:Constraint {fqn: 'global.constraint.doomed'}) RETURN count(n)"
+            ),
+            "1"
+        );
+
+        // An alias spelling of the layout root: a symlink under the ignored
+        // `.worktrees/` directory that a caller computes its delete path
+        // under, while the session's root stays canonical.
+        let alias_root = repo.root.join("apg/.worktrees/alias-layout");
+        std::os::unix::fs::symlink(&wt_apg, &alias_root).unwrap();
+        let alias_delete = apg::layers::node_file_path(
+            &alias_root,
+            apg::layers::Layer::Global,
+            "constraint",
+            "doomed",
+        );
+
+        // A session-routed durable delete under the alias spelling: the
+        // session normalises the client delete path against its canonical
+        // layout root, accepts the change, removes the node file durably and
+        // drops the graph row.
+        let request = apg::session::protocol::Request {
+            operation: "write".to_string(),
+            args: serde_json::json!({ "writes": [], "deletes": [alias_delete] }),
+            caller: serde_json::Value::Null,
+            durable: true,
+        };
+        let responses = apg::session::request(&wt_apg, &request).unwrap();
+        assert!(
+            responses.iter().all(|r| r.status != "error")
+                && responses.iter().any(|r| r.status == "ok"),
+            "the alias-spelled delete must be accepted: {responses:?}"
+        );
+        assert!(
+            !file.exists(),
+            "the durable delete under the alias spelling removes the node file"
+        );
+        assert_eq!(
+            apg::testutil::commit_count(&wt),
+            before + 2,
+            "the seeded add and the alias-spelled delete each land one commit"
+        );
+        assert_eq!(
+            query_value(
+                &wt,
+                "MATCH (n:Constraint {fqn: 'global.constraint.doomed'}) RETURN count(n)"
+            ),
+            "0",
+            "the alias-spelled delete drops the node's graph row"
+        );
+
+        close_live_session(&wt_apg, Duration::from_secs(10));
         apg::testutil::remove(&repo);
     }
 }

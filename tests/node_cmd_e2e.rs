@@ -31,11 +31,7 @@ fn wt_write(wt: &Path, rel: &str, content: &str) {
 fn node_store_fixture(tag: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("nodecmd-{tag}"));
     let wt = repo.start_project("foo");
-    // Canonical layout root: the in-process fixtures and the session they
-    // lazily start must address the same `apg_root` spelling as the CLI's
-    // `current_dir()`-derived root (macOS `/var` → `/private/var`), so client
-    // delete paths match the server's `node_file_path`.
-    let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
+    let wt_apg = wt.join(specs::LAYOUT);
     register_fixture_project(&repo);
     (wt_apg, repo, wt)
 }
@@ -66,7 +62,7 @@ fn register_fixture_project(repo: &Repo) {
     let mut main = apg::registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
     main.branch = Some("main".to_string());
     registry.put(&main).unwrap();
-    let worktree = repo.project_worktree_dir("foo").canonicalize().unwrap();
+    let worktree = repo.project_worktree_dir("foo");
     let mut entry = apg::registry::RegistryEntry::new("foo", worktree);
     entry.branch = Some("foo".to_string());
     registry.put(&entry).unwrap();
@@ -149,7 +145,7 @@ fn setup_hub_and_leaves(wt: &Path, n: usize) {
     // The fixture's base tree carries no parseable durable spec, so the delta is
     // fail-safe true and this requirements+domain+solution write needs all three
     // predecessors current.
-    let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
+    let wt_apg = wt.join(specs::LAYOUT);
     testutil::issue_plan_stamps(&wt_apg, "foo").unwrap();
     layers::write_project(&wt_apg, &nodes, &[]).unwrap();
     drain_session_durable(&wt_apg);
@@ -371,7 +367,7 @@ mod e2e {
     fn node_and_edge_mutations_leave_pre_existing_legacy_files_untouched() {
         let repo = Repo::new("nodecmd-vi-unwritten");
         let wt = repo.start_project("foo");
-        let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
         register_fixture_project(&repo);
         // Committed legacy durable files with sentinel content.
         std::fs::create_dir_all(wt_apg.join("specs")).unwrap();
@@ -2748,7 +2744,6 @@ mod e2e {
     #[ignore = "e2e tier: real I/O (node files/db.lbug/git/process); run via cargo test-e2e"]
     fn detached_head_rm_refuses_context_and_the_direct_path_warns_on_nothing() {
         let (repo, wt, wt_apg) = testutil::project_with_db("detached-head-rm");
-        let wt_apg = wt_apg.canonicalize().unwrap();
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3193,7 +3188,6 @@ mod e2e {
              RETURN f.fqn, f.body, f.status, f.disposition";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("mutation-isolation");
-        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3403,7 +3397,6 @@ mod e2e {
              RETURN n.body";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("write-projection-reviews");
-        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3554,7 +3547,6 @@ mod e2e {
         const FEEDBACK_COUNT: &str = "MATCH (f:Feedback) RETURN count(*)";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("rm-warning-trans");
-        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3797,7 +3789,6 @@ mod e2e {
         const REVIEWED: &str = "requirements.requirement.reviewed";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("rm-feedback-scope");
-        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3944,7 +3935,6 @@ mod e2e {
              RETURN count(n)";
 
         let (repo, wt, wt_apg) = testutil::project_with_db("corrupt-trans-rm");
-        let wt_apg = wt_apg.canonicalize().unwrap();
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -5073,7 +5063,7 @@ mod e2e {
         };
         let layer_path = |layer: Layer, node_type: &str, name: &str| -> String {
             layers::node_file_path(&wt_apg, layer, node_type, name)
-                .strip_prefix(wt.canonicalize().unwrap())
+                .strip_prefix(&wt)
                 .unwrap()
                 .to_string_lossy()
                 .into_owned()
@@ -5511,7 +5501,7 @@ mod e2e {
 
         let repo = Repo::new("nodecmd-authored-digest-multipair");
         let wt = repo.start_project("foo");
-        let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
         register_fixture_project(&repo);
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -5750,7 +5740,7 @@ mod e2e {
 
         let repo = Repo::new("nodecmd-details-digest");
         let wt = repo.start_project("foo");
-        let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
 
         // The code universe: `MODULES` modules, each with one struct, one
         // function and one file — a detail target of every kind.

@@ -279,6 +279,11 @@
       "kind": "requires",
       "target": "requirements.requirement.project-delete-closes-the-worktree-session",
       "properties": {}
+    },
+    {
+      "kind": "requires",
+      "target": "requirements.requirement.cli-session-delete-path-normalised",
+      "properties": {}
     }
   ],
   "in": []

@@ -95,8 +95,16 @@ pub fn apply_write_over(
     append_transient: impl FnOnce(&mut Vec<crate::schema::Record>) -> anyhow::Result<()>,
     apply: ProjectionApply<'_>,
 ) -> anyhow::Result<PendingWrite> {
-    let base = applied_base(apg_root, disk_base, pending);
-    crate::layers::validate_change_over(apg_root, &base, writes, deletes, scanned, planned)?;
+    // Compare and consume delete paths under the canonical layout root so
+    // validation, the assembled node set and the queued PendingWrite agree on
+    // one delete identity when a caller's root is a symlinked or alias spelling.
+    let apg_root = crate::git::state::canonical_allow_missing(apg_root);
+    let deletes: Vec<PathBuf> = deletes
+        .iter()
+        .map(|path| crate::git::state::canonical_allow_missing(path))
+        .collect();
+    let base = applied_base(&apg_root, disk_base, pending);
+    crate::layers::validate_change_over(&apg_root, &base, writes, &deletes, scanned, planned)?;
 
     let written: BTreeSet<String> = writes
         .iter()
@@ -113,7 +121,7 @@ pub fn apply_write_over(
         let layer = layer_of(&node.layer);
         let f = fqn(layer, &node.node_type, &node.name);
         base_fqns.insert(f.clone());
-        let path = node_file_path(apg_root, layer, &node.node_type, &node.name);
+        let path = node_file_path(&apg_root, layer, &node.node_type, &node.name);
         if written.contains(&f) || delete_paths.contains(path.as_path()) {
             continue;
         }
@@ -139,9 +147,9 @@ pub fn apply_write_over(
     apply(&delete_fqns, &records)?;
 
     Ok(PendingWrite {
-        apg_root: apg_root.to_path_buf(),
+        apg_root,
         writes: writes.to_vec(),
-        deletes: deletes.to_vec(),
+        deletes,
     })
 }
 
@@ -159,24 +167,35 @@ pub fn apply_write(
 
 /// The session's applied durable node set: `disk_base` overlaid with the queued
 /// pending writes in apply order. Within one pending write its deletes drop the
-/// nodes whose node-file path under `apg_root` they name, then its writes
-/// replace any node with the same identity (a full node file per identity);
-/// across pending writes later entries win. Pure — no disk access.
+/// nodes whose node-file path under the canonical layout root they name, then
+/// its writes replace any node with the same identity (a full node file per
+/// identity); across pending writes later entries win.
 pub fn applied_base(
     apg_root: &Path,
     disk_base: &[NodeFile],
     pending: &[PendingWrite],
 ) -> Vec<NodeFile> {
+    // Match queued delete paths against node-file paths under the canonical
+    // layout root so a symlinked or alias spelling on either side still agrees.
+    let apg_root = crate::git::state::canonical_allow_missing(apg_root);
     let mut applied: BTreeMap<String, NodeFile> = disk_base
         .iter()
         .map(|n| (fqn(layer_of(&n.layer), &n.node_type, &n.name), n.clone()))
         .collect();
     for p in pending {
-        let delete_paths: BTreeSet<&Path> = p.deletes.iter().map(PathBuf::as_path).collect();
+        let delete_paths: BTreeSet<PathBuf> = p
+            .deletes
+            .iter()
+            .map(|path| crate::git::state::canonical_allow_missing(path))
+            .collect();
         applied.retain(|_, node| {
             let layer = layer_of(&node.layer);
-            !delete_paths
-                .contains(node_file_path(apg_root, layer, &node.node_type, &node.name).as_path())
+            !delete_paths.contains(&node_file_path(
+                &apg_root,
+                layer,
+                &node.node_type,
+                &node.name,
+            ))
         });
         for node in &p.writes {
             let f = fqn(layer_of(&node.layer), &node.node_type, &node.name);

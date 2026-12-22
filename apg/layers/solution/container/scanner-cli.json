@@ -471,6 +471,11 @@
       "kind": "contains",
       "target": "solution.component.cli-session-transport",
       "properties": {}
+    },
+    {
+      "kind": "contains",
+      "target": "solution.component.cli-session-delete-path-normalisation",
+      "properties": {}
     }
   ],
   "in": [

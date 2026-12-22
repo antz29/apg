@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "identity-from-path-canonical-root-untested",
+  "body": "Shortcut: `identity_from_path` carries no direct unit test for its canonical-root normalisation; the behavioural regression is the phase-2 e2e test `delete_succeeds_through_a_symlinked_layout_root`. Upgrade if this helper gains non-trivial parsing logic.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.layers.write.identity_from_path",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

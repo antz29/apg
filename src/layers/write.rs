@@ -143,9 +143,13 @@ pub fn read_existing_nodes(apg_root: &Path) -> anyhow::Result<Vec<NodeFile>> {
 }
 
 /// Derive the (layer, type, name) identity of a node file path under
-/// `apg/layers/` (the inverse of [`write_node`]'s path derivation).
+/// `apg/layers/` (the inverse of [`write_node`]'s path derivation). Both the
+/// layout root and the path are canonicalised (allowing a removed leaf) so a
+/// delete path carrying a symlinked or alias root spelling still matches.
 fn identity_from_path(apg_root: &Path, path: &Path) -> Option<(Layer, String, String)> {
-    let rel = path.strip_prefix(apg_root.join(LAYERS_DIR)).ok()?;
+    let root = git::state::canonical_allow_missing(&apg_root.join(LAYERS_DIR));
+    let path = git::state::canonical_allow_missing(path);
+    let rel = path.strip_prefix(&root).ok()?;
     let mut comps = rel.components();
     let layer_dir = comps.next()?.as_os_str().to_str()?.to_string();
     let node_type = comps.next()?.as_os_str().to_str()?.to_string();

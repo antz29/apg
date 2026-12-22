@@ -417,6 +417,11 @@
       "kind": "is-role",
       "source": "solution.component.cli-session-transport",
       "properties": {}
+    },
+    {
+      "kind": "is-role",
+      "source": "solution.component.cli-session-delete-path-normalisation",
+      "properties": {}
     }
   ]
 }

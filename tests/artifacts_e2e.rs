@@ -22,10 +22,7 @@ fn project_fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     let repo = Repo::new(&format!("artifacts-{name}"));
     let wt = repo.start_project("foo");
     db_at(&wt);
-    // Canonical layout root: the in-process session requests and the CLI's
-    // `current_dir()`-derived root must address the same `apg_root` spelling
-    // (macOS `/var` → `/private/var`).
-    let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
+    let wt_apg = wt.join(specs::LAYOUT);
     testutil::write_scan_meta(
         &wt_apg,
         Some(&repo.head_sha()),
@@ -35,16 +32,8 @@ fn project_fixture(name: &str) -> (PathBuf, Repo, PathBuf) {
     (wt_apg, repo, wt)
 }
 
-/// [`testutil::project_with_db`] with the worktree layout root canonicalized,
-/// so in-process session requests and the CLI's `current_dir()`-derived root
-/// agree on the same `apg_root`.
-fn project_with_db(tag: &str) -> (Repo, PathBuf, PathBuf) {
-    let (repo, wt, wt_apg) = testutil::project_with_db(tag);
-    (repo, wt, wt_apg.canonicalize().unwrap())
-}
-
 /// Registers the fixture checkout's built-in `main` row and `project` at its
-/// canonical linked worktree in the main checkout's live project registry —
+/// linked worktree in the main checkout's live project registry —
 /// the rows `apg init` + `apg project start` write, which the plan store's
 /// named-project resolution (`plan_cmd::envelope::project_apg_root`, read by
 /// `store::save_store`/`load_store`) and the session's project-id derivation
@@ -55,8 +44,7 @@ fn register_project(repo: &Repo, project: &str) {
     let mut main = apg::registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
     main.branch = Some("main".to_string());
     registry.put(&main).unwrap();
-    let worktree = repo.project_worktree_dir(project).canonicalize().unwrap();
-    let mut entry = apg::registry::RegistryEntry::new(project, worktree);
+    let mut entry = apg::registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
     entry.branch = Some(project.to_string());
     registry.put(&entry).unwrap();
 }
@@ -1391,7 +1379,6 @@ mod e2e {
         // database to exist; the membership guard (not the scan-first check) is
         // what must refuse here.
         testutil::touch_db(&apg_root);
-        let apg_root = apg_root.canonicalize().unwrap();
         let commits_before = testutil::commit_count(&repo.root);
         let recs = baseline_records();
 
@@ -1446,7 +1433,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn code_universes_from_the_branch_database_classify_a_planned_absent_fqn_as_pending() {
-        let (repo, wt, wt_apg) = project_with_db("code-universes-export-classify");
+        let (repo, wt, wt_apg) = testutil::project_with_db("code-universes-export-classify");
 
         // A plan-writer declaration the scanned source does not contain: the
         // next scan projects it as a `status = planned` Struct row, so the
@@ -1508,7 +1495,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn code_kinds_from_export_reads_the_four_implementation_types() {
-        let (repo, wt, wt_apg) = project_with_db("kinds-four-kinds");
+        let (repo, wt, wt_apg) = testutil::project_with_db("kinds-four-kinds");
 
         // One function row on top of the fixture payload (module + struct +
         // file): the recorded kinds must span all four Implementation labels.
@@ -1566,7 +1553,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn code_kinds_from_export_prefers_the_recorded_planned_kind_over_the_module_fallback() {
-        let (repo, wt, wt_apg) = project_with_db("kinds-from-db");
+        let (repo, wt, wt_apg) = testutil::project_with_db("kinds-from-db");
 
         // The plan store's declaration: the next scan projects it as a
         // `status = planned` Struct row in `db.lbug`. Its `parent` is the
@@ -2084,7 +2071,7 @@ mod e2e {
     fn acceptance_next_scan_rebuilds_db_from_source_and_keeps_mutations_visible() {
         use std::os::unix::fs::MetadataExt;
 
-        let (repo, wt, wt_apg) = project_with_db("accept-scan-rebuild");
+        let (repo, wt, wt_apg) = testutil::project_with_db("accept-scan-rebuild");
         register_project(&repo, "foo");
 
         // A durable session write (drained through the durable barrier) lands
@@ -2177,7 +2164,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn durable_node_files_reconstruct_the_projected_columns_and_write_through_exactly() {
-        let (repo, wt, wt_apg) = project_with_db("node-files-from-db");
+        let (repo, wt, wt_apg) = testutil::project_with_db("node-files-from-db");
         register_project(&repo, "foo");
 
         let props = |pairs: &[(&str, &str)]| -> layers::NodeProperties {
@@ -2781,7 +2768,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn previous_scan_capture_yields_a_real_scan_snapshot() {
-        let (repo, wt, wt_apg) = project_with_db("code-universes-from-db");
+        let (repo, wt, wt_apg) = testutil::project_with_db("code-universes-from-db");
 
         // A planned Implementation node declared in the plan store: the next
         // scan projects it as a `status = planned` Struct row into `db.lbug`.
@@ -2944,7 +2931,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn durable_node_files_round_trip_every_property_through_a_full_scan() {
-        let (repo, wt, wt_apg) = project_with_db("lossless-full-scan");
+        let (repo, wt, wt_apg) = testutil::project_with_db("lossless-full-scan");
         let expected = lossless_authored_nodes();
 
         for node in &expected {
@@ -3013,7 +3000,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn durable_node_files_round_trip_every_property_through_the_write_through() {
-        let (repo, wt, wt_apg) = project_with_db("lossless-write-through");
+        let (repo, wt, wt_apg) = testutil::project_with_db("lossless-write-through");
         register_project(&repo, "foo");
         let expected = lossless_authored_nodes();
 
@@ -3095,7 +3082,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn durable_node_files_round_trip_every_property_through_the_partial_delta() {
-        let (repo, wt, wt_apg) = project_with_db("lossless-partial-delta");
+        let (repo, wt, wt_apg) = testutil::project_with_db("lossless-partial-delta");
         register_project(&repo, "foo");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3434,7 +3421,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn per_invocation_admission_resolves_the_node_set_and_code_universes_from_the_branch_db() {
-        let (repo, wt, wt_apg) = project_with_db("branch-db-admission");
+        let (repo, wt, wt_apg) = testutil::project_with_db("branch-db-admission");
         register_project(&repo, "foo");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -3626,7 +3613,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/process); run via cargo test-e2e"]
     fn per_invocation_writes_and_delete_land_one_commit_each_and_project_atomically() {
-        let (repo, wt, wt_apg) = project_with_db("per-invocation-flush");
+        let (repo, wt, wt_apg) = testutil::project_with_db("per-invocation-flush");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -3946,7 +3933,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/git/process); run via cargo test-e2e"]
     fn per_invocation_write_reanchors_scan_meta_to_the_new_head() {
-        let (repo, wt, wt_apg) = project_with_db("write-reanchor");
+        let (repo, wt, wt_apg) = testutil::project_with_db("write-reanchor");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
 
@@ -4084,7 +4071,7 @@ mod e2e {
     #[test]
     #[ignore = "e2e tier: real I/O (db.lbug/temp dir/git/process); run via cargo test-e2e"]
     fn per_invocation_partial_delta_converges_to_a_full_rebuild() {
-        let (repo, wt, wt_apg) = project_with_db("write-through-convergence");
+        let (repo, wt, wt_apg) = testutil::project_with_db("write-through-convergence");
         register_project(&repo, "foo");
         let home = repo.root.join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -4610,7 +4597,7 @@ mod e2e {
         // A real project worktree (branch `foo`): durable node-file writes are
         // refused on the default branch, and the whole forced rebuild runs here.
         let wt = repo.start_project("foo");
-        let apg_root = wt.join(specs::LAYOUT).canonicalize().unwrap();
+        let apg_root = wt.join(specs::LAYOUT);
         // One durable node file: the authored state the rebuild must preserve.
         // Authored with the single-file writer, not the validated multi-file
         // `write_project`: the latter resolves its code universes from the
@@ -4750,7 +4737,7 @@ mod e2e {
         repo.write("main.go", "package main\n\nfunc main() {}\n");
         repo.commit_all("source");
         let wt = repo.start_project("foo");
-        let apg_root = wt.join(specs::LAYOUT).canonicalize().unwrap();
+        let apg_root = wt.join(specs::LAYOUT);
 
         // The fresh worktree is DATABASE-LESS by construction: `start_project`
         // seeds only the `.trans` marker, so the refusal below is asserted

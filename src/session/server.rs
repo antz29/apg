@@ -568,8 +568,16 @@ impl<I: SessionIo> SessionServer<I> {
                 };
                 let deletes: Vec<PathBuf> = match args.get("deletes") {
                     None => Vec::new(),
-                    Some(value) => match serde_json::from_value(value.clone()) {
-                        Ok(deletes) => deletes,
+                    Some(value) => match serde_json::from_value::<Vec<PathBuf>>(value.clone()) {
+                        Ok(deletes) => {
+                            // Normalise each client delete path against the session's
+                            // canonical layout root so a caller whose root is a symlinked
+                            // or alias spelling of the session's still matches.
+                            deletes
+                                .into_iter()
+                                .map(|path| crate::git::state::canonical_allow_missing(&path))
+                                .collect()
+                        }
                         Err(err) => {
                             return failure(format!("write request `deletes` is malformed: {err}"));
                         }

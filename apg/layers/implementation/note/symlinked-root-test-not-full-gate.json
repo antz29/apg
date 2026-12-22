@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "symlinked-root-test-not-full-gate",
+  "body": "Shortcut: this regression test was validated with the targeted session_e2e run plus fmt/build/clippy and the unit suite, not the full `scripts/gate.sh` or the other e2e binaries; the alias symlink is created under `apg/.worktrees/` so it does not interact with rescan/cleanliness. Upgrade: run the full gate before merge.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.session_e2e.e2e.delete_succeeds_through_a_symlinked_layout_root",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

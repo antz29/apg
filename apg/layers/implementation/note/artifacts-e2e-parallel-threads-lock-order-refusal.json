@@ -1,0 +1,15 @@
+{
+  "layer": "implementation",
+  "type": "note",
+  "name": "artifacts-e2e-parallel-threads-lock-order-refusal",
+  "body": "A multi-threaded `artifacts_e2e` run can trip the `specs.lock` lock-order refusal: another test thread's in-process `scan_checkout` holds `specs.lock` while the first session request discovers no live session. Upgrade by serialising session/spawn against in-process scans in the harness or scoping the lock-held probe per worktree.",
+  "properties": {},
+  "out": [
+    {
+      "kind": "details",
+      "target": "rust.apg.testutil.scan_checkout",
+      "properties": {}
+    }
+  ],
+  "in": []
+}

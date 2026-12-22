@@ -79,6 +79,11 @@
       "kind": "driven-by",
       "target": "requirements.requirement.cli-session-durable-step-is-serialisation-and-commit",
       "properties": {}
+    },
+    {
+      "kind": "driven-by",
+      "target": "requirements.requirement.cli-session-delete-path-normalised",
+      "properties": {}
     }
   ],
   "in": [
@@ -95,6 +100,11 @@
     {
       "kind": "realises",
       "source": "solution.component.code-target-write-refusal",
+      "properties": {}
+    },
+    {
+      "kind": "realises",
+      "source": "solution.component.cli-session-delete-path-normalisation",
       "properties": {}
     }
   ]

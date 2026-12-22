@@ -119,10 +119,7 @@ fn strict_surface_fixture(tag: &str) -> (PathBuf, testutil::Repo, PathBuf) {
             .unwrap();
     }
     testutil::scan_checkout(&wt).unwrap();
-    // Canonical layout root: the in-process fixture writes and the session it
-    // lazily starts must address the same `apg_root` spelling as `cmd_node`'s
-    // `current_dir()`-derived root (macOS `/var` → `/private/var`).
-    (wt.join(specs::LAYOUT).canonicalize().unwrap(), repo, wt)
+    (wt.join(specs::LAYOUT), repo, wt)
 }
 
 /// Registers the fixture checkout's built-in `main` row and the `project` row
@@ -136,11 +133,7 @@ fn register_fixture_projects(repo: &testutil::Repo, project: &str) {
     let mut main = registry::RegistryEntry::new("main", repo.root.canonicalize().unwrap());
     main.branch = Some("main".to_string());
     registry.put(&main).expect("register the fixture main row");
-    // Canonical worktree path: the session's `apg_root` and the plan envelope
-    // both resolve through `current_dir()`'s canonical spelling, so the
-    // registry row must use it too.
-    let worktree = repo.project_worktree_dir(project).canonicalize().unwrap();
-    let mut row = registry::RegistryEntry::new(project, worktree);
+    let mut row = registry::RegistryEntry::new(project, repo.project_worktree_dir(project));
     row.branch = Some(project.to_string());
     registry
         .put(&row)
@@ -7436,9 +7429,6 @@ mod e2e {
         use std::os::unix::fs::MetadataExt;
 
         let (repo, wt, wt_apg) = testutil::project_with_db("no-rescan");
-        // Match the canonical layout root `cmd_node` resolves from its cwd so
-        // the fixture write and the later session writes share path spelling.
-        let wt_apg = wt_apg.canonicalize().unwrap();
         // The plan verbs resolve `foo` through the project registry; the raw
         // git2 fixture wrote the worktree but not the row.
         register_fixture_projects(&repo, "foo");
@@ -18405,7 +18395,7 @@ mod e2e {
     fn plan_command_surface_refuses_a_legacy_plan_while_scan_still_projects_it() {
         let repo = testutil::Repo::new("plan-legacy");
         let wt = repo.start_project("foo");
-        let wt_apg = wt.join(specs::LAYOUT).canonicalize().unwrap();
+        let wt_apg = wt.join(specs::LAYOUT);
 
         // The worktree's only plan is the legacy single-file plan in the
         // plans-tier companion; the split store does not exist.
